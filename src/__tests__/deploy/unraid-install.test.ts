@@ -235,6 +235,7 @@ ${part}`], { encoding: "utf8" })
       expect(update({})).toMatchObject({ status: 0, now: "good", before: "good", folders: ["vault", "vault.before-update"] })
       expect(update({ image: "new" }).output).toBe("")
       expect(update({ image: "new", running: false }).output).toContain("start new")
+      expect(update({ image: "new", answers: false }).output).toContain("start new")
       const failed = update({ fails: "new" })
       expect(failed).toMatchObject({ status: 1, now: "good", before: "older", folders: ["vault", "vault.before-update", expect.stringMatching(/^vault\.failed-/u)] })
       // One cut off partway: the copy from before is what counts, unless the new vault got as far as working.

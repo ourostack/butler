@@ -379,7 +379,7 @@ if test -n "$UPDATE"; then
     test ! -e "$VAULT_DATA" || mv "$VAULT_DATA" "$failed" || return 1
     mv "$VAULT_DATA.updating" "$VAULT_DATA" || return 1
     ok "an update of his vault didn't work, so his vault is as it was before it"
-    test ! -e "$failed" || ok "what that update left is in $failed; delete it once he is well"
+    test ! -e "$failed" || ok "what that update left is in $failed; it may hold keys saved since, so keep it until he is well"
   }
   keep_vault_copy() { rm -rf "$VAULT_DATA.before-update" && mv "$VAULT_DATA.updating" "$VAULT_DATA.before-update"; }
   RUNNING_VAULT=$(docker inspect --format '{{.Config.Image}} {{.State.Running}}' "$VAULT_CONTAINER" 2>/dev/null) || RUNNING_VAULT=""
@@ -391,7 +391,7 @@ if test -n "$UPDATE"; then
       RUNNING_VAULT="${RUNNING_VAULT% *} false"
     fi
   fi
-  if test -d "$VAULT_DATA" && test "$RUNNING_VAULT" != "$VAULT_IMAGE true"; then
+  if test -d "$VAULT_DATA" && { test "$RUNNING_VAULT" != "$VAULT_IMAGE true" || ! vault_answers; }; then
     docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
     OLD_VAULT_IMAGE=${RUNNING_VAULT% *}
     docker stop "$VAULT_CONTAINER" >/dev/null 2>&1 || true

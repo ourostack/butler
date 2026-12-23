@@ -61,7 +61,7 @@ The keys are kept in `/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/mcp/med
 
 ## Let someone else talk to him
 
-When someone new messages his bot, he doesn't read it. You get a card, "Unknown Telegram contact", with **Allow**, **Deny** and **Block**. The name on it is whatever they call themselves on Telegram, so check with the person first. Allow someone and they can ask him about the house, and ask for films and shows and help with stuck downloads. Commands on the server stay yours.
+When someone new messages his bot, he tells them he has asked you, and doesn't read the message until you allow them. You get a card, "Unknown Telegram contact", with **Allow**, **Deny** and **Block**. The name on it is whatever they call themselves on Telegram, so check with the person first. Allow someone and they can ask him about the house, and look after films and shows with him: request them, choose releases, clear stuck downloads, and change what is monitored. Commands on the server stay yours.
 
 ## Back it up
 
