@@ -238,6 +238,9 @@ vi.mock("@harness/heart/config", () => ({
 
 const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!
 
+// These tests start an installed Butler; butler-not-installed.test.ts covers the other kind.
+vi.mock("../../../products/butler-not-installed", () => ({ notInstalledMessage: () => null }))
+
 describe("daemon entrypoint", () => {
   let testHomeRoot: string
   let originalHome: string | undefined
