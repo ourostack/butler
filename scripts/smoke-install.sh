@@ -84,7 +84,7 @@ wants '"tokenPresent":false'
 echo "== uninstall, keeping his files, then deleting them"
 run --uninstall "Remove the Butler" y "Delete his files" n
 wants "The Butler is off this server."
-! docker container inspect ouro-butler-vault >/dev/null 2>&1
+! docker container inspect ouro-butler-vault >/dev/null 2>&1 || { echo "::error::his vault is still running" >&2; exit 1; }
 sudo test -f "$BUNDLE/agent.json"
 test "$(sudo cat /boot/config/go)" = "$(printf '#!/bin/bash\necho owner')"
 
