@@ -34,6 +34,11 @@ It asks a few questions, reads secrets with the terminal's echo off, and says wh
 - **Stays quiet otherwise.** You hear from him when there's something to decide or something done.
 - **Learns your house.** What he learns is kept in plain files on your server, and you can edit every one.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/chat-dark.png">
+  <img src="docs/chat-light.png" alt="A made-up chat. You: What's up? Butler: Two things need a look: the library service is down, and storage is at 76%. I would start with the library. You: Is the TV working? Butler: Playback is up. New downloads are stuck because the provider's sign-in failed. I haven't changed anything. Want me to keep watching it?" width="640">
+</picture>
+
 ## What he can't do without you
 
 - **Commands on the server itself** wait for your yes in Telegram. A small root service outside his container asks, checks the answer and runs them; he can't.
