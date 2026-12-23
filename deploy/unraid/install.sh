@@ -201,7 +201,7 @@ if test -n "$MEDIA"; then
     ' "$@"
   }
   say "2. connecting your media apps"
-  printf '\nOnce Sonarr or Radarr is connected, he does two things there without asking you:\n  - he clears stuck downloads and asks for another copy\n  - he deletes a film or episode that is plainly fake: far too short, or a film from before its digital release\n' > "$TTY"
+  printf '\nOnce Sonarr or Radarr is connected, he does three things there without asking you:\n  - he clears stuck downloads and asks for another copy\n  - once a day he looks for films and episodes you monitor but don'\''t have, and downloads them\n  - he deletes a film or episode that is plainly fake: far too short, or a film from before its digital release\n' > "$TTY"
   printf '\nGive the address you open each app at, on this server or another. Press Enter to leave an app as it is.\nEach API key is in that app under Settings > General (in Jellyfin: Dashboard > API Keys).\n' > "$TTY"
   CONNECTED=""
   for LINE in "Sonarr sonarr 8989" "Radarr radarr 7878" "Prowlarr prowlarr 9696" "Jellyseerr jellyseerr 5055" "Jellyfin jellyfin 8096"; do
@@ -326,6 +326,7 @@ if test -n "$UNINSTALL"; then
   printf '\nThese live elsewhere, and only you can close them:\n'
   printf '  - his Telegram bot: send /deletebot to @BotFather\n'
   printf '  - his Anthropic key: delete it at https://console.anthropic.com/settings/keys\n'
+  printf '  - the API keys of any media apps you connected: make new ones in those apps\n'
   test -z "$REMOTE_VAULT" || printf '  - his vault account: delete it at %s\n' "$REMOTE_VAULT"
   test -z "$LEFT" || exit 1
   exit 0

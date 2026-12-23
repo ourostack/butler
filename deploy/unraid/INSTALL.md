@@ -51,12 +51,17 @@ bash /tmp/ouro-butler-install.sh --media
 
 It asks for each app's address and API key, and checks that the app answers before it saves anything. Find the key in the app under **Settings → General**, or for Jellyfin under **Dashboard → API Keys**. Press Enter to leave an app as it is. Run it again whenever an address or a key changes.
 
-Once Sonarr or Radarr is connected, he does two things there without asking you first:
+Once Sonarr or Radarr is connected, he does three things there without asking you first:
 
 - He clears stuck downloads and asks for another copy.
+- Once a day he looks for films and episodes you monitor but don't have, and downloads them. To keep him from fetching a title, stop monitoring it in Sonarr or Radarr.
 - He deletes a film or episode file that is plainly fake: a film that runs under 70% of its length, an episode under 30%, or a film downloaded before its digital release. To keep a title he'd judge that way, give it the tag `runtime-ok` in Sonarr or Radarr.
 
 The keys are kept in `/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/mcp/media-credentials.json`, which only he and root can read; to disconnect an app, remove its entry there and restart the container.
+
+## Let someone else talk to him
+
+When someone new messages his bot, he doesn't read it. You get a card, "Unknown Telegram contact", with **Allow**, **Deny** and **Block**. The name on it is whatever they call themselves on Telegram, so check with the person first. Allow someone and they can ask him about the house, and ask for films and shows and help with stuck downloads. Commands on the server stay yours.
 
 ## Back it up
 
@@ -79,7 +84,7 @@ A Butler that was installed from `ghcr.io/ourostack/ouroboros-butler` moves here
 
 - Unraid only, version 7.2 or newer. No docker compose or other hosts yet.
 - Anthropic is the supported model provider.
-- One owner per Butler; the Butler answers only the Telegram account that messaged it during install.
+- One owner per Butler: the Telegram account that messaged him during install.
 - The installer doesn't connect books or a download client such as SABnzbd yet.
 - If the installer stops partway, fix the reported problem and run it again; it reuses the files and vault it already made. On a server that already has a Butler it changes nothing unless you pass `--update`, `--media` or `--uninstall`.
 - The vault uses port 8743 on the server's own loopback address. If something else already uses that port, the installer stops and says so.
