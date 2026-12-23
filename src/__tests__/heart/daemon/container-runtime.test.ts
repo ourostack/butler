@@ -3060,7 +3060,7 @@ ${call}`
     })
   })
 
-  it("ships Ouro Butler with the exact persistent roots and complete bootstrap bundle", () => {
+  it("ships the Butler with the exact persistent roots and complete bootstrap bundle", () => {
     const dockerfile = fs.readFileSync("deploy/unraid/Dockerfile", "utf8")
     const template = fs.readFileSync("deploy/unraid/sanctuary.xml", "utf8")
     const runbook = fs.readFileSync("deploy/unraid/README.txt", "utf8")
@@ -3077,7 +3077,7 @@ ${call}`
     expect(template).toContain(`<Repository>ghcr.io/ourostack/butler:${JSON.parse(fs.readFileSync("package.json", "utf8")).version}</Repository>`)
     expect(template).toContain('Default="/boot/config/custom/ouro-events/spool" Mode="ro"')
     expect(template).not.toContain('Default="/mnt/user/appdata/sabnzbd/sabnzbd.ini"')
-    expect(runbook).toContain("Ouro Butler operator runbook")
+    expect(runbook).toContain("Media Server Butler operator runbook")
     expect(runbook).toContain("/mnt/user/appdata/ouro-butler/runtime/.ouro-cli")
     expect(runbook).toContain("/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro")
     expect(runbook).toContain("docker image inspect --format '{{.Id}}'")

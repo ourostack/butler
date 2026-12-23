@@ -1,4 +1,4 @@
-Ouro Butler operator runbook
+Media Server Butler operator runbook
 
 The production container is ouro-butler. It runs as UID/GID 10001, publishes no ports, uses host networking only so its loopback-only Unraid GraphQL client can reach 127.0.0.1, mounts the runtime and sanctuary.ouro bundle read-write, plus the privileged event spool read-only, and uses restart policy unless-stopped. The canonical-gateway image appends /run/ouro-authority -> /run/ouro-authority, readonly, rprivate, and the operator trust mount (/mnt/user/appdata/ouro-butler/trust/sanctuary -> /etc/ouro/trust/butler, readonly, rprivate), a root-owned directory outside the bundle that holds the grants the Butler honours. The pinned alpha.816 predecessor has only the first three mounts. Root token, issuer, package and authority state are never mounted into the resident. The psyche folder has no mount of its own: it is part of the writable bundle and belongs to the install. Releases up to alpha.978 also mounted <bundle>/psyche read-only over the bundle, so every audit still accepts that six-mount shape, and rolling an upgrade back to such a release recreates it with that mount.
 

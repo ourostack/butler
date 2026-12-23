@@ -12,14 +12,14 @@ import {
 import { DaemonPreparationFailure } from "@ouro.bot/cli/heart/daemon/daemon-bootstrap-startup"
 
 const RECOVERY_GUIDANCE = {
-  restart_from_verified_release: "restart Ouro Butler from its verified release so the installed bundle can finish updating",
+  restart_from_verified_release: "restart the Butler from his verified release so the installed bundle can finish updating",
   run_verified_update_recovery: "resume the reviewed Butler update recovery procedure",
-  roll_back_or_install_verified_release: "roll back to a verified Ouro Butler release or install that release again",
+  roll_back_or_install_verified_release: "roll back to a verified Butler release or install that release again",
 } as const
 
 /** What stops the start when the Butler's packaged bundle can't be prepared, and what a person does about it. */
 export function createSanctuaryBundlePreparationFailure(action: keyof typeof RECOVERY_GUIDANCE): Error {
-  return new DaemonPreparationFailure(`Ouro Butler's installation needs attention\n  human-required: ${RECOVERY_GUIDANCE[action]}`)
+  return new DaemonPreparationFailure(`The Butler's installation needs attention\n  human-required: ${RECOVERY_GUIDANCE[action]}`)
 }
 
 export type SanctuaryPackageManagementDecision =
