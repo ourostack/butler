@@ -112,7 +112,7 @@ ouro_interactive() {
     --entrypoint node "$IMAGE" /opt/ouro/dist/heart/daemon/ouro-entry.js "$@" < "$TTY"
 }
 
-# His folders are his to change, so root never writes there itself: a link he left could point the write anywhere.
+# His folders are his to change, so root never reads or writes there itself: a link he left could point it anywhere.
 as_butler() { setpriv --reuid 10001 --regid 10001 --clear-groups "$@"; }
 # Write a private file of his from stdin. Nothing on stdin means what made it failed, so the old file stays.
 write_butler_file() {
@@ -122,7 +122,7 @@ write_butler_file() {
 check_json() {
   test -e "$1" || return 0
   local where
-  where=$(node -e 'try { JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")) } catch (e) { console.log(/line \d+ column \d+/.exec(e.message)?.[0] ?? (/end of JSON/.test(e.message) ? "its end" : "")); process.exit(1) }' "$1") \
+  where=$(as_butler node -e 'try { JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")) } catch (e) { console.log(/line \d+ column \d+/.exec(e.message)?.[0] ?? (/end of JSON/.test(e.message) ? "its end" : "")); process.exit(1) }' "$1") \
     || die "$1 is not valid JSON${where:+ (look near $where)}. Fix it, then run this again; nothing was changed"
 }
 
@@ -172,7 +172,7 @@ if test -n "$MEDIA"; then
   check_json "$CREDENTIALS"
   # media_app <url|check|save> <app> <default address>: reads the saved address, tries the one given, or saves it. The key is in the environment, never on a command line.
   media_app() {
-    FILE=$CREDENTIALS node -e '
+    FILE=$CREDENTIALS as_butler node -e '
       const fs = require("node:fs"), [action, app, address] = process.argv.slice(1)
       const check = { sonarr: ["/api/v3/system/status", "X-Api-Key"], radarr: ["/api/v3/system/status", "X-Api-Key"], prowlarr: ["/api/v1/system/status", "X-Api-Key"], jellyseerr: ["/api/v1/settings/main", "X-Api-Key"], jellyfin: ["/System/Info", "X-Emby-Token"] }
       const field = { sonarr: "version", radarr: "version", prowlarr: "version", jellyseerr: "applicationTitle", jellyfin: "Version" }
@@ -181,6 +181,7 @@ if test -n "$MEDIA"; then
       const no = (why) => { console.log(why); process.exit(1) }
       if (action === "url") console.log(saved[app]?.url ?? "")
       else if (action === "save") process.stdout.write(`${JSON.stringify({ ...saved, [app]: { url, apiKey: process.env.KEY } }, null, 2)}\n`)
+      else if (!URL.canParse(url)) no("that is not a valid address")
       else if (new URL(url).username || new URL(url).password) no("leave the user name and password out of the address")
       else fetch(url + check[app][0], { headers: { [check[app][1]]: process.env.KEY, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(15000) }).then(async (r) => {
         if (r.status === 401 || r.status === 403) no("it refused that key")
@@ -214,7 +215,7 @@ if test -n "$MEDIA"; then
   done
   unset KEY
   test -n "$CONNECTED" || { say "done"; printf 'Nothing changed.\n'; exit 0; }
-  node -e '
+  as_butler node -e '
     const fs = require("node:fs"), config = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
     config.mcpServers = { ...config.mcpServers, media: { ...config.mcpServers?.media, command: "node", args: [`${process.argv[2]}/mcp/media-mcp.mjs`] } }
     process.stdout.write(`${JSON.stringify(config, null, 2)}\n`)
@@ -248,7 +249,7 @@ if test -n "$UNINSTALL"; then
     ! confirm "Delete his files too" || DELETE_FILES=1
   fi
   # Where his vault is, when it is an account on a server the owner chose.
-  REMOTE_VAULT=$(node -e 'try { console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl) } catch {}' "$BUNDLE/agent.json" | grep -v '^http://127\.0\.0\.1:' || true)
+  REMOTE_VAULT=$(as_butler node -e 'try { console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl) } catch {}' "$BUNDLE/agent.json" | grep -v '^http://127\.0\.0\.1:' || true)
 
   say "2. stopping him"
   # The flag and the schedule go first: the watchdog would start the service again.
@@ -273,6 +274,8 @@ if test -n "$UNINSTALL"; then
   if grep -q '^# Ouro authority stop hook' "$FLASH/stop" 2>/dev/null; then
     if test -f "$FLASH/stop.before-butler"; then mv -f "$FLASH/stop.before-butler" "$FLASH/stop" || left "your own shutdown script, in $FLASH/stop.before-butler"
     else rm -f "$FLASH/stop"; fi
+  elif test -f "$FLASH/stop.before-butler"; then
+    left "$FLASH/stop.before-butler, a shutdown script of yours from before he was installed"
   fi
   AUTOSTART=/var/lib/docker/unraid-autostart
   if test -f "$AUTOSTART"; then
@@ -357,25 +360,38 @@ UPGRADE=(node "$STAGE/sanctuary-butler-upgrade.mjs")
 if test -n "$UPDATE"; then
   say "2. updating to Butler $VERSION"
   docker pull "$IMAGE" >/dev/null || die "could not pull $IMAGE"
-  # A newer installer may bring a newer vault. Its old data is kept beside it until the next one.
-  if test -d "$VAULT_DATA" && test "$(docker inspect --format '{{.Config.Image}} {{.State.Running}}' "$VAULT_CONTAINER" 2>/dev/null)" != "$VAULT_IMAGE true"; then
+  # A newer installer may bring a newer vault. $VAULT_DATA.updating is a full copy from before, kept until the new one works;
+  # then it becomes $VAULT_DATA.before-update. Going back only renames folders, so a full disk can't stop it.
+  put_vault_back() {
+    docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+    test ! -e "$VAULT_DATA" || mv "$VAULT_DATA" "$VAULT_DATA.failed-$(date +%Y%m%d%H%M%S)"
+    mv "$VAULT_DATA.updating" "$VAULT_DATA"
+  }
+  keep_vault_copy() { rm -rf "$VAULT_DATA.before-update" && mv "$VAULT_DATA.updating" "$VAULT_DATA.before-update"; }
+  RUNNING_VAULT=$(docker inspect --format '{{.Config.Image}} {{.State.Running}}' "$VAULT_CONTAINER" 2>/dev/null) || RUNNING_VAULT=""
+  if test -d "$VAULT_DATA.updating"; then
+    # An earlier update stopped partway: before the new vault worked, or just after.
+    if test "$RUNNING_VAULT" = "$VAULT_IMAGE true"; then keep_vault_copy; else put_vault_back; fi
+  fi
+  if test -d "$VAULT_DATA" && test "$RUNNING_VAULT" != "$VAULT_IMAGE true"; then
     docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
-    OLD_VAULT_IMAGE=$(docker inspect --format '{{.Config.Image}}' "$VAULT_CONTAINER" 2>/dev/null) || OLD_VAULT_IMAGE=$VAULT_IMAGE
+    OLD_VAULT_IMAGE=${RUNNING_VAULT% *}
     docker stop "$VAULT_CONTAINER" >/dev/null 2>&1 || true
     rm -rf "$VAULT_DATA.copying"
     if ! cp -a "$VAULT_DATA" "$VAULT_DATA.copying"; then
       rm -rf "$VAULT_DATA.copying"
       docker start "$VAULT_CONTAINER" >/dev/null 2>&1 || true
-      die "could not copy his vault before updating it (above); nothing was changed"
+      die "could not copy his vault before updating it (above); it was left as it is"
     fi
-    rm -rf "$VAULT_DATA.before-update" && mv "$VAULT_DATA.copying" "$VAULT_DATA.before-update"
+    mv "$VAULT_DATA.copying" "$VAULT_DATA.updating"
     if ! start_vault false; then
-      docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
-      rm -rf "$VAULT_DATA" && cp -a "$VAULT_DATA.before-update" "$VAULT_DATA" || die "his vault did not start, and its data is in $VAULT_DATA.before-update"
-      VAULT_IMAGE=$OLD_VAULT_IMAGE
+      put_vault_back || die "his vault did not start; its data is in $VAULT_DATA.updating, and running this again puts it back"
+      VAULT_IMAGE=${OLD_VAULT_IMAGE:-$VAULT_IMAGE}
       start_vault false || die "his vault did not start, on the new version or the old one (above). Its data is safe in $VAULT_DATA"
       die "the new vault did not start (above), so the one from before is running again; he was not updated"
     fi
+    keep_vault_copy
+    test "${OLD_VAULT_IMAGE:-$VAULT_IMAGE}" = "$VAULT_IMAGE" || docker rmi "$OLD_VAULT_IMAGE" >/dev/null 2>&1 || true
     ok "his vault is up to date"
   fi
   install -d -m 0700 -o 0 -g 0 "$STAGE"
@@ -427,6 +443,7 @@ AGENT=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE" | s
 case "$AGENT" in butler | sanctuary) ;; *) AGENT=sanctuary ;; esac
 # The root service mounts $RUNTIME/bitwarden to change his vault, and a mount of a missing folder fails.
 install -d -m 0700 -o 10001 -g 10001 "$APPDATA" "$APPDATA/runtime" "$APPDATA/agent" "$RUNTIME" "$BUNDLE"
+as_butler test -w "$BUNDLE" || die "his own user can't reach $BUNDLE; every folder above it has to let others pass through (chmod o+x)"
 as_butler mkdir -p -m 0700 "$RUNTIME/bitwarden"
 install -d -m 0700 -o 0 -g 0 "$AUTHORITY" "$STAGE"
 if test ! -f "$RUNTIME/machine.json"; then
@@ -444,7 +461,7 @@ if test ! -f "$BUNDLE/agent.json"; then
 fi
 ok "Butler files seeded in $BUNDLE"
 as_butler mkdir -p -m 0700 "$BUNDLE/house"
-OWNER_NAME=$OWNER_NAME BUTLER_NAME=$BUTLER_NAME HOUSEHOLD_NAME=$HOUSEHOLD_NAME node -e '
+OWNER_NAME=$OWNER_NAME BUTLER_NAME=$BUTLER_NAME HOUSEHOLD_NAME=$HOUSEHOLD_NAME as_butler node -e '
   const fs = require("node:fs"), file = process.argv[1]
   const kept = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { publicEndpoints: [], requiredContainers: [] }
   const house = { ...kept, ownerName: process.env.OWNER_NAME, butlerName: process.env.BUTLER_NAME, householdName: process.env.HOUSEHOLD_NAME }
@@ -474,7 +491,7 @@ has_phrase() {
 }
 if has_phrase; then
   HAS_VAULT=1
-  AT=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl.replace(/\/+$/, ""))' "$BUNDLE/agent.json") || die "could not read where his vault is from $BUNDLE/agent.json"
+  AT=$(as_butler node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl.replace(/\/+$/, ""))' "$BUNDLE/agent.json") || die "could not read where his vault is from $BUNDLE/agent.json"
   WANTED=${VAULT_SERVER:-$VAULT_URL}
   if test "$AT" != "${WANTED%/}"; then
     if test "$AT" = "$VAULT_URL"; then die "his vault is already on this server; run this again without --vault-server"; fi

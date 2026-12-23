@@ -328,8 +328,8 @@ export const product: OuroProduct = {
   evalHouse: async () => (await import("../eval/transport/synthetic-sanctuary.js")).syntheticSanctuaryHouse(),
 }
 
-const notInstalled = notInstalledMessage(process.argv, getAgentBundlesRoot())
-/* v8 ignore start -- ends the process; the message has its own test, and scripts/smoke-image.sh starts a bare container @preserve */
+const notInstalled = notInstalledMessage(process.argv, () => getAgentBundlesRoot())
+/* v8 ignore start -- ends the process; the message has its own test, and scripts/smoke-install.sh starts a bare container @preserve */
 if (notInstalled) {
   process.stderr.write(`${notInstalled}\n`)
   process.exit(1)

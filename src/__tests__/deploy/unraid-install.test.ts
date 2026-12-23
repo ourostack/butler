@@ -17,6 +17,7 @@ const between = (from: string, to: string) => {
   return source.slice(start, end)
 }
 /** His file helpers as they ship, without needing his user on this machine. */
+const AS_HIM = "as_butler() { \"$@\"; }"
 const FILES = `setpriv() { shift 5; "$@"; }\n${between("as_butler() {", "# Starts his vault.")}`
 
 describe("Unraid first-install script", () => {
@@ -91,16 +92,17 @@ N=0; answer() { N=$((N + 1)); printf -v "$1" '%s' "\${ANSWERS[$N]-}"; }
 ask() { echo "$2"; answer "$1"; }
 ask_secret() { answer "$1"; }\n`
     const run = (answers: string[]) => new Promise<string>((resolve) => {
-      execFile("bash", ["-c", `${helpers}ANSWERS=(unused ${answers.map((a) => `'${a}'`).join(" ")})\n${part}`], (_error, stdout, stderr) => resolve(stdout + stderr))
+      execFile("bash", ["-c", `${helpers}ANSWERS=(unused ${answers.map((a) => `'${a}'`).join(" ")})\n( ${part}\n) 2>&1 | cat`], (_error, stdout, stderr) => resolve(stdout + stderr))
     })
     try {
       const nothing = await run(["", "", "", "", ""])
       expect(nothing).toContain("Nothing changed.")
       expect(nothing).not.toContain("restarted")
-      const output = await run(["sonarr.local", url, "wrong-key", url, "web-page", url, "other-app", url.replace("//", "//me:hidden@"), "right-key", `${url}/`, "right-key", "http://127.0.0.1:1", "k", "", "", "", ""])
+      const output = await run(["sonarr.local", url, "wrong-key", url, "web-page", url, "other-app", "http://127.0.0.1:99999", "k", url.replace("//", "//me:hidden@"), "right-key", `${url}/`, "right-key", "http://127.0.0.1:1", "k", "", "", "", ""])
       expect(output).toContain("needs to start with http://")
       expect(output).toContain("Sonarr: it refused that key")
       expect(output.match(/Sonarr: something answered there \(HTTP 200\), but not as sonarr does/gu)).toHaveLength(2)
+      expect(output).toContain("Sonarr: that is not a valid address")
       expect(output).toContain("Sonarr: leave the user name and password out of the address")
       expect(output).not.toContain("hidden")
       expect(output).toContain("ok Sonarr is connected")
@@ -154,6 +156,7 @@ ask_secret() { answer "$1"; }\n`
       const result = spawnSync("bash", ["-c", `set -euo pipefail
 AGENT=butler BUNDLE="${dir}" VAULT_DATA="${data}" VAULT_URL=${HERE} VAULT_SERVER="${options.server ?? ""}" VAULT_EMAIL=a@b.c VAULT_IMAGE=v VAULT_CONTAINER=c VAULT_PORT=8743 TTY=/dev/null
 say() { :; }; ok() { echo "ok $*"; }; die() { echo "STOPPED: $*"; exit 1; }
+${AS_HIM}
 docker() { :; }; start_vault() { echo "start $1"; mkdir -p "$VAULT_DATA"; }
 ouro() { cat "${dir}/status"; }
 create() { echo "create" >&2; ${options.createFails ? "false" : `echo 'local unlock: available' > "${dir}/status"`}; }
@@ -207,12 +210,13 @@ ${block}`], { encoding: "utf8" })
 
     it("keeps its data and goes back to the old one when an update of it fails", () => {
       const part = between("  # A newer installer may bring a newer vault.", '  install -d -m 0700 -o 0 -g 0 "$STAGE"\n  stage_from_image')
-      const update = (options: { image?: string; running?: boolean; fails?: string; copyFails?: boolean }) => {
+      const update = (options: { image?: string; running?: boolean; fails?: string; copyFails?: boolean; unfinished?: string }) => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-vault-update-"))
         fs.mkdirSync(path.join(dir, "vault"))
         fs.writeFileSync(path.join(dir, "vault/db"), "good")
         fs.mkdirSync(path.join(dir, "vault.before-update"))
         fs.writeFileSync(path.join(dir, "vault.before-update/db"), "older")
+        if (options.unfinished) { fs.mkdirSync(path.join(dir, "vault.updating")); fs.writeFileSync(path.join(dir, "vault.updating/db"), options.unfinished) }
         const result = spawnSync("bash", ["-c", `set -euo pipefail
 VAULT_DATA="${dir}/vault" VAULT_CONTAINER=c VAULT_IMAGE=new
 ok() { echo "ok $*"; }; die() { echo "STOPPED: $*"; exit 1; }
@@ -229,7 +233,10 @@ ${part}`], { encoding: "utf8" })
       expect(update({ image: "new" }).output).toBe("")
       expect(update({ image: "new", running: false }).output).toContain("start new")
       const failed = update({ fails: "new" })
-      expect(failed).toMatchObject({ status: 1, now: "good" })
+      expect(failed).toMatchObject({ status: 1, now: "good", before: "older", folders: ["vault", "vault.before-update", expect.stringMatching(/^vault\.failed-/u)] })
+      // One cut off partway: the copy from before is what counts, unless the new vault got as far as working.
+      expect(update({ image: "new", running: false, unfinished: "from before" })).toMatchObject({ status: 0, now: "from before", before: "from before" })
+      expect(update({ image: "new", unfinished: "from before" })).toMatchObject({ status: 0, now: "good", before: "from before", folders: ["vault", "vault.before-update"] })
       expect(failed.output).toMatch(/start new[\s\S]*start old[\s\S]*STOPPED: the new vault did not start/u)
       const full = update({ copyFails: true })
       expect(full).toMatchObject({ status: 1, now: "good", before: "older", folders: ["started-again", "vault", "vault.before-update"] })
@@ -343,6 +350,7 @@ echo "went on to install"`], { encoding: "utf8" })
 UNINSTALL=1 CONTAINER=ouro-butler VAULT_CONTAINER=ouro-butler-vault VAULT_IMAGE=vaultwarden/server:1 TTY=/dev/null
 CALLS=${host}/calls; ANSWERS=${JSON.stringify(answers)}
 say() { echo "say $*"; }; ok() { echo "ok $*"; }; die() { echo "die $*"; exit 1; }
+${AS_HIM}
 confirm() { echo "ask $*"; local a=\${ANSWERS:0:1}; ANSWERS=\${ANSWERS:1}; test "$a" = y; }
 docker() { echo "docker $*" >> "$CALLS"; case "$1" in images) printf '%s\\n' ghcr.io/ourostack/butler:0.2.0-alpha.3 jellyfin/jellyfin:latest ;; container) case "$3" in ouro-butler|ouro-butler-vault) ;; *) false ;; esac ;; esac; }
 pgrep() { case "$*" in *butler-upgrade*) ${options.upgrading ? "true" : "false"} ;; *) false ;; esac; }
@@ -416,7 +424,7 @@ echo "went on to install"`
   })
 
   it("keeps the addresses and containers the owner listed when it installs over his kept files", () => {
-    const code = /HOUSEHOLD_NAME=\$HOUSEHOLD_NAME node -e '([\s\S]*?)' "\$BUNDLE\/house\/house\.json"/u.exec(source)?.[1] ?? ""
+    const code = /HOUSEHOLD_NAME=\$HOUSEHOLD_NAME as_butler node -e '([\s\S]*?)' "\$BUNDLE\/house\/house\.json"/u.exec(source)?.[1] ?? ""
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-house-"))
     const file = path.join(dir, "house.json")
     const write = () => JSON.parse(spawnSync(process.execPath, ["-e", code, file], { encoding: "utf8", env: { OWNER_NAME: "Sam", BUTLER_NAME: "Butler", HOUSEHOLD_NAME: "home" } }).stdout)

@@ -60,7 +60,7 @@ The keys are kept in `/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/mcp/med
 
 ## Back it up
 
-Everything the Butler is and knows, his vault and its unlock phrase included, is in `/mnt/user/appdata/ouro-butler`. Include that folder in your appdata backup, and keep the backup as private as the server: whoever has it can open the vault.
+Everything the Butler is and knows, his vault and its unlock phrase included, is in `/mnt/user/appdata/ouro-butler`. Include that folder in your appdata backup, and keep the backup as private as the server: whoever has it can open the vault. (If you installed him with `--vault-server`, his vault is on that server instead, and the folder still holds the phrase.)
 
 ## Updates
 
@@ -97,7 +97,7 @@ bash /tmp/ouro-butler-install.sh --uninstall
 
 It asks first, then removes the containers, the root service and its boot hook, the template and the Butler's Unraid API keys. If you had your own `/boot/config/stop` script when you installed him, it goes back where it was. It asks separately whether to delete `/mnt/user/appdata/ouro-butler`; keep it and a later install picks up where this one left off. It tells you if anything is left. The Telegram bot and the Anthropic key live with those services, so close them there.
 
-To cut the Butler off at once without the installer, revoke its access at the source: delete the two `Butler RO …`/`Butler RW …` keys under **Settings → Management Access → API Keys**, revoke the bot token with @BotFather (`/revoke`), and delete the Anthropic key in the Anthropic console.
+To cut the Butler off at once without the installer, revoke its access at the source: delete the two `Butler RO …`/`Butler RW …` keys under **Settings → Management Access → API Keys**, revoke the bot token with @BotFather (`/revoke`), delete the Anthropic key in the Anthropic console, and give Sonarr and the other apps you connected new API keys.
 
 ## Help
 

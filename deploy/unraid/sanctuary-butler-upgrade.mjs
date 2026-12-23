@@ -1039,7 +1039,9 @@ mkdir -p /boot/logs
   echo "$(date) stop hook: supervisor+gateway stopped, reaper resumed ($(pgrep -fc '[s]anctuary-telegram-authority-entry.js') gateways left)"
 } >> "$LOG" 2>&1
 # The owner's own shutdown script, moved here when ours was installed.
-if [ -f /boot/config/stop.before-butler ]; then /bin/bash /boot/config/stop.before-butler; fi
+# Run the way Unraid runs its own: line endings fixed, then started as its first line says.
+OWNERS=/boot/config/stop.before-butler
+if [ -f "$OWNERS" ]; then tr -d '\r' < "$OWNERS" > /var/tmp/stop.before-butler && chmod +x /var/tmp/stop.before-butler && /var/tmp/stop.before-butler; fi
 `
 const WATCHDOG_CRON = `*/2 * * * * /bin/sh ${GATEWAY_WATCHDOG} # ouro-authority-gateway-watchdog`
 /** Moves a shutdown script of the owner's out of the way of ours, which runs it; the uninstaller puts it back. */
@@ -1047,6 +1049,8 @@ export function keepOwnersStopScript(hook = UNRAID_STOP_HOOK) {
   let current
   try { current = readFileSync(hook, "utf8") } catch (e) { if (e.code === "ENOENT") return false; throw e }
   if (/^# Ouro authority stop hook/mu.test(current)) return false
+  // A second one means the owner replaced ours: that one runs from now on, and the first is kept beside it.
+  if (existsSync(`${hook}.before-butler`)) writeFileSync(`${hook}.before-butler.older`, readFileSync(`${hook}.before-butler`, "utf8"))
   writeFileSync(`${hook}.before-butler`, current)
   return true
 }

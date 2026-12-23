@@ -2,7 +2,7 @@
 // and a source contract that pins the order the live host depends on (hold, preserve, gate, commit, pin, prune).
 import * as fs from "node:fs"
 import * as path from "node:path"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import * as os from "node:os"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 
@@ -42,7 +42,21 @@ describe("the owner's own shutdown script", () => {
       expect(upgrade.keepOwnersStopScript(hook)).toBe(false)
       expect(fs.readFileSync(`${hook}.before-butler`, "utf8")).toContain("echo mine")
       expect(() => upgrade.keepOwnersStopScript(dir)).toThrow()
-      expect(source).toContain("then /bin/bash /boot/config/stop.before-butler; fi")
+      // The owner replaced ours with another of theirs: both are kept.
+      fs.writeFileSync(hook, "#!/bin/sh\necho newer\n")
+      expect(upgrade.keepOwnersStopScript(hook)).toBe(true)
+      expect(fs.readFileSync(`${hook}.before-butler`, "utf8")).toContain("echo newer")
+      expect(fs.readFileSync(`${hook}.before-butler.older`, "utf8")).toContain("echo mine")
+      // The hook's own last lines, run on a script with Windows line endings.
+      const saved = `${hook}.before-butler`
+      fs.writeFileSync(saved, "#!/bin/bash\r\nif true; then\r\n  echo ran\r\nfi\r\n")
+      const start = source.indexOf("OWNERS=/boot/config/stop.before-butler")
+      const tail = source.slice(start, source.indexOf("\n`", start)).replaceAll("\\\\", "\\").replace("/boot/config/stop.before-butler", saved).replaceAll("/var/tmp/", `${dir}/tmp-`)
+      expect(spawnSync("bash", ["-c", tail], { encoding: "utf8" }).stdout).toBe("ran\n")
+      // Installing ours always moves the owner's first.
+      const install = source.slice(source.indexOf("function installGatewaySupervisor() {"))
+      expect(install.indexOf("keepOwnersStopScript()")).toBeGreaterThan(-1)
+      expect(install.indexOf("keepOwnersStopScript()")).toBeLessThan(install.indexOf("writeFileSync("))
     } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   })
 })
