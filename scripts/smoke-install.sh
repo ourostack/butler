@@ -9,7 +9,7 @@ IMAGE=$1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=$(node -p 'require(process.argv[1]).version' "$ROOT/package.json")
 test "${GITHUB_ACTIONS:-}" = true || { echo "this changes the machine it runs on; it only runs in GitHub Actions" >&2; exit 1; }
-for path in /mnt/user/appdata /boot/config /etc/unraid-version; do test ! -e "$path" || { echo "$path exists; not touching this machine" >&2; exit 1; }; done
+for path in /mnt/user/appdata/ouro-butler /mnt/user/appdata/ouro-authority /boot/config/go /etc/unraid-version; do test ! -e "$path" || { echo "$path exists; not touching this machine" >&2; exit 1; }; done
 
 docker tag "$IMAGE" "ghcr.io/ourostack/butler:$VERSION"
 SHIMS=$(mktemp -d)
