@@ -122,10 +122,26 @@ write_butler_file() {
 check_json() {
   test -e "$1" || return 0
   local where
-  where=$(as_butler node -e 'try { JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")) } catch (e) { console.log(/line \d+ column \d+/.exec(e.message)?.[0] ?? (/end of JSON/.test(e.message) ? "its end" : "")); process.exit(1) }' "$1") \
-    || die "$1 is not valid JSON${where:+ (look near $where)}. Fix it, then run this again; nothing was changed"
+  where=$(as_butler node -e 'try { JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")) } catch (e) { if (e.code) { console.log(e.code); process.exit(1) }; console.log(/line \d+ column \d+/.exec(e.message)?.[0] ?? (/end of JSON/.test(e.message) ? "its end" : "")); process.exit(1) }' "$1") && return 0
+  case $where in
+    E*) die "his own user can't read $1 ($where). Give it back to him with: chown 10001:10001 $1; every folder above it has to let others pass through too. Nothing was changed" ;;
+    *) die "$1 is not valid JSON${where:+ (look near $where)}. Fix it, then run this again; nothing was changed" ;;
+  esac
 }
 
+# Waits up to a minute for his vault to answer. A running container is not enough: it may be stuck, or the port someone else's.
+vault_answers() {
+  local answered state
+  for _ in $(seq 60); do
+    if node -e 'fetch(process.argv[1]).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$VAULT_URL/alive"; then answered=1; else answered=""; fi
+    sleep 1
+    # If something else already has the port, the container has stopped by now.
+    state=$(docker inspect --format '{{.State.Running}}' "$VAULT_CONTAINER" 2>/dev/null) || return 1
+    test "$state" = true || return 1
+    test -z "$answered" || return 0
+  done
+  return 1
+}
 # Starts his vault. It takes new accounts only while his is being made: start_vault <true|false>
 start_vault() {
   local restart=unless-stopped
@@ -138,13 +154,7 @@ start_vault() {
     -e ROCKET_ADDRESS=127.0.0.1 -e "ROCKET_PORT=$VAULT_PORT" -e "DOMAIN=$VAULT_URL" \
     -e "SIGNUPS_ALLOWED=$1" -e SIGNUPS_VERIFY=false -e INVITATIONS_ALLOWED=false -e SHOW_PASSWORD_HINT=false \
     -e WEB_VAULT_ENABLED=false -e SENDS_ALLOWED=false "$VAULT_IMAGE" >/dev/null || return 1
-  for _ in $(seq 60); do
-    if node -e 'fetch(process.argv[1]).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$VAULT_URL/alive"; then ANSWERED=1; else ANSWERED=""; fi
-    sleep 1
-    # The container must be the one answering, not something else that already has the port: then it has stopped by now.
-    test "$(docker inspect --format '{{.State.Running}}{{.RestartCount}}' "$VAULT_CONTAINER")" = true0 || break
-    test -z "$ANSWERED" || return 0
-  done
+  if vault_answers && test "$(docker inspect --format '{{.RestartCount}}' "$VAULT_CONTAINER")" = 0; then return 0; fi
   docker logs --tail 20 "$VAULT_CONTAINER" >&2 || true
   return 1
 }
@@ -364,14 +374,21 @@ if test -n "$UPDATE"; then
   # then it becomes $VAULT_DATA.before-update. Going back only renames folders, so a full disk can't stop it.
   put_vault_back() {
     docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
-    test ! -e "$VAULT_DATA" || mv "$VAULT_DATA" "$VAULT_DATA.failed-$(date +%Y%m%d%H%M%S)"
-    mv "$VAULT_DATA.updating" "$VAULT_DATA"
+    local failed; failed=$VAULT_DATA.failed-$(date +%Y%m%d%H%M%S)
+    test ! -e "$VAULT_DATA" || mv "$VAULT_DATA" "$failed" || return 1
+    mv "$VAULT_DATA.updating" "$VAULT_DATA" || return 1
+    ok "an update of his vault didn't work, so his vault is as it was before it"
+    test ! -e "$failed" || ok "what that update left is in $failed; delete it once he is well"
   }
   keep_vault_copy() { rm -rf "$VAULT_DATA.before-update" && mv "$VAULT_DATA.updating" "$VAULT_DATA.before-update"; }
   RUNNING_VAULT=$(docker inspect --format '{{.Config.Image}} {{.State.Running}}' "$VAULT_CONTAINER" 2>/dev/null) || RUNNING_VAULT=""
   if test -d "$VAULT_DATA.updating"; then
-    # An earlier update stopped partway: before the new vault worked, or just after.
-    if test "$RUNNING_VAULT" = "$VAULT_IMAGE true"; then keep_vault_copy; else put_vault_back; fi
+    # An earlier update stopped partway. If his vault answers, it had worked, and he may have used it since: keep that one.
+    if vault_answers; then keep_vault_copy
+    else
+      put_vault_back || die "his vault could not be put back (above); the copy from before is in $VAULT_DATA.updating"
+      RUNNING_VAULT="${RUNNING_VAULT% *} false"
+    fi
   fi
   if test -d "$VAULT_DATA" && test "$RUNNING_VAULT" != "$VAULT_IMAGE true"; then
     docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
@@ -521,7 +538,7 @@ else
       | ouro_stdin vault create --agent "$AGENT" --email butler@butler.invalid --server "$VAULT_URL" --store plaintext-file --secret-file /dev/stdin 2>&1) || true
     has_phrase || printf '%s\n' "$MADE" >&2
   else
-    test -s "$VAULT_DATA/db.sqlite3" || die "his unlock phrase is here, but his vault is not. Put $VAULT_DATA back from your backup, or run this with --uninstall and delete his files to start over"
+    test -s "$VAULT_DATA/db.sqlite3" || die "his unlock phrase is here, but his vault is not. Put $VAULT_DATA back from your backup (or from $VAULT_DATA.updating, if that is there), or run this with --uninstall and delete his files to start over"
   fi
   start_vault false || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
 fi

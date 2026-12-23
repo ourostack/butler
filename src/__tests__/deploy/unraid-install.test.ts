@@ -210,17 +210,20 @@ ${block}`], { encoding: "utf8" })
 
     it("keeps its data and goes back to the old one when an update of it fails", () => {
       const part = between("  # A newer installer may bring a newer vault.", '  install -d -m 0700 -o 0 -g 0 "$STAGE"\n  stage_from_image')
-      const update = (options: { image?: string; running?: boolean; fails?: string; copyFails?: boolean; unfinished?: string }) => {
+      const update = (options: { image?: string; running?: boolean; fails?: string; copyFails?: boolean; unfinished?: string; answers?: boolean; gone?: boolean; stuck?: boolean }) => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-vault-update-"))
         fs.mkdirSync(path.join(dir, "vault"))
         fs.writeFileSync(path.join(dir, "vault/db"), "good")
         fs.mkdirSync(path.join(dir, "vault.before-update"))
         fs.writeFileSync(path.join(dir, "vault.before-update/db"), "older")
         if (options.unfinished) { fs.mkdirSync(path.join(dir, "vault.updating")); fs.writeFileSync(path.join(dir, "vault.updating/db"), options.unfinished) }
+        if (options.gone) fs.rmSync(path.join(dir, "vault"), { recursive: true })
         const result = spawnSync("bash", ["-c", `set -euo pipefail
 VAULT_DATA="${dir}/vault" VAULT_CONTAINER=c VAULT_IMAGE=new
 ok() { echo "ok $*"; }; die() { echo "STOPPED: $*"; exit 1; }
 docker() { case "$1 \${3-}" in "inspect {{.Config.Image}} {{.State.Running}}") echo "${options.image ?? "old"} ${options.running ?? true}" ;; inspect*) echo ${options.image ?? "old"} ;; start*) echo > "${dir}/started-again" ;; esac; }
+vault_answers() { ${options.answers ?? true}; }
+${options.stuck ? "mv() { return 1; }" : ""}
 start_vault() { echo "start $VAULT_IMAGE"; if test "$VAULT_IMAGE" = "${options.fails ?? ""}"; then echo changed > "$VAULT_DATA/db"; return 1; fi; }
 ${options.copyFails ? 'cp() { mkdir -p "$3"; return 1; }' : ""}
 ${part}`], { encoding: "utf8" })
@@ -235,13 +238,31 @@ ${part}`], { encoding: "utf8" })
       const failed = update({ fails: "new" })
       expect(failed).toMatchObject({ status: 1, now: "good", before: "older", folders: ["vault", "vault.before-update", expect.stringMatching(/^vault\.failed-/u)] })
       // One cut off partway: the copy from before is what counts, unless the new vault got as far as working.
-      expect(update({ image: "new", running: false, unfinished: "from before" })).toMatchObject({ status: 0, now: "from before", before: "from before" })
+      expect(update({ image: "new", running: false, unfinished: "from before", answers: false })).toMatchObject({ status: 0, now: "from before", before: "from before" })
+      // Running is not working: one that never answers is put back and started again, and the owner hears it.
+      const silent = update({ image: "new", unfinished: "from before", answers: false })
+      expect(silent).toMatchObject({ status: 0, now: "from before", before: "from before" })
+      expect(silent.output).toMatch(/his vault is as it was before[\s\S]*vault\.failed-[\s\S]*start new/u)
+      // One that worked and was used since is never swapped for the old copy, even when a newer image is due.
+      expect(update({ image: "old", unfinished: "from before" })).toMatchObject({ status: 0, now: "good", before: "good", folders: ["vault", "vault.before-update"] })
+      // Cut off between the two renames.
+      expect(update({ unfinished: "from before", gone: true, answers: false })).toMatchObject({ status: 0, now: "from before" })
+      // A rename that fails stops everything, with both copies where they were.
+      expect(update({ unfinished: "from before", answers: false, stuck: true })).toMatchObject({ status: 1, now: "good", before: "older", folders: ["vault", "vault.before-update", "vault.updating"] })
       expect(update({ image: "new", unfinished: "from before" })).toMatchObject({ status: 0, now: "good", before: "from before", folders: ["vault", "vault.before-update"] })
       expect(failed.output).toMatch(/start new[\s\S]*start old[\s\S]*STOPPED: the new vault did not start/u)
       const full = update({ copyFails: true })
       expect(full).toMatchObject({ status: 1, now: "good", before: "older", folders: ["started-again", "vault", "vault.before-update"] })
       expect(full.output).toContain("STOPPED: could not copy his vault")
     })
+  })
+
+  it("has root read his files only as him", () => {
+    // Every program that opens one of his files runs through as_butler: root would follow a link he left there.
+    const asRoot = [...source.matchAll(/^(.*?)(?<!as_butler )\bnode -e '[^']*'(.*)$/gmu)].map(([, before, after]) => `${before} ... ${after}`)
+    expect(asRoot.length).toBeGreaterThan(3)
+    for (const call of asRoot) expect(call).not.toMatch(/\$BUNDLE|\$CREDENTIALS|"\$1"/u)
+    for (const name of ["where=$(", "FILE=$CREDENTIALS ", "REMOTE_VAULT=$(", "AT=$("]) expect(source).toContain(`${name}as_butler node -e`)
   })
 
   it("never puts a secret on a command line", () => {
