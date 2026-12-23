@@ -40,7 +40,7 @@ It asks a few questions, reads secrets with the terminal's echo off, and says wh
 - **Restarting an app** waits for your yes too, unless you've told him he may restart that one.
 - **Your Telegram bot's token** stays with the root service, and he talks through it.
 
-He does look after downloads by himself: if you connect Sonarr or Radarr, he clears stuck ones and asks for another copy. [Security](SECURITY.md) says what is enforced from outside and what rests on his own rules.
+He does look after downloads by himself: if you [connect Sonarr or Radarr](deploy/unraid/INSTALL.md#connect-your-media-apps), he clears stuck ones and asks for another copy. [Security](SECURITY.md) says what is enforced from outside and what rests on his own rules.
 
 ## Updates
 

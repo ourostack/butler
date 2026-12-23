@@ -1,5 +1,7 @@
-import { spawnSync } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
+import * as http from "node:http"
+import type { AddressInfo } from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 import { describe, expect, it } from "vitest"
@@ -56,6 +58,50 @@ describe("Unraid first-install script", () => {
     expect(source.indexOf("start_vault false || die", create)).toBeGreaterThan(create)
     expect(source).not.toContain("vault.ouro.bot")
   })
+
+  it("connects the media apps that answer, and says why one doesn't", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "butler-media-"))
+    const bundle = path.join(root, "bundle")
+    fs.mkdirSync(path.join(bundle, "mcp"), { recursive: true })
+    fs.writeFileSync(path.join(bundle, "agent.json"), JSON.stringify({ version: 2, mcpServers: { other: { command: "x" } } }))
+    fs.writeFileSync(path.join(bundle, "mcp/media-credentials.json"), JSON.stringify({ jellyfin: { url: "http://kept", apiKey: "kept" } }))
+    const server = http.createServer((request, response) => {
+      const good = request.headers["x-api-key"] === "right-key" && request.url === "/api/v3/system/status"
+      response.writeHead(good ? 200 : 401, { "content-type": "application/json" }).end("{}")
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    // The media part of the script on its own, with its questions answered from a list instead of a terminal.
+    const start = source.indexOf('if test -n "$MEDIA"; then')
+    const part = source.slice(start, source.indexOf('if test -n "$UNINSTALL"; then', start))
+    const helpers = `set -euo pipefail\nMEDIA=1 CONTAINER=ouro-butler BUNDLE="${bundle}" TTY=/dev/stdout\nsay() { echo "== $*"; }\nok() { echo "ok $*"; }\ndie() { echo "STOPPED: $*"; exit 1; }
+write_butler_file() { cat > "$1.tmp" && mv "$1.tmp" "$1"; }
+docker() { case "$1" in inspect) echo /home/ouro/.ouro-cli; echo /home/ouro/AgentBundles/butler.ouro ;; restart) echo "restarted $2" >&2 ;; esac; }
+N=0; answer() { N=$((N + 1)); printf -v "$1" '%s' "\${ANSWERS[$N]-}"; }
+ask() { echo "$2"; answer "$1"; }
+ask_secret() { answer "$1"; }\n`
+    const run = (answers: string[]) => new Promise<string>((resolve) => {
+      execFile("bash", ["-c", `${helpers}ANSWERS=(unused ${answers.map((a) => `'${a}'`).join(" ")})\n${part}`], (_error, stdout, stderr) => resolve(stdout + stderr))
+    })
+    try {
+      const nothing = await run(["", "", "", "", ""])
+      expect(nothing).toContain("Nothing changed.")
+      expect(nothing).not.toContain("restarted")
+      const output = await run(["sonarr.local", url, "wrong-key", `${url}/`, "right-key", "http://127.0.0.1:1", "k", "", "", "", ""])
+      expect(output).toContain("needs to start with http://")
+      expect(output).toContain("Sonarr: it refused that key")
+      expect(output).toContain("ok Sonarr is connected")
+      expect(output).toMatch(/Radarr: nothing answered there/u)
+      expect(output).toContain("now http://kept")
+      expect(output).toContain("restarted ouro-butler")
+      expect(output).not.toContain("right-key")
+      expect(JSON.parse(fs.readFileSync(path.join(bundle, "mcp/media-credentials.json"), "utf8"))).toEqual({ jellyfin: { url: "http://kept", apiKey: "kept" }, sonarr: { url, apiKey: "right-key" } })
+      expect(JSON.parse(fs.readFileSync(path.join(bundle, "agent.json"), "utf8"))).toEqual({ version: 2, mcpServers: { other: { command: "x" }, media: { command: "node", args: ["/home/ouro/AgentBundles/butler.ouro/mcp/media-mcp.mjs"] } } })
+    } finally {
+      server.close()
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
 
   it("never puts a secret on a command line", () => {
     expect(source).toContain("stty -echo")

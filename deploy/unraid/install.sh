@@ -6,6 +6,8 @@
 #   bash /tmp/ouro-butler-install.sh
 # Later, move an installed Butler to the newest release:
 #   bash /tmp/ouro-butler-install.sh --update
+# Connect your media apps, or change how he reaches them:
+#   bash /tmp/ouro-butler-install.sh --media
 # Or take him off this server:
 #   bash /tmp/ouro-butler-install.sh --uninstall
 #
@@ -21,6 +23,7 @@
 #
 # Options:
 #   --update                    move the installed Butler to the newest release; he goes back to the old one if it fails
+#   --media                     connect Sonarr, Radarr, Prowlarr, Jellyseerr and Jellyfin; every one is optional
 #   --uninstall                 remove him and everything this installer set up; it asks before deleting his files
 #   --version <0.2.0-alpha.N>   use this release instead of the newest one
 #   --vault-server <url>        keep his secrets on your own Vaultwarden server instead; it must allow new accounts
@@ -49,6 +52,7 @@ TTY=/dev/tty
 VERSION=""
 UPDATE=""
 UNINSTALL=""
+MEDIA=""
 VAULT_SERVER=""
 
 say() { printf '\n== %s\n' "$*"; }
@@ -79,13 +83,14 @@ while (($# > 0)); do
   case "$1" in
     --update) UPDATE=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
+    --media) MEDIA=1; shift ;;
     --version) VERSION="${2:?--version needs a value, for example 0.2.0-alpha.3}"; shift 2 ;;
     --vault-server) VAULT_SERVER="${2:?--vault-server needs a URL}"; shift 2 ;;
     --help|-h) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
-test -z "$UPDATE" || test -z "$UNINSTALL" || die "choose --update or --uninstall, not both"
+test "$UPDATE$MEDIA$UNINSTALL" = "" || test "$UPDATE$MEDIA$UNINSTALL" = 1 || die "choose one of --update, --media and --uninstall"
 
 # The ouro CLI from the Butler image, run against the Butler's own files as the Butler's user.
 ouro() {
@@ -149,6 +154,63 @@ command -v node >/dev/null || die "node is missing (Unraid 7.2 ships it at /usr/
 command -v unraid-api >/dev/null || die "unraid-api is missing (Unraid 7.2 ships it)"
 docker info >/dev/null 2>&1 || die "Docker is not running; start it in Settings > Docker"
 ok "node, unraid-api and Docker are available"
+
+if test -n "$MEDIA"; then
+  docker container inspect "$CONTAINER" >/dev/null 2>&1 && test -f "$BUNDLE/agent.json" || die "no installed Butler to connect; run this without --media to install one"
+  # The folder he sees his files at, which carries the name his image runs him as.
+  HOME_IN_CONTAINER=$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$CONTAINER" | grep '/AgentBundles/[a-z]*\.ouro$') || die "his container does not mount his files"
+  CREDENTIALS=$BUNDLE/mcp/media-credentials.json
+  # media_app <url|check|save> <app> <default address>: reads the saved address, tries the one given, or saves it. The key is in the environment, never on a command line.
+  media_app() {
+    FILE=$CREDENTIALS node -e '
+      const fs = require("node:fs"), [action, app, address] = process.argv.slice(1)
+      const check = { sonarr: ["/api/v3/system/status", "X-Api-Key"], radarr: ["/api/v3/system/status", "X-Api-Key"], prowlarr: ["/api/v1/system/status", "X-Api-Key"], jellyseerr: ["/api/v1/settings/main", "X-Api-Key"], jellyfin: ["/System/Info", "X-Emby-Token"] }
+      const saved = fs.existsSync(process.env.FILE) ? JSON.parse(fs.readFileSync(process.env.FILE, "utf8")) : {}
+      const url = (address ?? "").replace(/\/+$/, "")
+      const no = (why) => { console.log(why); process.exit(1) }
+      if (action === "url") console.log(saved[app]?.url ?? "")
+      else if (action === "save") process.stdout.write(`${JSON.stringify({ ...saved, [app]: { url, apiKey: process.env.KEY } }, null, 2)}\n`)
+      else fetch(url + check[app][0], { headers: { [check[app][1]]: process.env.KEY, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(15000) }).then(async (r) => {
+        if (r.status === 401 || r.status === 403) no("it refused that key")
+        if (!r.ok || typeof (await r.json().catch(() => null)) !== "object") no(`something answered there (HTTP ${r.status}), but not as ${app} does`)
+      }).catch((e) => no(e.name === "TimeoutError" ? "nothing answered within 15 seconds" : `nothing answered there (${e.cause?.code ?? e.message})`))
+    ' "$@"
+  }
+  say "2. connecting your media apps"
+  printf '\nGive the address you open each app at, on this server or another. Press Enter to leave an app as it is.\nEach API key is in that app under Settings > General (in Jellyfin: Dashboard > API Keys).\n' > "$TTY"
+  CONNECTED=""
+  for LINE in "Sonarr sonarr 8989" "Radarr radarr 7878" "Prowlarr prowlarr 9696" "Jellyseerr jellyseerr 5055" "Jellyfin jellyfin 8096"; do
+    read -r NAME APP PORT <<< "$LINE"
+    printf '\n' > "$TTY"
+    NOW=$(media_app url "$APP")
+    while true; do
+      ask URL "$NAME address (${NOW:+now $NOW; }for example http://127.0.0.1:$PORT)" ""
+      test -n "$URL" || break
+      [[ "$URL" =~ ^https?://[^[:space:]]+$ ]] || { printf '  that address needs to start with http:// or https://\n' > "$TTY"; continue; }
+      ask_secret KEY "$NAME API key"
+      if ! WHY=$(KEY=$KEY media_app check "$APP" "$URL"); then
+        printf '  %s: %s. Try again, or press Enter to skip.\n' "$NAME" "$WHY" > "$TTY"
+        continue
+      fi
+      KEY=$KEY media_app save "$APP" "$URL" | write_butler_file "$CREDENTIALS"
+      ok "$NAME is connected"
+      CONNECTED=1
+      break
+    done
+  done
+  unset KEY
+  test -n "$CONNECTED" || { say "done"; printf 'Nothing changed.\n'; exit 0; }
+  node -e '
+    const fs = require("node:fs"), config = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
+    config.mcpServers = { ...config.mcpServers, media: { ...config.mcpServers?.media, command: "node", args: [`${process.argv[2]}/mcp/media-mcp.mjs`] } }
+    process.stdout.write(`${JSON.stringify(config, null, 2)}\n`)
+  ' "$BUNDLE/agent.json" "$HOME_IN_CONTAINER" | write_butler_file "$BUNDLE/agent.json"
+  say "3. restarting him so he picks them up"
+  docker restart "$CONTAINER" >/dev/null || die "his container did not restart; start it on the Docker tab"
+  say "done"
+  printf 'He looks after downloads from here: he clears stuck ones and asks for another copy without asking you.\nAsk him "what is downloading?" in Telegram in a minute or two.\n'
+  exit 0
+fi
 
 if test -n "$UNINSTALL"; then
   FLASH=/boot/config
