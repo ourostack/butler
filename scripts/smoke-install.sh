@@ -78,6 +78,12 @@ wants "The Butler is off this server."
 ! docker container inspect ouro-butler-vault >/dev/null 2>&1
 sudo test -f "$BUNDLE/agent.json"
 test "$(sudo cat /boot/config/go)" = "$(printf '#!/bin/bash\necho owner')"
+
+echo "== installing over the kept files finds the same vault"
+run 'Sam\nButler\nhome\nsk-ant-not-a-real-key\n1:not-a-real-token\n' --version "$VERSION"
+wants "ok   vault ready"
+his vault config status --agent butler --scope machine | tee "$SHIMS/output"
+wants smokeTest
 run 'y\ny\n' --uninstall
 sudo test ! -e /mnt/user/appdata/ouro-butler
 echo "ok: $IMAGE installs and uninstalls"
