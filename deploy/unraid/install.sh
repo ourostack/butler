@@ -388,7 +388,8 @@ ok "pulled $IMAGE"
 AGENT=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE" | sed -n 's/.*"--package-managed-agent","\([^"]*\)".*/\1/p') \
   || die "could not read the Butler's name from $IMAGE"
 case "$AGENT" in butler | sanctuary) ;; *) AGENT=sanctuary ;; esac
-install -d -m 0700 -o 10001 -g 10001 "$APPDATA" "$APPDATA/runtime" "$APPDATA/agent" "$RUNTIME" "$BUNDLE"
+# The root service mounts $RUNTIME/bitwarden to change his vault, and a mount of a missing folder fails.
+install -d -m 0700 -o 10001 -g 10001 "$APPDATA" "$APPDATA/runtime" "$APPDATA/agent" "$RUNTIME" "$RUNTIME/bitwarden" "$BUNDLE"
 install -d -m 0700 -o 0 -g 0 "$AUTHORITY" "$STAGE"
 if test ! -f "$RUNTIME/machine.json"; then
   NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
