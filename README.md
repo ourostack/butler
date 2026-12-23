@@ -16,7 +16,7 @@ He notices when something your household counts on stops working, fixes what you
 
 ## Install
 
-You need Unraid 7.2 or newer with Docker on, an [Anthropic API key](https://console.anthropic.com/settings/keys), a Telegram bot from [@BotFather](https://t.me/BotFather), an email address for his vault, and about ten minutes. In the Unraid web terminal:
+You need Unraid 7.2 or newer with Docker on, an [Anthropic API key](https://console.anthropic.com/settings/keys), a Telegram bot from [@BotFather](https://t.me/BotFather), and about ten minutes. In the Unraid web terminal:
 
 ```bash
 curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
@@ -44,7 +44,7 @@ He does look after downloads by himself: if you connect Sonarr or Radarr, he cle
 
 ## Updates
 
-Download the installer again and run it with `--update`. It moves him to the newest [release](https://github.com/ourostack/butler/releases), and puts the old one back if the new one doesn't start.
+Download the installer again and run it with `--update`. It moves him to the newest [release](https://github.com/ourostack/butler/releases), and puts the old one back if the new one doesn't start. `--uninstall` removes him, and asks before it deletes what he has learned.
 
 ## Build him
 
