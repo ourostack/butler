@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { describe, expect, it } from "vitest"
 import { TEST_HOUSE } from "../fixtures/sanctuary-house"
@@ -106,6 +107,122 @@ echo "went on to install"`], { encoding: "utf8" })
     expect(run(1, 0).stdout).toContain("die the update did not finish")
     expect(run(0, 1).stdout).toContain("verify found a problem")
     expect(source).toContain('die "no installed Butler to update; run this without --update to install one"')
+  })
+
+  describe("--uninstall", () => {
+    const start = source.indexOf('if test -n "$UNINSTALL"; then\n')
+    const block = source.slice(start, source.indexOf("\nfi\n", start) + 4)
+    const OURS = "Butler RO 20261223120000"
+
+    // A pretend server: the block runs unchanged except that its absolute paths start in a temporary folder.
+    function uninstall(answers: string, options: { stop?: string; keyFails?: boolean; upgrading?: boolean } = {}) {
+      const host = fs.mkdtempSync(path.join(os.tmpdir(), "butler-uninstall-"))
+      const put = (file: string, body = "x") => {
+        fs.mkdirSync(path.dirname(path.join(host, file)), { recursive: true })
+        fs.writeFileSync(path.join(host, file), body)
+      }
+      put("boot/config/go", [
+        "#!/bin/bash",
+        "/bin/bash /boot/config/custom/ouro-events/bootstrap-spool.sh --mount",
+        "/usr/local/sbin/emhttp",
+        "setsid /bin/sh /boot/config/custom/ouro-authority/gateway-supervisor.sh >/dev/null 2>&1 & # ouro-authority-gateway",
+        '(crontab -l; echo "*/2 * * * * /bin/sh /boot/config/custom/ouro-authority/gateway-keeper-watchdog.sh") | crontab -',
+        "echo the owner's own line", "",
+      ].join("\n"))
+      put("boot/config/stop", options.stop ?? "#!/bin/bash\n# Ouro authority stop hook (run by Unraid)\n")
+      put("var/lib/docker/unraid-autostart", "jellyfin 5\nouro-butler 0\nouro-butler-friend 3\n")
+      put("crontab", "0 4 * * * the owner's own job\n*/2 * * * * /bin/sh gateway-keeper-watchdog.sh\n")
+      put("boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml")
+      put("boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml")
+      for (const [i, name] of [OURS, "Butler RW 20261223120000", "Butler of mine", "Backup"].entries()) {
+        put(`boot/config/plugins/dynamix.my.servers/keys/${i}.json`, JSON.stringify({ name }))
+      }
+      put("boot/config/custom/ouro-events/bootstrap-spool.sh")
+      put("boot/config/custom/ouro-authority/start.sh")
+      put("boot/config/custom/ouro-butler/docker-man-template-transaction.json")
+      put("boot/config/custom/mine.sh")
+      put("mnt/user/appdata/ouro-authority/incoming-token")
+      put("mnt/user/appdata/ouro-butler/agent/TACIT.md")
+      put("mnt/user/appdata/jellyfin/data")
+      put("run/cgroup2-unraid.pid", "")
+      fs.mkdirSync(path.join(host, "sys/fs/cgroup/ouro-authority/ouro-keep"), { recursive: true })
+      const moved = `APPDATA=/mnt/user/appdata/ouro-butler\nAUTHORITY=/mnt/user/appdata/ouro-authority\nEVENTS=/boot/config/custom/ouro-events\n${block}`
+        .replace(/(^|[\s="])\/(boot|run|var\/lib|sys|mnt)\//gmu, `$1${host}/$2/`)
+      const script = `set -euo pipefail
+UNINSTALL=1 CONTAINER=ouro-butler TTY=/dev/null
+CALLS=${host}/calls; ANSWERS=${JSON.stringify(answers)}
+say() { echo "say $*"; }; ok() { echo "ok $*"; }; die() { echo "die $*"; exit 1; }
+confirm() { echo "ask $*"; local a=\${ANSWERS:0:1}; ANSWERS=\${ANSWERS:1}; test "$a" = y; }
+docker() { echo "docker $*" >> "$CALLS"; case "$1" in images) printf '%s\\n' ghcr.io/ourostack/butler:0.2.0-alpha.3 jellyfin/jellyfin:latest ;; container) test "$3" = ouro-butler ;; esac; }
+pgrep() { case "$*" in *butler-upgrade*) ${options.upgrading ? "true" : "false"} ;; *) false ;; esac; }
+pkill() { echo "pkill $*" >> "$CALLS"; return 1; }
+crontab() { if test "$1" = -l; then cat ${host}/crontab; else cat > ${host}/crontab.new; mv ${host}/crontab.new ${host}/crontab; fi; }
+mountpoint() { true; }; umount() { echo "umount $*" >> "$CALLS"; }
+unraid-api() { echo "unraid-api $*" >> "$CALLS"; ${options.keyFails ? "false" : "true"}; }
+${moved}
+echo "went on to install"`
+      const result = spawnSync("bash", ["-c", script], { encoding: "utf8" })
+      const read = (file: string) => fs.readFileSync(path.join(host, file), "utf8")
+      const has = (file: string) => fs.existsSync(path.join(host, file))
+      return { ...result, read, has, calls: has("calls") ? read("calls") : "", done: () => fs.rmSync(host, { recursive: true, force: true }) }
+    }
+
+    it("takes away everything the installer made, nothing of the owner's, and keeps his files unless told", () => {
+      const run = uninstall("yn")
+      try {
+        expect(run.status, run.stdout + run.stderr).toBe(0)
+        expect(run.stdout).not.toContain("went on to install")
+        expect(run.read("boot/config/go")).toBe("#!/bin/bash\n/usr/local/sbin/emhttp\necho the owner's own line\n")
+        expect(run.read("crontab")).toBe("0 4 * * * the owner's own job\n")
+        expect(run.read("var/lib/docker/unraid-autostart")).toBe("jellyfin 5\nouro-butler-friend 3\n")
+        for (const gone of ["boot/config/stop", "boot/config/go.butler", "boot/config/custom/ouro-authority", "boot/config/custom/ouro-butler", "boot/config/custom/ouro-events",
+          "boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml", "mnt/user/appdata/ouro-authority", "sys/fs/cgroup/ouro-authority", "run/ouro-authority-shutdown"]) expect(run.has(gone), gone).toBe(false)
+        for (const kept of ["boot/config/custom/mine.sh", "boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml", "mnt/user/appdata/jellyfin/data", "mnt/user/appdata/ouro-butler/agent/TACIT.md"]) expect(run.has(kept), kept).toBe(true)
+        expect(run.calls.match(/^unraid-api .*$/gmu)).toEqual([OURS, "Butler RW 20261223120000"].map((name) => `unraid-api apikey --delete --name ${name} --json`))
+        expect(run.calls.match(/^docker rm.*$/gmu)).toEqual(["docker rm -f ouro-butler", "docker rmi ghcr.io/ourostack/butler:0.2.0-alpha.3"])
+        expect(run.stdout).toContain("The Butler is off this server.")
+        expect(run.stdout).toContain("His files are still in")
+      } finally { run.done() }
+    })
+
+    it("deletes his files only on a second yes, and touches nothing on a no", () => {
+      const all = uninstall("yy")
+      try {
+        expect(all.status, all.stdout + all.stderr).toBe(0)
+        expect(all.has("mnt/user/appdata/ouro-butler")).toBe(false)
+        expect(all.has("mnt/user/appdata/jellyfin/data")).toBe(true)
+      } finally { all.done() }
+      for (const run of [uninstall("n"), uninstall("yy", { upgrading: true })]) {
+        try {
+          expect(run.status).toBe(1)
+          expect(run.calls).toBe("")
+          expect(run.has("mnt/user/appdata/ouro-authority/incoming-token")).toBe(true)
+          expect(run.read("crontab")).toContain("gateway-keeper-watchdog")
+        } finally { run.done() }
+      }
+    })
+
+    it("leaves someone else's stop file, and says what it could not remove", () => {
+      const run = uninstall("yn", { stop: "#!/bin/bash\necho mine\n", keyFails: true })
+      try {
+        expect(run.status).toBe(1)
+        expect(run.read("boot/config/stop")).toContain("echo mine")
+        expect(run.stdout).toContain("this is still here:")
+        expect(run.stdout).toContain(`the Unraid API key "${OURS}": delete it in Settings`)
+      } finally { run.done() }
+    })
+  })
+
+  it("keeps the addresses and containers the owner listed when it installs over his kept files", () => {
+    const code = /HOUSEHOLD_NAME=\$HOUSEHOLD_NAME node -e '([\s\S]*?)' "\$BUNDLE\/house\/house\.json"/u.exec(source)?.[1] ?? ""
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-house-"))
+    const file = path.join(dir, "house.json")
+    const write = () => JSON.parse(spawnSync(process.execPath, ["-e", code, file], { encoding: "utf8", env: { OWNER_NAME: "Sam", BUTLER_NAME: "Butler", HOUSEHOLD_NAME: "home" } }).stdout)
+    try {
+      expect(write()).toEqual({ ownerName: "Sam", butlerName: "Butler", householdName: "home", publicEndpoints: [], requiredContainers: [] })
+      fs.writeFileSync(file, JSON.stringify({ ownerName: "Old", publicEndpoints: [{ name: "Site", url: "https://example.com" }], requiredContainers: ["web"] }))
+      expect(write()).toEqual({ ownerName: "Sam", butlerName: "Butler", householdName: "home", publicEndpoints: [{ name: "Site", url: "https://example.com" }], requiredContainers: ["web"] })
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   })
 
   it("asks his releases for the newest version, and names the address people download it from", () => {

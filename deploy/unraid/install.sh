@@ -6,6 +6,8 @@
 #   bash /tmp/ouro-butler-install.sh
 # Later, move an installed Butler to the newest release:
 #   bash /tmp/ouro-butler-install.sh --update
+# Or take him off this server:
+#   bash /tmp/ouro-butler-install.sh --uninstall
 #
 # What it does, in order (each step says what it is doing as it goes):
 #   1. checks this is Unraid 7.2+, as root, with Docker running and no Butler installed yet
@@ -19,6 +21,7 @@
 #
 # Options:
 #   --update                    move the installed Butler to the newest release; he goes back to the old one if it fails
+#   --uninstall                 remove him and everything this installer set up; it asks before deleting his files
 #   --version <0.2.0-alpha.N>   use this release instead of the newest one
 #   --vault-server <url>        use your own Vaultwarden-compatible server instead of https://vault.ouro.bot
 #   --help                      print this header
@@ -39,6 +42,7 @@ AGENT=
 TTY=/dev/tty
 VERSION=""
 UPDATE=""
+UNINSTALL=""
 VAULT_SERVER=""
 
 say() { printf '\n== %s\n' "$*"; }
@@ -68,12 +72,14 @@ confirm() { local reply; ask reply "$1 (y/n)" n; case "$reply" in y|Y|yes|YES) r
 while (($# > 0)); do
   case "$1" in
     --update) UPDATE=1; shift ;;
+    --uninstall) UNINSTALL=1; shift ;;
     --version) VERSION="${2:?--version needs a value, for example 0.2.0-alpha.3}"; shift 2 ;;
     --vault-server) VAULT_SERVER="${2:?--vault-server needs a URL}"; shift 2 ;;
     --help|-h) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
+test -z "$UPDATE" || test -z "$UNINSTALL" || die "choose --update or --uninstall, not both"
 
 # The ouro CLI from the Butler image, run against the Butler's own files as the Butler's user.
 ouro() {
@@ -117,6 +123,91 @@ command -v node >/dev/null || die "node is missing (Unraid 7.2 ships it at /usr/
 command -v unraid-api >/dev/null || die "unraid-api is missing (Unraid 7.2 ships it)"
 docker info >/dev/null 2>&1 || die "Docker is not running; start it in Settings > Docker"
 ok "node, unraid-api and Docker are available"
+
+if test -n "$UNINSTALL"; then
+  FLASH=/boot/config
+  LEFT=""
+  left() { LEFT="$LEFT$1"$'\n'; printf '  left %s\n' "$1"; }
+  # Unraid's own command deletes a key by name; the names are the ones step 5 of an install makes.
+  butler_keys() {
+    node -e '
+      const fs = require("node:fs"), dir = process.argv[1]
+      for (const file of fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")) : []) {
+        const { name } = JSON.parse(fs.readFileSync(`${dir}/${file}`, "utf8"))
+        if (/^Butler R[OW] [0-9]{14}$/.test(name)) console.log(name)
+      }' "$FLASH/plugins/dynamix.my.servers/keys"
+  }
+  ! pgrep -f '[s]anctuary-butler-upgrade.mjs' >/dev/null || die "an install or update is still running; let it finish, then run this again"
+  printf '\nThis stops the Butler and removes his container, his root service, its start-up hooks, and his Unraid API keys.\n' > "$TTY"
+  confirm "Remove the Butler from this server" || die "nothing was removed"
+  DELETE_FILES=""
+  if test -d "$APPDATA"; then
+    printf '\nHis files are in %s: what he has learned about your home, and his vault'"'"'s unlock phrase.\nKeep them and a later install picks up where he left off. Deleting them cannot be undone.\n' "$APPDATA" > "$TTY"
+    ! confirm "Delete his files too" || DELETE_FILES=1
+  fi
+
+  say "2. stopping him"
+  # The flag and the schedule go first: the watchdog would start the service again.
+  touch /run/ouro-authority-shutdown
+  if CRON=$(crontab -l 2>/dev/null); then
+    printf '%s\n' "$CRON" | sed '/gateway-keeper-watchdog/d' | crontab - || left "the gateway-keeper-watchdog line in root's crontab"
+  fi
+  pkill -f "^/bin/sh $FLASH/custom/ouro-authority/[g]ateway-supervisor" || true
+  pkill -f "$AUTHORITY/[p]ackage/" || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$AUTHORITY/[p]ackage/" >/dev/null || break; sleep 1; done
+  pkill -9 -f "$AUTHORITY/[p]ackage/" || true
+  for NAME in "$CONTAINER" "$CONTAINER-staging" "$CONTAINER-rollback" "$CONTAINER-legacy-evidence" ouro-butler-installer-assets; do
+    ! docker container inspect "$NAME" >/dev/null 2>&1 || docker rm -f "$NAME" >/dev/null || left "the container $NAME"
+  done
+  ok "the Butler and his root service are stopped"
+
+  say "3. removing what the installer set up"
+  if test -f "$FLASH/go"; then
+    sed -i.butler -e '\#/custom/ouro-authority/#d' -e '\#/custom/ouro-events/bootstrap-spool\.sh#d' "$FLASH/go" && rm -f "$FLASH/go.butler" || left "the ouro lines in $FLASH/go"
+  fi
+  # Unraid runs this file at shutdown. Someone else's is left alone.
+  ! grep -q '^# Ouro authority stop hook' "$FLASH/stop" 2>/dev/null || rm -f "$FLASH/stop"
+  AUTOSTART=/var/lib/docker/unraid-autostart
+  if test -f "$AUTOSTART"; then
+    sed -i.butler -E '/^ouro-butler(-rollback|-staging|-legacy-evidence)?([[:space:]]|$)/d' "$AUTOSTART" && rm -f "$AUTOSTART.butler" || left "the ouro-butler line in $AUTOSTART"
+  fi
+  rm -f "$FLASH/plugins/dockerMan/templates-user/my-ouro-butler.xml"
+  if mountpoint -q "$EVENTS/spool"; then umount "$EVENTS/spool" || left "the mount $EVENTS/spool"; fi
+  rm -f "$EVENTS/bootstrap-spool.sh"
+  rmdir "$EVENTS/spool" "$EVENTS" 2>/dev/null || true
+  rm -rf "$FLASH/custom/ouro-authority" "$FLASH/custom/ouro-butler" /run/ouro-authority /var/lib/ouro-authority "$AUTHORITY" || left "some of the root service's files (above)"
+  # An older service paused Unraid's cgroup cleaner; let it run again.
+  REAPER=$(cat /run/cgroup2-unraid.pid 2>/dev/null || true)
+  test -z "$REAPER" || kill -CONT "$REAPER" 2>/dev/null || true
+  CGROUP=/sys/fs/cgroup/ouro-authority
+  test ! -d "$CGROUP" || find "$CGROUP" -depth -type d -exec rmdir {} \; || left "$CGROUP (a restart clears it)"
+  rm -f /run/ouro-authority-maintenance /run/ouro-authority-shutdown
+  ok "the root service, its start-up hooks and the Docker template are gone"
+
+  KEYS=$(butler_keys) || left "the Butler's Unraid API keys: delete them in Settings > Management Access > API Keys"
+  while IFS= read -r NAME; do
+    test -n "$NAME" || continue
+    if unraid-api apikey --delete --name "$NAME" --json >/dev/null 2>&1 < /dev/null; then ok "deleted the Unraid API key \"$NAME\""
+    else left "the Unraid API key \"$NAME\": delete it in Settings > Management Access > API Keys"; fi
+  done <<< "$KEYS"
+  for REFERENCE in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^ghcr\.io/ourostack/(ouroboros-)?butler:' || true); do
+    docker rmi "$REFERENCE" >/dev/null 2>&1 || left "the image $REFERENCE (something else uses it)"
+  done
+  if test -n "$DELETE_FILES"; then
+    rm -rf "$APPDATA" || left "some of $APPDATA"
+    test -e "$APPDATA" || ok "deleted $APPDATA"
+  fi
+
+  say "done"
+  if test -n "$LEFT"; then printf 'The Butler is stopped, but this is still here:\n%s' "$LEFT"; else printf 'The Butler is off this server.\n'; fi
+  test ! -d "$APPDATA" || printf 'His files are still in %s.\n' "$APPDATA"
+  printf '\nThree things live elsewhere, and only you can close them:\n'
+  printf '  - his Telegram bot: send /deletebot to @BotFather\n'
+  printf '  - his Anthropic key: delete it at https://console.anthropic.com/settings/keys\n'
+  printf '  - his vault account: it stays on the vault server under the email you gave it\n'
+  test -z "$LEFT" || exit 1
+  exit 0
+fi
 if test -n "$UPDATE"; then
   docker container inspect "$CONTAINER" >/dev/null 2>&1 && test -e "$AUTHORITY/active.json" || die "no installed Butler to update; run this without --update to install one"
 else
@@ -218,8 +309,10 @@ fi
 ok "Butler files seeded in $BUNDLE"
 install -d -m 0700 -o 10001 -g 10001 "$BUNDLE/house"
 OWNER_NAME=$OWNER_NAME BUTLER_NAME=$BUTLER_NAME HOUSEHOLD_NAME=$HOUSEHOLD_NAME node -e '
-  const house = { ownerName: process.env.OWNER_NAME, butlerName: process.env.BUTLER_NAME, householdName: process.env.HOUSEHOLD_NAME, publicEndpoints: [], requiredContainers: [] }
-  process.stdout.write(`${JSON.stringify(house, null, 2)}\n`)' | write_butler_file "$BUNDLE/house/house.json"
+  const fs = require("node:fs"), file = process.argv[1]
+  const kept = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { publicEndpoints: [], requiredContainers: [] }
+  const house = { ...kept, ownerName: process.env.OWNER_NAME, butlerName: process.env.BUTLER_NAME, householdName: process.env.HOUSEHOLD_NAME }
+  process.stdout.write(`${JSON.stringify(house, null, 2)}\n`)' "$BUNDLE/house/house.json" | write_butler_file "$BUNDLE/house/house.json"
 if test ! -f "$BUNDLE/house/HOUSE.md"; then
   printf '# %s\n\n%s owns this Unraid server and is the person %s works for.\n\nAdd anything the Butler should know about this household here: who lives here, what each container is for, what matters most. The Butler reads this file at the start of every conversation.\n' \
     "$HOUSEHOLD_NAME" "$OWNER_NAME" "$BUTLER_NAME" | write_butler_file "$BUNDLE/house/HOUSE.md"
