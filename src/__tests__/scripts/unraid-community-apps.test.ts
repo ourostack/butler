@@ -24,7 +24,7 @@ describe("Ouro Butler Community Apps release", () => {
 
     expect(profile).toContain("<CommunityApplications>")
     expect(profileBody).toBeTruthy()
-    expect(profile).toContain("https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png")
+    expect(profile).toContain("https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png")
     expect(profile).toContain("<WebPage>https://ouroboros.bot/butler/</WebPage>")
     expect(profile).toContain("<Forum>https://github.com/ourostack/butler/issues</Forum>")
   })
