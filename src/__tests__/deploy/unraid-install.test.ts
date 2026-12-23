@@ -48,6 +48,15 @@ describe("Unraid first-install script", () => {
     expect(source).toContain("MACHINE_ID=sanctuary")
   })
 
+  it("keeps his vault on this server, closed to everyone else and to new accounts", () => {
+    expect(source).toContain("ROCKET_ADDRESS=127.0.0.1")
+    expect(source).toMatch(/VAULT_IMAGE=vaultwarden\/server:\S+@sha256:[0-9a-f]{64}\n/u)
+    const create = source.indexOf("start_vault true")
+    expect(source.indexOf("vault create --agent \"$AGENT\" --email butler@butler.invalid")).toBeGreaterThan(create)
+    expect(source.indexOf("start_vault false || die", create)).toBeGreaterThan(create)
+    expect(source).not.toContain("vault.ouro.bot")
+  })
+
   it("never puts a secret on a command line", () => {
     expect(source).toContain("stty -echo")
     expect(source).toContain('printf \'%s\' "$ANTHROPIC_KEY" | ouro_stdin auth --agent "$AGENT" --provider anthropic --api-key-file /dev/stdin')
@@ -93,7 +102,7 @@ describe("Unraid first-install script", () => {
     const start = source.indexOf('if test -n "$UPDATE"; then\n  say "2.')
     const block = source.slice(start, source.indexOf("\nfi\n", start) + 4)
     const run = (upgrade: number, verify: number) => spawnSync("bash", ["-c", `set -euo pipefail
-UPDATE=1 VERSION=0.2.0-alpha.3 IMAGE=img STAGE=/stage
+UPDATE=1 VERSION=0.2.0-alpha.3 IMAGE=img STAGE=/stage VAULT_DATA=/no-vault-here
 say() { echo "say $*"; }; die() { echo "die $*"; exit 1; }
 docker() { echo "docker $*" >&2; }; install() { echo "install $*"; }
 stage_from_image() { echo "stage $*"; }; run_detached() { echo "detached $*"; return ${upgrade}; }
@@ -149,11 +158,11 @@ echo "went on to install"`], { encoding: "utf8" })
       const moved = `APPDATA=/mnt/user/appdata/ouro-butler\nAUTHORITY=/mnt/user/appdata/ouro-authority\nEVENTS=/boot/config/custom/ouro-events\n${block}`
         .replace(/(^|[\s="])\/(boot|run|var\/lib|sys|mnt)\//gmu, `$1${host}/$2/`)
       const script = `set -euo pipefail
-UNINSTALL=1 CONTAINER=ouro-butler TTY=/dev/null
+UNINSTALL=1 CONTAINER=ouro-butler VAULT_CONTAINER=ouro-butler-vault TTY=/dev/null
 CALLS=${host}/calls; ANSWERS=${JSON.stringify(answers)}
 say() { echo "say $*"; }; ok() { echo "ok $*"; }; die() { echo "die $*"; exit 1; }
 confirm() { echo "ask $*"; local a=\${ANSWERS:0:1}; ANSWERS=\${ANSWERS:1}; test "$a" = y; }
-docker() { echo "docker $*" >> "$CALLS"; case "$1" in images) printf '%s\\n' ghcr.io/ourostack/butler:0.2.0-alpha.3 jellyfin/jellyfin:latest ;; container) test "$3" = ouro-butler ;; esac; }
+docker() { echo "docker $*" >> "$CALLS"; case "$1" in images) printf '%s\\n' ghcr.io/ourostack/butler:0.2.0-alpha.3 jellyfin/jellyfin:latest ;; container) case "$3" in ouro-butler|ouro-butler-vault) ;; *) false ;; esac ;; esac; }
 pgrep() { case "$*" in *butler-upgrade*) ${options.upgrading ? "true" : "false"} ;; *) false ;; esac; }
 pkill() { echo "pkill $*" >> "$CALLS"; return 1; }
 crontab() { if test "$1" = -l; then cat ${host}/crontab; else cat > ${host}/crontab.new; mv ${host}/crontab.new ${host}/crontab; fi; }
@@ -179,7 +188,7 @@ echo "went on to install"`
           "boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml", "mnt/user/appdata/ouro-authority", "sys/fs/cgroup/ouro-authority", "run/ouro-authority-shutdown"]) expect(run.has(gone), gone).toBe(false)
         for (const kept of ["boot/config/custom/mine.sh", "boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml", "mnt/user/appdata/jellyfin/data", "mnt/user/appdata/ouro-butler/agent/TACIT.md"]) expect(run.has(kept), kept).toBe(true)
         expect(run.calls.match(/^unraid-api .*$/gmu)).toEqual([OURS, "Butler RW 20261223120000"].map((name) => `unraid-api apikey --delete --name ${name} --json`))
-        expect(run.calls.match(/^docker rm.*$/gmu)).toEqual(["docker rm -f ouro-butler", "docker rmi ghcr.io/ourostack/butler:0.2.0-alpha.3"])
+        expect(run.calls.match(/^docker rm.*$/gmu)).toEqual(["docker rm -f ouro-butler-vault", "docker rm -f ouro-butler", "docker rmi ghcr.io/ourostack/butler:0.2.0-alpha.3"])
         expect(run.stdout).toContain("The Butler is off this server.")
         expect(run.stdout).toContain("His files are still in")
       } finally { run.done() }

@@ -11,10 +11,10 @@
 #
 # What it does, in order (each step says what it is doing as it goes):
 #   1. checks this is Unraid 7.2+, as root, with Docker running and no Butler installed yet
-#   2. asks for your name, the Butler's name, a vault email, your Anthropic API key and your Telegram bot token
+#   2. asks for your name, the Butler's name, your Anthropic API key and your Telegram bot token
 #      (secrets are read with the terminal's echo off and never appear in a command line)
 #   3. pulls the Butler image and seeds the Butler's files under /mnt/user/appdata/ouro-butler
-#   4. creates the Butler's vault (you choose its unlock phrase) and stores the Anthropic key in it
+#   4. starts a small vault for his secrets on this server, which only this server can reach, and stores the key in it
 #   5. creates two Unraid API keys for the Butler (read-only, and read plus Docker update) and stores them in the vault
 #   6. finds your Telegram user id when you message the bot, then installs the root authority that holds the bot
 #      token and starts the Butler
@@ -23,7 +23,7 @@
 #   --update                    move the installed Butler to the newest release; he goes back to the old one if it fails
 #   --uninstall                 remove him and everything this installer set up; it asks before deleting his files
 #   --version <0.2.0-alpha.N>   use this release instead of the newest one
-#   --vault-server <url>        use your own Vaultwarden-compatible server instead of https://vault.ouro.bot
+#   --vault-server <url>        keep his secrets on your own Vaultwarden server instead; it must allow new accounts
 #   --help                      print this header
 set -euo pipefail
 umask 077
@@ -36,6 +36,12 @@ STAGE=$APPDATA/installer
 AUTHORITY=/mnt/user/appdata/ouro-authority
 EVENTS=/boot/config/custom/ouro-events
 CONTAINER=ouro-butler
+# His vault: Vaultwarden, listening only on this server itself. The digest covers amd64 and arm64.
+VAULT_CONTAINER=ouro-butler-vault
+VAULT_IMAGE=vaultwarden/server:1.38.0-alpine@sha256:2a74f1a9c84a5c51a516e506628b0ceadc4b86d59612857a724f4a0f91aa9707
+VAULT_DATA=$APPDATA/vault
+VAULT_PORT=8743
+VAULT_URL=http://127.0.0.1:$VAULT_PORT
 # The machine id keeps the name sanctuary. The agent name is the one the image runs, read once it is pulled (step 3).
 MACHINE_ID=sanctuary
 AGENT=
@@ -110,6 +116,26 @@ write_butler_file() {
   mv -f "$path.tmp.$$" "$path"
 }
 
+# Starts his vault. It takes new accounts only while his is being made: start_vault <true|false>
+start_vault() {
+  docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+  install -d -m 0700 -o 10001 -g 10001 "$VAULT_DATA"
+  docker run -d --name "$VAULT_CONTAINER" --network host --restart unless-stopped --user 10001:10001 \
+    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+    --mount "type=bind,src=$VAULT_DATA,dst=/data" \
+    -e ROCKET_ADDRESS=127.0.0.1 -e "ROCKET_PORT=$VAULT_PORT" -e "DOMAIN=$VAULT_URL" \
+    -e "SIGNUPS_ALLOWED=$1" -e SIGNUPS_VERIFY=false -e INVITATIONS_ALLOWED=false -e SHOW_PASSWORD_HINT=false \
+    -e WEB_VAULT_ENABLED=false -e SENDS_ALLOWED=false "$VAULT_IMAGE" >/dev/null || return 1
+  for _ in $(seq 60); do
+    # The container must be the one answering, not something else that already has the port.
+    test "$(docker inspect --format '{{.State.Running}}{{.RestartCount}}' "$VAULT_CONTAINER")" = true0 || break
+    if node -e 'fetch(process.argv[1]).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$VAULT_URL/alive"; then return 0; fi
+    sleep 1
+  done
+  docker logs --tail 20 "$VAULT_CONTAINER" >&2 || true
+  return 1
+}
+
 # ---------------------------------------------------------------------------------------------------------------
 say "1. checking this host"
 test "$(id -u)" = 0 || die "run this as root (the Unraid web terminal is root)"
@@ -142,7 +168,7 @@ if test -n "$UNINSTALL"; then
   confirm "Remove the Butler from this server" || die "nothing was removed"
   DELETE_FILES=""
   if test -d "$APPDATA"; then
-    printf '\nHis files are in %s: what he has learned about your home, and his vault'"'"'s unlock phrase.\nKeep them and a later install picks up where he left off. Deleting them cannot be undone.\n' "$APPDATA" > "$TTY"
+    printf '\nHis files are in %s: what he has learned about your home, and his vault.\nKeep them and a later install picks up where he left off. Deleting them cannot be undone.\n' "$APPDATA" > "$TTY"
     ! confirm "Delete his files too" || DELETE_FILES=1
   fi
 
@@ -156,7 +182,7 @@ if test -n "$UNINSTALL"; then
   pkill -f "$AUTHORITY/[p]ackage/" || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$AUTHORITY/[p]ackage/" >/dev/null || break; sleep 1; done
   pkill -9 -f "$AUTHORITY/[p]ackage/" || true
-  for NAME in "$CONTAINER" "$CONTAINER-staging" "$CONTAINER-rollback" "$CONTAINER-legacy-evidence" ouro-butler-installer-assets; do
+  for NAME in "$VAULT_CONTAINER" "$CONTAINER" "$CONTAINER-staging" "$CONTAINER-rollback" "$CONTAINER-legacy-evidence" ouro-butler-installer-assets; do
     ! docker container inspect "$NAME" >/dev/null 2>&1 || docker rm -f "$NAME" >/dev/null || left "the container $NAME"
   done
   ok "the Butler and his root service are stopped"
@@ -201,10 +227,9 @@ if test -n "$UNINSTALL"; then
   say "done"
   if test -n "$LEFT"; then printf 'The Butler is stopped, but this is still here:\n%s' "$LEFT"; else printf 'The Butler is off this server.\n'; fi
   test ! -d "$APPDATA" || printf 'His files are still in %s.\n' "$APPDATA"
-  printf '\nThree things live elsewhere, and only you can close them:\n'
+  printf '\nTwo things live elsewhere, and only you can close them:\n'
   printf '  - his Telegram bot: send /deletebot to @BotFather\n'
   printf '  - his Anthropic key: delete it at https://console.anthropic.com/settings/keys\n'
-  printf '  - his vault account: it stays on the vault server under the email you gave it\n'
   test -z "$LEFT" || exit 1
   exit 0
 fi
@@ -246,6 +271,14 @@ UPGRADE=(node "$STAGE/sanctuary-butler-upgrade.mjs")
 if test -n "$UPDATE"; then
   say "2. updating to Ouro Butler $VERSION"
   docker pull "$IMAGE" >/dev/null || die "could not pull $IMAGE"
+  # A newer installer may bring a newer vault. Its old data is kept beside it until the next one.
+  if test -d "$VAULT_DATA" && test "$(docker inspect --format '{{.Config.Image}}' "$VAULT_CONTAINER" 2>/dev/null)" != "$VAULT_IMAGE"; then
+    docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
+    docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+    rm -rf "$VAULT_DATA.before-update" && cp -a "$VAULT_DATA" "$VAULT_DATA.before-update"
+    start_vault false || die "his vault did not start; its data from before is in $VAULT_DATA.before-update"
+    ok "his vault is up to date"
+  fi
   install -d -m 0700 -o 0 -g 0 "$STAGE"
   stage_from_image sanctuary-butler-upgrade.mjs
   # The live checks need test accounts and model calls that only the maintainers' server has.
@@ -265,9 +298,11 @@ ask OWNER_NAME "Your first name" ""
 test -n "$OWNER_NAME" || die "a name is needed so the Butler knows who it works for"
 ask BUTLER_NAME "What should the Butler call itself" "Butler"
 ask HOUSEHOLD_NAME "A name for this household or server" "$(hostname)"
-printf '\nThe Butler keeps its secrets in a Bitwarden-compatible vault. It gets its own vault account, so use an\nemail address no other Butler uses (for example you+butler@example.com). No mail is sent to it.\n' > "$TTY"
-ask VAULT_EMAIL "Vault account email" ""
-[[ "$VAULT_EMAIL" == *@*.* ]] || die "that does not look like an email address"
+if test -n "$VAULT_SERVER"; then
+  printf '\nThe Butler gets his own account on %s, so use an email address no other account there uses.\n' "$VAULT_SERVER" > "$TTY"
+  ask VAULT_EMAIL "Vault account email" ""
+  [[ "$VAULT_EMAIL" == *@*.* ]] || die "that does not look like an email address"
+fi
 printf '\nThe Butler thinks with Anthropic models. Create an API key at https://console.anthropic.com/settings/keys\n' > "$TTY"
 ask_secret ANTHROPIC_KEY "Anthropic API key"
 [[ "$ANTHROPIC_KEY" == sk-ant-* ]] || die "Anthropic API keys start with sk-ant-"
@@ -326,12 +361,26 @@ ok "event spool mounted and registered to mount at boot"
 
 # ---------------------------------------------------------------------------------------------------------------
 say "4. vault and model provider"
-VAULT_STATUS=$(ouro vault status --agent "$AGENT" --store plaintext-file 2>&1 || true)
-if [[ "$VAULT_STATUS" != *"local unlock: available"* ]]; then
-  printf 'Creating the vault. Choose an unlock phrase and keep it somewhere safe: it is the only way to recover\nthe Butler'"'"'s secrets if this server is lost.\n' > "$TTY"
-  ouro_interactive vault create --agent "$AGENT" --email "$VAULT_EMAIL" ${VAULT_SERVER:+--server "$VAULT_SERVER"} --store plaintext-file \
-    || die "vault creation did not finish; run the installer again to retry"
+vault_unlocks() { ouro vault status --agent "$AGENT" --store plaintext-file 2>&1 | grep -q 'local unlock: available'; }
+if test -n "$VAULT_SERVER"; then
+  if ! vault_unlocks; then
+    printf 'Creating his account. Choose an unlock phrase and keep it somewhere safe: it opens the vault if this server is lost.\n' > "$TTY"
+    ouro_interactive vault create --agent "$AGENT" --email "$VAULT_EMAIL" --server "$VAULT_SERVER" --store plaintext-file || true
+  fi
+else
+  docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
+  if ! vault_unlocks; then
+    # An account whose phrase was never saved can't be opened again, and holds nothing.
+    docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+    rm -rf "$VAULT_DATA"
+    start_vault true || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
+    # Nobody has to remember this phrase: it is kept beside the vault it opens, where the Butler and root can read it.
+    node -e 'process.stdout.write(`Aa1!${require("node:crypto").randomBytes(32).toString("base64url")}`)' \
+      | ouro_stdin vault create --agent "$AGENT" --email butler@butler.invalid --server "$VAULT_URL" --store plaintext-file --secret-file /dev/stdin || true
+  fi
+  start_vault false || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
 fi
+vault_unlocks || die "creating the vault did not finish (above); run the installer again to retry"
 ok "vault ready"
 printf '%s' "$ANTHROPIC_KEY" | ouro_stdin auth --agent "$AGENT" --provider anthropic --api-key-file /dev/stdin >/dev/null \
   || die "storing the Anthropic key failed"
@@ -404,4 +453,4 @@ run_detached "$LOG" install "$VERSION" || die "install did not complete and was 
 say "done"
 printf 'Ouro Butler %s is running. Say hello to @%s on Telegram.\n' "$VERSION" "$BOT_USERNAME"
 printf 'Tell it about your household in %s/house/HOUSE.md.\n' "$BUNDLE"
-printf 'Keep the vault unlock phrase you chose somewhere safe.\n'
+printf 'His secrets and memory are in %s; include it in your backups.\n' "$APPDATA"
