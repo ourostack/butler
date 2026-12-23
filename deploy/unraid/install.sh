@@ -437,8 +437,9 @@ else
     rm -rf "$VAULT_DATA"
     start_vault true || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
     # Nobody has to remember this phrase: it is kept beside the vault it opens, where the Butler and root can read it.
-    node -e 'process.stdout.write(`Aa1!${require("node:crypto").randomBytes(32).toString("base64url")}`)' \
-      | ouro_stdin vault create --agent "$AGENT" --email butler@butler.invalid --server "$VAULT_URL" --store plaintext-file --secret-file /dev/stdin || true
+    MADE=$(node -e 'process.stdout.write(`Aa1!${require("node:crypto").randomBytes(32).toString("base64url")}`)' \
+      | ouro_stdin vault create --agent "$AGENT" --email butler@butler.invalid --server "$VAULT_URL" --store plaintext-file --secret-file /dev/stdin 2>&1) || true
+    vault_unlocks || printf '%s\n' "$MADE" >&2
   fi
   start_vault false || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
 fi
@@ -448,9 +449,14 @@ printf '%s' "$ANTHROPIC_KEY" | ouro_stdin auth --agent "$AGENT" --provider anthr
   || die "storing the Anthropic key failed"
 unset ANTHROPIC_KEY
 for LANE in outward inner; do
-  ouro check --agent "$AGENT" --lane "$LANE" >/dev/null 2>&1 || die "the $LANE model lane did not answer; check the Anthropic key and your account's credit"
+  # The answer is in what it prints: up to harness 0.1.0-alpha.2699 it exits 0 even when the provider refuses the key.
+  ANSWER=$(ouro check --agent "$AGENT" --lane "$LANE" 2>&1) || true
+  case "$(tail -n 1 <<< "$ANSWER")" in
+    *": ready") ;;
+    *) printf '%s\n' "$ANSWER" >&2; die "Anthropic did not answer with that key. Check the key and your account's credit, then run the installer again" ;;
+  esac
 done
-ok "Anthropic key stored in the vault; both model lanes answer"
+ok "Anthropic key stored in the vault, and Anthropic answers"
 
 # ---------------------------------------------------------------------------------------------------------------
 say "5. Unraid API access"

@@ -26,18 +26,27 @@ echo 'version="7.2.3"' | sudo tee /etc/unraid-version >/dev/null
 sudo mkdir -p /mnt/user/appdata /boot/config
 printf '#!/bin/bash\necho owner\n' | sudo tee /boot/config/go >/dev/null
 
-# A terminal the installer can ask its questions on, with the answers typed in.
-run() { # run <answers> [options]
-  local answers=$1; shift
-  printf "$answers" | sudo env "PATH=$SHIMS:$PATH" script -qec "bash $ROOT/deploy/unraid/install.sh $*" /dev/null 2>&1 | tee "$SHIMS/output" || true
+# Runs the installer on a terminal and answers each question once it is asked: run <options> <question> <answer> ...
+run() {
+  local options=$1; shift
+  : > "$SHIMS/output"
+  while (($# > 0)); do
+    for _ in $(seq 600); do ! grep -qF -- "$1" "$SHIMS/output" || break; sleep 0.2; done
+    sleep 0.3
+    printf '%s\n' "$2"
+    shift 2
+  done | sudo env "PATH=$SHIMS:$PATH" script -qfec "bash $ROOT/deploy/unraid/install.sh $options" /dev/null 2>&1 | tee "$SHIMS/output" || true
+}
+install() {
+  run "--version $VERSION" "Your first name" Sam "call itself" Butler "household or server" home "Anthropic API key (" sk-ant-not-a-real-key "Telegram bot token (" 1:not-a-real-token
 }
 wants() { grep -qF -- "$1" "$SHIMS/output" || { echo "::error::expected the output to say: $1" >&2; exit 1; }; }
 root() { sudo env "PATH=$SHIMS:$PATH" "$@"; }
 
 echo "== install"
-run 'Sam\nButler\nhome\nsk-ant-not-a-real-key\n1:not-a-real-token\n' --version "$VERSION"
+install
 wants "ok   vault ready"
-wants "STOPPED: the outward model lane did not answer"
+wants "STOPPED: Anthropic did not answer with that key"
 ! grep -qF 'sk-ant-not-a-real-key' "$SHIMS/output" || { echo "::error::the key was printed" >&2; exit 1; }
 
 echo "== his vault answers here and nowhere else, and takes no new accounts"
@@ -59,7 +68,7 @@ docker restart ouro-butler-vault >/dev/null
 sleep 3
 his vault config status --agent butler --scope machine | tee "$SHIMS/output"
 wants smokeTest
-run 'Sam\nButler\nhome\nsk-ant-not-a-real-key\n1:not-a-real-token\n' --version "$VERSION"
+install
 wants "ok   vault ready"
 his vault config status --agent butler --scope machine | tee "$SHIMS/output"
 wants smokeTest
@@ -73,17 +82,17 @@ root docker run --rm -i --pull=never --network host --user 0:0 --read-only --cap
 wants '"tokenPresent":false'
 
 echo "== uninstall, keeping his files, then deleting them"
-run 'y\nn\n' --uninstall
+run --uninstall "Remove the Butler" y "Delete his files" n
 wants "The Butler is off this server."
 ! docker container inspect ouro-butler-vault >/dev/null 2>&1
 sudo test -f "$BUNDLE/agent.json"
 test "$(sudo cat /boot/config/go)" = "$(printf '#!/bin/bash\necho owner')"
 
 echo "== installing over the kept files finds the same vault"
-run 'Sam\nButler\nhome\nsk-ant-not-a-real-key\n1:not-a-real-token\n' --version "$VERSION"
+install
 wants "ok   vault ready"
 his vault config status --agent butler --scope machine | tee "$SHIMS/output"
 wants smokeTest
-run 'y\ny\n' --uninstall
+run --uninstall "Remove the Butler" y "Delete his files" y
 sudo test ! -e /mnt/user/appdata/ouro-butler
 echo "ok: $IMAGE installs and uninstalls"
