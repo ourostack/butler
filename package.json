@@ -2,7 +2,7 @@
   "name": "@ouro.bot/butler",
   "version": "0.2.0-alpha.0",
   "private": true,
-  "description": "Ouro Butler: an agent that looks after an Unraid server and the house around it.",
+  "description": "Media Server Butler: an agent that looks after an Unraid server and talks to you about it on Telegram.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ourostack/butler.git"

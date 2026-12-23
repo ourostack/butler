@@ -1,5 +1,8 @@
-import { spawnSync } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
+import * as http from "node:http"
+import type { AddressInfo } from "node:net"
+import * as os from "node:os"
 import * as path from "node:path"
 import { describe, expect, it } from "vitest"
 import { TEST_HOUSE } from "../fixtures/sanctuary-house"
@@ -7,6 +10,15 @@ import { TEST_HOUSE } from "../fixtures/sanctuary-house"
 const ROOT = path.resolve(__dirname, "../../..")
 const INSTALLER = path.join(ROOT, "deploy/unraid/install.sh")
 const source = fs.readFileSync(INSTALLER, "utf8")
+/** Part of the script, from one marker up to the next. */
+const between = (from: string, to: string) => {
+  const start = source.indexOf(from), end = source.indexOf(to, start)
+  if (start < 0 || end < 0) throw new Error(`the installer no longer holds ${start < 0 ? from : to}`)
+  return source.slice(start, end)
+}
+/** His file helpers as they ship, without needing his user on this machine. */
+const AS_HIM = "as_butler() { \"$@\"; }"
+const FILES = `setpriv() { shift 5; "$@"; }\n${between("as_butler() {", "# Starts his vault.")}`
 
 describe("Unraid first-install script", () => {
   it("is valid bash and executable", () => {
@@ -18,7 +30,7 @@ describe("Unraid first-install script", () => {
   it("prints its header for --help and rejects unknown options before touching the host", () => {
     const help = spawnSync("bash", [INSTALLER, "--help"], { encoding: "utf8" })
     expect(help.status).toBe(0)
-    expect(help.stdout).toContain("Ouro Butler installer for Unraid 7.2 or newer.")
+    expect(help.stdout).toContain("Media Server Butler installer for Unraid 7.2 or newer.")
     expect(help.stdout).toContain("--vault-server <url>")
     expect(help.stdout).not.toContain("set -euo pipefail")
     const unknown = spawnSync("bash", [INSTALLER, "--frobnicate"], { encoding: "utf8" })
@@ -45,6 +57,213 @@ describe("Unraid first-install script", () => {
     // The host folders keep their names whatever the image says; only the container side follows it.
     expect(source).toContain('dst=/home/ouro/AgentBundles/$AGENT.ouro')
     expect(source).toContain("MACHINE_ID=sanctuary")
+  })
+
+  it("keeps his vault on this server, closed to everyone else and to new accounts", () => {
+    expect(source).toContain("ROCKET_ADDRESS=127.0.0.1")
+    expect(source).toMatch(/VAULT_IMAGE=vaultwarden\/server:\S+@sha256:[0-9a-f]{64}\n/u)
+    const create = source.indexOf("start_vault true")
+    expect(source.indexOf("vault create --agent \"$AGENT\" --email butler@butler.invalid")).toBeGreaterThan(create)
+    expect(source.indexOf("start_vault false || die", create)).toBeGreaterThan(create)
+    expect(source).not.toContain("vault.ouro.bot")
+  })
+
+  it("connects the media apps that answer, and says why one doesn't", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "butler-media-"))
+    const bundle = path.join(root, "bundle")
+    fs.mkdirSync(path.join(bundle, "mcp"), { recursive: true })
+    fs.writeFileSync(path.join(bundle, "agent.json"), JSON.stringify({ version: 2, mcpServers: { other: { command: "x" } } }))
+    fs.writeFileSync(path.join(bundle, "mcp/media-credentials.json"), JSON.stringify({ jellyfin: { url: "http://kept", apiKey: "kept" } }))
+    const server = http.createServer((request, response) => {
+      const good = request.headers["x-api-key"] === "right-key" && request.url === "/api/v3/system/status"
+      if (request.headers["x-api-key"] === "web-page") response.writeHead(200, { "content-type": "text/html" }).end("<html>hello</html>")
+      else if (request.headers["x-api-key"] === "other-app") response.writeHead(200, { "content-type": "application/json" }).end('{"name":"other"}')
+      else response.writeHead(good ? 200 : 401, { "content-type": "application/json" }).end('{"version":"4"}')
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    // The media part of the script on its own, with its questions answered from a list instead of a terminal.
+    const start = source.indexOf('if test -n "$MEDIA"; then')
+    const part = source.slice(start, source.indexOf('if test -n "$UNINSTALL"; then', start))
+    const helpers = `set -euo pipefail\nMEDIA=1 CONTAINER=ouro-butler BUNDLE="${bundle}" TTY=/dev/stdout\nsay() { echo "== $*"; }\nok() { echo "ok $*"; }\ndie() { echo "STOPPED: $*"; exit 1; }
+${FILES}
+docker() { case "$1" in inspect) echo /home/ouro/.ouro-cli; echo /home/ouro/AgentBundles/butler.ouro ;; restart) echo "restarted $2" >&2 ;; esac; }
+N=0; answer() { N=$((N + 1)); printf -v "$1" '%s' "\${ANSWERS[$N]-}"; }
+ask() { echo "$2"; answer "$1"; }
+ask_secret() { answer "$1"; }\n`
+    const run = (answers: string[]) => new Promise<string>((resolve) => {
+      execFile("bash", ["-c", `${helpers}ANSWERS=(unused ${answers.map((a) => `'${a}'`).join(" ")})\n( ${part}\n) 2>&1 | cat`], (_error, stdout, stderr) => resolve(stdout + stderr))
+    })
+    try {
+      const nothing = await run(["", "", "", "", ""])
+      expect(nothing).toContain("Nothing changed.")
+      expect(nothing).not.toContain("restarted")
+      const output = await run(["sonarr.local", url, "wrong-key", url, "web-page", url, "other-app", "http://127.0.0.1:99999", "k", url.replace("//", "//me:hidden@"), "right-key", `${url}/`, "right-key", "http://127.0.0.1:1", "k", "", "", "", ""])
+      expect(output).toContain("needs to start with http://")
+      expect(output).toContain("Sonarr: it refused that key")
+      expect(output.match(/Sonarr: something answered there \(HTTP 200\), but not as sonarr does/gu)).toHaveLength(2)
+      expect(output).toContain("Sonarr: that is not a valid address")
+      expect(output).toContain("Sonarr: leave the user name and password out of the address")
+      expect(output).not.toContain("hidden")
+      expect(output).toContain("ok Sonarr is connected")
+      expect(output.indexOf("he deletes a film or episode that is plainly fake")).toBeLessThan(output.indexOf("Sonarr address"))
+      expect(output).toMatch(/Radarr: nothing answered there/u)
+      expect(output).toContain("now http://kept")
+      expect(output).toContain("restarted ouro-butler")
+      expect(output).not.toContain("right-key")
+      expect(JSON.parse(fs.readFileSync(path.join(bundle, "mcp/media-credentials.json"), "utf8"))).toEqual({ jellyfin: { url: "http://kept", apiKey: "kept" }, sonarr: { url, apiKey: "right-key" } })
+      expect(JSON.parse(fs.readFileSync(path.join(bundle, "agent.json"), "utf8"))).toEqual({ version: 2, mcpServers: { other: { command: "x" }, media: { command: "node", args: ["/home/ouro/AgentBundles/butler.ouro/mcp/media-mcp.mjs"] } } })
+      // A file the owner broke by hand is named, kept as it is, and never quoted: it may hold a key.
+      fs.writeFileSync(path.join(bundle, "agent.json"), '{\n  "secret": "hush",\n}')
+      const broken = await run([url, "right-key"])
+      expect(broken).toMatch(/STOPPED: \S+agent\.json is not valid JSON/u)
+      expect(broken).not.toContain("hush")
+      expect(fs.readFileSync(path.join(bundle, "agent.json"), "utf8")).toContain("hush")
+    } finally {
+      server.close()
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it("never replaces one of his files with nothing, and never writes through a link he left", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-write-"))
+    const file = path.join(dir, "house.json"), host = path.join(dir, "host-file")
+    const write = (from: string) => spawnSync("bash", ["-c", `set -euo pipefail\n${FILES}\n${from} | write_butler_file "${file}"`], { encoding: "utf8" })
+    try {
+      fs.writeFileSync(file, "kept")
+      fs.writeFileSync(host, "host")
+      fs.symlinkSync(host, `${file}.tmp`)
+      expect(write("false").status).toBe(1)
+      expect(fs.readFileSync(file, "utf8")).toBe("kept")
+      expect(write("printf new").status).toBe(0)
+      expect(fs.readFileSync(file, "utf8")).toBe("new")
+      expect(fs.readFileSync(host, "utf8")).toBe("host")
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+      expect(source).toContain('as_butler() { setpriv --reuid 10001 --regid 10001 --clear-groups "$@"; }')
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  describe("his vault", () => {
+    const block = between("# Whether his unlock phrase is on this server.", "printf '%s' \"$ANTHROPIC_KEY\" | ouro_stdin auth")
+    const HERE = "http://127.0.0.1:8743"
+    /** Runs step 4 on a pretend server. `phrase` is what \`vault status\` says first; creating the vault makes it available. */
+    function vault(options: { phrase: string; at?: string; data?: string; server?: string; createFails?: boolean }) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-vault-"))
+      const data = path.join(dir, "vault")
+      if (options.data) { fs.mkdirSync(data); fs.writeFileSync(path.join(data, options.data), "secrets") }
+      fs.writeFileSync(path.join(dir, "agent.json"), JSON.stringify(options.at ? { vault: { serverUrl: options.at } } : {}))
+      fs.writeFileSync(path.join(dir, "status"), options.phrase)
+      const result = spawnSync("bash", ["-c", `set -euo pipefail
+AGENT=butler BUNDLE="${dir}" VAULT_DATA="${data}" VAULT_URL=${HERE} VAULT_SERVER="${options.server ?? ""}" VAULT_EMAIL=a@b.c VAULT_IMAGE=v VAULT_CONTAINER=c VAULT_PORT=8743 TTY=/dev/null
+say() { :; }; ok() { echo "ok $*"; }; die() { echo "STOPPED: $*"; exit 1; }
+${AS_HIM}
+docker() { :; }; start_vault() { echo "start $1"; mkdir -p "$VAULT_DATA"; }
+ouro() { cat "${dir}/status"; }
+create() { echo "create" >&2; ${options.createFails ? "false" : `echo 'local unlock: available' > "${dir}/status"`}; }
+ouro_stdin() { cat > /dev/null; create; }; ouro_interactive() { create; }
+${block}`], { encoding: "utf8" })
+      const folders = fs.readdirSync(dir).filter((name) => name.startsWith("vault"))
+      const kept = folders.some((name) => options.data && fs.existsSync(path.join(dir, name, options.data)))
+      fs.rmSync(dir, { recursive: true, force: true })
+      return { output: result.stdout + result.stderr, status: result.status, folders, kept }
+    }
+
+    it("is made once, and opened again after that", () => {
+      const first = vault({ phrase: "local unlock: not checked" })
+      expect(first.output).toMatch(/start true[\s\S]*start false[\s\S]*ok vault ready/u)
+      const again = vault({ phrase: "local unlock: available", at: HERE, data: "db.sqlite3" })
+      expect(again.status, again.output).toBe(0)
+      expect(again.output).not.toMatch(/create|start true/u)
+      expect(again.folders).toEqual(["vault"])
+    })
+
+    it("is never deleted or replaced when its state is unknown", () => {
+      const unknown = vault({ phrase: "docker: no space left on device", at: HERE, data: "db.sqlite3" })
+      expect(unknown.status).toBe(1)
+      expect(unknown.output).toContain("no space left on device")
+      expect(unknown.output).toContain("could not tell whether he already has a vault")
+      expect(unknown.output).not.toMatch(/start|create/u)
+      expect(unknown.folders).toEqual(["vault"])
+      // Its phrase really is gone: it is moved aside, not deleted.
+      const unopened = vault({ phrase: "local unlock: missing", at: HERE, data: "db.sqlite3" })
+      expect(unopened.status, unopened.output).toBe(0)
+      expect(unopened.folders).toEqual(["vault", expect.stringMatching(/^vault\.unopened-\d{14}$/u)])
+      expect(unopened.kept).toBe(true)
+    })
+
+    it("stops when a restore brought his phrase without his vault, or the vault could not be made", () => {
+      const lost = vault({ phrase: "local unlock: available", at: HERE })
+      expect(lost.status).toBe(1)
+      expect(lost.output).toContain("his unlock phrase is here, but his vault is not")
+      const failed = vault({ phrase: "local unlock: not checked", createFails: true })
+      expect(failed.status).toBe(1)
+      expect(failed.output).toContain("creating the vault did not finish")
+    })
+
+    it("stays where it is: another server is refused, not ignored", () => {
+      const elsewhere = "https://vault.example.com"
+      expect(vault({ phrase: "local unlock: available", at: HERE, data: "db.sqlite3", server: elsewhere }).output).toContain("STOPPED: his vault is already on this server; run this again without --vault-server")
+      expect(vault({ phrase: "local unlock: available", at: elsewhere }).output).toContain(`STOPPED: his vault is already at ${elsewhere}; run this again with --vault-server ${elsewhere}`)
+      expect(vault({ phrase: "local unlock: available", at: elsewhere, server: `${elsewhere}/` }).status).toBe(0)
+      expect(vault({ phrase: "local unlock: not checked", server: elsewhere }).output).toContain("ok vault ready")
+    })
+
+    it("keeps its data and goes back to the old one when an update of it fails", () => {
+      const part = between("  # A newer installer may bring a newer vault.", '  install -d -m 0700 -o 0 -g 0 "$STAGE"\n  stage_from_image')
+      const update = (options: { image?: string; running?: boolean; fails?: string; copyFails?: boolean; unfinished?: string; answers?: boolean; gone?: boolean; stuck?: boolean }) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-vault-update-"))
+        fs.mkdirSync(path.join(dir, "vault"))
+        fs.writeFileSync(path.join(dir, "vault/db"), "good")
+        fs.mkdirSync(path.join(dir, "vault.before-update"))
+        fs.writeFileSync(path.join(dir, "vault.before-update/db"), "older")
+        if (options.unfinished) { fs.mkdirSync(path.join(dir, "vault.updating")); fs.writeFileSync(path.join(dir, "vault.updating/db"), options.unfinished) }
+        if (options.gone) fs.rmSync(path.join(dir, "vault"), { recursive: true })
+        const result = spawnSync("bash", ["-c", `set -euo pipefail
+VAULT_DATA="${dir}/vault" VAULT_CONTAINER=c VAULT_IMAGE=new
+ok() { echo "ok $*"; }; die() { echo "STOPPED: $*"; exit 1; }
+docker() { case "$1 \${3-}" in "inspect {{.Config.Image}} {{.State.Running}}") echo "${options.image ?? "old"} ${options.running ?? true}" ;; inspect*) echo ${options.image ?? "old"} ;; start*) echo > "${dir}/started-again" ;; esac; }
+vault_answers() { ${options.answers ?? true}; }
+${options.stuck ? "mv() { return 1; }" : ""}
+start_vault() { echo "start $VAULT_IMAGE"; if test "$VAULT_IMAGE" = "${options.fails ?? ""}"; then echo changed > "$VAULT_DATA/db"; return 1; fi; }
+${options.copyFails ? 'cp() { mkdir -p "$3"; return 1; }' : ""}
+${part}`], { encoding: "utf8" })
+        const read = (name: string) => fs.readFileSync(path.join(dir, name), "utf8")
+        const answer = { output: result.stdout + result.stderr, status: result.status, now: read("vault/db"), before: read("vault.before-update/db"), folders: fs.readdirSync(dir) }
+        fs.rmSync(dir, { recursive: true, force: true })
+        return answer
+      }
+      expect(update({})).toMatchObject({ status: 0, now: "good", before: "good", folders: ["vault", "vault.before-update"] })
+      expect(update({ image: "new" }).output).toBe("")
+      expect(update({ image: "new", running: false }).output).toContain("start new")
+      expect(update({ image: "new", answers: false }).output).toContain("start new")
+      const failed = update({ fails: "new" })
+      expect(failed).toMatchObject({ status: 1, now: "good", before: "older", folders: ["vault", "vault.before-update", expect.stringMatching(/^vault\.failed-/u)] })
+      // One cut off partway: the copy from before is what counts, unless the new vault got as far as working.
+      expect(update({ image: "new", running: false, unfinished: "from before", answers: false })).toMatchObject({ status: 0, now: "from before", before: "from before" })
+      // Running is not working: one that never answers is put back and started again, and the owner hears it.
+      const silent = update({ image: "new", unfinished: "from before", answers: false })
+      expect(silent).toMatchObject({ status: 0, now: "from before", before: "from before" })
+      expect(silent.output).toMatch(/his vault is as it was before[\s\S]*vault\.failed-[\s\S]*start new/u)
+      // One that worked and was used since is never swapped for the old copy, even when a newer image is due.
+      expect(update({ image: "old", unfinished: "from before" })).toMatchObject({ status: 0, now: "good", before: "good", folders: ["vault", "vault.before-update"] })
+      // Cut off between the two renames.
+      expect(update({ unfinished: "from before", gone: true, answers: false })).toMatchObject({ status: 0, now: "from before" })
+      // A rename that fails stops everything, with both copies where they were.
+      expect(update({ unfinished: "from before", answers: false, stuck: true })).toMatchObject({ status: 1, now: "good", before: "older", folders: ["vault", "vault.before-update", "vault.updating"] })
+      expect(update({ image: "new", unfinished: "from before" })).toMatchObject({ status: 0, now: "good", before: "from before", folders: ["vault", "vault.before-update"] })
+      expect(failed.output).toMatch(/start new[\s\S]*start old[\s\S]*STOPPED: the new vault did not start/u)
+      const full = update({ copyFails: true })
+      expect(full).toMatchObject({ status: 1, now: "good", before: "older", folders: ["started-again", "vault", "vault.before-update"] })
+      expect(full.output).toContain("STOPPED: could not copy his vault")
+    })
+  })
+
+  it("has root read his files only as him", () => {
+    // Every program that opens one of his files runs through as_butler: root would follow a link he left there.
+    const asRoot = [...source.matchAll(/^(.*?)(?<!as_butler )\bnode -e '[^']*'(.*)$/gmu)].map(([, before, after]) => `${before} ... ${after}`)
+    expect(asRoot.length).toBeGreaterThan(3)
+    for (const call of asRoot) expect(call).not.toMatch(/\$BUNDLE|\$CREDENTIALS|"\$1"/u)
+    for (const name of ["where=$(", "FILE=$CREDENTIALS ", "REMOTE_VAULT=$(", "AT=$("]) expect(source).toContain(`${name}as_butler node -e`)
   })
 
   it("never puts a secret on a command line", () => {
@@ -92,7 +311,7 @@ describe("Unraid first-install script", () => {
     const start = source.indexOf('if test -n "$UPDATE"; then\n  say "2.')
     const block = source.slice(start, source.indexOf("\nfi\n", start) + 4)
     const run = (upgrade: number, verify: number) => spawnSync("bash", ["-c", `set -euo pipefail
-UPDATE=1 VERSION=0.2.0-alpha.3 IMAGE=img STAGE=/stage
+UPDATE=1 VERSION=0.2.0-alpha.3 IMAGE=img STAGE=/stage VAULT_DATA=/no-vault-here
 say() { echo "say $*"; }; die() { echo "die $*"; exit 1; }
 docker() { echo "docker $*" >&2; }; install() { echo "install $*"; }
 stage_from_image() { echo "stage $*"; }; run_detached() { echo "detached $*"; return ${upgrade}; }
@@ -106,6 +325,136 @@ echo "went on to install"`], { encoding: "utf8" })
     expect(run(1, 0).stdout).toContain("die the update did not finish")
     expect(run(0, 1).stdout).toContain("verify found a problem")
     expect(source).toContain('die "no installed Butler to update; run this without --update to install one"')
+  })
+
+  describe("--uninstall", () => {
+    const start = source.indexOf('if test -n "$UNINSTALL"; then\n')
+    const block = source.slice(start, source.indexOf("\nfi\n", start) + 4)
+    const OURS = "Butler RO 20261223120000"
+
+    // A pretend server: the block runs unchanged except that its absolute paths start in a temporary folder.
+    function uninstall(answers: string, options: { stop?: string; stopBefore?: string; vaultAt?: string; keyFails?: boolean; upgrading?: boolean } = {}) {
+      const host = fs.mkdtempSync(path.join(os.tmpdir(), "butler-uninstall-"))
+      const put = (file: string, body = "x") => {
+        fs.mkdirSync(path.dirname(path.join(host, file)), { recursive: true })
+        fs.writeFileSync(path.join(host, file), body)
+      }
+      put("boot/config/go", [
+        "#!/bin/bash",
+        "/bin/bash /boot/config/custom/ouro-events/bootstrap-spool.sh --mount",
+        "/usr/local/sbin/emhttp",
+        "setsid /bin/sh /boot/config/custom/ouro-authority/gateway-supervisor.sh >/dev/null 2>&1 & # ouro-authority-gateway",
+        '(crontab -l; echo "*/2 * * * * /bin/sh /boot/config/custom/ouro-authority/gateway-keeper-watchdog.sh") | crontab -',
+        "echo the owner's own line", "",
+      ].join("\n"))
+      put("boot/config/stop", options.stop ?? "#!/bin/bash\n# Ouro authority stop hook (run by Unraid)\n")
+      if (options.stopBefore) put("boot/config/stop.before-butler", options.stopBefore)
+      put("mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/agent.json", JSON.stringify({ vault: { serverUrl: options.vaultAt ?? "http://127.0.0.1:8743" } }))
+      put("var/lib/docker/unraid-autostart", "jellyfin 5\nouro-butler 0\nouro-butler-friend 3\n")
+      put("crontab", "0 4 * * * the owner's own job\n*/2 * * * * /bin/sh gateway-keeper-watchdog.sh\n")
+      put("boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml")
+      put("boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml")
+      for (const [i, name] of [OURS, "Butler RW 20261223120000", "Butler of mine", "Backup"].entries()) {
+        put(`boot/config/plugins/dynamix.my.servers/keys/${i}.json`, JSON.stringify({ name }))
+      }
+      put("boot/config/custom/ouro-events/bootstrap-spool.sh")
+      put("boot/config/custom/ouro-authority/start.sh")
+      put("boot/config/custom/ouro-butler/docker-man-template-transaction.json")
+      put("boot/config/custom/mine.sh")
+      put("mnt/user/appdata/ouro-authority/incoming-token")
+      put("mnt/user/appdata/ouro-butler/agent/TACIT.md")
+      put("mnt/user/appdata/jellyfin/data")
+      put("run/cgroup2-unraid.pid", "")
+      fs.mkdirSync(path.join(host, "sys/fs/cgroup/ouro-authority/ouro-keep"), { recursive: true })
+      const moved = `APPDATA=/mnt/user/appdata/ouro-butler\nBUNDLE=/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro\nAUTHORITY=/mnt/user/appdata/ouro-authority\nEVENTS=/boot/config/custom/ouro-events\n${block}`
+        .replace(/(^|[\s="])\/(boot|run|var\/lib|sys|mnt)\//gmu, `$1${host}/$2/`)
+      const script = `set -euo pipefail
+UNINSTALL=1 CONTAINER=ouro-butler VAULT_CONTAINER=ouro-butler-vault VAULT_IMAGE=vaultwarden/server:1 TTY=/dev/null
+CALLS=${host}/calls; ANSWERS=${JSON.stringify(answers)}
+say() { echo "say $*"; }; ok() { echo "ok $*"; }; die() { echo "die $*"; exit 1; }
+${AS_HIM}
+confirm() { echo "ask $*"; local a=\${ANSWERS:0:1}; ANSWERS=\${ANSWERS:1}; test "$a" = y; }
+docker() { echo "docker $*" >> "$CALLS"; case "$1" in images) printf '%s\\n' ghcr.io/ourostack/butler:0.2.0-alpha.3 jellyfin/jellyfin:latest ;; container) case "$3" in ouro-butler|ouro-butler-vault) ;; *) false ;; esac ;; esac; }
+pgrep() { case "$*" in *butler-upgrade*) ${options.upgrading ? "true" : "false"} ;; *) false ;; esac; }
+pkill() { echo "pkill $*" >> "$CALLS"; return 1; }
+crontab() { if test "$1" = -l; then cat ${host}/crontab; else cat > ${host}/crontab.new; mv ${host}/crontab.new ${host}/crontab; fi; }
+mountpoint() { true; }; umount() { echo "umount $*" >> "$CALLS"; }
+unraid-api() { echo "unraid-api $*" >> "$CALLS"; ${options.keyFails ? "false" : "true"}; }
+${moved}
+echo "went on to install"`
+      const result = spawnSync("bash", ["-c", script], { encoding: "utf8" })
+      const read = (file: string) => fs.readFileSync(path.join(host, file), "utf8")
+      const has = (file: string) => fs.existsSync(path.join(host, file))
+      return { ...result, read, has, calls: has("calls") ? read("calls") : "", done: () => fs.rmSync(host, { recursive: true, force: true }) }
+    }
+
+    it("takes away everything the installer made, nothing of the owner's, and keeps his files unless told", () => {
+      const run = uninstall("yn")
+      try {
+        expect(run.status, run.stdout + run.stderr).toBe(0)
+        expect(run.stdout).not.toContain("went on to install")
+        expect(run.read("boot/config/go")).toBe("#!/bin/bash\n/usr/local/sbin/emhttp\necho the owner's own line\n")
+        expect(run.read("crontab")).toBe("0 4 * * * the owner's own job\n")
+        expect(run.read("var/lib/docker/unraid-autostart")).toBe("jellyfin 5\nouro-butler-friend 3\n")
+        for (const gone of ["boot/config/stop", "boot/config/go.butler", "boot/config/custom/ouro-authority", "boot/config/custom/ouro-butler", "boot/config/custom/ouro-events",
+          "boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml", "mnt/user/appdata/ouro-authority", "sys/fs/cgroup/ouro-authority", "run/ouro-authority-shutdown"]) expect(run.has(gone), gone).toBe(false)
+        for (const kept of ["boot/config/custom/mine.sh", "boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml", "mnt/user/appdata/jellyfin/data", "mnt/user/appdata/ouro-butler/agent/TACIT.md"]) expect(run.has(kept), kept).toBe(true)
+        expect(run.calls.match(/^unraid-api .*$/gmu)).toEqual([OURS, "Butler RW 20261223120000"].map((name) => `unraid-api apikey --delete --name ${name} --json`))
+        expect(run.calls.match(/^docker rm.*$/gmu)).toEqual(["docker rm -f ouro-butler-vault", "docker rm -f ouro-butler", "docker rmi ghcr.io/ourostack/butler:0.2.0-alpha.3", "docker rmi vaultwarden/server:1"])
+        expect(run.stdout).not.toContain("his vault account")
+        expect(run.stdout).toContain("The Butler is off this server.")
+        expect(run.stdout).toContain("His files are still in")
+      } finally { run.done() }
+    })
+
+    it("deletes his files only on a second yes, and touches nothing on a no", () => {
+      const all = uninstall("yy")
+      try {
+        expect(all.status, all.stdout + all.stderr).toBe(0)
+        expect(all.has("mnt/user/appdata/ouro-butler")).toBe(false)
+        expect(all.has("mnt/user/appdata/jellyfin/data")).toBe(true)
+      } finally { all.done() }
+      for (const run of [uninstall("n"), uninstall("yy", { upgrading: true })]) {
+        try {
+          expect(run.status).toBe(1)
+          expect(run.calls).toBe("")
+          expect(run.has("mnt/user/appdata/ouro-authority/incoming-token")).toBe(true)
+          expect(run.read("crontab")).toContain("gateway-keeper-watchdog")
+        } finally { run.done() }
+      }
+    })
+
+    it("puts back the shutdown script the install moved aside, and names a vault account kept elsewhere", () => {
+      const run = uninstall("yy", { stopBefore: "#!/bin/bash\necho mine\n", vaultAt: "https://vault.example.com" })
+      try {
+        expect(run.status, run.stdout + run.stderr).toBe(0)
+        expect(run.read("boot/config/stop")).toBe("#!/bin/bash\necho mine\n")
+        expect(run.has("boot/config/stop.before-butler")).toBe(false)
+        expect(run.stdout).toContain("his vault account: delete it at https://vault.example.com")
+      } finally { run.done() }
+    })
+
+    it("leaves someone else's stop file, and says what it could not remove", () => {
+      const run = uninstall("yn", { stop: "#!/bin/bash\necho mine\n", keyFails: true })
+      try {
+        expect(run.status).toBe(1)
+        expect(run.read("boot/config/stop")).toContain("echo mine")
+        expect(run.stdout).toContain("this is still here:")
+        expect(run.stdout).toContain(`the Unraid API key "${OURS}": delete it in Settings`)
+      } finally { run.done() }
+    })
+  })
+
+  it("keeps the addresses and containers the owner listed when it installs over his kept files", () => {
+    const code = /HOUSEHOLD_NAME=\$HOUSEHOLD_NAME as_butler node -e '([\s\S]*?)' "\$BUNDLE\/house\/house\.json"/u.exec(source)?.[1] ?? ""
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-house-"))
+    const file = path.join(dir, "house.json")
+    const write = () => JSON.parse(spawnSync(process.execPath, ["-e", code, file], { encoding: "utf8", env: { OWNER_NAME: "Sam", BUTLER_NAME: "Butler", HOUSEHOLD_NAME: "home" } }).stdout)
+    try {
+      expect(write()).toEqual({ ownerName: "Sam", butlerName: "Butler", householdName: "home", publicEndpoints: [], requiredContainers: [] })
+      fs.writeFileSync(file, JSON.stringify({ ownerName: "Old", publicEndpoints: [{ name: "Site", url: "https://example.com" }], requiredContainers: ["web"] }))
+      expect(write()).toEqual({ ownerName: "Sam", butlerName: "Butler", householdName: "home", publicEndpoints: [{ name: "Site", url: "https://example.com" }], requiredContainers: ["web"] })
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   })
 
   it("asks his releases for the newest version, and names the address people download it from", () => {

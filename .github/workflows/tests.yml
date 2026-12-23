@@ -79,6 +79,7 @@ jobs:
           tags: butler:test
           cache-from: type=gha,scope=butler-amd64
       - run: scripts/smoke-image.sh butler:test
+      - run: scripts/smoke-install.sh butler:test
 
   # The one check main requires, so a job can be added or split without changing the repository's settings.
   tests:

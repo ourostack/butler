@@ -4,7 +4,7 @@
 </p>
 <!-- ourostack:brand:end -->
 
-# Ouro Butler
+# Media Server Butler
 
 **An agent that looks after your Unraid server, and talks to you about it on Telegram.**
 
@@ -16,7 +16,7 @@ He notices when something your household counts on stops working, fixes what you
 
 ## Install
 
-You need Unraid 7.2 or newer with Docker on, an [Anthropic API key](https://console.anthropic.com/settings/keys), a Telegram bot from [@BotFather](https://t.me/BotFather), an email address for his vault, and about ten minutes. In the Unraid web terminal:
+You need Unraid 7.2 or newer with Docker on, an [Anthropic API key](https://console.anthropic.com/settings/keys), a Telegram bot from [@BotFather](https://t.me/BotFather), and about ten minutes. In the Unraid web terminal:
 
 ```bash
 curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
@@ -34,17 +34,22 @@ It asks a few questions, reads secrets with the terminal's echo off, and says wh
 - **Stays quiet otherwise.** You hear from him when there's something to decide or something done.
 - **Learns your house.** What he learns is kept in plain files on your server, and you can edit every one.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/chat-dark.png">
+  <img src="docs/chat-light.png" alt="A made-up chat. You: What's up? Butler: Two things need a look: the library service is down, and storage is at 76%. I would start with the library. You: Is the TV working? Butler: Playback is up. New downloads are stuck because the provider's sign-in failed. I haven't changed anything. Want me to keep watching it?" width="640">
+</picture>
+
 ## What he can't do without you
 
 - **Commands on the server itself** wait for your yes in Telegram. A small root service outside his container asks, checks the answer and runs them; he can't.
 - **Restarting an app** waits for your yes too, unless you've told him he may restart that one.
 - **Your Telegram bot's token** stays with the root service, and he talks through it.
 
-He does look after downloads by himself: if you connect Sonarr or Radarr, he clears stuck ones and asks for another copy. [Security](SECURITY.md) says what is enforced from outside and what rests on his own rules.
+He does look after downloads by himself: if you [connect Sonarr or Radarr](deploy/unraid/INSTALL.md#connect-your-media-apps), he clears stuck ones, asks for another copy, fetches what you monitor but don't have, and deletes a file that is plainly fake. [Security](SECURITY.md) says what is enforced from outside and what rests on his own rules.
 
 ## Updates
 
-Download the installer again and run it with `--update`. It moves him to the newest [release](https://github.com/ourostack/butler/releases), and puts the old one back if the new one doesn't start.
+Download the installer again and run it with `--update`. It moves him to the newest [release](https://github.com/ourostack/butler/releases), and puts the old one back if the new one doesn't start. `--uninstall` removes him, and asks before it deletes what he has learned.
 
 ## Build him
 

@@ -1,26 +1,32 @@
 #!/bin/bash
-# Ouro Butler installer for Unraid 7.2 or newer.
+# Media Server Butler installer for Unraid 7.2 or newer.
 #
 # Run it as root in the Unraid web terminal. Download it and read it first if you like:
 #   curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
 #   bash /tmp/ouro-butler-install.sh
 # Later, move an installed Butler to the newest release:
 #   bash /tmp/ouro-butler-install.sh --update
+# Connect your media apps, or change how he reaches them:
+#   bash /tmp/ouro-butler-install.sh --media
+# Or take him off this server:
+#   bash /tmp/ouro-butler-install.sh --uninstall
 #
 # What it does, in order (each step says what it is doing as it goes):
 #   1. checks this is Unraid 7.2+, as root, with Docker running and no Butler installed yet
-#   2. asks for your name, the Butler's name, a vault email, your Anthropic API key and your Telegram bot token
+#   2. asks for your name, the Butler's name, your Anthropic API key and your Telegram bot token
 #      (secrets are read with the terminal's echo off and never appear in a command line)
 #   3. pulls the Butler image and seeds the Butler's files under /mnt/user/appdata/ouro-butler
-#   4. creates the Butler's vault (you choose its unlock phrase) and stores the Anthropic key in it
+#   4. starts a small vault for his secrets on this server, which only this server can reach, and stores the key in it
 #   5. creates two Unraid API keys for the Butler (read-only, and read plus Docker update) and stores them in the vault
 #   6. finds your Telegram user id when you message the bot, then installs the root authority that holds the bot
 #      token and starts the Butler
 #
 # Options:
 #   --update                    move the installed Butler to the newest release; he goes back to the old one if it fails
+#   --media                     connect Sonarr, Radarr, Prowlarr, Jellyseerr and Jellyfin; every one is optional
+#   --uninstall                 remove him and everything this installer set up; it asks before deleting his files
 #   --version <0.2.0-alpha.N>   use this release instead of the newest one
-#   --vault-server <url>        use your own Vaultwarden-compatible server instead of https://vault.ouro.bot
+#   --vault-server <url>        keep his secrets on your own Vaultwarden server instead; it must allow new accounts
 #   --help                      print this header
 set -euo pipefail
 umask 077
@@ -33,12 +39,20 @@ STAGE=$APPDATA/installer
 AUTHORITY=/mnt/user/appdata/ouro-authority
 EVENTS=/boot/config/custom/ouro-events
 CONTAINER=ouro-butler
+# His vault: Vaultwarden, listening only on this server itself. The digest covers amd64 and arm64.
+VAULT_CONTAINER=ouro-butler-vault
+VAULT_IMAGE=vaultwarden/server:1.38.0-alpine@sha256:2a74f1a9c84a5c51a516e506628b0ceadc4b86d59612857a724f4a0f91aa9707
+VAULT_DATA=$APPDATA/vault
+VAULT_PORT=8743
+VAULT_URL=http://127.0.0.1:$VAULT_PORT
 # The machine id keeps the name sanctuary. The agent name is the one the image runs, read once it is pulled (step 3).
 MACHINE_ID=sanctuary
 AGENT=
 TTY=/dev/tty
 VERSION=""
 UPDATE=""
+UNINSTALL=""
+MEDIA=""
 VAULT_SERVER=""
 
 say() { printf '\n== %s\n' "$*"; }
@@ -68,12 +82,15 @@ confirm() { local reply; ask reply "$1 (y/n)" n; case "$reply" in y|Y|yes|YES) r
 while (($# > 0)); do
   case "$1" in
     --update) UPDATE=1; shift ;;
+    --uninstall) UNINSTALL=1; shift ;;
+    --media) MEDIA=1; shift ;;
     --version) VERSION="${2:?--version needs a value, for example 0.2.0-alpha.3}"; shift 2 ;;
     --vault-server) VAULT_SERVER="${2:?--vault-server needs a URL}"; shift 2 ;;
     --help|-h) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
+test "$UPDATE$MEDIA$UNINSTALL" = "" || test "$UPDATE$MEDIA$UNINSTALL" = 1 || die "choose one of --update, --media and --uninstall"
 
 # The ouro CLI from the Butler image, run against the Butler's own files as the Butler's user.
 ouro() {
@@ -95,13 +112,51 @@ ouro_interactive() {
     --entrypoint node "$IMAGE" /opt/ouro/dist/heart/daemon/ouro-entry.js "$@" < "$TTY"
 }
 
-# Write a private file owned by the Butler's user from stdin.
+# His folders are his to change, so root never reads or writes there itself: a link he left could point it anywhere.
+as_butler() { setpriv --reuid 10001 --regid 10001 --clear-groups "$@"; }
+# Write a private file of his from stdin. Nothing on stdin means what made it failed, so the old file stays.
 write_butler_file() {
-  local path=$1
-  cat > "$path.tmp.$$"
-  chown 10001:10001 "$path.tmp.$$"
-  chmod 0600 "$path.tmp.$$"
-  mv -f "$path.tmp.$$" "$path"
+  as_butler sh -c 'umask 077; rm -f "$1.tmp" && cat > "$1.tmp" && test -s "$1.tmp" && mv -f "$1.tmp" "$1" || { rm -f "$1.tmp"; exit 1; }' sh "$1"
+}
+# Stops when a file an owner may have edited can't be read, and says where. It never prints what is in it, which may be a key.
+check_json() {
+  test -e "$1" || return 0
+  local where
+  where=$(as_butler node -e 'try { JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")) } catch (e) { if (e.code) { console.log(e.code); process.exit(1) }; console.log(/line \d+ column \d+/.exec(e.message)?.[0] ?? (/end of JSON/.test(e.message) ? "its end" : "")); process.exit(1) }' "$1") && return 0
+  case $where in
+    E*) die "his own user can't read $1 ($where). Give it back to him with: chown 10001:10001 $1; every folder above it has to let others pass through too. Nothing was changed" ;;
+    *) die "$1 is not valid JSON${where:+ (look near $where)}. Fix it, then run this again; nothing was changed" ;;
+  esac
+}
+
+# Waits up to a minute for his vault to answer. A running container is not enough: it may be stuck, or the port someone else's.
+vault_answers() {
+  local answered state
+  for _ in $(seq 60); do
+    if node -e 'fetch(process.argv[1]).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$VAULT_URL/alive"; then answered=1; else answered=""; fi
+    sleep 1
+    # If something else already has the port, the container has stopped by now.
+    state=$(docker inspect --format '{{.State.Running}}' "$VAULT_CONTAINER" 2>/dev/null) || return 1
+    test "$state" = true || return 1
+    test -z "$answered" || return 0
+  done
+  return 1
+}
+# Starts his vault. It takes new accounts only while his is being made: start_vault <true|false>
+start_vault() {
+  local restart=unless-stopped
+  test "$1" = false || restart=no
+  docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+  install -d -m 0700 -o 10001 -g 10001 "$VAULT_DATA"
+  docker run -d --name "$VAULT_CONTAINER" --network host --restart "$restart" --user 10001:10001 \
+    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+    --mount "type=bind,src=$VAULT_DATA,dst=/data" \
+    -e ROCKET_ADDRESS=127.0.0.1 -e "ROCKET_PORT=$VAULT_PORT" -e "DOMAIN=$VAULT_URL" \
+    -e "SIGNUPS_ALLOWED=$1" -e SIGNUPS_VERIFY=false -e INVITATIONS_ALLOWED=false -e SHOW_PASSWORD_HINT=false \
+    -e WEB_VAULT_ENABLED=false -e SENDS_ALLOWED=false "$VAULT_IMAGE" >/dev/null || return 1
+  if vault_answers && test "$(docker inspect --format '{{.RestartCount}}' "$VAULT_CONTAINER")" = 0; then return 0; fi
+  docker logs --tail 20 "$VAULT_CONTAINER" >&2 || true
+  return 1
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -117,11 +172,172 @@ command -v node >/dev/null || die "node is missing (Unraid 7.2 ships it at /usr/
 command -v unraid-api >/dev/null || die "unraid-api is missing (Unraid 7.2 ships it)"
 docker info >/dev/null 2>&1 || die "Docker is not running; start it in Settings > Docker"
 ok "node, unraid-api and Docker are available"
+
+if test -n "$MEDIA"; then
+  docker container inspect "$CONTAINER" >/dev/null 2>&1 && test -f "$BUNDLE/agent.json" || die "no installed Butler to connect; run this without --media to install one"
+  # The folder he sees his files at, which carries the name his image runs him as.
+  HOME_IN_CONTAINER=$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$CONTAINER" | grep '/AgentBundles/[a-z]*\.ouro$') || die "his container does not mount his files"
+  CREDENTIALS=$BUNDLE/mcp/media-credentials.json
+  check_json "$BUNDLE/agent.json"
+  check_json "$CREDENTIALS"
+  # media_app <url|check|save> <app> <default address>: reads the saved address, tries the one given, or saves it. The key is in the environment, never on a command line.
+  media_app() {
+    FILE=$CREDENTIALS as_butler node -e '
+      const fs = require("node:fs"), [action, app, address] = process.argv.slice(1)
+      const check = { sonarr: ["/api/v3/system/status", "X-Api-Key"], radarr: ["/api/v3/system/status", "X-Api-Key"], prowlarr: ["/api/v1/system/status", "X-Api-Key"], jellyseerr: ["/api/v1/settings/main", "X-Api-Key"], jellyfin: ["/System/Info", "X-Emby-Token"] }
+      const field = { sonarr: "version", radarr: "version", prowlarr: "version", jellyseerr: "applicationTitle", jellyfin: "Version" }
+      const saved = fs.existsSync(process.env.FILE) ? JSON.parse(fs.readFileSync(process.env.FILE, "utf8")) : {}
+      const url = (address ?? "").replace(/\/+$/, "")
+      const no = (why) => { console.log(why); process.exit(1) }
+      if (action === "url") console.log(saved[app]?.url ?? "")
+      else if (action === "save") process.stdout.write(`${JSON.stringify({ ...saved, [app]: { url, apiKey: process.env.KEY } }, null, 2)}\n`)
+      else if (!URL.canParse(url)) no("that is not a valid address")
+      else if (new URL(url).username || new URL(url).password) no("leave the user name and password out of the address")
+      else fetch(url + check[app][0], { headers: { [check[app][1]]: process.env.KEY, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(15000) }).then(async (r) => {
+        if (r.status === 401 || r.status === 403) no("it refused that key")
+        const body = await r.json().catch(() => null)
+        if (!r.ok || body === null || typeof body !== "object" || !(field[app] in body)) no(`something answered there (HTTP ${r.status}), but not as ${app} does`)
+      }).catch((e) => no(e.name === "TimeoutError" ? "nothing answered within 15 seconds" : /CERT|SELF_SIGNED/.test(e.cause?.code) ? "this server does not trust its certificate; use its http:// address" : `nothing answered there (${e.cause?.code ?? e.name})`))
+    ' "$@"
+  }
+  say "2. connecting your media apps"
+  printf '\nOnce Sonarr or Radarr is connected, he does three things there without asking you:\n  - he clears stuck downloads and asks for another copy\n  - once a day he looks for films and episodes you monitor but don'\''t have, and downloads them\n  - he deletes a film or episode that is plainly fake: far too short, or a film from before its digital release\n' > "$TTY"
+  printf '\nGive the address you open each app at, on this server or another. Press Enter to leave an app as it is.\nEach API key is in that app under Settings > General (in Jellyfin: Dashboard > API Keys).\n' > "$TTY"
+  CONNECTED=""
+  for LINE in "Sonarr sonarr 8989" "Radarr radarr 7878" "Prowlarr prowlarr 9696" "Jellyseerr jellyseerr 5055" "Jellyfin jellyfin 8096"; do
+    read -r NAME APP PORT <<< "$LINE"
+    printf '\n' > "$TTY"
+    NOW=$(media_app url "$APP")
+    while true; do
+      ask URL "$NAME address (${NOW:+now $NOW; }for example http://127.0.0.1:$PORT)" ""
+      test -n "$URL" || break
+      [[ "$URL" =~ ^https?://[^[:space:]]+$ ]] || { printf '  that address needs to start with http:// or https://\n' > "$TTY"; continue; }
+      ask_secret KEY "$NAME API key"
+      if ! WHY=$(KEY=$KEY media_app check "$APP" "$URL"); then
+        printf '  %s: %s. Try again, or press Enter to skip.\n' "$NAME" "$WHY" > "$TTY"
+        continue
+      fi
+      KEY=$KEY media_app save "$APP" "$URL" | write_butler_file "$CREDENTIALS"
+      ok "$NAME is connected"
+      CONNECTED=1
+      break
+    done
+  done
+  unset KEY
+  test -n "$CONNECTED" || { say "done"; printf 'Nothing changed.\n'; exit 0; }
+  as_butler node -e '
+    const fs = require("node:fs"), config = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))
+    config.mcpServers = { ...config.mcpServers, media: { ...config.mcpServers?.media, command: "node", args: [`${process.argv[2]}/mcp/media-mcp.mjs`] } }
+    process.stdout.write(`${JSON.stringify(config, null, 2)}\n`)
+  ' "$BUNDLE/agent.json" "$HOME_IN_CONTAINER" | write_butler_file "$BUNDLE/agent.json"
+  say "3. restarting him so he picks them up"
+  docker restart "$CONTAINER" >/dev/null || die "his container did not restart; start it on the Docker tab"
+  say "done"
+  printf 'Ask him "what is downloading?" in Telegram in a minute or two.\n'
+  exit 0
+fi
+
+if test -n "$UNINSTALL"; then
+  FLASH=/boot/config
+  LEFT=""
+  left() { LEFT="$LEFT$1"$'\n'; printf '  left %s\n' "$1"; }
+  # Unraid's own command deletes a key by name; the names are the ones step 5 of an install makes.
+  butler_keys() {
+    node -e '
+      const fs = require("node:fs"), dir = process.argv[1]
+      for (const file of fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".json")) : []) {
+        const { name } = JSON.parse(fs.readFileSync(`${dir}/${file}`, "utf8"))
+        if (/^Butler R[OW] [0-9]{14}$/.test(name)) console.log(name)
+      }' "$FLASH/plugins/dynamix.my.servers/keys"
+  }
+  ! pgrep -f '[s]anctuary-butler-upgrade.mjs' >/dev/null || die "an install or update is still running; let it finish, then run this again"
+  printf '\nThis stops the Butler and removes his container, his root service, its start-up hooks, and his Unraid API keys.\n' > "$TTY"
+  confirm "Remove the Butler from this server" || die "nothing was removed"
+  DELETE_FILES=""
+  if test -d "$APPDATA"; then
+    printf '\nHis files are in %s: what he has learned about your home, and his vault.\nKeep them and a later install picks up where he left off. Deleting them cannot be undone.\n' "$APPDATA" > "$TTY"
+    ! confirm "Delete his files too" || DELETE_FILES=1
+  fi
+  # Where his vault is, when it is an account on a server the owner chose.
+  REMOTE_VAULT=$(as_butler node -e 'try { console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl) } catch {}' "$BUNDLE/agent.json" | grep -v '^http://127\.0\.0\.1:' || true)
+
+  say "2. stopping him"
+  # The flag and the schedule go first: the watchdog would start the service again.
+  touch /run/ouro-authority-shutdown
+  if CRON=$(crontab -l 2>/dev/null); then
+    printf '%s\n' "$CRON" | sed '/gateway-keeper-watchdog/d' | crontab - || left "the gateway-keeper-watchdog line in root's crontab"
+  fi
+  pkill -f "^/bin/sh $FLASH/custom/ouro-authority/[g]ateway-supervisor" || true
+  pkill -f "$AUTHORITY/[p]ackage/" || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "$AUTHORITY/[p]ackage/" >/dev/null || break; sleep 1; done
+  pkill -9 -f "$AUTHORITY/[p]ackage/" || true
+  for NAME in "$VAULT_CONTAINER" "$CONTAINER" "$CONTAINER-staging" "$CONTAINER-rollback" "$CONTAINER-legacy-evidence" ouro-butler-installer-assets; do
+    ! docker container inspect "$NAME" >/dev/null 2>&1 || docker rm -f "$NAME" >/dev/null || left "the container $NAME"
+  done
+  ok "the Butler and his root service are stopped"
+
+  say "3. removing what the installer set up"
+  if test -f "$FLASH/go"; then
+    sed -i.butler -e '\#/custom/ouro-authority/#d' -e '\#/custom/ouro-events/bootstrap-spool\.sh#d' "$FLASH/go" && rm -f "$FLASH/go.butler" || left "the ouro lines in $FLASH/go"
+  fi
+  # Unraid runs this file at shutdown. The owner's own is left alone, or put back if the install moved it aside.
+  if grep -q '^# Ouro authority stop hook' "$FLASH/stop" 2>/dev/null; then
+    if test -f "$FLASH/stop.before-butler"; then mv -f "$FLASH/stop.before-butler" "$FLASH/stop" || left "your own shutdown script, in $FLASH/stop.before-butler"
+    else rm -f "$FLASH/stop"; fi
+  elif test -f "$FLASH/stop.before-butler"; then
+    left "$FLASH/stop.before-butler, a shutdown script of yours from before he was installed"
+  fi
+  AUTOSTART=/var/lib/docker/unraid-autostart
+  if test -f "$AUTOSTART"; then
+    sed -i.butler -E '/^ouro-butler(-rollback|-staging|-legacy-evidence)?([[:space:]]|$)/d' "$AUTOSTART" && rm -f "$AUTOSTART.butler" || left "the ouro-butler line in $AUTOSTART"
+  fi
+  rm -f "$FLASH/plugins/dockerMan/templates-user/my-ouro-butler.xml"
+  if mountpoint -q "$EVENTS/spool"; then umount "$EVENTS/spool" || left "the mount $EVENTS/spool"; fi
+  rm -f "$EVENTS/bootstrap-spool.sh"
+  rmdir "$EVENTS/spool" "$EVENTS" 2>/dev/null || true
+  rm -rf "$FLASH/custom/ouro-authority" "$FLASH/custom/ouro-butler" /run/ouro-authority /var/lib/ouro-authority "$AUTHORITY" || left "some of the root service's files (above)"
+  # An older service paused Unraid's cgroup cleaner; let it run again.
+  REAPER=$(cat /run/cgroup2-unraid.pid 2>/dev/null || true)
+  test -z "$REAPER" || kill -CONT "$REAPER" 2>/dev/null || true
+  CGROUP=/sys/fs/cgroup/ouro-authority
+  test ! -d "$CGROUP" || find "$CGROUP" -depth -type d -exec rmdir {} \; || left "$CGROUP (a restart clears it)"
+  rm -f /run/ouro-authority-maintenance /run/ouro-authority-shutdown
+  ok "the root service, its start-up hooks and the Docker template are gone"
+
+  KEYS=$(butler_keys) || left "the Butler's Unraid API keys: delete them in Settings > Management Access > API Keys"
+  while IFS= read -r NAME; do
+    test -n "$NAME" || continue
+    if unraid-api apikey --delete --name "$NAME" --json >/dev/null 2>&1 < /dev/null; then ok "deleted the Unraid API key \"$NAME\""
+    else left "the Unraid API key \"$NAME\": delete it in Settings > Management Access > API Keys"; fi
+  done <<< "$KEYS"
+  for REFERENCE in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^ghcr\.io/ourostack/(ouroboros-)?butler:' || true); do
+    docker rmi "$REFERENCE" >/dev/null 2>&1 || left "the image $REFERENCE (something else uses it)"
+  done
+  # Fails, rightly, while a vault of the owner's own uses it.
+  docker rmi "$VAULT_IMAGE" >/dev/null 2>&1 || true
+  if test -n "$DELETE_FILES"; then
+    rm -rf "$APPDATA" || left "some of $APPDATA"
+    test -e "$APPDATA" || ok "deleted $APPDATA"
+  fi
+
+  say "done"
+  if test -n "$LEFT"; then printf 'The Butler is stopped, but this is still here:\n%s' "$LEFT"; else printf 'The Butler is off this server.\n'; fi
+  test ! -d "$APPDATA" || printf 'His files are still in %s.\n' "$APPDATA"
+  printf '\nThese live elsewhere, and only you can close them:\n'
+  printf '  - his Telegram bot: send /deletebot to @BotFather\n'
+  printf '  - his Anthropic key: delete it at https://console.anthropic.com/settings/keys\n'
+  printf '  - the API keys of any media apps you connected: make new ones in those apps\n'
+  test -z "$REMOTE_VAULT" || printf '  - his vault account: delete it at %s\n' "$REMOTE_VAULT"
+  test -z "$LEFT" || exit 1
+  exit 0
+fi
 if test -n "$UPDATE"; then
   docker container inspect "$CONTAINER" >/dev/null 2>&1 && test -e "$AUTHORITY/active.json" || die "no installed Butler to update; run this without --update to install one"
 else
   ! docker container inspect "$CONTAINER" >/dev/null 2>&1 || die "an $CONTAINER container already exists; to move it to a newer release, run this with --update"
   test ! -e "$AUTHORITY/active.json" || die "a Butler is already installed on this host; to move it to a newer release, run this with --update"
+  check_json "$BUNDLE/agent.json"
+  check_json "$BUNDLE/house/house.json"
   ok "no Butler installed yet"
 fi
 
@@ -153,19 +369,60 @@ run_detached() { # run_detached <log> <phase> [arguments]
 UPGRADE=(node "$STAGE/sanctuary-butler-upgrade.mjs")
 
 if test -n "$UPDATE"; then
-  say "2. updating to Ouro Butler $VERSION"
+  say "2. updating to Butler $VERSION"
   docker pull "$IMAGE" >/dev/null || die "could not pull $IMAGE"
+  # A newer installer may bring a newer vault. $VAULT_DATA.updating is a full copy from before, kept until the new one works;
+  # then it becomes $VAULT_DATA.before-update. Going back only renames folders, so a full disk can't stop it.
+  put_vault_back() {
+    docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+    local failed; failed=$VAULT_DATA.failed-$(date +%Y%m%d%H%M%S)
+    test ! -e "$VAULT_DATA" || mv "$VAULT_DATA" "$failed" || return 1
+    mv "$VAULT_DATA.updating" "$VAULT_DATA" || return 1
+    ok "an update of his vault didn't work, so his vault is as it was before it"
+    test ! -e "$failed" || ok "what that update left is in $failed; it may hold keys saved since, so keep it until he is well"
+  }
+  keep_vault_copy() { rm -rf "$VAULT_DATA.before-update" && mv "$VAULT_DATA.updating" "$VAULT_DATA.before-update"; }
+  RUNNING_VAULT=$(docker inspect --format '{{.Config.Image}} {{.State.Running}}' "$VAULT_CONTAINER" 2>/dev/null) || RUNNING_VAULT=""
+  if test -d "$VAULT_DATA.updating"; then
+    # An earlier update stopped partway. If his vault answers, it had worked, and he may have used it since: keep that one.
+    if vault_answers; then keep_vault_copy
+    else
+      put_vault_back || die "his vault could not be put back (above); the copy from before is in $VAULT_DATA.updating"
+      RUNNING_VAULT="${RUNNING_VAULT% *} false"
+    fi
+  fi
+  if test -d "$VAULT_DATA" && { test "$RUNNING_VAULT" != "$VAULT_IMAGE true" || ! vault_answers; }; then
+    docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
+    OLD_VAULT_IMAGE=${RUNNING_VAULT% *}
+    docker stop "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+    rm -rf "$VAULT_DATA.copying"
+    if ! cp -a "$VAULT_DATA" "$VAULT_DATA.copying"; then
+      rm -rf "$VAULT_DATA.copying"
+      docker start "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+      die "could not copy his vault before updating it (above); it was left as it is"
+    fi
+    mv "$VAULT_DATA.copying" "$VAULT_DATA.updating"
+    if ! start_vault false; then
+      put_vault_back || die "his vault did not start; its data is in $VAULT_DATA.updating, and running this again puts it back"
+      VAULT_IMAGE=${OLD_VAULT_IMAGE:-$VAULT_IMAGE}
+      start_vault false || die "his vault did not start, on the new version or the old one (above). Its data is safe in $VAULT_DATA"
+      die "the new vault did not start (above), so the one from before is running again; he was not updated"
+    fi
+    keep_vault_copy
+    test "${OLD_VAULT_IMAGE:-$VAULT_IMAGE}" = "$VAULT_IMAGE" || docker rmi "$OLD_VAULT_IMAGE" >/dev/null 2>&1 || true
+    ok "his vault is up to date"
+  fi
   install -d -m 0700 -o 0 -g 0 "$STAGE"
   stage_from_image sanctuary-butler-upgrade.mjs
   # The live checks need test accounts and model calls that only the maintainers' server has.
   LOG=/var/log/ouro-butler-update.log
   run_detached "$LOG" upgrade "$VERSION" --no-gate || die "the update did not finish; what happened is above and in $LOG"
-  "${UPGRADE[@]}" verify || die "Ouro Butler $VERSION is running, but verify found a problem (above)"
+  "${UPGRADE[@]}" verify || die "Butler $VERSION is running, but verify found a problem (above)"
   say "done"
-  printf 'Ouro Butler %s is running.\n' "$VERSION"
+  printf 'Butler %s is running.\n' "$VERSION"
   exit 0
 fi
-ok "installing Ouro Butler $VERSION"
+ok "installing Butler $VERSION"
 
 # ---------------------------------------------------------------------------------------------------------------
 say "2. a few questions"
@@ -174,9 +431,11 @@ ask OWNER_NAME "Your first name" ""
 test -n "$OWNER_NAME" || die "a name is needed so the Butler knows who it works for"
 ask BUTLER_NAME "What should the Butler call itself" "Butler"
 ask HOUSEHOLD_NAME "A name for this household or server" "$(hostname)"
-printf '\nThe Butler keeps its secrets in a Bitwarden-compatible vault. It gets its own vault account, so use an\nemail address no other Butler uses (for example you+butler@example.com). No mail is sent to it.\n' > "$TTY"
-ask VAULT_EMAIL "Vault account email" ""
-[[ "$VAULT_EMAIL" == *@*.* ]] || die "that does not look like an email address"
+if test -n "$VAULT_SERVER"; then
+  printf '\nThe Butler gets his own account on %s, so use an email address no other account there uses.\n' "$VAULT_SERVER" > "$TTY"
+  ask VAULT_EMAIL "Vault account email" ""
+  [[ "$VAULT_EMAIL" == *@*.* ]] || die "that does not look like an email address"
+fi
 printf '\nThe Butler thinks with Anthropic models. Create an API key at https://console.anthropic.com/settings/keys\n' > "$TTY"
 ask_secret ANTHROPIC_KEY "Anthropic API key"
 [[ "$ANTHROPIC_KEY" == sk-ant-* ]] || die "Anthropic API keys start with sk-ant-"
@@ -200,7 +459,10 @@ ok "pulled $IMAGE"
 AGENT=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE" | sed -n 's/.*"--package-managed-agent","\([^"]*\)".*/\1/p') \
   || die "could not read the Butler's name from $IMAGE"
 case "$AGENT" in butler | sanctuary) ;; *) AGENT=sanctuary ;; esac
+# The root service mounts $RUNTIME/bitwarden to change his vault, and a mount of a missing folder fails.
 install -d -m 0700 -o 10001 -g 10001 "$APPDATA" "$APPDATA/runtime" "$APPDATA/agent" "$RUNTIME" "$BUNDLE"
+as_butler test -w "$BUNDLE" || die "his own user can't reach $BUNDLE; every folder above it has to let others pass through (chmod o+x)"
+as_butler mkdir -p -m 0700 "$RUNTIME/bitwarden"
 install -d -m 0700 -o 0 -g 0 "$AUTHORITY" "$STAGE"
 if test ! -f "$RUNTIME/machine.json"; then
   NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
@@ -216,10 +478,12 @@ if test ! -f "$BUNDLE/agent.json"; then
       find "$1" -type f -exec chmod 0600 {} +' seed "/home/ouro/AgentBundles/$AGENT.ouro"
 fi
 ok "Butler files seeded in $BUNDLE"
-install -d -m 0700 -o 10001 -g 10001 "$BUNDLE/house"
-OWNER_NAME=$OWNER_NAME BUTLER_NAME=$BUTLER_NAME HOUSEHOLD_NAME=$HOUSEHOLD_NAME node -e '
-  const house = { ownerName: process.env.OWNER_NAME, butlerName: process.env.BUTLER_NAME, householdName: process.env.HOUSEHOLD_NAME, publicEndpoints: [], requiredContainers: [] }
-  process.stdout.write(`${JSON.stringify(house, null, 2)}\n`)' | write_butler_file "$BUNDLE/house/house.json"
+as_butler mkdir -p -m 0700 "$BUNDLE/house"
+OWNER_NAME=$OWNER_NAME BUTLER_NAME=$BUTLER_NAME HOUSEHOLD_NAME=$HOUSEHOLD_NAME as_butler node -e '
+  const fs = require("node:fs"), file = process.argv[1]
+  const kept = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { publicEndpoints: [], requiredContainers: [] }
+  const house = { ...kept, ownerName: process.env.OWNER_NAME, butlerName: process.env.BUTLER_NAME, householdName: process.env.HOUSEHOLD_NAME }
+  process.stdout.write(`${JSON.stringify(house, null, 2)}\n`)' "$BUNDLE/house/house.json" | write_butler_file "$BUNDLE/house/house.json"
 if test ! -f "$BUNDLE/house/HOUSE.md"; then
   printf '# %s\n\n%s owns this Unraid server and is the person %s works for.\n\nAdd anything the Butler should know about this household here: who lives here, what each container is for, what matters most. The Butler reads this file at the start of every conversation.\n' \
     "$HOUSEHOLD_NAME" "$OWNER_NAME" "$BUTLER_NAME" | write_butler_file "$BUNDLE/house/HOUSE.md"
@@ -233,20 +497,66 @@ ok "event spool mounted and registered to mount at boot"
 
 # ---------------------------------------------------------------------------------------------------------------
 say "4. vault and model provider"
-VAULT_STATUS=$(ouro vault status --agent "$AGENT" --store plaintext-file 2>&1 || true)
-if [[ "$VAULT_STATUS" != *"local unlock: available"* ]]; then
-  printf 'Creating the vault. Choose an unlock phrase and keep it somewhere safe: it is the only way to recover\nthe Butler'"'"'s secrets if this server is lost.\n' > "$TTY"
-  ouro_interactive vault create --agent "$AGENT" --email "$VAULT_EMAIL" ${VAULT_SERVER:+--server "$VAULT_SERVER"} --store plaintext-file \
-    || die "vault creation did not finish; run the installer again to retry"
+# Whether his unlock phrase is on this server. Anything but a clear answer stops here: a vault is never replaced on a guess.
+has_phrase() {
+  local status
+  status=$(ouro vault status --agent "$AGENT" --store plaintext-file 2>&1) || true
+  case "$status" in
+    *"local unlock: available"*) return 0 ;;
+    *"local unlock: missing"* | *"local unlock: not checked"*) return 1 ;;
+    *) printf '%s\n' "$status" >&2; die "could not tell whether he already has a vault (above). It was left as it is; run the installer again to retry" ;;
+  esac
+}
+if has_phrase; then
+  HAS_VAULT=1
+  AT=$(as_butler node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl.replace(/\/+$/, ""))' "$BUNDLE/agent.json") || die "could not read where his vault is from $BUNDLE/agent.json"
+  WANTED=${VAULT_SERVER:-$VAULT_URL}
+  if test "$AT" != "${WANTED%/}"; then
+    if test "$AT" = "$VAULT_URL"; then die "his vault is already on this server; run this again without --vault-server"; fi
+    die "his vault is already at $AT; run this again with --vault-server $AT"
+  fi
+else
+  HAS_VAULT=""
 fi
+if test -n "$VAULT_SERVER"; then
+  if test -z "$HAS_VAULT"; then
+    printf 'Creating his account. Choose an unlock phrase and keep it somewhere safe: it opens the vault if this server is lost.\n' > "$TTY"
+    ouro_interactive vault create --agent "$AGENT" --email "$VAULT_EMAIL" --server "$VAULT_SERVER" --store plaintext-file || true
+  fi
+else
+  docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
+  if test -z "$HAS_VAULT"; then
+    docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+    # Left by a run that stopped before his phrase was saved. It can't be opened, and it is still not ours to delete.
+    if test -e "$VAULT_DATA"; then
+      ASIDE=$VAULT_DATA.unopened-$(date +%Y%m%d%H%M%S)
+      mv "$VAULT_DATA" "$ASIDE"
+      ok "a vault with no saved phrase was here; it is now $ASIDE"
+    fi
+    start_vault true || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
+    # Nobody has to remember this phrase: it is kept beside the vault it opens, where the Butler and root can read it.
+    MADE=$(node -e 'process.stdout.write(`Aa1!${require("node:crypto").randomBytes(32).toString("base64url")}`)' \
+      | ouro_stdin vault create --agent "$AGENT" --email butler@butler.invalid --server "$VAULT_URL" --store plaintext-file --secret-file /dev/stdin 2>&1) || true
+    has_phrase || printf '%s\n' "$MADE" >&2
+  else
+    test -s "$VAULT_DATA/db.sqlite3" || die "his unlock phrase is here, but his vault is not. Put $VAULT_DATA back from your backup (or from $VAULT_DATA.updating, if that is there), or run this with --uninstall and delete his files to start over"
+  fi
+  start_vault false || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
+fi
+has_phrase || die "creating the vault did not finish (above); run the installer again to retry"
 ok "vault ready"
 printf '%s' "$ANTHROPIC_KEY" | ouro_stdin auth --agent "$AGENT" --provider anthropic --api-key-file /dev/stdin >/dev/null \
   || die "storing the Anthropic key failed"
 unset ANTHROPIC_KEY
 for LANE in outward inner; do
-  ouro check --agent "$AGENT" --lane "$LANE" >/dev/null 2>&1 || die "the $LANE model lane did not answer; check the Anthropic key and your account's credit"
+  # The answer is in what it prints: up to harness 0.1.0-alpha.2699 it exits 0 even when the provider refuses the key.
+  ANSWER=$(ouro check --agent "$AGENT" --lane "$LANE" 2>&1) || true
+  case "$(tail -n 1 <<< "$ANSWER")" in
+    *": ready") ;;
+    *) tail -n 1 <<< "$ANSWER" >&2; die "Anthropic did not answer with that key. Check the key and your account's credit, then run the installer again" ;;
+  esac
 done
-ok "Anthropic key stored in the vault; both model lanes answer"
+ok "Anthropic key stored in the vault, and Anthropic answers"
 
 # ---------------------------------------------------------------------------------------------------------------
 say "5. Unraid API access"
@@ -256,7 +566,7 @@ READ_PERMISSIONS="ARRAY:READ_ANY,DASHBOARD:READ_ANY,DISK:READ_ANY,DOCKER:READ_AN
 STAMP=$(date +%Y%m%d%H%M%S)
 create_unraid_key() { # create_unraid_key <name> <permissions> <vault field>
   # Unraid 7.2's CLI refuses --permissions without a role ("Invalid data structure"); GUEST adds only own-profile access.
-  unraid-api apikey --create --name "$1" --roles GUEST --permissions "$2" --description "Ouro Butler $3" --json 2>/dev/null \
+  unraid-api apikey --create --name "$1" --roles GUEST --permissions "$2" --description "Butler $3" --json 2>/dev/null \
     | node -e '
         let text = ""; process.stdin.on("data", (c) => text += c).on("end", () => {
           const start = text.indexOf("{"); if (start < 0) process.exit(1)
@@ -309,6 +619,6 @@ run_detached "$LOG" install "$VERSION" || die "install did not complete and was 
 "${UPGRADE[@]}" verify || die "the Butler is installed but verify found a problem (above)"
 
 say "done"
-printf 'Ouro Butler %s is running. Say hello to @%s on Telegram.\n' "$VERSION" "$BOT_USERNAME"
+printf 'Butler %s is running. Say hello to @%s on Telegram.\n' "$VERSION" "$BOT_USERNAME"
 printf 'Tell it about your household in %s/house/HOUSE.md.\n' "$BUNDLE"
-printf 'Keep the vault unlock phrase you chose somewhere safe.\n'
+printf 'His secrets and memory are in %s; include it in your backups.\n' "$APPDATA"
