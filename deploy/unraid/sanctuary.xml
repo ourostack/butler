@@ -9,7 +9,11 @@
   <Support>https://github.com/ourostack/butler/issues</Support>
   <Project>https://ouroboros.bot/butler/</Project>
   <Overview>Media Server Butler looks after your Unraid server and talks to you about it on Telegram. He notices when a container stops or a disk needs attention, tells you in plain words, and waits for your yes before he runs a command on the server. Set him up with the installer first: open the Unraid terminal and follow https://ouroboros.bot/butler/guide/. Adding this template on its own is not enough for him to start.</Overview>
+  <ReadMe>https://ouroboros.bot/butler/guide/</ReadMe>
   <Category>MediaServer:Other Tools:Utilities</Category>
+  <MinVer>7.2.0</MinVer>
+  <License>MIT</License>
+  <Screenshot>https://raw.githubusercontent.com/ourostack/butler/main/docs/chat-light.png</Screenshot>
   <Beta>true</Beta>
   <WebUI/>
   <TemplateURL>https://github.com/ourostack/butler/releases/latest/download/sanctuary.xml</TemplateURL>
