@@ -44,6 +44,13 @@ describe("Ouro Butler Community Apps release", () => {
     expect(template).toContain('Target="/run/ouro-sync" Default="/mnt/user/appdata/ouro-butler/sync" Mode="ro"')
     expect(template).toContain("<Category>MediaServer:Other Tools:Utilities</Category>")
     expect(template).toContain("<Beta>true</Beta>")
+    expect(template).toContain("<ReadMe>https://ouroboros.bot/butler/guide/</ReadMe>")
+    expect(template).toContain("<MinVer>7.2.0</MinVer>")
+    expect(template).toContain("<License>MIT</License>")
+    // The store removes an app that has two Requires, and blocks a picture that isn't on a host it accepts.
+    expect(template.match(/<Requires>/gu)).toHaveLength(1)
+    const screenshot = /<Screenshot>https:\/\/raw\.githubusercontent\.com\/ourostack\/butler\/main\/([^<]+)<\/Screenshot>/u.exec(template)?.[1]
+    expect(fs.existsSync(screenshot!)).toBe(true)
     expect(template).toContain("<Overview>Media Server Butler")
     expect(template).toContain(`<Repository>ghcr.io/ourostack/butler:${packageVersion.version}</Repository>`)
     expect(template).toContain("<Registry>https://github.com/ourostack/butler/pkgs/container/butler</Registry>")
