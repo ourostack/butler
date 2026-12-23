@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <CommunityApplications>
-  <Profile>Ourostack maintains Ouro Butler, an agent that looks after an Unraid server and talks to you about it on Telegram.</Profile>
+  <Profile>Ourostack maintains Media Server Butler, an agent that looks after an Unraid server and talks to you about it on Telegram.</Profile>
   <Icon>https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png</Icon>
   <WebPage>https://ouroboros.bot/butler/</WebPage>
   <Forum>https://github.com/ourostack/butler/issues</Forum>

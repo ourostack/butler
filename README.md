@@ -4,7 +4,7 @@
 </p>
 <!-- ourostack:brand:end -->
 
-# Ouro Butler
+# Media Server Butler
 
 **An agent that looks after your Unraid server, and talks to you about it on Telegram.**
 

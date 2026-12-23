@@ -3070,7 +3070,7 @@ ${call}`
       bundleSchemaVersion: number
     }
 
-    expect(template).toContain("<Overview>Ouro Butler")
+    expect(template).toContain("<Overview>Media Server Butler")
     expect(template).toContain('Default="/mnt/user/appdata/ouro-butler/runtime/.ouro-cli"')
     expect(template).toContain('Default="/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro"')
     expect(template).not.toContain('/mnt/user/appdata/ouro-butler/AgentBundles')
