@@ -51,7 +51,12 @@ bash /tmp/ouro-butler-install.sh --media
 
 It asks for each app's address and API key, and checks that the app answers before it saves anything. Find the key in the app under **Settings → General**, or for Jellyfin under **Dashboard → API Keys**. Press Enter to leave an app as it is. Run it again whenever an address or a key changes.
 
-Once Sonarr or Radarr is connected, he clears stuck downloads and asks for another copy without asking you first. The keys are kept in `/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/mcp/media-credentials.json`, which only he and root can read; to disconnect an app, remove its entry there and restart the container.
+Once Sonarr or Radarr is connected, he does two things there without asking you first:
+
+- He clears stuck downloads and asks for another copy.
+- He deletes a film or episode file that is plainly fake: a film that runs under 70% of its length, an episode under 30%, or a film downloaded before its digital release. To keep a title he'd judge that way, give it the tag `runtime-ok` in Sonarr or Radarr.
+
+The keys are kept in `/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/mcp/media-credentials.json`, which only he and root can read; to disconnect an app, remove its entry there and restart the container.
 
 ## Back it up
 
@@ -76,21 +81,21 @@ A Butler that was installed from `ghcr.io/ourostack/ouroboros-butler` moves here
 - Anthropic is the supported model provider.
 - One owner per Butler; the Butler answers only the Telegram account that messaged it during install.
 - The installer doesn't connect books or a download client such as SABnzbd yet.
-- If the installer stops partway, fix the reported problem and run it again; it reuses the files and vault it already made. On a server that already has a Butler it changes nothing unless you pass `--update` or `--uninstall`.
+- If the installer stops partway, fix the reported problem and run it again; it reuses the files and vault it already made. On a server that already has a Butler it changes nothing unless you pass `--update`, `--media` or `--uninstall`.
 - The vault uses port 8743 on the server's own loopback address. If something else already uses that port, the installer stops and says so.
 
 ## Stopping and removing
 
-To pause the Butler, stop the `ouro-butler` container on the Docker tab.
+Stopping the `ouro-butler` container on the Docker tab doesn't stop him for long: his root service starts it again within a few minutes. To stop him, remove him and keep his files; installing again later picks up where he left off.
 
-To remove it, download the installer again and run it with `--uninstall`:
+To remove him, download the installer again and run it with `--uninstall`:
 
 ```bash
 curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
 bash /tmp/ouro-butler-install.sh --uninstall
 ```
 
-It asks first, then removes the containers, the root service and its boot hook, the template and the Butler's Unraid API keys. It asks separately whether to delete `/mnt/user/appdata/ouro-butler`; keep it and a later install picks up where this one left off. It tells you if anything is left. The Telegram bot and the Anthropic key live with those services, so close them there.
+It asks first, then removes the containers, the root service and its boot hook, the template and the Butler's Unraid API keys. If you had your own `/boot/config/stop` script when you installed him, it goes back where it was. It asks separately whether to delete `/mnt/user/appdata/ouro-butler`; keep it and a later install picks up where this one left off. It tells you if anything is left. The Telegram bot and the Anthropic key live with those services, so close them there.
 
 To cut the Butler off at once without the installer, revoke its access at the source: delete the two `Butler RO …`/`Butler RW …` keys under **Settings → Management Access → API Keys**, revoke the bot token with @BotFather (`/revoke`), and delete the Anthropic key in the Anthropic console.
 

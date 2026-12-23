@@ -29,6 +29,24 @@ function harness(gate: { ok: boolean; detail?: string }, failing: Partial<Record
   }
 }
 
+describe("the owner's own shutdown script", () => {
+  it("is moved aside once and still runs, and ours is never mistaken for it", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-stop-"))
+    const hook = path.join(dir, "stop")
+    try {
+      expect(upgrade.keepOwnersStopScript(hook)).toBe(false)
+      fs.writeFileSync(hook, "#!/bin/bash\necho mine\n")
+      expect(upgrade.keepOwnersStopScript(hook)).toBe(true)
+      expect(fs.readFileSync(`${hook}.before-butler`, "utf8")).toBe("#!/bin/bash\necho mine\n")
+      fs.writeFileSync(hook, "#!/bin/bash\n# Ouro authority stop hook (run by Unraid)\n")
+      expect(upgrade.keepOwnersStopScript(hook)).toBe(false)
+      expect(fs.readFileSync(`${hook}.before-butler`, "utf8")).toContain("echo mine")
+      expect(() => upgrade.keepOwnersStopScript(dir)).toThrow()
+      expect(source).toContain("then /bin/bash /boot/config/stop.before-butler; fi")
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  })
+})
+
 describe("completeGatedUpgrade", () => {
   it("commits, pins and prunes, in that order, only when the gate passes", () => {
     const h = harness({ ok: true })

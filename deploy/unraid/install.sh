@@ -1,5 +1,5 @@
 #!/bin/bash
-# Ouro Butler installer for Unraid 7.2 or newer.
+# Media Server Butler installer for Unraid 7.2 or newer.
 #
 # Run it as root in the Unraid web terminal. Download it and read it first if you like:
 #   curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
@@ -112,30 +112,38 @@ ouro_interactive() {
     --entrypoint node "$IMAGE" /opt/ouro/dist/heart/daemon/ouro-entry.js "$@" < "$TTY"
 }
 
-# Write a private file owned by the Butler's user from stdin.
+# His folders are his to change, so root never writes there itself: a link he left could point the write anywhere.
+as_butler() { setpriv --reuid 10001 --regid 10001 --clear-groups "$@"; }
+# Write a private file of his from stdin. Nothing on stdin means what made it failed, so the old file stays.
 write_butler_file() {
-  local path=$1
-  cat > "$path.tmp.$$"
-  chown 10001:10001 "$path.tmp.$$"
-  chmod 0600 "$path.tmp.$$"
-  mv -f "$path.tmp.$$" "$path"
+  as_butler sh -c 'umask 077; rm -f "$1.tmp" && cat > "$1.tmp" && test -s "$1.tmp" && mv -f "$1.tmp" "$1" || { rm -f "$1.tmp"; exit 1; }' sh "$1"
+}
+# Stops when a file an owner may have edited can't be read, and says where. It never prints what is in it, which may be a key.
+check_json() {
+  test -e "$1" || return 0
+  local where
+  where=$(node -e 'try { JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")) } catch (e) { console.log(/line \d+ column \d+/.exec(e.message)?.[0] ?? (/end of JSON/.test(e.message) ? "its end" : "")); process.exit(1) }' "$1") \
+    || die "$1 is not valid JSON${where:+ (look near $where)}. Fix it, then run this again; nothing was changed"
 }
 
 # Starts his vault. It takes new accounts only while his is being made: start_vault <true|false>
 start_vault() {
+  local restart=unless-stopped
+  test "$1" = false || restart=no
   docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
   install -d -m 0700 -o 10001 -g 10001 "$VAULT_DATA"
-  docker run -d --name "$VAULT_CONTAINER" --network host --restart unless-stopped --user 10001:10001 \
+  docker run -d --name "$VAULT_CONTAINER" --network host --restart "$restart" --user 10001:10001 \
     --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
     --mount "type=bind,src=$VAULT_DATA,dst=/data" \
     -e ROCKET_ADDRESS=127.0.0.1 -e "ROCKET_PORT=$VAULT_PORT" -e "DOMAIN=$VAULT_URL" \
     -e "SIGNUPS_ALLOWED=$1" -e SIGNUPS_VERIFY=false -e INVITATIONS_ALLOWED=false -e SHOW_PASSWORD_HINT=false \
     -e WEB_VAULT_ENABLED=false -e SENDS_ALLOWED=false "$VAULT_IMAGE" >/dev/null || return 1
   for _ in $(seq 60); do
-    # The container must be the one answering, not something else that already has the port.
-    test "$(docker inspect --format '{{.State.Running}}{{.RestartCount}}' "$VAULT_CONTAINER")" = true0 || break
-    if node -e 'fetch(process.argv[1]).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$VAULT_URL/alive"; then return 0; fi
+    if node -e 'fetch(process.argv[1]).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$VAULT_URL/alive"; then ANSWERED=1; else ANSWERED=""; fi
     sleep 1
+    # The container must be the one answering, not something else that already has the port: then it has stopped by now.
+    test "$(docker inspect --format '{{.State.Running}}{{.RestartCount}}' "$VAULT_CONTAINER")" = true0 || break
+    test -z "$ANSWERED" || return 0
   done
   docker logs --tail 20 "$VAULT_CONTAINER" >&2 || true
   return 1
@@ -160,23 +168,29 @@ if test -n "$MEDIA"; then
   # The folder he sees his files at, which carries the name his image runs him as.
   HOME_IN_CONTAINER=$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$CONTAINER" | grep '/AgentBundles/[a-z]*\.ouro$') || die "his container does not mount his files"
   CREDENTIALS=$BUNDLE/mcp/media-credentials.json
+  check_json "$BUNDLE/agent.json"
+  check_json "$CREDENTIALS"
   # media_app <url|check|save> <app> <default address>: reads the saved address, tries the one given, or saves it. The key is in the environment, never on a command line.
   media_app() {
     FILE=$CREDENTIALS node -e '
       const fs = require("node:fs"), [action, app, address] = process.argv.slice(1)
       const check = { sonarr: ["/api/v3/system/status", "X-Api-Key"], radarr: ["/api/v3/system/status", "X-Api-Key"], prowlarr: ["/api/v1/system/status", "X-Api-Key"], jellyseerr: ["/api/v1/settings/main", "X-Api-Key"], jellyfin: ["/System/Info", "X-Emby-Token"] }
+      const field = { sonarr: "version", radarr: "version", prowlarr: "version", jellyseerr: "applicationTitle", jellyfin: "Version" }
       const saved = fs.existsSync(process.env.FILE) ? JSON.parse(fs.readFileSync(process.env.FILE, "utf8")) : {}
       const url = (address ?? "").replace(/\/+$/, "")
       const no = (why) => { console.log(why); process.exit(1) }
       if (action === "url") console.log(saved[app]?.url ?? "")
       else if (action === "save") process.stdout.write(`${JSON.stringify({ ...saved, [app]: { url, apiKey: process.env.KEY } }, null, 2)}\n`)
+      else if (new URL(url).username || new URL(url).password) no("leave the user name and password out of the address")
       else fetch(url + check[app][0], { headers: { [check[app][1]]: process.env.KEY, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(15000) }).then(async (r) => {
         if (r.status === 401 || r.status === 403) no("it refused that key")
-        if (!r.ok || typeof (await r.json().catch(() => null)) !== "object") no(`something answered there (HTTP ${r.status}), but not as ${app} does`)
-      }).catch((e) => no(e.name === "TimeoutError" ? "nothing answered within 15 seconds" : `nothing answered there (${e.cause?.code ?? e.message})`))
+        const body = await r.json().catch(() => null)
+        if (!r.ok || body === null || typeof body !== "object" || !(field[app] in body)) no(`something answered there (HTTP ${r.status}), but not as ${app} does`)
+      }).catch((e) => no(e.name === "TimeoutError" ? "nothing answered within 15 seconds" : /CERT|SELF_SIGNED/.test(e.cause?.code) ? "this server does not trust its certificate; use its http:// address" : `nothing answered there (${e.cause?.code ?? e.name})`))
     ' "$@"
   }
   say "2. connecting your media apps"
+  printf '\nOnce Sonarr or Radarr is connected, he does two things there without asking you:\n  - he clears stuck downloads and asks for another copy\n  - he deletes a film or episode that is plainly fake: far too short, or a film from before its digital release\n' > "$TTY"
   printf '\nGive the address you open each app at, on this server or another. Press Enter to leave an app as it is.\nEach API key is in that app under Settings > General (in Jellyfin: Dashboard > API Keys).\n' > "$TTY"
   CONNECTED=""
   for LINE in "Sonarr sonarr 8989" "Radarr radarr 7878" "Prowlarr prowlarr 9696" "Jellyseerr jellyseerr 5055" "Jellyfin jellyfin 8096"; do
@@ -208,7 +222,7 @@ if test -n "$MEDIA"; then
   say "3. restarting him so he picks them up"
   docker restart "$CONTAINER" >/dev/null || die "his container did not restart; start it on the Docker tab"
   say "done"
-  printf 'He looks after downloads from here: he clears stuck ones and asks for another copy without asking you.\nAsk him "what is downloading?" in Telegram in a minute or two.\n'
+  printf 'Ask him "what is downloading?" in Telegram in a minute or two.\n'
   exit 0
 fi
 
@@ -233,6 +247,8 @@ if test -n "$UNINSTALL"; then
     printf '\nHis files are in %s: what he has learned about your home, and his vault.\nKeep them and a later install picks up where he left off. Deleting them cannot be undone.\n' "$APPDATA" > "$TTY"
     ! confirm "Delete his files too" || DELETE_FILES=1
   fi
+  # Where his vault is, when it is an account on a server the owner chose.
+  REMOTE_VAULT=$(node -e 'try { console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl) } catch {}' "$BUNDLE/agent.json" | grep -v '^http://127\.0\.0\.1:' || true)
 
   say "2. stopping him"
   # The flag and the schedule go first: the watchdog would start the service again.
@@ -253,8 +269,11 @@ if test -n "$UNINSTALL"; then
   if test -f "$FLASH/go"; then
     sed -i.butler -e '\#/custom/ouro-authority/#d' -e '\#/custom/ouro-events/bootstrap-spool\.sh#d' "$FLASH/go" && rm -f "$FLASH/go.butler" || left "the ouro lines in $FLASH/go"
   fi
-  # Unraid runs this file at shutdown. Someone else's is left alone.
-  ! grep -q '^# Ouro authority stop hook' "$FLASH/stop" 2>/dev/null || rm -f "$FLASH/stop"
+  # Unraid runs this file at shutdown. The owner's own is left alone, or put back if the install moved it aside.
+  if grep -q '^# Ouro authority stop hook' "$FLASH/stop" 2>/dev/null; then
+    if test -f "$FLASH/stop.before-butler"; then mv -f "$FLASH/stop.before-butler" "$FLASH/stop" || left "your own shutdown script, in $FLASH/stop.before-butler"
+    else rm -f "$FLASH/stop"; fi
+  fi
   AUTOSTART=/var/lib/docker/unraid-autostart
   if test -f "$AUTOSTART"; then
     sed -i.butler -E '/^ouro-butler(-rollback|-staging|-legacy-evidence)?([[:space:]]|$)/d' "$AUTOSTART" && rm -f "$AUTOSTART.butler" || left "the ouro-butler line in $AUTOSTART"
@@ -281,6 +300,8 @@ if test -n "$UNINSTALL"; then
   for REFERENCE in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^ghcr\.io/ourostack/(ouroboros-)?butler:' || true); do
     docker rmi "$REFERENCE" >/dev/null 2>&1 || left "the image $REFERENCE (something else uses it)"
   done
+  # Fails, rightly, while a vault of the owner's own uses it.
+  docker rmi "$VAULT_IMAGE" >/dev/null 2>&1 || true
   if test -n "$DELETE_FILES"; then
     rm -rf "$APPDATA" || left "some of $APPDATA"
     test -e "$APPDATA" || ok "deleted $APPDATA"
@@ -289,9 +310,10 @@ if test -n "$UNINSTALL"; then
   say "done"
   if test -n "$LEFT"; then printf 'The Butler is stopped, but this is still here:\n%s' "$LEFT"; else printf 'The Butler is off this server.\n'; fi
   test ! -d "$APPDATA" || printf 'His files are still in %s.\n' "$APPDATA"
-  printf '\nTwo things live elsewhere, and only you can close them:\n'
+  printf '\nThese live elsewhere, and only you can close them:\n'
   printf '  - his Telegram bot: send /deletebot to @BotFather\n'
   printf '  - his Anthropic key: delete it at https://console.anthropic.com/settings/keys\n'
+  test -z "$REMOTE_VAULT" || printf '  - his vault account: delete it at %s\n' "$REMOTE_VAULT"
   test -z "$LEFT" || exit 1
   exit 0
 fi
@@ -300,6 +322,8 @@ if test -n "$UPDATE"; then
 else
   ! docker container inspect "$CONTAINER" >/dev/null 2>&1 || die "an $CONTAINER container already exists; to move it to a newer release, run this with --update"
   test ! -e "$AUTHORITY/active.json" || die "a Butler is already installed on this host; to move it to a newer release, run this with --update"
+  check_json "$BUNDLE/agent.json"
+  check_json "$BUNDLE/house/house.json"
   ok "no Butler installed yet"
 fi
 
@@ -331,14 +355,27 @@ run_detached() { # run_detached <log> <phase> [arguments]
 UPGRADE=(node "$STAGE/sanctuary-butler-upgrade.mjs")
 
 if test -n "$UPDATE"; then
-  say "2. updating to Ouro Butler $VERSION"
+  say "2. updating to Butler $VERSION"
   docker pull "$IMAGE" >/dev/null || die "could not pull $IMAGE"
   # A newer installer may bring a newer vault. Its old data is kept beside it until the next one.
-  if test -d "$VAULT_DATA" && test "$(docker inspect --format '{{.Config.Image}}' "$VAULT_CONTAINER" 2>/dev/null)" != "$VAULT_IMAGE"; then
+  if test -d "$VAULT_DATA" && test "$(docker inspect --format '{{.Config.Image}} {{.State.Running}}' "$VAULT_CONTAINER" 2>/dev/null)" != "$VAULT_IMAGE true"; then
     docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
-    docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
-    rm -rf "$VAULT_DATA.before-update" && cp -a "$VAULT_DATA" "$VAULT_DATA.before-update"
-    start_vault false || die "his vault did not start; its data from before is in $VAULT_DATA.before-update"
+    OLD_VAULT_IMAGE=$(docker inspect --format '{{.Config.Image}}' "$VAULT_CONTAINER" 2>/dev/null) || OLD_VAULT_IMAGE=$VAULT_IMAGE
+    docker stop "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+    rm -rf "$VAULT_DATA.copying"
+    if ! cp -a "$VAULT_DATA" "$VAULT_DATA.copying"; then
+      rm -rf "$VAULT_DATA.copying"
+      docker start "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+      die "could not copy his vault before updating it (above); nothing was changed"
+    fi
+    rm -rf "$VAULT_DATA.before-update" && mv "$VAULT_DATA.copying" "$VAULT_DATA.before-update"
+    if ! start_vault false; then
+      docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
+      rm -rf "$VAULT_DATA" && cp -a "$VAULT_DATA.before-update" "$VAULT_DATA" || die "his vault did not start, and its data is in $VAULT_DATA.before-update"
+      VAULT_IMAGE=$OLD_VAULT_IMAGE
+      start_vault false || die "his vault did not start, on the new version or the old one (above). Its data is safe in $VAULT_DATA"
+      die "the new vault did not start (above), so the one from before is running again; he was not updated"
+    fi
     ok "his vault is up to date"
   fi
   install -d -m 0700 -o 0 -g 0 "$STAGE"
@@ -346,12 +383,12 @@ if test -n "$UPDATE"; then
   # The live checks need test accounts and model calls that only the maintainers' server has.
   LOG=/var/log/ouro-butler-update.log
   run_detached "$LOG" upgrade "$VERSION" --no-gate || die "the update did not finish; what happened is above and in $LOG"
-  "${UPGRADE[@]}" verify || die "Ouro Butler $VERSION is running, but verify found a problem (above)"
+  "${UPGRADE[@]}" verify || die "Butler $VERSION is running, but verify found a problem (above)"
   say "done"
-  printf 'Ouro Butler %s is running.\n' "$VERSION"
+  printf 'Butler %s is running.\n' "$VERSION"
   exit 0
 fi
-ok "installing Ouro Butler $VERSION"
+ok "installing Butler $VERSION"
 
 # ---------------------------------------------------------------------------------------------------------------
 say "2. a few questions"
@@ -389,7 +426,8 @@ AGENT=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE" | s
   || die "could not read the Butler's name from $IMAGE"
 case "$AGENT" in butler | sanctuary) ;; *) AGENT=sanctuary ;; esac
 # The root service mounts $RUNTIME/bitwarden to change his vault, and a mount of a missing folder fails.
-install -d -m 0700 -o 10001 -g 10001 "$APPDATA" "$APPDATA/runtime" "$APPDATA/agent" "$RUNTIME" "$RUNTIME/bitwarden" "$BUNDLE"
+install -d -m 0700 -o 10001 -g 10001 "$APPDATA" "$APPDATA/runtime" "$APPDATA/agent" "$RUNTIME" "$BUNDLE"
+as_butler mkdir -p -m 0700 "$RUNTIME/bitwarden"
 install -d -m 0700 -o 0 -g 0 "$AUTHORITY" "$STAGE"
 if test ! -f "$RUNTIME/machine.json"; then
   NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
@@ -405,7 +443,7 @@ if test ! -f "$BUNDLE/agent.json"; then
       find "$1" -type f -exec chmod 0600 {} +' seed "/home/ouro/AgentBundles/$AGENT.ouro"
 fi
 ok "Butler files seeded in $BUNDLE"
-install -d -m 0700 -o 10001 -g 10001 "$BUNDLE/house"
+as_butler mkdir -p -m 0700 "$BUNDLE/house"
 OWNER_NAME=$OWNER_NAME BUTLER_NAME=$BUTLER_NAME HOUSEHOLD_NAME=$HOUSEHOLD_NAME node -e '
   const fs = require("node:fs"), file = process.argv[1]
   const kept = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { publicEndpoints: [], requiredContainers: [] }
@@ -424,27 +462,53 @@ ok "event spool mounted and registered to mount at boot"
 
 # ---------------------------------------------------------------------------------------------------------------
 say "4. vault and model provider"
-vault_unlocks() { ouro vault status --agent "$AGENT" --store plaintext-file 2>&1 | grep -q 'local unlock: available'; }
+# Whether his unlock phrase is on this server. Anything but a clear answer stops here: a vault is never replaced on a guess.
+has_phrase() {
+  local status
+  status=$(ouro vault status --agent "$AGENT" --store plaintext-file 2>&1) || true
+  case "$status" in
+    *"local unlock: available"*) return 0 ;;
+    *"local unlock: missing"* | *"local unlock: not checked"*) return 1 ;;
+    *) printf '%s\n' "$status" >&2; die "could not tell whether he already has a vault (above). It was left as it is; run the installer again to retry" ;;
+  esac
+}
+if has_phrase; then
+  HAS_VAULT=1
+  AT=$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl.replace(/\/+$/, ""))' "$BUNDLE/agent.json") || die "could not read where his vault is from $BUNDLE/agent.json"
+  WANTED=${VAULT_SERVER:-$VAULT_URL}
+  if test "$AT" != "${WANTED%/}"; then
+    if test "$AT" = "$VAULT_URL"; then die "his vault is already on this server; run this again without --vault-server"; fi
+    die "his vault is already at $AT; run this again with --vault-server $AT"
+  fi
+else
+  HAS_VAULT=""
+fi
 if test -n "$VAULT_SERVER"; then
-  if ! vault_unlocks; then
+  if test -z "$HAS_VAULT"; then
     printf 'Creating his account. Choose an unlock phrase and keep it somewhere safe: it opens the vault if this server is lost.\n' > "$TTY"
     ouro_interactive vault create --agent "$AGENT" --email "$VAULT_EMAIL" --server "$VAULT_SERVER" --store plaintext-file || true
   fi
 else
   docker pull "$VAULT_IMAGE" >/dev/null || die "could not pull $VAULT_IMAGE"
-  if ! vault_unlocks; then
-    # An account whose phrase was never saved can't be opened again, and holds nothing.
+  if test -z "$HAS_VAULT"; then
     docker rm -f "$VAULT_CONTAINER" >/dev/null 2>&1 || true
-    rm -rf "$VAULT_DATA"
+    # Left by a run that stopped before his phrase was saved. It can't be opened, and it is still not ours to delete.
+    if test -e "$VAULT_DATA"; then
+      ASIDE=$VAULT_DATA.unopened-$(date +%Y%m%d%H%M%S)
+      mv "$VAULT_DATA" "$ASIDE"
+      ok "a vault with no saved phrase was here; it is now $ASIDE"
+    fi
     start_vault true || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
     # Nobody has to remember this phrase: it is kept beside the vault it opens, where the Butler and root can read it.
     MADE=$(node -e 'process.stdout.write(`Aa1!${require("node:crypto").randomBytes(32).toString("base64url")}`)' \
       | ouro_stdin vault create --agent "$AGENT" --email butler@butler.invalid --server "$VAULT_URL" --store plaintext-file --secret-file /dev/stdin 2>&1) || true
-    vault_unlocks || printf '%s\n' "$MADE" >&2
+    has_phrase || printf '%s\n' "$MADE" >&2
+  else
+    test -s "$VAULT_DATA/db.sqlite3" || die "his unlock phrase is here, but his vault is not. Put $VAULT_DATA back from your backup, or run this with --uninstall and delete his files to start over"
   fi
   start_vault false || die "his vault did not start (above); it needs port $VAULT_PORT on this server"
 fi
-vault_unlocks || die "creating the vault did not finish (above); run the installer again to retry"
+has_phrase || die "creating the vault did not finish (above); run the installer again to retry"
 ok "vault ready"
 printf '%s' "$ANTHROPIC_KEY" | ouro_stdin auth --agent "$AGENT" --provider anthropic --api-key-file /dev/stdin >/dev/null \
   || die "storing the Anthropic key failed"
@@ -467,7 +531,7 @@ READ_PERMISSIONS="ARRAY:READ_ANY,DASHBOARD:READ_ANY,DISK:READ_ANY,DOCKER:READ_AN
 STAMP=$(date +%Y%m%d%H%M%S)
 create_unraid_key() { # create_unraid_key <name> <permissions> <vault field>
   # Unraid 7.2's CLI refuses --permissions without a role ("Invalid data structure"); GUEST adds only own-profile access.
-  unraid-api apikey --create --name "$1" --roles GUEST --permissions "$2" --description "Ouro Butler $3" --json 2>/dev/null \
+  unraid-api apikey --create --name "$1" --roles GUEST --permissions "$2" --description "Butler $3" --json 2>/dev/null \
     | node -e '
         let text = ""; process.stdin.on("data", (c) => text += c).on("end", () => {
           const start = text.indexOf("{"); if (start < 0) process.exit(1)
@@ -520,6 +584,6 @@ run_detached "$LOG" install "$VERSION" || die "install did not complete and was 
 "${UPGRADE[@]}" verify || die "the Butler is installed but verify found a problem (above)"
 
 say "done"
-printf 'Ouro Butler %s is running. Say hello to @%s on Telegram.\n' "$VERSION" "$BOT_USERNAME"
+printf 'Butler %s is running. Say hello to @%s on Telegram.\n' "$VERSION" "$BOT_USERNAME"
 printf 'Tell it about your household in %s/house/HOUSE.md.\n' "$BUNDLE"
 printf 'His secrets and memory are in %s; include it in your backups.\n' "$APPDATA"

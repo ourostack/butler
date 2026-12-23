@@ -1,3 +1,4 @@
+import { notInstalledMessage } from "./butler-not-installed"
 import { butlerPackageRoot, butlerPackageVersion } from "./butler-package"
 import { FIXED_USENET_SYSTEM_FAILSAFE } from "../senses/sanctuary-sab"
 import * as path from "node:path"
@@ -326,5 +327,13 @@ export const product: OuroProduct = {
   },
   evalHouse: async () => (await import("../eval/transport/synthetic-sanctuary.js")).syntheticSanctuaryHouse(),
 }
+
+const notInstalled = notInstalledMessage(process.argv, getAgentBundlesRoot())
+/* v8 ignore start -- ends the process; the message has its own test, and scripts/smoke-image.sh starts a bare container @preserve */
+if (notInstalled) {
+  process.stderr.write(`${notInstalled}\n`)
+  process.exit(1)
+}
+/* v8 ignore stop */
 
 emitNervesEvent({ component: "daemon", event: "daemon.butler_product_registered", message: "Butler product registered", meta: { agents: [...product.agents] } })

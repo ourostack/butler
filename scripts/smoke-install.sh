@@ -89,10 +89,18 @@ sudo test -f "$BUNDLE/agent.json"
 test "$(sudo cat /boot/config/go)" = "$(printf '#!/bin/bash\necho owner')"
 
 echo "== installing over the kept files finds the same vault"
+# The uninstall removed his image, as it should.
+docker tag "$IMAGE" "ghcr.io/ourostack/butler:$VERSION"
 install
 wants "ok   vault ready"
 his vault config status --agent butler --scope machine | tee "$SHIMS/output"
 wants smoke.test
 run --uninstall "Remove the Butler" y "Delete his files" y
 sudo test ! -e /mnt/user/appdata/ouro-butler
+
+echo "== started without the installer, he says where to begin"
+sudo install -d -m 0700 -o 10001 -g 10001 "$SHIMS/bare"
+docker run --rm --user 10001:10001 --mount "type=bind,src=$SHIMS/bare,dst=/home/ouro/AgentBundles/butler.ouro" "$IMAGE" > "$SHIMS/output" 2>&1 && { echo "::error::he started with nothing installed" >&2; exit 1; }
+tail -n 1 "$SHIMS/output"
+tail -n 1 "$SHIMS/output" | grep -qF 'Butler is not installed on this server yet.' || { echo "::error::the last line does not say what to do" >&2; exit 1; }
 echo "ok: $IMAGE installs and uninstalls"
