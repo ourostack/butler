@@ -2009,6 +2009,10 @@ describe("Sanctuary acceptance harness", () => {
     fs.closeSync(secretFd)
     expect(await deps.runAdapter(success, { safe: true })).toEqual({ payload: { safe: true } })
     await expect(deps.runAdapter(invalid, {})).rejects.toThrow(/invalid JSON/u)
+    // More input than a pipe holds, to an adapter that never reads it: the write fails, the answer counts.
+    const unread = path.join(dir, "unread.sh")
+    fs.writeFileSync(unread, "#!/bin/sh\nprintf '{\"answered\":true}'\n", { mode: 0o700 })
+    expect(await deps.runAdapter(unread, { padding: "x".repeat(1_000_000) })).toEqual({ answered: true })
     await expect(deps.runAdapter(failed, {})).rejects.toThrow(/adapter failed/u)
     await expect(deps.runAdapter(oversized, {})).rejects.toThrow(/output exceeded/u)
     await expect(deps.runAdapter(path.join(dir, "absent"), {})).rejects.toThrow(/adapter failed/u)

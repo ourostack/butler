@@ -110,7 +110,9 @@ export function createSanctuaryAcceptanceHarnessDependencies(
       })
       if (result.error && "code" in result.error && result.error.code === "ETIMEDOUT") throw new Error("Sanctuary acceptance adapter timed out")
       if (result.error && "code" in result.error && result.error.code === "ENOBUFS") throw new Error("Sanctuary acceptance adapter output exceeded the limit")
-      if (result.error || result.status !== 0) throw new Error("Sanctuary acceptance adapter failed")
+      // An adapter may answer without reading its input, which can close the pipe before the write (EPIPE); its answer still counts.
+      const failed = result.error && !("code" in result.error && result.error.code === "EPIPE")
+      if (failed || result.status !== 0) throw new Error("Sanctuary acceptance adapter failed")
       const stdout = result.stdout
       try {
         return JSON.parse(stdout) as unknown
