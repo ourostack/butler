@@ -63,15 +63,15 @@ his() { # his <ouro arguments>: his own command, as his container runs it
     --mount "type=bind,src=$BUNDLE,dst=/home/ouro/AgentBundles/butler.ouro" --entrypoint node "$IMAGE" /opt/ouro/dist/heart/daemon/ouro-entry.js "$@"
 }
 echo "== a secret survives a restart, and a second run of the installer"
-printf 'kept' | his vault config set --agent butler --key smokeTest --scope machine --value-file /dev/stdin
+printf 'kept' | his vault config set --agent butler --key smoke.test --scope machine --value-file /dev/stdin
 docker restart ouro-butler-vault >/dev/null
 sleep 3
 his vault config status --agent butler --scope machine | tee "$SHIMS/output"
-wants smokeTest
+wants smoke.test
 install
 wants "ok   vault ready"
 his vault config status --agent butler --scope machine | tee "$SHIMS/output"
-wants smokeTest
+wants smoke.test
 
 echo "== the root service's own way of reading the vault works on it"
 root docker run --rm -i --pull=never --network host --user 0:0 --read-only --cap-drop=ALL --cap-add=DAC_OVERRIDE --security-opt=no-new-privileges --entrypoint /bin/sh \
@@ -92,7 +92,7 @@ echo "== installing over the kept files finds the same vault"
 install
 wants "ok   vault ready"
 his vault config status --agent butler --scope machine | tee "$SHIMS/output"
-wants smokeTest
+wants smoke.test
 run --uninstall "Remove the Butler" y "Delete his files" y
 sudo test ! -e /mnt/user/appdata/ouro-butler
 echo "ok: $IMAGE installs and uninstalls"

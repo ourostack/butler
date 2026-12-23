@@ -453,7 +453,7 @@ for LANE in outward inner; do
   ANSWER=$(ouro check --agent "$AGENT" --lane "$LANE" 2>&1) || true
   case "$(tail -n 1 <<< "$ANSWER")" in
     *": ready") ;;
-    *) printf '%s\n' "$ANSWER" >&2; die "Anthropic did not answer with that key. Check the key and your account's credit, then run the installer again" ;;
+    *) tail -n 1 <<< "$ANSWER" >&2; die "Anthropic did not answer with that key. Check the key and your account's credit, then run the installer again" ;;
   esac
 done
 ok "Anthropic key stored in the vault, and Anthropic answers"
