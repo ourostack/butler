@@ -27,7 +27,7 @@ The installer asks for your name, the Butler's name, the Anthropic key and the b
 4. asks you to send your bot any message on Telegram, so it learns your Telegram id and answers only you;
 5. installs the root authority, a small service that holds the Telegram token outside the Butler's container, and starts the Butler as the `ouro-butler` container.
 
-When it prints `Ouro Butler … is running`, say hello to your bot on Telegram.
+When it prints `Butler … is running`, say hello to your bot on Telegram.
 
 To install a specific release instead of the newest one, pass `--version 0.2.0-alpha.N`. To keep the Butler's secrets on a Vaultwarden server you already run, pass `--vault-server https://vault.example.com`. That server must allow new accounts while you install, and the installer then asks you for an email address and an unlock phrase for the Butler's account. Write the phrase down.
 

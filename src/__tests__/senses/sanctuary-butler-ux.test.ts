@@ -278,7 +278,7 @@ function realToolContext(profile: "sanctuary-owner" | "sanctuary-household", age
   }
 }
 
-describe("Ouro Butler household UX", () => {
+describe("Media Server Butler household UX", () => {
   // The Butler's image: its product sets the owner's and household's turn contracts.
   useButlerProduct()
 
