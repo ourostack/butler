@@ -64,7 +64,9 @@ const NEXT_PACKAGE = `${ROOT}/package-next`
 const INCOMING_REQUEST = `${ROOT}/incoming-request.json`
 const INCOMING_MANIFEST = `${ROOT}/incoming-package-manifest.json`
 const EVENTS = "/boot/config/custom/ouro-events/spool"
-const ICON = "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"
+const ICON_LABEL = "net.unraid.docker.icon"
+/** The icon of every release up to 0.2.0-alpha.4, whose images don't name one and whose own checks accept no other. */
+const EARLIER_ICON = "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"
 const IMAGE_REFERENCE = /^ghcr\.io\/ourostack\/(?:ouroboros-)?butler:[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/u
 // A rollback restores the bundle files the migrate rewrote from the copies it took before, so edits made while held go too.
 const HELD_ROLLBACK_UNDOES = "a rollback puts agent.json, state/attachments/recent.json, state/replay-client/provision.json, skills/*.md and house/HOUSE.md back as they were before the migrate, so edits made to them during the hold are lost"
@@ -958,9 +960,10 @@ export class SanctuaryAuthorityRootLifecycle {
     // goes, so a failed inspect leaves it standing.
     const bundle = this.#hostBundle()
     const { agentRoot, trustRoot } = butlerContainerPaths(this.#imageButler(imageId))
+    const icon = this.#imageIcon(imageId)
     if (this.#containers().some((container) => container.Name === "/ouro-butler")) this.#docker(["rm", "-f", "ouro-butler"])
     this.#docker(["create", "--name", "ouro-butler", "--network", "host", "--restart", "unless-stopped", "--user", "10001:10001",
-      "-l", "net.unraid.docker.managed=dockerman", "-l", `net.unraid.docker.icon=${ICON}`, "-l", "org.opencontainers.image.source=https://github.com/ourostack/butler",
+      "-l", "net.unraid.docker.managed=dockerman", "-l", `${ICON_LABEL}=${icon}`, "-l", "org.opencontainers.image.source=https://github.com/ourostack/butler",
       "-v", `${RUNTIME}:/home/ouro/.ouro-cli:rw`, "--mount", `type=bind,src=${bundle},dst=${agentRoot}`,
       "-v", `${EVENTS}:/run/ouro-events:ro`, "-v", `${SOCKET}:${SOCKET}:ro`,
       ...(psycheMount ? ["--mount", `type=bind,src=${bundle}/psyche,dst=${agentRoot}/psyche,readonly`] : []),
@@ -1074,6 +1077,12 @@ export class SanctuaryAuthorityRootLifecycle {
       try { return fs.readFileSync(this.#p(`${root}/${place}`), "utf8").includes(marker) } catch { return false }
     }))
   }
+  /** The icon Unraid shows for a container of this image: the one its labels name. */
+  #imageIcon(imageId: string): string {
+    const labels = JSON.parse(this.#docker(["image", "inspect", "--format", "{{json .Config.Labels}}", imageId])) as Record<string, string> | null
+    return labels?.[ICON_LABEL] ?? EARLIER_ICON
+  }
+
   /** The Butler an image runs, from its own ENTRYPOINT. */
   #imageButler(imageId: string): ButlerAgentName {
     return butlerNameFromEntrypoint(JSON.parse(this.#docker(["image", "inspect", "--format", "{{json .Config.Entrypoint}}", imageId])))

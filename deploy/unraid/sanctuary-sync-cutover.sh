@@ -48,7 +48,8 @@ CONTAINER_KEY=/run/ouro-sync/deploy_key
 SYNC_USER=ouro-sync
 SYNC_CONTAINER_UID=10002
 PROBE_COMMENT=sanctuary-sync-cutover-probe
-AUDIT_ICON=https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png
+# An image that names no icon is from before 0.2.0-alpha.5, when every container had this one.
+EARLIER_ICON=https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png
 # git status and git add -A --dry-run on the live bundle must each stay under this (M5).
 TIMING_LIMIT_MS=300
 # A stalled fetch must end on its own within this (the wrapper's ssh timeouts are about 20 s).
@@ -781,7 +782,8 @@ assert_psyche_tracked() {
 
 # The effective audit of the started container, with sync on, so a missing /run/ouro-sync mount fails the apply (13b).
 audit_started_container() {
-  local image=$1 reference
+  local image=$1 reference icon
+  icon=$(docker image inspect --format '{{with .Config.Labels}}{{index . "net.unraid.docker.icon"}}{{end}}' "$image")
   reference=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
   (umask 077; docker inspect "$CONTAINER" >"$WORK/container.json"; docker image inspect "$image" >"$WORK/image.json")
   docker run --rm --pull=never --network=none \
@@ -790,7 +792,7 @@ audit_started_container() {
     --mount "type=bind,src=$WORK/container.json,dst=/audit/container.json,readonly" \
     --mount "type=bind,src=$WORK/image.json,dst=/audit/image.json,readonly" \
     "$image" --inspect /audit/container.json --image-inspect /audit/image.json --expected-image "$image" \
-    --mount-contract canonical-gateway --expected-image-reference "$reference" --expected-icon "$AUDIT_ICON" --sync-enabled true
+    --mount-contract canonical-gateway --expected-image-reference "$reference" --expected-icon "${icon:-$EARLIER_ICON}" --sync-enabled true
 }
 
 apply() {

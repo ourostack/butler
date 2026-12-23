@@ -61,6 +61,10 @@ const runtime = "/mnt/user/appdata/ouro-butler/runtime/.ouro-cli"
 const butlerImages = new Set<string>()
 const entrypointOf = (imageId: string) => JSON.stringify(["node", "/opt/ouro/dist/heart/daemon/daemon-entry.js", "--package-managed-agent", butlerImages.has(imageId) ? "butler" : "sanctuary"])
 const entrypointInspect = (args: readonly string[]) => args[0] === "image" && args[3] === "{{json .Config.Entrypoint}}"
+// The images whose labels name an icon; every image up to 0.2.0-alpha.4 names none.
+const iconImages = new Map<string, string>()
+const labelsInspect = (args: readonly string[]) => args[0] === "image" && args[3] === "{{json .Config.Labels}}"
+const labelsOf = (imageId: string) => JSON.stringify(iconImages.has(imageId) ? { "net.unraid.docker.icon": iconImages.get(imageId) } : null)
 const vaultOp = (args: readonly unknown[]): string => String(args.at(-1)).trim().split(/\s+/u).at(-1)!
 const oldToken = "123:oldTokenabcdefghijklmnopqrstuvwxyz"
 const installSteps = ["freeze-resident", "stage-authority", "verify-token-rotation", "transfer-cursor", "remove-resident-token", "start-gateway", "configure-resident", "start-resident", "verify-install"]
@@ -193,6 +197,7 @@ function fixture(fromSnapshot?: { prefix: string; running: boolean; target: bool
     }
     expect(file).toBe("/usr/bin/docker")
     if (entrypointInspect(args)) return entrypointOf(args[4]!)
+    if (labelsInspect(args)) return labelsOf(args[4]!)
     if (args[0] === "container") return JSON.stringify({ name: "/jellyfin", containerId: "1".repeat(64), imageId: digest("jellyfin"), state: "running", restartCount: 0 })
     if (args[0] === "ps") return JSON.stringify({ Names: "ouro-butler" }) + "\n"
     if (args[0] === "inspect") return JSON.stringify([{
@@ -290,7 +295,7 @@ async function installedStoppedGatewayFixture() {
   installedSnapshot = snapshotDirectory(f.rootOptions.prefix)
   return f
 }
-afterEach(() => { fsControl.realFsync = false; fsControl.fsyncCalls = 0; for (const db of memoryDbs.values()) db.close(); memoryDbs.clear(); butlerImages.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks() })
+afterEach(() => { fsControl.realFsync = false; fsControl.fsyncCalls = 0; for (const db of memoryDbs.values()) db.close(); memoryDbs.clear(); butlerImages.clear(); iconImages.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks() })
 // Each test gets a unique mkdtempSync prefix; defer recursive tree removal to afterAll so slow
 // recursive rmSync calls on busy CI disks cannot consume any individual test's 5s budget.
 afterAll(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) }, 30_000)
@@ -1648,6 +1653,7 @@ describe("in-place authority upgrade", () => {
       }
       if (file === "/usr/bin/docker") {
         if (entrypointInspect(args)) return entrypointOf(args[4]!)
+    if (labelsInspect(args)) return labelsOf(args[4]!)
         if (args[0] === "image") return `${digest("next-image")}\n`
         if (args[0] === "rm") { resident.exists = false; return "" }
         if (args[0] === "create") {
@@ -2129,6 +2135,17 @@ describe("in-place authority upgrade", () => {
     expect(rolledBack).toContain(`${bundle}:/home/ouro/AgentBundles/sanctuary.ouro:rw`)
     expect(rolledBack).toContain(psycheBind)
     expect(rolledBack).toContain("/mnt/user/appdata/ouro-butler/trust/sanctuary:/etc/ouro/trust/sanctuary:ro")
+  })
+
+  it("shows the icon the image names, and the earlier one again after a rollback to an image that names none", async () => {
+    const f = await upgradeFixture()
+    const own = "https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png"
+    iconImages.set(digest("next-image"), own)
+    const icons = () => host.exec.mock.calls.filter(([, args]) => (args as string[])[0] === "create").map(([, args]) => (args as string[]).find((arg) => arg.startsWith("net.unraid.docker.icon=")))
+    await f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: nextReference, holdCommit: true })
+    expect(icons().at(-1)).toBe(`net.unraid.docker.icon=${own}`)
+    await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
+    expect(icons().at(-1)).toBe("net.unraid.docker.icon=https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png")
   })
 
   it("finds a host bundle folder named butler.ouro on disk, and keeps sanctuary.ouro when both are there", async () => {

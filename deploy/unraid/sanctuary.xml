@@ -17,7 +17,7 @@
   <Beta>true</Beta>
   <WebUI/>
   <TemplateURL>https://github.com/ourostack/butler/releases/latest/download/sanctuary.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png</Icon>
+  <Icon>https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png</Icon>
   <ExtraParams>--restart=unless-stopped --user=10001:10001</ExtraParams>
   <PostArgs/>
   <CPUset/>

@@ -7,7 +7,7 @@ IMAGE=$1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=$(node -p 'require(process.argv[1]).version' "$ROOT/package.json")
 REFERENCE="ghcr.io/ourostack/butler:$VERSION"
-ICON="https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"
+ICON="https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png"
 WORK=$(mktemp -d)
 MOUNTS=(/mnt/user/appdata/ouro-butler /boot/config/custom/ouro-events/spool /run/ouro-authority)
 for folder in "${MOUNTS[@]}"; do test ! -e "$folder" || { echo "$folder exists, so a Butler may live here; not touching this machine" >&2; exit 1; }; done
