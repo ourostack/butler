@@ -1,0 +1,17 @@
+name: guards
+# This repository is public. ourostack's shared checks read each pull request's title, body, commits and added lines.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+concurrency:
+  group: guards-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  private-details:
+    uses: ourostack/.github/.github/workflows/private-details-pr.yml@main
+  internal-names:
+    uses: ourostack/.github/.github/workflows/internal-names-pr.yml@main
+  no-ai-trailer:
+    uses: ourostack/.github/.github/workflows/no-ai-trailer-pr.yml@main

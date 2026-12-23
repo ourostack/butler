@@ -1,0 +1,18 @@
+name: Something's wrong
+description: He did the wrong thing, or the installer or an update failed.
+body:
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Leave out names, addresses, tokens and anything else private.
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes: { label: Butler version, placeholder: 0.2.0-alpha.1 }
+  - type: input
+    id: unraid
+    attributes: { label: Unraid version, placeholder: 7.2.0 }
+  - type: textarea
+    id: output
+    attributes: { label: What the terminal or the container's log said, render: text }

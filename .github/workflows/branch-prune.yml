@@ -1,0 +1,18 @@
+name: Branch prune
+# Deletes stale branches once a day; the rule and its tests are ourostack/.github's tools/branch-prune.
+on:
+  schedule:
+    - cron: "43 7 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: branch-prune
+jobs:
+  prune:
+    uses: ourostack/.github/.github/workflows/branch-prune-reusable.yml@main
+    permissions:
+      contents: write
+      pull-requests: read
+    with:
+      min-age-days: 3

@@ -1,0 +1,35 @@
+import * as path from "node:path"
+import { defineConfig, type Plugin } from "vitest/config"
+
+/** The harness's source at the version package.json pins. Tests use and replace any part of it; the built package is what ships. */
+const checkout = path.resolve(import.meta.dirname, ".harness")
+const harness = path.join(checkout, "src")
+
+/**
+ * Packages his code and tests name (`openai`, `better-sqlite3`) load from the harness's copy. With a copy on each side,
+ * a test would replace one while the harness went on using the other.
+ */
+const onePackageCopy: Plugin = {
+  name: "one-package-copy",
+  enforce: "pre",
+  async resolveId(source, importer) {
+    if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/|$)/u.test(source) || source.startsWith("node:") || importer?.startsWith(harness)) return null
+    return await this.resolve(source, path.join(harness, "index.ts"), { skipSelf: true })
+  },
+}
+
+export default defineConfig({
+  plugins: [onePackageCopy],
+  resolve: {
+    alias: [
+      { find: /^@(?:harness|ouro\.bot\/cli)\/(.*)$/u, replacement: `${harness}/$1` },
+    ],
+  },
+  test: {
+    globals: true,
+    include: ["src/__tests__/**/*.test.ts"],
+    // Need Docker.
+    exclude: ["src/__tests__/eval/*.integration.test.ts"],
+    setupFiles: ["test-helpers/isolated-tmpdir", "nerves/global-capture", "test-helpers/trusted-uid", "test-helpers/no-built-in-desk", "test-helpers/no-image-product", "test-helpers/in-memory-a2a-keys"].map((file) => `${harness}/__tests__/${file}.ts`),
+  },
+})

@@ -1,0 +1,131 @@
+# Every push to main that changes what ships becomes a release: an image for both architectures, then its tag and GitHub
+# Release. The tag comes last, so a version that has a tag has an image that passed the smoke test.
+name: release
+
+on:
+  push:
+    branches: [main]
+  # The harness bump starts it when a merge made with the workflow token left main ahead of the last release.
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/ourostack/butler
+
+jobs:
+  plan:
+    # A manual run may name any branch; only main is released.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - id: plan
+        run: node scripts/next-version.mjs | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: build (${{ matrix.arch }})
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: node scripts/stamp-version.mjs "${{ needs.plan.outputs.version }}"
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/unraid/Dockerfile
+          load: true
+          tags: butler:test
+          cache-from: type=gha,scope=butler-${{ matrix.arch }}
+          cache-to: type=gha,scope=butler-${{ matrix.arch }},mode=min,ignore-error=true
+      - run: scripts/smoke-image.sh butler:test
+      # The same build from the builder's cache, pushed without a tag: the next job tags both architectures together.
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/unraid/Dockerfile
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
+      - env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: mkdir -p "$RUNNER_TEMP/digests" && touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      # A rerun of an old, failed release must not move a version that a later push has already released.
+      - name: Nobody released this version meanwhile
+        run: |
+          if git ls-remote --exit-code origin "refs/tags/v$VERSION" >/dev/null; then echo "::error::v$VERSION is already released. Start this workflow again on main instead of rerunning this one."; exit 1; fi
+      - run: node scripts/stamp-version.mjs "$VERSION"
+      - uses: actions/download-artifact@v8
+        with: { pattern: digest-*, path: digests, merge-multiple: true }
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - name: Tag one image for both architectures
+        working-directory: digests
+        run: |
+          test "$(ls | wc -l)" = 2
+          docker buildx imagetools create -t "$IMAGE:$VERSION" $(printf "$IMAGE@sha256:%s " *)
+      # A server pulls the image without signing in, so this asks the registry the way one does.
+      - name: Anyone can pull it, for both architectures
+        run: |
+          token=$(curl -sS "https://ghcr.io/token?scope=repository:ourostack/butler:pull" | jq -r '.token // empty')
+          index=$(curl -sS -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.index.v1+json" "https://ghcr.io/v2/ourostack/butler/manifests/$VERSION")
+          found=$(jq -r '[.manifests[]?.platform.architecture | select(. != "unknown")] | sort | join(" ")' <<<"$index")
+          if [ "$found" != "amd64 arm64" ]; then
+            echo "::error::Nobody can pull $IMAGE:$VERSION without signing in (found: ${found:-nothing}). If the package is private, make it public at https://github.com/orgs/ourostack/packages/container/butler/settings, then rerun the failed job."
+            exit 1
+          fi
+      # https://ouroboros.bot/butler/install.sh and every installed template read these two from the latest release.
+      - name: Tag and release
+        run: gh release create "v$VERSION" deploy/unraid/install.sh deploy/unraid/sanctuary.xml --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes --latest

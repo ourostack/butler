@@ -1,0 +1,60 @@
+<!-- ourostack:brand:start -->
+<p align="center">
+  <a href="https://github.com/ourostack"><img src="https://raw.githubusercontent.com/ourostack/.github/main/brand/headers/butler.webp" alt="A small robot butler in a grey waistcoat and bow tie dusts a home server on an oak sideboard, while Ouro, a green snake curled into an O, looks on" width="100%"></a>
+</p>
+<!-- ourostack:brand:end -->
+
+# Ouro Butler
+
+**An agent that looks after your Unraid server, and talks to you about it on Telegram.**
+
+He notices when something your household counts on stops working, fixes what you've allowed him to, and tells you the rest. Ask him what's wrong and he looks before he answers.
+
+**Status:** alpha. He runs our own server every day; the installer is new. Expect rough edges, and keep your own backups.
+
+[Install](#install) · [What he does](#what-he-does) · [What he can't do without you](#what-he-cant-do-without-you) · [Updates](#updates) · [Build him](#build-him) · [More from Ouro](https://github.com/ourostack)
+
+## Install
+
+You need Unraid 7.2 or newer with Docker on, an [Anthropic API key](https://console.anthropic.com/settings/keys), a Telegram bot from [@BotFather](https://t.me/BotFather), an email address for his vault, and about ten minutes. In the Unraid web terminal:
+
+```bash
+curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
+less /tmp/ouro-butler-install.sh   # optional: read it first
+bash /tmp/ouro-butler-install.sh
+```
+
+It asks a few questions, reads secrets with the terminal's echo off, and says what it's doing. When it finishes, say hello to your bot. The [install guide](deploy/unraid/INSTALL.md) covers each step, telling him about your home, and removing him.
+
+## What he does
+
+- **Watches what matters.** The array, disks, containers and web addresses you name. He tells a service you stopped from one that broke.
+- **Looks first.** He reads live state and logs before he answers, so a reply says what is actually wrong.
+- **Fixes what you've allowed.** A repair is checked afterwards, and he never repeats one whose effect he isn't sure of.
+- **Stays quiet otherwise.** You hear from him when there's something to decide or something done.
+- **Learns your house.** What he learns is kept in plain files on your server, and you can edit every one.
+
+## What he can't do without you
+
+- **Commands on the server itself** wait for your yes in Telegram. A small root service outside his container asks, checks the answer and runs them; he can't.
+- **Restarting an app** waits for your yes too, unless you've told him he may restart that one.
+- **Your Telegram bot's token** stays with the root service, and he talks through it.
+
+He does look after downloads by himself: if you connect Sonarr or Radarr, he clears stuck ones and asks for another copy. [Security](SECURITY.md) says what is enforced from outside and what rests on his own rules.
+
+## Updates
+
+Download the installer again and run it with `--update`. It moves him to the newest [release](https://github.com/ourostack/butler/releases), and puts the old one back if the new one doesn't start.
+
+## Build him
+
+He is a product built on [Ouroboros](https://github.com/ourostack/ouroboros), the agent harness, which he pins to an exact version. His own code is in `src/`, his character in `assets/`, and everything that runs on the server in `deploy/unraid/`.
+
+```bash
+git clone https://github.com/ourostack/butler && cd butler
+npm ci && npm run build
+```
+
+[AGENTS.md](AGENTS.md) says how the tests run and how a change ships. Found something wrong? [Open an issue](https://github.com/ourostack/butler/issues); for a security problem, [report it privately](SECURITY.md).
+
+[MIT](LICENSE)

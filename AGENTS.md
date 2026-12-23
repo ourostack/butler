@@ -1,0 +1,18 @@
+# AGENTS.md
+
+- **What he is:** the [README](README.md). He is a product on the [Ouroboros](https://github.com/ourostack/ouroboros) harness; general agent behaviour belongs there, and what only a home server's butler needs belongs here.
+- **Pull requests:** follow ourostack's [every PR merges fast](https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md) and publish with `gh ouro-pr`. Never bump the version: a merge that changes what ships becomes the next release (`.github/workflows/release.yml`).
+- **[Interfaces follow Ouro UI](https://github.com/ourostack/.github/blob/main/agents/interfaces-follow-ouro-ui.md)** and **[images must load on the recipient's phone](https://github.com/ourostack/.github/blob/main/agents/images-load-on-mobile.md).**
+- **This repository is public.** No household's names, addresses, library, phone numbers or places, in code, tests, commits or pull requests. The guards in `.github/workflows/guards.yml` check what they can.
+- **The harness is pinned exactly** in `package.json`. An hourly job opens the pull request that moves it, and his tests decide. That needs three repository settings: the check `tests` required on main, auto-merge, and "Allow GitHub Actions to create and approve pull requests". Core modules he uses are opened by name in the harness's `exports`; to use another, open it there first.
+- **His tests run on the harness's source,** because they replace parts of it. Check it out once at the pinned version, then run them:
+
+  ```bash
+  git clone --depth 1 --branch "v$(node -p 'require("./package.json").dependencies["@ouro.bot/cli"]')" https://github.com/ourostack/ouroboros .harness
+  (cd .harness && npm ci)
+  npm run build && npm test
+  ```
+
+- **The image** is `deploy/unraid/Dockerfile`. `scripts/smoke-image.sh <image>` checks a built one; it needs Linux and refuses a machine that has a Butler.
+- **Old paths still work.** Hosts and earlier releases run programs at `/opt/ouro/dist/…`; `scripts/forward-harness-paths.mjs` keeps those paths pointing at the harness.
+- **Ship to a server** with `npm run butler:ship -- <version>`. It takes his picture before and after, runs his live checks, and rolls back on any failure. Model evals never run on a live Butler's host.

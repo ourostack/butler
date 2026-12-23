@@ -1,0 +1,64 @@
+# Keeps one pull request open that moves him to the newest harness; his own tests decide whether it merges.
+#
+# It needs three repository settings: "Allow GitHub Actions to create and approve pull requests", auto-merge, and a ruleset
+# that requires the check `tests` on main. Without that rule auto-merge would not wait for the tests, so the job checks it.
+name: harness
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: harness
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      # A merge made with the workflow token starts no workflow, so an earlier bump may still need its tests and release.
+      - name: Test and release main if it is ahead of the last release
+        run: |
+          if node scripts/next-version.mjs | grep -q '^version=.'; then
+            gh workflow run release.yml --ref main
+            [ "$(gh run list --workflow tests.yml --commit "$GITHUB_SHA" --json databaseId --jq length)" != 0 ] || gh workflow run tests.yml --ref main
+          fi
+      - name: Open or refresh the pull request
+        run: |
+          pinned() { git show "$1:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).dependencies["@ouro.bot/cli"]'; }
+          version=$(npm view @ouro.bot/cli dist-tags.latest)
+          if [ "$version" = "$(pinned HEAD)" ]; then echo "already on $version"; exit 0; fi
+          # The tests need the harness's source at its tag, which its release job makes a little after npm has the version.
+          if ! git ls-remote --exit-code https://github.com/ourostack/ouroboros.git "refs/tags/v$version" >/dev/null; then echo "$version has no tag yet"; exit 0; fi
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' | grep -qx tests \
+            || { echo "::error::main does not require the check 'tests', so auto-merge would not wait for it"; exit 1; }
+          bot="41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "$bot"
+          number=$(gh pr list --head harness/update --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            if [ "$version" = "$(pinned origin/harness/update)" ]; then echo "#$number already moves to $version"; exit 0; fi
+            # Someone fixing what the new harness broke works on this branch, and their commits stay theirs.
+            if git log --format=%ae origin/main..origin/harness/update | grep -vqxF "$bot"; then echo "#$number holds someone's work, so it stays on its version"; exit 0; fi
+          fi
+          git switch -c harness/update
+          npm install --package-lock-only --save-exact --no-audit --no-fund "@ouro.bot/cli@$version"
+          title="Run on Ouroboros $version"
+          git commit -am "$title"
+          git push --force origin harness/update
+          if [ -n "$number" ]; then gh pr edit "$number" --title "$title"
+          else number=$(gh pr create --head harness/update --title "$title" --body "Moves the Butler to the newest harness. It merges on its own when his tests pass." | grep -o '[0-9]*$'); fi
+          gh workflow run tests.yml --ref harness/update
+          gh pr merge "$number" --auto --squash --subject "$title (#$number)" --body ""

@@ -1,0 +1,33 @@
+{
+  "name": "@ouro.bot/butler",
+  "version": "0.2.0-alpha.0",
+  "private": true,
+  "description": "Ouro Butler: an agent that looks after an Unraid server and the house around it.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ourostack/butler.git"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc && node scripts/forward-harness-paths.mjs",
+    "butler:ship": "node scripts/butler-ship.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ouro.bot/cli": "0.1.0-alpha.2699"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "7.6.13",
+    "@types/react": "^17.0.91",
+    "@types/semver": "^7.7.1",
+    "@vitest/coverage-v8": "^4.1.8",
+    "better-sqlite3": "13.0.2",
+    "openai": "^6.27.0",
+    "semver": "^7.8.6",
+    "typescript": "^5.7.0",
+    "vitest": "^4.1.8"
+  }
+}
