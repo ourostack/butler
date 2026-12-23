@@ -7,14 +7,15 @@ const harness = path.join(checkout, "src")
 
 /**
  * Packages his code and tests name (`openai`, `better-sqlite3`) load from the harness's copy. With a copy on each side,
- * a test would replace one while the harness went on using the other.
+ * a test would replace one while the harness went on using the other. Vite looks beside the importing file only if that
+ * file exists, so this names one that does.
  */
 const onePackageCopy: Plugin = {
   name: "one-package-copy",
   enforce: "pre",
   async resolveId(source, importer) {
     if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/|$)/u.test(source) || source.startsWith("node:") || importer?.startsWith(harness)) return null
-    return await this.resolve(source, path.join(harness, "index.ts"), { skipSelf: true })
+    return await this.resolve(source, path.join(checkout, "package.json"), { skipSelf: true })
   },
 }
 
