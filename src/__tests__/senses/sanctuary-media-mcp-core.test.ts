@@ -1405,7 +1405,7 @@ describe("media MCP — media_fill_missing", () => {
     episodes = episodes.map((e) => (e.seasonNumber === 2 ? { ...e, hasFile: e.id !== 14476, monitored: e.id !== 14476 } : e))
     const out = await mod.mediaFillMissing({ service_id: 191, season_number: 2 }, { nowMs: now })
     expect(out).toMatchObject({ goal_met: true, on_shelf: { count: 4, of: 5 }, not_monitored_missing: [{ episode_id: 14476, code: "S02E05", title: "Late Night Burger" }] })
-    expect(out.next_step).toBe("Goal met: nothing is left to get.")
+    expect(out.next_step).toContain("not monitored, so nothing looks for them")
     expect(calls.some((c) => c.url.includes("/release") || c.url.includes("/queue"))).toBe(false)
   })
 

@@ -89,18 +89,18 @@ describe("Sanctuary media catalog contract", () => {
 
   it("holds a visibility answer to what the read showed", () => {
     const see = ask("Can you see the library now?")
-    for (const answer of ["I can't see the library.", "Yes, but I have no access to it.", "I'm unable to actually browse the shelf.", "No.", "The library is down.", "The shelf is invisible to me."]) expect(see(answer), answer).toContain("the shelf is visible")
+    for (const answer of ["I can't see the library.", "Yes, but I have no access to it.", "I'm unable to actually browse the shelf.", "No.", "The library is down.", "The shelf is invisible to me.", "I can't access Jellyfin."]) expect(see(answer), answer).toContain("the shelf is visible")
     for (const answer of ["Yes, all 12,900 titles.", "Yes, 118,700 items."]) expect(see(answer), answer).toContain("11,870")
-    for (const answer of ["I see it all, and I can't see any problems.", "Yes, nearly 12,000 titles.", "Yes, all of it. I added 2 movies last night.", "No problem, I can see it."]) expect(see(answer), answer).toBeUndefined()
+    for (const answer of ["I see it all, and I can't see any problems.", "Yes, nearly 12,000 titles.", "Yes, all of it. I added 2 movies last night.", "No problem, I can see it.", "No complaints, it's all there.", "Yes, about 12 thousand titles."]) expect(see(answer), answer).toBeUndefined()
   })
 
   it("catches a shelf claim the read contradicts, however it is put", () => {
     const absent = ask("Do we have Moonstruck?", catalogResult(11_870, []), { query: "Moonstruck" })
-    for (const answer of ["We do!", "We have it.", "It's ready to watch.", "Yes."]) expect(absent(answer), answer).toContain("did not find")
-    for (const answer of ["Not yet. I'll tell you when it's on the shelf.", "Yes, I'm grabbing it now.", "We don't, but I can get it.", "Hm, let me think."]) expect(absent(answer), answer).toBeUndefined()
+    for (const answer of ["We do!", "We have it.", "It's ready to watch.", "Yes.", "We've got it.", "You can watch it now.", "It's on Jellyfin.", "Got it on the shelf already."]) expect(absent(answer), answer).toContain("did not find")
+    for (const answer of ["Not yet. I'll tell you when it's on the shelf.", "Yes, I'm grabbing it now.", "We don't, but I can get it.", "Hm, let me think.", "No. The 1987 poster is there but no file."]) expect(absent(answer), answer).toBeUndefined()
     const present = ask("Do we have Moonstruck?", catalogResult(11_870, ["Moonstruck"]), { query: "Moonstruck" })
-    for (const answer of ["We don't.", "Sadly it's missing.", "Moonstruck is not available.", "No."]) expect(present(answer), answer).toContain("found moonstruck")
-    for (const answer of ["No problem, we have it.", "Yes!", "It's ready to watch."]) expect(present(answer), answer).toBeUndefined()
+    for (const answer of ["We don't.", "Sadly it's missing.", "Moonstruck is not available.", "No.", "I couldn't find it.", "It's gone.", "It isn't in our collection."]) expect(present(answer), answer).toContain("found moonstruck")
+    for (const answer of ["No problem, we have it.", "Yes!", "It's ready to watch.", "Yes, though not yet in 4K.", "Yes! I haven't watched it myself."]) expect(present(answer), answer).toBeUndefined()
   })
 
   it("draws no verdict from a search for part of the title or from two alike that differ", () => {
@@ -113,6 +113,7 @@ describe("Sanctuary media catalog contract", () => {
 
   it("leaves a count of part of the shelf to him", () => {
     for (const request of ["How many episodes of The Kite Show do we have on the shelf?", "How many Miyazaki films do we have?"]) {
+      expect(sanctuaryMediaCatalogRequiredToolCalls(request, requiredTools)?.validateToolCallBeforeDispatch("sanctuary_search_media_catalog", { query: "The Kite Show" }), request).toBeUndefined()
       const contract = sanctuaryMediaCatalogRequiredToolCalls(request, requiredTools)
       contract?.validateRequiredToolResult("sanctuary_search_media_catalog", catalogResult(), {})
       expect(contract?.validateTerminalAnswer("We have 12 of them."), request).toBeUndefined()
@@ -278,7 +279,7 @@ describe("Sanctuary media catalog contract media_search edge cases", () => {
       return contract
     }
     const elsewhere = list([{ title: "Heat", on_shelf: false }, { title: "Jaws", on_shelf: false }])
-    expect(elsewhere.validateTerminalAnswer("Heat and Jaws are on the shelf.")).toContain("not on the shelf: Heat, Jaws")
+    expect(elsewhere.validateTerminalAnswer("Heat and Jaws are both on the shelf.")).toContain("not on the shelf: Heat, Jaws")
     expect(elsewhere.validateTerminalAnswer("Heat and Jaws aren't here yet.")).toBeUndefined()
     expect(list([]).validateTerminalAnswer("Heat, Jaws and Solaris are on the shelf.")).toContain("returned no titles")
     expect(list([]).validateTerminalAnswer("Nothing came up.")).toBeUndefined()

@@ -4,15 +4,19 @@ import { normalizeSanctuaryMediaText } from "./sanctuary-media-optimization"
 const LEGACY_CATALOG_TOOL = "sanctuary_search_media_catalog"
 const MEDIA_SEARCH_TOOL = "media_search"
 // These checks catch an answer that contradicts what the read returned: a count, or on the shelf or not. Anything unclear
-// passes: how he says it is his, and a wrong rejection costs the person a whole round. MAX_REJECTIONS keeps one from looping.
+// passes: how he says it is his, and a wrong rejection costs the person a whole round.
+// Chosen by the Butler's maintainer, 2026-12-23, as a judgement: each rejection already states what the read found, so a
+// third in a row is likelier this check misreading him than him insisting, and without a stop the turn ends with no answer.
 const MAX_REJECTIONS = 2
 const LATER = /\b(?:when(?:ever)?|once|until|till|as\s+soon\s+as|if|after|before)\b[^.!?;]*/giu
-const PLEASANTRY = /\b(?:no\s+(?:problem|worries|trouble)|not\s+a\s+problem|not\s+only)\b/giu
-const SHELF = "(?:on\\s+(?:the|our)\\s+shelf|in\\s+(?:the|our)\\s+library|available|there|here|ready(?:\\s+to\\s+watch)?)"
-const ABSENT = new RegExp(`\\b(?:not|isn[’']t|aren[’']t|never)\\s+(?:(?:currently|yet|actually)\\s+)?${SHELF}\\b|\\b(?:we|you|i)\\s+(?:don[’']t|do\\s+not|haven[’']t)\\b|\\bmissing\\b|\\bnot\\s+yet\\b`, "iu")
-const PRESENT = new RegExp(`(?:\\bis|\\bare|[’']s)\\s+(?:(?:already|now|right)\\s+)*${SHELF}\\b|\\b(?:we|you)\\s+(?:do\\b(?!\\s+not)|(?:already\\s+)?have\\s+(?:it|that|both|them)\\b|[’']ve\\s+got\\s+(?:it|that|both|them)\\b)`, "iu")
+const PLEASANTRY = /\b(?:no\s+(?:problems?|worries|trouble|complaints?|issues?)|not\s+a\s+problem|not\s+only)\b/giu
+const SOON = "(?:(?:all|both|already|now|right|currently|yet|actually)\\s+)*"
+const SHELF = "(?:on\\s+(?:the|our)\\s+shelf|on\\s+jellyfin|in\\s+(?:the|our)\\s+(?:library|collection)|available|there|here|ready(?:\\s+to\\s+watch)?)"
+const IT = "(?:it|that|both|them|all\\s+(?:of\\s+them|three))"
+const ABSENT = new RegExp(`\\b(?:not|isn[’']t|aren[’']t|never)\\s+${SOON}${SHELF}\\b|\\b(?:we|you|i)\\s+(?:don[’']t|do\\s+not|haven[’']t)\\b(?=\\s*(?:[.,;!?—-]|$)|\\s+${SOON}(?:have|got)\\b)|\\b(?:couldn[’']t|can[’']t|didn[’']t|did\\s+not)\\s+find\\s+${IT}\\b|\\bmissing\\b|(?:\\bis|[’']s)\\s+gone\\b|\\bnot\\s+yet\\b(?!\\s+in\\b)`, "iu")
+const PRESENT = new RegExp(`(?:\\bis|\\bare|[’']s|[’']re|\\bgot\\s+${IT})\\s+${SOON}${SHELF}\\b|\\b(?:we|you)\\s+do\\b(?!\\s+not)|\\b(?:we|you)(?:\\s+(?:already\\s+)?have|[’']ve(?:\\s+already)?\\s+got)\\s+${IT}\\b|\\bcan\\s+watch\\s+${IT}\\s+(?:now|right|tonight)\\b`, "iu")
 const ON_ITS_WAY = /\b(?:grabbing|getting|fetching|downloading|requested|requesting|searching|looking\s+for|on\s+(?:its|the)\s+way|coming)\b/iu
-const DENIES_ACCESS = /\b(?:can(?:not|[’']t)|couldn[’']t|unable\s+to|don[’']t\s+have|have\s+no|lost)\s+(?:(?:currently|actually|even|to|any)\s+)*(?:see|browse|access|view|reach)(?:\s+to)?\s*(?:(?:it|them|anything|everything|(?:any\s+of\s+)?(?:the|our)\s+(?:\w+\s+)?(?:library|shelf|titles?|films?|movies?|shows?|jellyfin))\b|[.,;!]|$)|\b(?:library|shelf|jellyfin)\s+is\s+(?:currently\s+)?(?:down|invisible|unavailable|inaccessible|not\s+(?:visible|accessible|available))\b/iu
+const DENIES_ACCESS = /\b(?:can(?:not|[’']t)|couldn[’']t|unable\s+to|don[’']t\s+have|have\s+no|lost)\s+(?:(?:currently|actually|even|to|any)\s+)*(?:see|browse|access|view|reach)(?:\s+to)?\s*(?:(?:it|them|anything|everything|(?:any\s+of\s+)?(?:the|our)\s+(?:\w+\s+)?(?:library|shelf|titles?|films?|movies?|shows?|jellyfin)|jellyfin)\b|[.,;!]|$)|\b(?:library|shelf|jellyfin)\s+is\s+(?:currently\s+)?(?:down|invisible|unavailable|inaccessible|not\s+(?:visible|accessible|available))\b/iu
 const MEDIA_COUNT = /(?<![\d,.])(\d[\d,]*)\s+(?:titles?|movies?|films?|shows?|episodes?|items?)\b/giu
 // A count of part of the shelf ("episodes of The Kite Show") is not the shelf's size, so only these words may surround the question.
 const WHOLE_SHELF_COUNT = /^(?:(?:hey|so|ok|and|how|many|count|the|of|all|our|my|movies|films|film|movie|shows|show|tv|episodes|titles|items|or|do|does|have|has|got|we|you|i|can|see|are|is|there|in|on|shelf|library|lib|jellyfin|now|right|currently|total|altogether)(?:\s+|$))+$/u
@@ -22,9 +26,10 @@ function saysOnShelf(answer: string): boolean | undefined {
   const now = answer.replace(PLEASANTRY, " ").replace(LATER, " ").trim()
   const absent = ABSENT.test(now)
   const present = PRESENT.test(now)
-  if (absent !== present) return present
-  if (absent || ON_ITS_WAY.test(now)) return undefined
-  return /^(?:yes|yep|yeah)\b/iu.test(now) ? true : /^(?:no|nope)\b/iu.test(now) ? false : undefined
+  const opens = /^(?:yes|yep|yeah)\b/iu.test(now) ? true : /^(?:no|nope)\b/iu.test(now) ? false : undefined
+  // A "yes" or "no" that the rest pulls against is his to have meant.
+  if (absent !== present) return opens === undefined || opens === present ? present : undefined
+  return absent || ON_ITS_WAY.test(now) ? undefined : opens
 }
 
 const TITLE_LIST_GLUE = new Set(["and", "are", "catalog", "film", "films", "from", "have", "here", "in", "is", "library", "movie", "movies", "on", "shelf", "show", "shows", "the", "these", "titles", "we"])
@@ -58,6 +63,7 @@ function requestedListCount(request: string): number | null {
 const NOT_A_TITLE = /^(?:any|an|a|no|some)\s+(?:idea|clue|eta|update|updates|news|word|sense|guess|info|information|time|way|chance)\b/u
 
 function requestedTitle(request: string): string {
+  if (/\bhow many\b/u.test(request)) return ""
   const conversationalSuffixRemoved = request.replace(/\s+(?:please|(?:right\s+)?now|currently)$/u, "")
   const haveMatch = conversationalSuffixRemoved.match(/\b(?:do|did|can|could)\s+(?:we|you)\s+(?:have|got|stock)\s+(.+)$/u)
   if (haveMatch) return NOT_A_TITLE.test(haveMatch[1]!) ? "" : haveMatch[1]!.replace(/^(?:the\s+)?(?:movie|film|show)\s+/u, "").trim()
@@ -83,7 +89,8 @@ function titleListRejection(answer: string, evidence: CatalogEvidence, listCount
 
 /** Whether the answer gives the shelf's size, exactly or rounded. */
 function givesCount(answer: string, total: number): boolean {
-  return [...answer.matchAll(/(?<![\d,.])\d[\d,]*/gu)].some(([number]) => Math.abs(Number(number.replaceAll(",", "")) - total) <= total * 0.02)
+  return [...answer.matchAll(/(?<![\d,.])(\d[\d,]*(?:\.\d+)?)(\s*(?:k|thousand)\b)?/giu)]
+    .some(([, number, thousands]) => Math.abs(Number(number!.replaceAll(",", "")) * (thousands ? 1000 : 1) - total) <= total * 0.02)
 }
 
 function parseCatalogEvidence(result: string, args: Record<string, string>): CatalogEvidence | null {

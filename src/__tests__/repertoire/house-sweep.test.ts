@@ -155,12 +155,16 @@ describe("runHouseSweep queue findings", () => {
         { id: 103, date: "bad" },
         { id: 104, date: iso(-DAY), sourceTitle: "NoSubject" },
       ] } },
-      radarr: { history: [{ id: 5, date: iso(-DAY), movieId: 2, sourceTitle: "Movie" }] },
+      radarr: {
+        history: [{ id: 5, date: iso(-DAY), movieId: 2, sourceTitle: "Movie" }, { id: 6, date: iso(-DAY), movieId: 2, sourceTitle: "Movie again" }, { id: 7, date: iso(-DAY), movieId: 3, sourceTitle: "Already here" }, { id: 8, date: iso(-DAY), movieId: 4, sourceTitle: "Long missing" }, { id: 9, date: iso(-DAY), sourceTitle: "No film named" }],
+        missing: { records: [{ id: 2, title: "Movie", monitored: true, added: iso(-DAY / 24) }, { id: 4, title: "Long missing", monitored: true, added: iso(-400 * DAY) }] },
+      },
     })
     const ids = report.findings.map((f) => f.id)
     expect(ids).toContain("downloads:sonarr:failed:100")
     expect(ids).toContain("downloads:sonarr:failed:104")
-    expect(ids).toContain("downloads:radarr:failed:5")
+    // One search per film Radarr still wants: not a second for the same film, one already here, or one listed as missing.
+    expect(ids.filter((id) => id.includes("radarr")).sort()).toEqual(["downloads:radarr:failed:5", "downloads:radarr:failed:9", "missing:radarr:4"])
     expect(ids).not.toContain("downloads:sonarr:failed:101")
     expect(ids).not.toContain("downloads:sonarr:failed:102")
     expect(report.findings.find((f) => f.id === "downloads:sonarr:failed:100")!.fix?.tool).toBe("media_fill_missing")

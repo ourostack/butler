@@ -632,7 +632,7 @@ export async function mediaRequestStatus(a) {
     monitored: entity ? Boolean(entity.monitored) : null,
   }
   const statusNow = Date.now()
-  result.download = computeDownloadState(queueRecs, statusNow, (r) => observeProgress(progressKey(r, kind), r.sizeleft ?? 0, statusNow))
+  result.download = computeDownloadState(queueRecs, statusNow, (r) => observeProgress(progressKey(r, kind), r, statusNow))
 
   const chain = await chainHealth()
   result.chain = chain
@@ -821,7 +821,7 @@ export function diagnose({ result, chain, entity, kind }) {
 /** What a media_fill_missing pass did about a stuck download, in one word. */
 function fillResult(outcome) {
   const did = (action) => outcome.actions.some((x) => x.action === action)
-  return did("blocklisted_stalled") ? "replaced" : did("grabbed") ? "grabbed" : outcome.goal_met ? "not_monitored" : "kept_downloads"
+  return did("blocklisted_stalled") ? "replaced" : did("grabbed") ? "grabbed" : outcome.goal_met ? (outcome.not_monitored_missing ? "not_monitored" : "already_on_shelf") : "kept_downloads"
 }
 
 export async function mediaDiagnoseAndFix(a) {
@@ -1105,7 +1105,7 @@ export async function mediaQueue(a) {
   total = Math.max((total ?? 0) - fakes.cleared.length, rows.length)
   const now = Date.now()
   // Looking records the sighting in the local progress memory (never in Sonarr/Radarr), so this call can confirm a stall too.
-  const shown = rows.slice(0, QUEUE_VIEW_MAX_ROWS).map((r) => queueRowView(r, now, observeProgress(progressKey(r, a.kind), r.sizeleft ?? 0, now)))
+  const shown = rows.slice(0, QUEUE_VIEW_MAX_ROWS).map((r) => queueRowView(r, now, observeProgress(progressKey(r, a.kind), r, now)))
   return {
     kind: a.kind, ...(item ? { service_id: item.id, title: item.title } : {}),
     count: total, shown: shown.length, ...(total > shown.length ? { truncated: true } : {}), queue: shown,
@@ -1196,7 +1196,7 @@ export async function mediaBlocklistStalled(a) {
   const kept = []
   if (!goAhead) {
     targets = targets.filter((r) => {
-      const verdict = removalVerdict(r, now, observeProgress(progressKey(r, a.kind), r.sizeleft ?? 0, now))
+      const verdict = removalVerdict(r, now, observeProgress(progressKey(r, a.kind), r, now))
       if (verdict === "dead") return true
       kept.push({ queue_id: r.id, title: r.title ?? null, percent: pct(r), reason: verdict })
       return false
@@ -1868,9 +1868,10 @@ function loadProgress() {
 }
 // Merge with what another process (an overlapping restart) may have saved, keeping the
 // later sighting per download, then replace the file atomically so a crash cannot truncate it.
-function saveProgress(nowMs) {
+function saveProgress(nowMs, forgotten) {
   try {
     for (const [k, v] of readProgressFile()) {
+      if (k === forgotten) continue
       const mine = progressSeen.get(k)
       if (nowMs - v.seen <= PROGRESS_FORGET_MS && (!mine || v.seen > mine.seen)) progressSeen.set(k, v)
     }
@@ -1889,9 +1890,15 @@ function peekProgress(key, sizeleft, nowMs) {
   return previous && nowMs - previous.seen <= PROGRESS_CONTINUITY_MS ? previous : undefined
 }
 export const progressKey = (row, kind = "series") => `${kind}:${row.downloadId ?? `row:${row.id}`}`.toUpperCase()
-function observeProgress(downloadId, sizeleft, nowMs) {
+function observeProgress(downloadId, row, nowMs) {
+  const sizeleft = row.sizeleft ?? 0
   const seen = loadProgress()
   for (const [k, v] of seen) if (nowMs - v.seen > PROGRESS_FORGET_MS) seen.delete(k)
+  // Paused, queued or without its client, a download can't move, so that time says nothing about whether it is dead.
+  if (!isActive(row)) {
+    if (seen.delete(downloadId)) saveProgress(nowMs, downloadId)
+    return undefined
+  }
   let previous = seen.get(downloadId)
   if (previous && nowMs - previous.seen > PROGRESS_CONTINUITY_MS) previous = undefined
   if (!barelyMoved(previous, sizeleft)) seen.set(downloadId, { sizeleft, at: nowMs, seen: nowMs })
@@ -2006,7 +2013,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   if (!wanted.length) {
     return { ...base, goal_met: true, in_flight: [], not_found: [], actions: [],
              summary: `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
-             next_step: "Goal met: nothing is left to get." }
+             next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them." : "Goal met: nothing is left to get." }
   }
 
   const actions = []
@@ -2052,7 +2059,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       ids.forEach((id) => covered.add(id))
       continue
     }
-    const seen = observeProgress(progressKey(d.row), d.row.sizeleft ?? 0, nowMs)
+    const seen = observeProgress(progressKey(d.row), d.row, nowMs)
     const why = stallReason(d.row, nowMs, seen)
     const info = { ...entry, percent: pct(d.row), queue_id: d.row.id, added: d.row.added ?? null }
     // Old with no ETA is not dead by itself: a partial is replaced only once measured, as media_blocklist_stalled does.
@@ -2187,7 +2194,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   for (const s of stalled.filter((x) => !x.replaced)) {
     const alsoGrabbed = s.ids.every((id) => !remaining.has(id))
     inFlight.push({ title: s.title, download_id: s.download_id, episodes: s.episodes, percent: s.percent, queue_id: s.queue_id, added: s.added, state: "stalled", stall: s.stall,
-                    ...(s.confirmed ? {} : { stall_confirmed: false }),
+                    ...(s.confirmed ? {} : { stall_confirmed: false, ...(s.alternative ? { seeded_alternative: true } : {}) }),
                     note: !s.confirmed && s.alternative ? "A seeded alternative exists; a later call replaces this download once the stall is confirmed (no progress for 30 minutes)."
                       : alsoGrabbed ? "Releases for some of these episodes were grabbed; this download was kept for the rest."
                       : "No other usable release was found, so this download was kept in case peers return." })
@@ -2197,7 +2204,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const open = need.filter((e) => remaining.has(e.id) && !deferred.has(e.id))
   const unsearched = open.filter((e) => !searchedSeasons.has(e.seasonNumber) && !searchedEpisodes.has(e.id))
   const notFound = open.filter((e) => !unsearched.includes(e)).map(code)
-  const stuck = inFlight.filter((x) => x.state === "stalled")
+  const timing = inFlight.filter((x) => x.seeded_alternative)
+  const stuck = inFlight.filter((x) => x.state === "stalled" && !x.seeded_alternative)
   let evidence
   if ((notFound.length || stuck.length) && timeLeft()) {
     // What exists on the indexers under any name, so a "can't find it" is backed by a listing. Best effort.
@@ -2230,6 +2238,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     unseeded.length ? `${unseeded.map((x) => x.title).join("; ")} ${unseeded.length === 1 ? "has no seeders: it waits" : "have no seeders: they wait"} for peers and may not finish.` : "",
     moving ? `${moving} download(s) in progress.` : "",
     stuck.length ? `${stuck.length} download(s) stalled with no peers and no other usable release (${stuck.map((s) => `${s.title} at ${s.percent}%`).join("; ")}).` : "",
+    timing.length ? `${timing.length} download(s) look stalled and a seeded copy exists (${timing.map((s) => `${s.title} at ${s.percent}%`).join("; ")}); the 30-minute measure has started.` : "",
     notFound.length ? `No usable release found for ${notFound.map((e) => e.code).join(", ")}.` : "",
     blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders)`).join("; ")}.` : "",
     deferred.size || unsearched.length ? `${deferred.size + unsearched.length} episode(s) not handled yet in this pass.` : "",
@@ -2239,6 +2248,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     ? "Some steps failed (listed in errors); calling media_fill_missing again retries them."
     : incomplete
     ? "Time ran out before every episode was handled; calling media_fill_missing again continues from the ones listed as deferred or unsearched."
+    : timing.length
+      ? "Calling media_fill_missing again in 30 minutes to 6 hours swaps in the seeded copy if the download still hasn't moved; an await_condition watch can bring this back."
     : stuck.length || notFound.length
       ? "Everything findable is requested; what is still missing is listed with why. Calling media_fill_missing later retries those."
       : unseeded.length

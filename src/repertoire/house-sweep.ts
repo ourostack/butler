@@ -182,6 +182,9 @@ interface ArrSummary {
 const nameOf = (service: "sonarr" | "radarr", item: Dict): string =>
   text(service === "sonarr" ? dict(item.series).title : dict(item.movie).title) || text(item.title) || "an unknown title"
 
+/** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
+const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
+
 function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
@@ -219,29 +222,11 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const id = `downloads:${service}:${queueId}`
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
     const fix = subjectId === null ? undefined
-      : service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [queueId] }, note: "blocklists the dead release and searches again; never pass go_ahead" }
-      : { tool: "media_fill_missing", args: { service_id: subjectId }, note: "keeps the partial download; replaces it only when a seeded alternative is grabbed" }
+      : service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [queueId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
+      : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: fix ? "fix" : "owner", fix, fingerprint: fingerprintOf(id, "stuck"),
       summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
-    })
-  }
-
-  // Failed downloads Sonarr or Radarr recorded recently (the queue row is gone, the episode or movie may still be missing).
-  for (const event of records(historyPayload)) {
-    const when = Date.parse(text(event.date))
-    const eventId = num(event.id)
-    if (eventId === null || !Number.isFinite(when) || nowMs - when > FAILED_HISTORY_DAYS * DAY_MS) continue
-    const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
-    if (subjectId !== null && inFlight.has(subjectId)) continue
-    const id = `downloads:${service}:failed:${eventId}`
-    findings.push({
-      id, area: "downloads", severity: "warn", next: subjectId === null ? "owner" : "fix",
-      summary: `a download failed: ${clip(text(event.sourceTitle), 90)}`,
-      fingerprint: fingerprintOf(id, "failed"),
-      ...(subjectId === null ? {} : { fix: service === "sonarr"
-        ? { tool: "media_fill_missing", args: { service_id: subjectId }, note: "looks for another release" }
-        : { tool: "media_search_now", args: { kind: "movie", service_id: subjectId }, note: "looks for another release" } }),
     })
   }
 
@@ -257,6 +242,31 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const seen = missingBySubject.get(subjectId)
     missingBySubject.set(subjectId, { name, count: (seen?.count ?? 0) + 1, oldest: Math.min(seen?.oldest ?? stamp, stamp) })
   }
+  // Failed downloads Sonarr or Radarr recorded recently (the queue row is gone, the episode or movie may still be missing).
+  const wantedFilms = new Set(records(missingPayload).filter((row) => row.monitored !== false && row.isAvailable !== false).map((row) => num(row.id)))
+  const filmsOffered = new Set<number>()
+  for (const event of records(historyPayload)) {
+    const when = Date.parse(text(event.date))
+    const eventId = num(event.id)
+    if (eventId === null || !Number.isFinite(when) || nowMs - when > FAILED_HISTORY_DAYS * DAY_MS) continue
+    const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
+    if (subjectId !== null && inFlight.has(subjectId)) continue
+    // A film is searched for once, and only while Radarr still wants it: a search would fetch another copy of one already here.
+    if (service === "radarr" && subjectId !== null) {
+      if (!wantedFilms.has(subjectId) || missingBySubject.has(subjectId) || filmsOffered.has(subjectId)) continue
+      filmsOffered.add(subjectId)
+    }
+    const id = `downloads:${service}:failed:${eventId}`
+    findings.push({
+      id, area: "downloads", severity: "warn", next: subjectId === null ? "owner" : "fix",
+      summary: `a download failed: ${clip(text(event.sourceTitle), 90)}`,
+      fingerprint: fingerprintOf(id, "failed"),
+      ...(subjectId === null ? {} : { fix: service === "sonarr"
+        ? { tool: "media_fill_missing", args: { service_id: subjectId }, note: "looks for another release" }
+        : { tool: "media_search_now", args: { kind: "movie", service_id: subjectId }, note: "looks for another release" } }),
+    })
+  }
+
   for (const [subjectId, entry] of [...missingBySubject].sort((a, b) => a[1].oldest - b[1].oldest)) {
     const id = `missing:${service}:${subjectId}`
     const series = service === "sonarr"

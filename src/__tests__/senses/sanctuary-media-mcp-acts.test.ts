@@ -101,6 +101,38 @@ describe("media MCP: a stuck partial download is replaced without asking", () =>
     }
   })
 
+  it.each([["movieId", "paused"], ["movieId", "queued"], ["movieId", "downloadClientUnavailable"], ["seriesId", "paused"]])("time spent unable to move is no proof that a download is dead (%s, %s)", async (field, status) => {
+    const row = (over: Record<string, unknown>) => partial(field === "movieId" ? { movieId: 812, ...over } : { seriesId: 191, episodeId: 14472, seasonNumber: 2, ...over })
+    releases = field === "movieId" ? [] : [seededCopy()]
+    const look = () => mod.mediaDiagnoseAndFix({ request_id: "jellyseerr:9", action: "replace_stalled" })
+    const start = Date.now()
+    queue = [row({})]
+    await look()
+    queue = [row({ status })]
+    for (const minutes of [20, 40]) { vi.setSystemTime(start + minutes * 60_000); await look() }
+    queue = [row({})]
+    vi.setSystemTime(start + 41 * 60_000)
+    expect((await look()).result).toBe("kept_downloads")
+    expect(writes()).toEqual([])
+    vi.setSystemTime(start + 72 * 60_000)
+    expect((await look()).result).toBe(field === "movieId" ? "removed" : "replaced")
+  })
+
+  it("says a seeded copy is waiting on the measure, and what an unmonitored or finished series is", async () => {
+    queue = [partial({ seriesId: 191, episodeId: 14472, seasonNumber: 2 })]
+    releases = [seededCopy()]
+    const { outcome } = await mod.mediaDiagnoseAndFix({ request_id: "jellyseerr:9", action: "replace_stalled" })
+    expect(outcome.summary).toContain("a seeded copy exists")
+    expect(outcome.summary).not.toContain("no other usable release")
+    expect(outcome.next_step).toContain("in 30 minutes to 6 hours")
+    Object.assign(episode, { monitored: false })
+    const unmonitored = await mod.mediaDiagnoseAndFix({ request_id: "jellyseerr:9", action: "replace_stalled" })
+    expect(unmonitored).toMatchObject({ result: "not_monitored", outcome: { next_step: expect.stringContaining("not monitored") } })
+    Object.assign(episode, { monitored: true, hasFile: true })
+    expect((await mod.mediaDiagnoseAndFix({ request_id: "jellyseerr:9", action: "replace_stalled" })).result).toBe("already_on_shelf")
+    Object.assign(episode, { hasFile: false })
+  })
+
   it("reports without acting when asked only to report", async () => {
     queue = [partial({ movieId: 812 })]
     expect(await mod.mediaDiagnoseAndFix({ request_id: "jellyseerr:9", action: "report_only" })).toMatchObject({ result: "reported", human_action_required: false })
