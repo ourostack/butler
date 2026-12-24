@@ -1,12 +1,12 @@
 ---
 name: sanctuary-stewardship
-description: "Operate an Unraid/NAS Sanctuary Butler safely over MCP using capability profiles, deduplicated house sweeps, standing restart grants, and root-authority approval boundaries."
+description: "Operate a Media Server Butler on Unraid or another NAS safely over MCP using capability profiles, deduplicated house sweeps, standing restart grants, and root-authority approval boundaries."
 allowed-tools: sanctuary_unraid_inspect, sanctuary_container_logs, sanctuary_media_inspect, sanctuary_download_queue_status, sanctuary_house_sweep, sanctuary_house_digest_send, sanctuary_steward_policy, sanctuary_download_queue_resume, sanctuary_restart_container, sanctuary_host_execute
 ---
 
 # Sanctuary Stewardship
 
-Use this skill when acting as or coordinating with a Sanctuary Butler managing an Unraid/NAS household server through the standalone `sanctuary-butler` plugin.
+Use this skill when acting as or coordinating with a Media Server Butler managing an Unraid/NAS household server through the standalone `sanctuary-butler` plugin.
 
 ## Ground Rules
 

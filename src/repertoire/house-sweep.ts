@@ -217,10 +217,10 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     }
     stalled += 1
     const id = `downloads:${service}:${queueId}`
-    // A grab stalled past STALL_FIX_DAYS is blocklisted and searched again; without owner_words the tool keeps any download it cannot confirm dead.
+    // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
     const fix = subjectId === null ? undefined
-      : nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [queueId] }, note: "blocklists the dead release and searches again; never pass go_ahead" }
-      : service === "sonarr" ? { tool: "media_fill_missing", args: { service_id: subjectId }, note: "keeps the partial download; replaces it only when a seeded alternative is grabbed" } : undefined
+      : service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [queueId] }, note: "blocklists the dead release and searches again; never pass go_ahead" }
+      : { tool: "media_fill_missing", args: { service_id: subjectId }, note: "keeps the partial download; replaces it only when a seeded alternative is grabbed" }
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: fix ? "fix" : "owner", fix, fingerprint: fingerprintOf(id, "stuck"),
       summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
@@ -235,12 +235,13 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
     if (subjectId !== null && inFlight.has(subjectId)) continue
     const id = `downloads:${service}:failed:${eventId}`
-    const series = service === "sonarr" && subjectId !== null
     findings.push({
-      id, area: "downloads", severity: "warn", next: series ? "fix" : "owner",
+      id, area: "downloads", severity: "warn", next: subjectId === null ? "owner" : "fix",
       summary: `a download failed: ${clip(text(event.sourceTitle), 90)}`,
       fingerprint: fingerprintOf(id, "failed"),
-      ...(series ? { fix: { tool: "media_fill_missing", args: { service_id: subjectId }, note: "looks for another release" } } : {}),
+      ...(subjectId === null ? {} : { fix: service === "sonarr"
+        ? { tool: "media_fill_missing", args: { service_id: subjectId }, note: "looks for another release" }
+        : { tool: "media_search_now", args: { kind: "movie", service_id: subjectId }, note: "looks for another release" } }),
     })
   }
 

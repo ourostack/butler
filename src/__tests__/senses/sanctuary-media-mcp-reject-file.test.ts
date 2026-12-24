@@ -159,7 +159,9 @@ describe("media MCP: media_blocklist reject_file", () => {
   ])("still needs the owner's words for %s", async (_what, movie, source, args) => {
     Object.assign(radarr.movie, movie)
     grabbedBy(source)
-    expect(await reject(args)).toMatchObject({ result: "owner_words_required" })
+    const out = await reject(args)
+    expect(out).toMatchObject({ result: "owner_words_required" })
+    expect(out.message).toContain("caller_rung" in args ? "Family can remove this copy." : "owner_words")
     expect(writes()).toEqual([])
   })
 

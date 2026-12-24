@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // it has no TypeScript types. It is imported here for its two pure exports, which
 // are the deterministic core the agent must never have to reason out itself.
 // @ts-expect-error - untyped hand-written module deployed verbatim
-import { classifyStall, computeDownloadState, diagnose, queueRowView, shelfItem, STALL_OWNER_CHOICES } from "../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs"
+import { classifyStall, computeDownloadState, diagnose, queueRowView, shelfItem } from "../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs"
 
 const GB = 1073741824
 const hoursAgo = (now: number, h: number) => new Date(now - h * 3_600_000).toISOString()
@@ -79,31 +79,31 @@ describe("media MCP — one stall classification", () => {
     return { download, dx: diagnose({ shelf: {}, result: baseResult({ download }), chain: healthyChain, entity: { monitored: true }, kind: "series" }) }
   }
 
-  it("asks the owner about a confirmed no-ETA partial instead of steering to blocklist", () => {
+  it("gets another copy of a confirmed no-ETA partial, asking nobody and keeping the partial meanwhile", () => {
     const { download, dx } = status([kite], seen)
     expect(download.stalled).toBe(true)
     expect(download.stalled_items[0]).toMatchObject({ kind: "no_peers", percent_complete: 76, no_eta: true, age_hours: 62, unchanged_since: "2026-10-06T00:00:00.000Z" })
-    expect(dx).toMatchObject({ stuck_reason: "stalled_partial_download", likely_fix: "ask_owner", human_action_required: true, choices: ["keep_waiting", "find_another_release", "give_up"] })
+    expect(dx).toMatchObject({ stuck_reason: "stalled_partial_download", likely_fix: "replace_stalled", human_action_required: false })
+    expect(dx).not.toHaveProperty("choices")
     expect(dx.summary).toContain("stuck at 76% with no download activity since 2026-10-06T00:00:00.000Z (51 hours)")
     expect(dx.summary).toContain("no seeders are serving the rest")
-    expect(dx.summary).toContain("media_fill_missing")
-    expect(dx.summary).not.toMatch(/single byte|blocklist the release/iu)
+    expect(dx.summary).toContain("the partial stays until it has moved under 1 MB in 30 minutes and a seeded one is grabbed")
+    expect(dx.summary).not.toMatch(/single byte|blocklist the release|household to choose/iu)
+    expect(diagnose({ result: baseResult({ download }), chain: healthyChain, entity: { monitored: true }, kind: "movie" }).summary).toContain("cleared once it has moved under 1 MB in 30 minutes")
   })
 
-  it("media_queue marks a confirmed stall as needing the owner's decision, with the same choices as the diagnosis", () => {
+  it("media_queue names the tool that fixes a confirmed stall", () => {
     const view = queueRowView(kite, now, seen)
-    expect(view.stall).toMatchObject({ kind: "no_peers", state: "stalled", owner_decision_needed: true, likely_fix: "ask_owner", choices: ["keep_waiting", "find_another_release", "give_up"] })
-    expect(view.stall.choices).toEqual(STALL_OWNER_CHOICES)
-    expect(status([kite], seen).dx.choices).toEqual(STALL_OWNER_CHOICES)
-    expect(queueRowView({ ...kite, sizeleft: kite.size, added: "2026-10-07T00:00:00Z" }, now, undefined).stall).toMatchObject({ kind: "never_started", owner_decision_needed: true })
-    expect(queueRowView({ ...kite, added: "2026-10-01T00:00:00Z" }, now, undefined).stall).toMatchObject({ kind: "unfinished_for_days", owner_decision_needed: true })
+    expect(view.stall).toMatchObject({ kind: "no_peers", state: "stalled", fix_with: "media_fill_missing" })
+    expect(queueRowView({ ...kite, seriesId: undefined, movieId: 3 }, now, seen).stall.fix_with).toBe("media_blocklist_stalled")
+    expect(queueRowView({ ...kite, sizeleft: kite.size, added: "2026-10-07T00:00:00Z" }, now, undefined).stall).toMatchObject({ kind: "never_started", fix_with: "media_fill_missing" })
+    expect(queueRowView({ ...kite, added: "2026-10-01T00:00:00Z" }, now, undefined).stall).toMatchObject({ kind: "unfinished_for_days", fix_with: "media_fill_missing" })
   })
 
-  it("media_queue does not ask for a decision on a suspected or moving download", () => {
+  it("media_queue names no fix for a suspected or moving download", () => {
     const suspected = queueRowView(kite, now, undefined)
     expect(suspected.stall).toMatchObject({ state: "suspected" })
-    expect(suspected.stall).not.toHaveProperty("owner_decision_needed")
-    expect(suspected.stall).not.toHaveProperty("choices")
+    expect(suspected.stall).not.toHaveProperty("fix_with")
     expect(queueRowView({ ...kite, timeleft: "01:20:00" }, now, moved)).not.toHaveProperty("stall")
   })
 
@@ -135,10 +135,10 @@ describe("media MCP — one stall classification", () => {
     expect(dx.summary).toContain("27 hours")
   })
 
-  it("classifies an old partial with no ETA as unfinished_for_days and still asks the owner", () => {
+  it("classifies an old partial with no ETA as unfinished_for_days and replaces it", () => {
     const { download, dx } = status([{ ...kite, added: "2026-10-01T00:00:00Z" }])
     expect(download.stalled_items[0]).toMatchObject({ kind: "unfinished_for_days" })
-    expect(dx.likely_fix).toBe("ask_owner")
+    expect(dx.likely_fix).toBe("replace_stalled")
   })
 
   it("calls a 73 hour partial with a real ETA slow but moving, not stalled", () => {
@@ -150,12 +150,11 @@ describe("media MCP — one stall classification", () => {
     expect(dx.summary).not.toContain("no seeders")
   })
 
-  it("keeps the blocklist advice for a never-started download beside an ask for a stalled partial", () => {
+  it("replaces a never-started download along with a stalled partial", () => {
     const dead = { id: 2, downloadId: "DEAD", status: "downloading", title: "Dead.Release", size: 2 * GB, sizeleft: 2 * GB, added: "2026-10-07T00:00:00Z", timeleft: "00:00:00" }
     const { dx } = status([kite, dead], seen)
-    expect(dx).toMatchObject({ likely_fix: "ask_owner", human_action_required: true, never_started: { likely_fix: "blocklist_and_research", items: [{ title: "Dead.Release", kind: "never_started" }] } })
-    expect(dx.summary).toContain("Dead.Release")
-    expect(dx.summary).toContain("blocklist_and_research")
+    expect(dx).toMatchObject({ likely_fix: "replace_stalled", human_action_required: false, never_started: { likely_fix: "blocklist_and_research", items: [{ title: "Dead.Release", kind: "never_started" }] } })
+    expect(dx.summary).toContain("The same call looks for another copy of 1 that never started: Dead.Release.")
   })
 })
 
@@ -1048,6 +1047,7 @@ describe("media MCP — release numbering tools", () => {
   it("grabs with an explicit episode override body", async () => {
     await mod.mediaReleaseSearch({ kind: "series", service_id: 191, season_number: 2 })
     const out = await mod.mediaReleaseGrab({ kind: "series", guid: "g-s3", indexer_id: 5, series_id: 191, episode_ids: [14472, 14473, 14474, 14475, 14476], download_client_id: 2 })
+    expect(out).toMatchObject({ seeders: 40, waiting_for_seeders: false })
     const post = calls.find((c) => c.method === "POST")!
     expect(post.url).toBe("http://sonarr/api/v3/release")
     // Sonarr v4 throws ArgumentNullException (HTTP 500) on an override without quality and languages.
@@ -1750,7 +1750,7 @@ describe("media MCP — the tool rules live in the tool descriptions", () => {
     const anchors: Array<[string, RegExp]> = [
       ["media_request", /is the request/iu],
       ["media_request", /jellyseerr/iu],
-      ["media_search", /this turn/iu],
+      ["media_search", /read from Radarr\/Sonarr this call/iu],
       ["media_request_status", /diagnosis/iu],
       ["media_chain_health", /credit/iu],
       ["media_queue", /resolve_await/iu],
@@ -1758,7 +1758,6 @@ describe("media MCP — the tool rules live in the tool descriptions", () => {
       ["media_quality_profile", /media_search_now/iu],
       ["media_fill_missing", /replaces a stalled download it keeps by itself/iu],
       ["media_fill_missing", /goal_met/iu],
-      ["media_episodes", /this turn/iu],
       ["media_release_search", /scene_code/iu],
       ["media_release_grab", /seeders/iu],
     ]

@@ -160,7 +160,7 @@ describe("media MCP: quality profiles", () => {
   it("is registered as a closed tool with a dry-run description", () => {
     const tool = mod.TOOLS.find((t: any) => t.name === "media_quality_profile")
     expect(tool.inputSchema.additionalProperties).toBe(false)
-    expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(["action", "caller", "cutoff", "cutoff_name", "dry_run", "kind", "owner_words", "profile_id", "service_id", "upgrade_allowed"])
+    expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(["action", "cutoff", "cutoff_name", "dry_run", "kind", "owner_words", "profile_id", "service_id", "upgrade_allowed"])
     expect(tool.inputSchema.required).toEqual(["kind"])
     expect(tool.annotations).toBeUndefined()
     expect(tool.description).toContain("dry run")

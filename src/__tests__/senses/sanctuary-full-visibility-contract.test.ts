@@ -21,7 +21,7 @@ describe("Sanctuary full-visibility read contract", () => {
 
     expect(contract).toEqual({
       names: requiredNames,
-      retryMessage: "Before answering, read current active work, cares, system health, service state, storage, notifications, and the download queue. Current tool facts outrank care history; a stale care is a recheck item, not a present-tense fact. Then give the owner one compact household summary; do not ask him to choose a status slice.",
+      retryMessage: "Still needed for the whole picture: current active work, cares, system health, service state, storage, notifications and the download queue. A stale care is something to recheck, not a present fact.",
       requireSuccessfulResults: true,
       validateRequiredToolResult: expect.any(Function),
       validateTerminalAnswer: expect.any(Function),
@@ -63,9 +63,9 @@ describe("Sanctuary full-visibility read contract", () => {
       { ...unavailable, observedAt: "yesterday" },
       { ...unavailable, error: { code: "credential_unavailable", message: "secret path" } },
     ]) expect(contract.validateRequiredToolResult("sanctuary_get_download_queue", JSON.stringify(malformed))).toBe(false)
-    expect(contract.validateTerminalAnswer("")).toMatch(/do not return an empty answer/iu)
+    expect(contract.validateTerminalAnswer("")).toMatch(/the answer was empty/iu)
     for (const claim of ["Downloads are paused with 12 queued jobs.", "The download queue is healthy.", "The queue is clear.", "The queue is empty.", "Downloads are active.", "Downloads are fine; no problem."]) {
-      expect(contract.validateTerminalAnswer(claim)).toMatch(/could not be verified/iu)
+      expect(contract.validateTerminalAnswer(claim)).toMatch(/its state is unknown/iu)
     }
     expect(contract.validateTerminalAnswer("The other checks are healthy; I can't currently verify the download queue.")).toBeUndefined()
     expect(contract.validateTerminalAnswer("The download queue could not be verified.")).toBeUndefined()
@@ -74,7 +74,7 @@ describe("Sanctuary full-visibility read contract", () => {
   })
 
   it("provides a narrow post-agent fallback only for whole-status requests", () => {
-    expect(sanctuaryFullVisibilityEmptyResponse("What's going on with Sanctuary?")).toMatch(/won't guess or reuse old alerts/iu)
+    expect(sanctuaryFullVisibilityEmptyResponse("What's going on with Sanctuary?")).toBe("I checked the house but didn't get the answer written. Ask me again and I'll have it.")
     expect(sanctuaryFullVisibilityEmptyResponse("status?")).toBeUndefined()
   })
 
@@ -94,9 +94,9 @@ describe("Sanctuary full-visibility read contract", () => {
       expect(contract.validateRequiredToolResult(name, results[name]!)).toBe(true)
       if (name !== requiredNames.at(-1)) expect(contract.emptyResponseFallback()).toBeUndefined()
     }
-    expect(contract.emptyResponseFallback()).toMatch(/won't guess or reuse old alerts/iu)
+    expect(contract.emptyResponseFallback()).toMatch(/The download queue didn't answer this time\.$/u)
     expect(contract.validateRequiredToolResult("query_cares", "not-json")).toBe(false)
-    expect(contract.emptyResponseFallback()).toMatch(/won't guess or reuse old alerts/iu)
+    expect(contract.emptyResponseFallback()).toMatch(/The download queue didn't answer this time\.$/u)
   })
 
   it.each([

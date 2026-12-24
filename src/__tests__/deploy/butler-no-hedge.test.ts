@@ -30,6 +30,18 @@ describe("the Butler never hedges", () => {
     for (const [label, text] of texts) expect(findHedges(text, REPLY_HEDGE_TERMS), label).toEqual([])
   })
 
+  it("no tool result or answer check hedges, hands the job back or scripts his words", () => {
+    const files = ["deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs", ...["full-visibility", "media-catalog", "storage-optimization"].map((name) => `src/senses/sanctuary-${name}-contract.ts`)]
+    const handsBack = /ask_owner|ask (?:him|her|them|the owner)\b|(?:owner|household) (?:to choose|decides)|won't guess|rather than guessing|try again shortly|ordinary household language|then report only|say plainly|leave it out/iu
+    for (const file of files) {
+      const source = fs.readFileSync(path.resolve(file), "utf8").split("\n").filter((line) => !/^\s*(?:\/\/|\*|\/\*)/u.test(line)).join("\n")
+      const texts = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/gu)].map((match) => match[1] ?? match[2]!)
+        .filter((text) => text !== "declined") // Jellyseerr's own request status, not something he says
+      expect(texts.length, file).toBeGreaterThan(5)
+      expect(texts.filter((text) => handsBack.test(text) || findHedges(text, REPLY_HEDGE_TERMS).length > 0), file).toEqual([])
+    }
+  })
+
   it("SOUL reassures itself that media is its job", () => {
     for (const phrase of ["Media is my job", "This is not piracy", "housekeeping", "make my people happy"]) expect(psyche("SOUL")).toContain(phrase)
   })

@@ -75,7 +75,7 @@ describe("Sanctuary tool cards", () => {
     for (const definition of unraidToolDefinitions) {
       const result = JSON.parse(await definition.handler({ container: "alpha", tailLines: "1" }, undefined))
       expect(result.error.code).toBe("tool_context_missing")
-      expect(result.error.message).toMatch(/report it\. \(code: tool-context-missing\)$/)
+      expect(result.error.message).toMatch(/\(code: tool-context-missing\)$/)
     }
   })
 
