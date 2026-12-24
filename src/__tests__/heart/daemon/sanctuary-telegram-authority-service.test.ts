@@ -250,6 +250,20 @@ describe("Sanctuary Telegram authority service", () => {
     await expect(request("sendMessage", { chat_id: "42", text: "Still sent." })).resolves.toEqual({ message_id: 904 })
   })
 
+  it("sends a silent text and a silent approval card, and refuses any other value for silent", async () => {
+    const f = fixture()
+    const send = (body: Record<string, unknown>) => f.service.dispatch("telegram.request", { method: "sendMessage", body: { chat_id: "42", ...body } })
+    const text = { text: "Slugger is reachable again.", disable_notification: true }
+    await expect(send(text)).resolves.toEqual({ method: "sendMessage" })
+    expect(f.api.request).toHaveBeenLastCalledWith("sendMessage", { chat_id: "42", ...text }, expect.anything())
+    const card = { text: "Restart Plex?", reply_markup: { inline_keyboard: [[{ text: "Approve", callback_data: "a:1" }]] }, disable_notification: true }
+    await expect(send(card)).resolves.toEqual({ method: "sendMessage" })
+    expect(f.api.request).toHaveBeenLastCalledWith("sendMessage", { chat_id: "42", ...card }, expect.anything())
+    vi.mocked(f.api.request).mockClear()
+    for (const value of ["true", 1, null, {}]) await expect(send({ text: "hi", disable_notification: value })).rejects.toThrow("send body is invalid")
+    expect(f.api.request).not.toHaveBeenCalled()
+  })
+
   it("claims another owner's host callback without deciding or rejecting transport delivery", async () => {
     const f = fixture()
     const polled = await f.service.dispatch("telegram.poll", {}) as any

@@ -246,7 +246,7 @@ export class SanctuaryTelegramAuthorityService {
         if (!emptyParams(body)) throw new Error("Sanctuary Telegram getMe body is invalid")
       } else if (requestMethod === "sendMessage") {
         if (
-          !exactBody(body, ["chat_id", "text"], ["parse_mode", "reply_markup", "reply_parameters"])
+          !exactBody(body, ["chat_id", "text"], ["parse_mode", "reply_markup", "reply_parameters", "disable_notification"])
         ) {
           throw new Error("Sanctuary Telegram send body is invalid")
         }
@@ -255,6 +255,7 @@ export class SanctuaryTelegramAuthorityService {
           || (body.parse_mode !== undefined && body.parse_mode !== "HTML")
           || (body.reply_markup !== undefined && !isObject(body.reply_markup))
           || !validReplyParameters(body.reply_parameters)
+          || (body.disable_notification !== undefined && typeof body.disable_notification !== "boolean")
         ) {
           throw new Error("Sanctuary Telegram send body is invalid")
         }

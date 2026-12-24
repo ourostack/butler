@@ -3,7 +3,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest"
-import { BUTLER_RENAME_PREDECESSOR_MARKERS, SANCTUARY_KEEPER_BOOT_LINES, SanctuaryAuthorityRootLifecycle, predecessorExpectsPsycheMount, predecessorHasBundleSync, recordSanctuaryRootLifecycleFailure, runSanctuaryAuthorityRootCli, sanctuaryRootLifecycleFailureText } from "../../../heart/daemon/sanctuary-authority-root-lifecycle"
+import { BUTLER_RENAME_PREDECESSOR_MARKERS, CHATS_BEING_ANSWERED, SANCTUARY_KEEPER_BOOT_LINES, SanctuaryAuthorityRootLifecycle, predecessorExpectsPsycheMount, predecessorHasBundleSync, recordSanctuaryRootLifecycleFailure, runSanctuaryAuthorityRootCli, sanctuaryRootLifecycleFailureText } from "../../../heart/daemon/sanctuary-authority-root-lifecycle"
 import * as rootWork from "../../../heart/daemon/sanctuary-root-work"
 import { createLogger, type LogEvent } from "@harness/nerves/index"
 import { setRuntimeLogger } from "@harness/nerves/runtime"
@@ -2117,6 +2117,56 @@ describe("in-place authority upgrade", () => {
     expect(f.resident).toMatchObject({ running: true, exists: true, reference: currentReference })
     expect(host.exec.mock.calls.some((call) => ["stop", "rm", "create"].includes(call[1][0]))).toBe(false)
     expect(fs.existsSync(f.p(`${rootPath}/upgrade.json`))).toBe(false)
+  })
+
+  describe("a chat he is answering when the upgrade is ready", () => {
+    /** `answers` is what each check for chats being answered prints; the last one repeats. */
+    const answering = (answers: (string | Error)[]) => {
+      const original = host.exec.getMockImplementation()!
+      const log: string[] = []
+      host.exec.mockImplementation((file: string, args: string[], options?: { input?: string }) => {
+        if (["exec", "stop"].includes(args[0]!)) log.push(args[0]!)
+        if (args[0] !== "exec") return original(file, args, options)
+        expect(args).toEqual(["exec", "ouro-butler", "/usr/local/bin/node", "-e", CHATS_BEING_ANSWERED, "/home/ouro/AgentBundles"])
+        const answer = answers.length > 1 ? answers.shift()! : answers[0]!
+        if (answer instanceof Error) throw answer
+        return answer
+      })
+      return log
+    }
+    const upgradeWith = async (answers: (string | Error)[], advanceMs: number) => {
+      const f = await upgradeFixture()
+      const log = answering(answers)
+      vi.useFakeTimers({ toFake: ["setTimeout", "Date"] })
+      try {
+        const done = f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: nextReference })
+        await vi.advanceTimersByTimeAsync(advanceMs)
+        const runningThen = f.resident.reference === currentReference && f.resident.running
+        await vi.advanceTimersByTimeAsync(60_000)
+        await done
+        return { f, log, runningThen }
+      } finally { vi.useRealTimers() }
+    }
+
+    it("lets the answer finish before stopping him", async () => {
+      const { f, log, runningThen } = await upgradeWith(["1\n", "1\n", "0\n"], 3_000)
+      expect(runningThen).toBe(true)
+      expect(log.slice(0, 4)).toEqual(["exec", "exec", "exec", "stop"])
+      expect(f.resident).toMatchObject({ reference: nextReference, running: true })
+    })
+
+    it("goes ahead after ten minutes, so a stuck turn can't block a release", async () => {
+      const { f, log, runningThen } = await upgradeWith(["1\n"], 599_000)
+      expect(runningThen).toBe(true)
+      expect(log).toContain("stop")
+      expect(f.resident).toMatchObject({ reference: nextReference, running: true })
+    })
+
+    it.each([["fails", new Error("docker exec failed")], ["prints something else", "what?\n"]])("goes ahead when the check %s", async (_what, answer) => {
+      const { f, log } = await upgradeWith([answer], 0)
+      expect(log.slice(0, 2)).toEqual(["exec", "stop"])
+      expect(f.resident).toMatchObject({ reference: nextReference, running: true })
+    })
   })
 
   it("upgrades without the rename markers while the name stays the same", async () => {
