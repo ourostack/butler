@@ -27,6 +27,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { chmodSync, chownSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { gunzipSync } from "node:zlib"
 
 export const DEFAULT_BUNDLE = "/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro"
 // Root-owned host directory the Butler mounts read-only at /etc/ouro/trust/<name> (the Butler name the image runs); the only place a grant is honoured from.
@@ -1953,15 +1954,24 @@ export function makeSyncHost({ bundle, backupDir = DEFAULT_BACKUP_DIR, exec = sh
       excludedTracked: lines(git(["ls-files", "-ci", "--exclude-standard"])),
       status: git(["status", "--porcelain", "--untracked-files=all"]),
     }),
-    /** Sync's events since `sinceMs` from the bundle's daemon logs, read through no link. */
+    /**
+     * Sync's events since `sinceMs` from the bundle's daemon logs, read through no link. A full log is gzipped and a new one
+     * started, which can happen in the middle of a turn, so a generation gzipped since then is read too.
+     */
     events(sinceMs) {
       const dir = path.join(state, "daemon", "logs")
       const stat = lstatOrNull(dir)
       if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) return []
       const out = []
-      for (const name of readdirSync(dir).filter((entry) => entry.endsWith(".ndjson")).sort()) {
+      for (const name of readdirSync(dir).filter((entry) => /\.ndjson(?:\.gz)?$/u.test(entry)).sort()) {
+        const file = path.join(dir, name)
         let text
-        try { text = readTextNoFollow(path.join(dir, name)) } catch { continue }
+        try {
+          if (name.endsWith(".gz")) {
+            if (lstatSync(file).mtimeMs < sinceMs) continue
+            text = gunzipSync(readBytesNoFollow(file)).toString("utf8")
+          } else text = readTextNoFollow(file)
+        } catch { continue }
         for (const line of text.split("\n")) {
           if (!line.includes('"heart.sync_')) continue
           try {
@@ -2348,11 +2358,13 @@ function handOverFile(file, { uid, gid, mode, create = false }) {
   } finally { closeSync(fd) }
 }
 
-function readTextNoFollow(file) {
+function readBytesNoFollow(file) {
   refuseLinkOrWrongType(file, "file")
   const fd = openNoFollow(file, fsConstants.O_RDONLY)
-  try { return readFileSync(fd, "utf8") } finally { closeSync(fd) }
+  try { return readFileSync(fd) } finally { closeSync(fd) }
 }
+
+function readTextNoFollow(file) { return readBytesNoFollow(file).toString("utf8") }
 
 /** TACIT's text and mode, or { null, null } when it is missing. A link or a non-file throws. */
 function readTacit(bundle) {

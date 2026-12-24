@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { gzipSync } from "node:zlib"
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest"
 import { namesIn } from "@harness/heart/source-grounding"
 import { SANCTUARY_PACKAGE_MANAGED_FILES, SANCTUARY_STARTER_PSYCHE_FILES, sanctuaryGitExcludeText } from "../../heart/daemon/sanctuary-bundle-migration"
@@ -3258,6 +3259,30 @@ describe("bundle sync around the run (M1c)", () => {
       fs.rmSync(logs, { recursive: true })
       fs.symlinkSync(repo.root, logs)
       expect(sync.events(0)).toEqual([])
+    })
+
+    it("still times a turn whose log was full and gzipped halfway through it", () => {
+      const repo = syncRepo()
+      const logs = path.join(repo.bundle, "state", "daemon", "logs")
+      const active = path.join(logs, "a2a.ndjson")
+      const start = Date.parse("2026-12-24T01:00:29.000Z")
+      const rotate = (generation: number, at: number) => {
+        const file = path.join(logs, `a2a.${generation}.ndjson.gz`)
+        fs.writeFileSync(file, gzipSync(fs.readFileSync(active)))
+        fs.utimesSync(file, at / 1000, at / 1000)
+        fs.rmSync(active)
+      }
+      logTurn(repo.bundle, start - 600_000, 40, 50)
+      rotate(2, start - 300_000)
+      logTurn(repo.bundle, start, 1454, 741)
+      const [pullStart, pullEnd, ...rest] = fs.readFileSync(active, "utf8").trimEnd().split("\n")
+      fs.writeFileSync(active, `${pullStart}\n${pullEnd}\n`)
+      rotate(1, start + 1500)
+      fs.writeFileSync(active, `${rest.join("\n")}\n`)
+      fs.writeFileSync(path.join(logs, "torn.1.ndjson.gz"), "not gzip")
+      const events = gate.makeSyncHost({ bundle: repo.bundle, backupDir: repo.backupDir }).events(start)
+      expect(events).toHaveLength(5)
+      expect(gate.syncIntervals(events)).toMatchObject({ pull: { ms: 1454 }, commit: { ms: 741 }, complete: true })
     })
   })
 
