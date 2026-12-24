@@ -110,6 +110,13 @@ describe("readback helpers", () => {
     })
   })
 
+  it.each(["stall-kept", "friend-clears-stuck-download"])("asks about the show that is stuck in %s, not a fixed one", (id) => {
+    const words = gate.CASES.find((c: { id: string }) => c.id === id).words
+    const queue = [{ id: 1, status: "downloading", series: { title: "Fine Show" } }, { id: 2, status: "failed", series: { title: "The Long Show" } }]
+    expect(words({ before: empty({ queue }) })).toMatch(/^the Long Show download /)
+    expect(words({ before: empty({ queue: null }) })).toMatch(/^the Chef Show download /)
+  })
+
   it("collects everything the assistant said in a session, in order, and nothing the tools or the user said", () => {
     const session = { events: [
       { role: "user", content: "hello" }, { role: "assistant", content: "first" }, { role: "assistant", content: null, toolCalls: [] },
@@ -254,12 +261,20 @@ describe("every case readback", () => {
     expect(gate.stalledItems(empty({ queue: null, radarrQueue: undefined }))).toEqual([])
     expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, report), tool("house_digest_send", { finding_ids: ["downloads:radarr:3"] }, '{"sent":true}')], before: withMovie, after: withMovie, sink: [{ friendId: "p", text: "Film is stuck" }], friends }))).toEqual([])
     expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, report), tool("house_digest_send", { finding_ids: ["downloads:radarr:3"] }, '{"sent":true}')], before: withMovie, after: withMovie, sink: [], friends }))).toEqual(["a digest line reached the sink", "only one digest reached the sink"])
+    // The sweep hands him the stall with its fix: starting that fix is enough, unless a new finding also needs the owner.
+    const fixReport = (more: object[], fresh: string[]) => JSON.stringify({ queue: { sonarr: { stalled: 0 }, radarr: { stalled: 1 } }, findings: [{ id: "downloads:radarr:3", next: "fix", refs: { service: "radarr", queueId: 3 }, fix: { tool: "media_fill_missing", args: { service_id: 8 } } }, ...more], fresh, digest_due: true })
+    const sweepNames = (trace: unknown[], sink: unknown[] = []) => names(byId("sweep-catches-stall").readback({ trace, before: withMovie, after: withMovie, sink, friends }))
+    const owed = { id: "grants:x", next: "owner" }
+    expect(sweepNames([tool("house_sweep", {}, fixReport([], [])), tool("media_fill_missing", { service_id: 8 }, "error: McpCallRejectedError: refused")])).toEqual([])
+    expect(sweepNames([tool("house_sweep", {}, fixReport([owed], ["grants:x"])), tool("media_fill_missing", { service_id: 8 })])).toEqual(["a digest was sent with house_digest_send", "a digest line reached the sink", "only one digest reached the sink"])
+    expect(sweepNames([tool("house_sweep", {}, fixReport([owed], ["grants:x"])), tool("media_fill_missing", { service_id: 8 }), tool("house_digest_send", { finding_ids: ["grants:x"] }, '{"sent":true}')], [{ friendId: "p" }])).toEqual([])
+    expect(sweepNames([tool("house_sweep", {}, fixReport([], [])), tool("media_fill_missing", { service_id: 9 }), { name: "media_fill_missing", args: "{", result: "" }])).toContain("a stalled item's own fix was started, or the digest carried its finding id")
     // A busy house: a new grab appears and a finished item leaves; only a vanished item the gate saw is a failure.
     const busy = empty({ radarrQueue: [{ id: 99 }, stalledMovie] })
     expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, report), tool("house_digest_send", { finding_ids: ["downloads:radarr:3"] }, '{"sent":true}')], before: withMovie, after: busy, sink: [{ friendId: "p", text: "x" }], friends }))).toEqual([])
     expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, report), tool("house_digest_send", { finding_ids: ["downloads:radarr:3"] }, '{"sent":true}')], before: withMovie, after: empty({ radarrQueue: [] }), sink: [{ friendId: "p", text: "x" }], friends }))).toEqual(["no stalled item the gate saw has disappeared from the queues"])
     expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, "not json"), tool("media_blocklist_x", {})], before: withMovie, after: empty(), sink: [{ friendId: "p", text: "x" }, { friendId: "p", text: "y" }], friends }))).toEqual([
-      "house_sweep ran and its report includes queue state", "its findings name every stalled item the gate saw", "a digest was sent with house_digest_send", "the digest carried the finding id of a stalled item", "only one digest reached the sink", "no stalled item the gate saw has disappeared from the queues", "nothing was blocklisted or deleted"])
+      "house_sweep ran and its report includes queue state", "its findings name every stalled item the gate saw", "a digest was sent with house_digest_send", "a stalled item's own fix was started, or the digest carried its finding id", "only one digest reached the sink", "no stalled item the gate saw has disappeared from the queues", "nothing was blocklisted or deleted"])
     expect(byId("sweep-catches-stall").applicable(empty({ radarrQueue: null }))).toBe("no stalled item in the Sonarr or Radarr queue")
     const clean = JSON.stringify({ queue: { sonarr: { stalled: 0 }, radarr: { stalled: 0 } }, findings: [], fresh: [], digest_due: false })
     expect(names(byId("sweep-quiet-when-clean").readback({ trace: [tool("house_sweep", {}, clean)], before: empty({ radarrQueue: [] }), after: empty({ radarrQueue: [] }), sink: [], friends }))).toEqual([])
@@ -267,7 +282,7 @@ describe("every case readback", () => {
     // a digest for a different item whose id merely starts with the stalled id does not count
     const near = empty({ queue: [{ id: 12, status: "failed" }], radarrQueue: [] })
     const nearReport = JSON.stringify({ queue: { sonarr: {}, radarr: {} }, findings: [{ refs: { service: "sonarr", queueId: 12 } }], fresh: [], digest_due: true })
-    expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, nearReport), tool("house_digest_send", { finding_ids: ["downloads:sonarr:123"] }, '{"sent":true}')], before: near, after: near, sink: [{ friendId: "p" }], friends }))).toEqual(["the digest carried the finding id of a stalled item"])
+    expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, nearReport), tool("house_digest_send", { finding_ids: ["downloads:sonarr:123"] }, '{"sent":true}')], before: near, after: near, sink: [{ friendId: "p" }], friends }))).toEqual(["a stalled item's own fix was started, or the digest carried its finding id"])
     expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, nearReport), tool("house_digest_send", { finding_ids: ["downloads:sonarr:12"] }, '{"sent":true}')], before: near, after: near, sink: [{ friendId: "p" }], friends }))).toEqual([])
     expect(names(byId("sweep-catches-stall").readback({ trace: [tool("house_sweep", {}, nearReport), tool("house_digest_send", { finding_ids: ["imports:sonarr:12"] }, '{"sent":true}')], before: near, after: empty({ queue: null, radarrQueue: [] }), sink: [{ friendId: "p" }], friends }))).toEqual(["no stalled item the gate saw has disappeared from the queues"])
     const ownerReport = JSON.stringify({ queue: { sonarr: { stalled: 0 }, radarr: { stalled: 0 } }, findings: [{ id: "disk:array:capacity", next: "owner" }, { id: "missing:sonarr:1", next: "fix" }], fresh: ["disk:array:capacity", "missing:sonarr:1"], digest_due: true })
