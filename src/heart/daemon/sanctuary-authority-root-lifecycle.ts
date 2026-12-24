@@ -8,7 +8,7 @@ import { prepareSanctuaryAuthorityEpoch, readSanctuaryAuthorityEpoch, rebindSanc
 import { FileSanctuaryTelegramAuthorityGateway, sanctuaryTelegramAuthorityStatePath } from "./sanctuary-telegram-authority-gateway"
 import type { SanctuaryTelegramAuthorityConfig } from "./sanctuary-telegram-authority-entry"
 import { openSanctuaryResidentAuthority } from "../../senses/sanctuary-authority-resident"
-import { migrateSanctuaryAuthorityVault } from "./sanctuary-authority-vault-migration"
+import { migrateSanctuaryAuthorityVault, VAULT_BUSY_WAITS_MS } from "./sanctuary-authority-vault-migration"
 import { refuseBesideOlderSanctuaryRootWork, waitForOlderSanctuaryRootWork } from "./sanctuary-root-work"
 import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { failureCodeLine } from "@ouro.bot/cli/heart/daemon/cli-commands/failure-code"
@@ -751,6 +751,9 @@ export class SanctuaryAuthorityRootLifecycle {
     if (!DIGEST.test(input.targetImageId) || !IMAGE_REFERENCE.test(input.imageReference)
       || (input.failAfter !== undefined && !(SANCTUARY_UPGRADE_STEPS as readonly string[]).includes(input.failAfter))) throw new Error("Sanctuary upgrade request is invalid")
     if (fs.existsSync(this.#p(TEMPLATE_JOURNAL))) throw new Error("Finish the pending installation before upgrading")
+    // The start step needs the vault, and by then the Butler is stopped. Ask it once first, while he is still running: a vault
+    // that is busy or away then costs a wait or a refusal, never an outage.
+    if (!fs.existsSync(this.#p(UPGRADE)) && !new SanctuaryAuthorityRootLifecycle({ ...this.#transaction, targetImageId: input.targetImageId }, this.#options).#tokensAbsent()) throw new Error("Sanctuary root token custody is not exclusive")
     let journal = fs.existsSync(this.#p(UPGRADE)) ? this.#upgradeJournal() : this.#beginUpgrade(input)
     // A rollback that stopped partway has already restored some records; resuming
     // forward from its step list would act on a predecessor that the list calls switched.
@@ -1136,8 +1139,8 @@ export class SanctuaryAuthorityRootLifecycle {
     const directory = fs.openSync(path.dirname(file), fs.constants.O_RDONLY)
     try { fs.fsyncSync(directory) } finally { fs.closeSync(directory) }
   }
-  #docker(args: string[], input?: string): string {
-    return execFileSync("/usr/bin/docker", args, { encoding: "utf8", input, maxBuffer: 1024 * 1024, timeout: 120_000, stdio: ["pipe", "pipe", "pipe"] })
+  #docker(args: string[], input?: string, timeout = 120_000): string {
+    return execFileSync("/usr/bin/docker", args, { encoding: "utf8", input, maxBuffer: 1024 * 1024, timeout, stdio: ["pipe", "pipe", "pipe"] })
   }
   #containers(): Container[] {
     const names = this.#docker(["ps", "-a", "--format", "{{json .}}"]).trim().split("\n").filter(Boolean).map((line) => String(JSON.parse(line).Names))
@@ -1200,9 +1203,12 @@ export class SanctuaryAuthorityRootLifecycle {
       "--env", `OURO_AUTHORITY_REMOVE_INTERLOCK=${this.#request.epochId}`,
       this.#transaction.targetImageId, "-c",
       `${prepare}exec /usr/local/bin/node ${cli} vault ${operation}`,
-    ], input === undefined ? undefined : JSON.stringify(input)))
+    ], input === undefined ? undefined : JSON.stringify(input), VAULT_STEP_TIMEOUT_MS))
   }
 }
+
+/** The usual two minutes for a vault step, plus every wait it may take when the vault refuses logins (it reads two items). */
+const VAULT_STEP_TIMEOUT_MS = 120_000 + 2 * VAULT_BUSY_WAITS_MS.reduce((total, waitMs) => total + waitMs, 0)
 
 /** Whether a release expects its psyche mounted read-only over the bundle: only `0.1.0-alpha.N` tags with N <= 978 do. */
 export function predecessorExpectsPsycheMount(imageReference: string): boolean {
@@ -1231,7 +1237,7 @@ export function recordSanctuaryRootLifecycleFailure(error: unknown, file = `${RO
 }
 
 /** The codes this program's card names; only these end its stderr (see failure-code.ts). */
-const CARD_CODES = ["needs-root", "usage", "outside-install", "not-active"]
+const CARD_CODES = ["needs-root", "usage", "outside-install", "not-active", "vault-busy"]
 
 /** The stderr for a failed root lifecycle: generic (D-034), then the failure's code as its last line when it has one. */
 export function sanctuaryRootLifecycleFailureText(error: unknown, details: string): string {

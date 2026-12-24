@@ -27,7 +27,7 @@ vi.mock("node:fs", async (original) => {
     },
   }
 })
-vi.mock("../../../heart/daemon/sanctuary-authority-vault-migration", () => ({ migrateSanctuaryAuthorityVault: vault }))
+vi.mock("../../../heart/daemon/sanctuary-authority-vault-migration", async (original) => ({ ...await original<object>(), migrateSanctuaryAuthorityVault: vault }))
 vi.mock("@harness/mind/session-transaction", async (original) => ({ ...await original<typeof import("@harness/mind/session-transaction")>() }))
 vi.mock("@harness/heart/sqlite", async (original) => {
   const actual = await original<typeof import("@harness/heart/sqlite")>()
@@ -2097,6 +2097,26 @@ describe("in-place authority upgrade", () => {
     f.renameReady([his, [`${harnessAt}${file}`, marker]])
     await f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: nextReference })
     expect(f.bundleOps).toEqual(["migrate", "commit"])
+  })
+
+  it.each([
+    ["is busy", () => { throw Object.assign(new Error("code: vault-busy"), { status: 1 }) }, /vault-busy/u],
+    ["still holds the resident's token", () => '{"tokenPresent":true}', /not exclusive/u],
+  ])("leaves him running when the vault %s before the upgrade starts", async (_what, answer, refusal) => {
+    const f = await upgradeFixture()
+    const original = host.exec.getMockImplementation()!
+    host.exec.mockClear()
+    const asked: string[] = []
+    host.exec.mockImplementation((file: string, args: string[], options?: { input?: string }) => {
+      if (vaultOp(args) !== "presence") return original(file, args, options)
+      asked.push(args.at(-3)!)
+      return answer()
+    })
+    await expect(f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: nextReference })).rejects.toThrow(refusal)
+    expect(asked).toEqual([digest("next-image")])
+    expect(f.resident).toMatchObject({ running: true, exists: true, reference: currentReference })
+    expect(host.exec.mock.calls.some((call) => ["stop", "rm", "create"].includes(call[1][0]))).toBe(false)
+    expect(fs.existsSync(f.p(`${rootPath}/upgrade.json`))).toBe(false)
   })
 
   it("upgrades without the rename markers while the name stays the same", async () => {
