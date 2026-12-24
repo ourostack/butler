@@ -218,6 +218,7 @@ record() { printf '%s\\n' "$*" >>"$LOG"; }
 fail() { test "$FAIL" != "$1"; }
 inspect_registry_manifest_digest() { fail manifest || return 31; printf '%s' "$MANIFEST_DIGEST"; }
 sanctuary_image_mount_contract() { printf canonical-gateway; }
+sanctuary_image_icon() { printf https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png; }
 read_sanctuary_authority_state() { cat "$STATE/authority"; }
 transaction() {
   record "$2"
@@ -373,10 +374,12 @@ sanctuary_image_mount_contract "$IMAGE"`
 validate_exact_image_id() { return 0; }
 sanctuary_image_mount_contract() { if test "$1" = "$OLD"; then printf canonical-pre-gateway; else printf canonical-gateway; fi; }
 docker() {
+  case "$*" in *net.unraid.docker.icon*"$NEW") printf https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png; return ;; *net.unraid.docker.icon*"$OLD") return ;; esac
   if test "$1 $2" = "image inspect"; then if test "$5" = old; then printf '%s' "$OLD"; else printf '%s' "$NEW"; fi
   else printf '%s\\n' "$*" >>"$LOG"; fi
 }
 ${source}
+${helper("sanctuary_image_icon")}
 create_sanctuary_container "$NEW" new canonical-gateway
 create_sanctuary_container "$OLD" old canonical-pre-gateway`
       const log = path.join(root, "calls")
@@ -389,6 +392,9 @@ create_sanctuary_container "$OLD" old canonical-pre-gateway`
       expect(calls[0]).not.toContain("sanctuary.ouro/psyche")
       expect(calls[1]).not.toContain("/run/ouro-authority")
       for (const call of calls) expect(call).toContain("--restart unless-stopped --user 10001:10001")
+      // Each container shows the icon its own image names; an older image names none and gets the earlier one.
+      expect(calls[0]).toContain("net.unraid.docker.icon=https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png")
+      expect(calls[1]).toContain("net.unraid.docker.icon=https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png")
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 })

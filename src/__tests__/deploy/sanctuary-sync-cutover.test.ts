@@ -126,6 +126,7 @@ case "$*" in
   "inspect --format {{.Config.Image}} ouro-butler") echo ghcr.io/ourostack/ouroboros-butler:0.1.0-alpha.990 ;;
   "inspect --format {{.State.Running}} ouro-butler") if grep -q running "${T}/container"; then echo true; else echo false; fi ;;
   "inspect ouro-butler" | "image inspect ${IMAGE}") echo '[{}]' ;;
+  "image inspect --format {{with .Config.Labels}}{{index . \\"net.unraid.docker.icon\\"}}{{end}} ${IMAGE}") echo "\${STUB_ICON-}" ;;
   "image inspect --format {{json .Config.Entrypoint}} ${IMAGE}") echo "\${STUB_ENTRYPOINT-[\"node\",\"/opt/ouro/dist/heart/daemon/daemon-entry.js\",\"--package-managed-agent\",\"sanctuary\"]}" ;;
   "stop ouro-butler") echo stopped >"${T}/container"; echo ouro-butler ;;
   "start ouro-butler") echo running >"${T}/container"; echo ouro-butler ;;
@@ -446,8 +447,9 @@ describe("sanctuary-sync-cutover.sh", { timeout: 60_000 }, () => {
 
   describe("apply", () => {
     it("commits the untracking as the live image's Butler", () => {
-      const result = run("--apply", { STUB_ENTRYPOINT: BUTLER_ENTRYPOINT })
+      const result = run("--apply", { STUB_ENTRYPOINT: BUTLER_ENTRYPOINT, STUB_ICON: "https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png" })
       expect(result.status, result.out).toBe(0)
+      expect(dockerLog().find((line) => line.includes("audit-container-spec.sh"))).toContain("--expected-icon https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png ")
       expect(spawnSync("git", [`--git-dir=${bundle()}/.git`, "log", "--format=%s|%an|%ae", "-1", "--grep=stop tracking"], { env, encoding: "utf8" }).stdout.trim())
         .toBe("sync: stop tracking package-managed and excluded files|butler|butler@ouro.local")
     })
@@ -509,6 +511,8 @@ describe("sanctuary-sync-cutover.sh", { timeout: 60_000 }, () => {
       expect(log).toContain(`run --rm -i --pull=never --network none --entrypoint node ${IMAGE} /opt/ouro/deploy/unraid/sanctuary-replay-gate.mjs status-scan`)
       const audit = log.find((line) => line.includes("audit-container-spec.sh"))!
       expect(audit).toMatch(/--mount-contract canonical-gateway --expected-image-reference ghcr\.io\/ourostack\/ouroboros-butler:0\.1\.0-alpha\.990 --expected-icon \S+ --sync-enabled true$/u)
+      // This image names no icon, so it is from before he had his own.
+      expect(audit).toContain("--expected-icon https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png ")
       expect(log.indexOf(audit)).toBeGreaterThan(log.indexOf("start ouro-butler"))
       expect(log.at(-1)).toBe("exec -u 10001 ouro-butler test -r /run/ouro-sync/deploy_key")
       // The script never prints the key.

@@ -529,6 +529,7 @@ docker() {
   case "$*" in
     "image inspect --format {{.Id}} "*) command printf '%s\n' "$VALID_IMAGE" ;;
         "image inspect --format {{with .Config.Labels}}{{index . \"bot.ouro.sanctuary.mount-contract\"}}{{end}} "*) command printf 'canonical-gateway\n' ;;
+    "image inspect --format {{with .Config.Labels}}{{index . \"net.unraid.docker.icon\"}}{{end}} "*) ;;
     "image inspect --format {{with .Config.Labels}}{{index . \"org.opencontainers.image.source\"}}{{end}} "*) command printf 'https://github.com/ourostack/ouroboros\n' ;;
     "image inspect "*) command printf '{}\n' ;;
     "inspect ouro-butler") command printf '{}\n' ;;
@@ -558,6 +559,7 @@ ${audit}
 ${sourcePin}
 ${legacySource}
 ${extractRunbookFunction(runbook, "sanctuary_image_mount_contract")}
+${extractRunbookFunction(runbook, "sanctuary_image_icon")}
 ${updateSource}
 validate_sanctuary_roots() { test "$SCENARIO" != invalid-roots; }
 ${preflight}
@@ -881,6 +883,7 @@ docker() {
     return 0
   fi
   if test "$1 $2 $3 $4" = "image inspect --format {{.Id}}"; then source_image; return 0; fi
+  if test "$1 $2 $3" = "image inspect --format" && test "$4" = '{{with .Config.Labels}}{{index . "net.unraid.docker.icon"}}{{end}}'; then return 0; fi
   if test "$1 $2 $3" = "image inspect --format"; then
     if test "$SCENARIO" = canonical-unknown-image; then command printf 'https://example.invalid/not-ouroboros\n'; else command printf 'https://github.com/ourostack/ouroboros\n'; fi
     return 0
@@ -895,6 +898,7 @@ ${extractRunbookFunction(runbook, "assert_only_running_butler")}
 ${extractRunbookFunction(runbook, "assert_update_topology")}
 ${sourcePin}
 ${legacyStaging}
+${extractRunbookFunction(runbook, "sanctuary_image_icon")}
 ${extractRunbookFunction(runbook, "classify_sanctuary_update_source")}
 ${entryAdmission}
 ${manifestDigest}
@@ -2076,7 +2080,7 @@ await_post_audit_health`
     expect(auditCalls.filter((line) => line.includes(" canonical "))).toHaveLength(0)
     expect(auditCalls.filter((line) => line.includes(" legacy-alpha742"))).toHaveLength(1)
     expect(auditCalls.filter((line) => line.includes(" prepackage-alpha797"))).toHaveLength(0)
-    expect(auditCalls.filter((line) => !line.includes("legacy-alpha742")).every((line) => line.includes("https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png") || line.includes('"$TEMPLATE_ICON"'))).toBe(true)
+    expect(auditCalls.filter((line) => !line.includes("legacy-alpha742")).every((line) => line.includes('"$(sanctuary_image_icon "$') || line.includes('"$TEMPLATE_ICON"'))).toBe(true)
   })
 
   it("locks deployment and credential rotation to the canonical bot and exact key IDs", () => {
@@ -2909,7 +2913,7 @@ recover_test`
     expect(restoreRuntime).toBeGreaterThan(stopOld)
     expect(restoreBundle).toBeGreaterThan(restoreRuntime)
     expect(create).toBeGreaterThan(restoreBundle)
-    expect(restore).toContain('&& audit_effective ouro-butler "$IMAGE_ID" "$AUDIT_RUNNER_IMAGE_ID" "$RESTORE_MOUNT_CONTRACT" "$RESTORE_VERSION_IMAGE" https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png bundle \\')
+    expect(restore).toContain('&& audit_effective ouro-butler "$IMAGE_ID" "$AUDIT_RUNNER_IMAGE_ID" "$RESTORE_MOUNT_CONTRACT" "$RESTORE_VERSION_IMAGE" "$(sanctuary_image_icon "$IMAGE_ID")" bundle \\')
     expect(restore).toContain('&& verify_dockerman_and_community_apps "$RESTORE_VERSION_IMAGE" "$RESTORE_INSTALL_PROOF_ROOT/install.json" \\')
     expect(restore).toContain("&& docker start ouro-butler \\")
     expect(restore).toContain("&& wait_butler_ready ouro-butler \\")

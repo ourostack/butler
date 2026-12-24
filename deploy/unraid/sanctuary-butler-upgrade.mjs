@@ -120,6 +120,12 @@ export const trustTarget = (name) => `/etc/ouro/trust/${name}`
 function imageButlerName(reference) {
   return butlerNameFromEntrypoint(JSON.parse(docker(["image", "inspect", "--format", "{{json .Config.Entrypoint}}", reference], { stdio: ["ignore", "pipe", "pipe"] })))
 }
+/** The icon of every release up to 0.2.0-alpha.4, whose images don't name one and whose own checks accept no other. */
+export const EARLIER_ICON = "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"
+/** The icon Unraid shows for a container of this image: the one its labels name. */
+export function imageIcon(reference, run = docker) {
+  return JSON.parse(run(["image", "inspect", "--format", "{{json .Config.Labels}}", reference], { stdio: ["ignore", "pipe", "pipe"] }))?.["net.unraid.docker.icon"] ?? EARLIER_ICON
+}
 /** The Butler name the running resident's image runs. */
 function liveButlerName() {
   return imageButlerName(docker(["inspect", CONTAINER, "--format", "{{.Image}}"], { stdio: ["ignore", "pipe", "pipe"] }).trim())
@@ -680,11 +686,11 @@ function recreateResident(version) {
   say("recreate resident container (tokenless, gateway socket mounted)")
   disableResidentAutostart()
   ensureTrustHostDir()
-  const icon = "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"
   // The image names where the bundle and trust are mounted; the host folders stay. --mount refuses a missing source,
   // where -v would have Docker create an empty folder in its place. Read the name before the resident goes, so a failed
   // inspect leaves it standing.
   const name = imageButlerName(image(version))
+  const icon = imageIcon(image(version))
   docker(["rm", "-f", CONTAINER], { stdio: "ignore" })
   const addHosts = templateAddHosts(existsSync(TEMPLATE) ? readFileSync(TEMPLATE, "utf8") : null)
   docker(["create", "--name", CONTAINER, "--network", "host", "--restart", "unless-stopped", "--user", "10001:10001", ...addHosts,
@@ -1420,7 +1426,7 @@ function templatePin(version) {
     delete load.cache[load.resolve(parserPath)]
     parse = load(parserPath).parseDockerManTemplateXml
   } catch (error) { parserError = error.message }
-  return { original, ...pinTemplateText(original, image(version), imageButlerName(image(version)), parse, parserError) }
+  return { original, ...pinTemplateText(original, image(version), imageButlerName(image(version)), parse, parserError, imageIcon(image(version))) }
 }
 
 /** Why the installed template cannot be pinned for this version, or null (also when there is no template). */
@@ -1468,17 +1474,18 @@ export function withButlerTargets(text, name, parse) {
 
 /**
  * The template text pinned to `reference` for the Butler `name`: the Repository, no psyche Config, the sync key Config, and
- * the bundle and trust Targets under `name`. `parse` is null when the parser could not be loaded (`parserError` says why).
+ * the bundle and trust Targets under `name`, with the image's own `icon`. `parse` is null when the parser could not be loaded (`parserError` says why).
  * `{ problem }` when the Targets must move to a new name and cannot; otherwise `{ text, warnings, skipped }`, where the parts
  * a sanctuary pin has always only warned about stay warnings.
  */
-export function pinTemplateText(text, reference, name, parse, parserError) {
+export function pinTemplateText(text, reference, name, parse, parserError, icon) {
   const needsName = templateNeedsButlerName(text, name)
   const repository = `<Repository>${reference}</Repository>`
   let next = text.replace(/<Repository>ghcr\.io\/ourostack\/(?:ouroboros-)?butler:[^<]+<\/Repository>/u, repository)
   if (!next.includes(repository)) {
     return needsName ? { problem: "the DockerMan template's Repository is not recognised" } : { text, warnings: ["DockerMan template Repository not recognised; left unchanged"], skipped: true }
   }
+  if (icon) next = next.replace(/<Icon>[^<]*<\/Icon>/u, `<Icon>${icon}</Icon>`)
   const warnings = []
   if (!parse) {
     if (needsName) return { problem: `the DockerMan template parser could not be loaded (${parserError})` }

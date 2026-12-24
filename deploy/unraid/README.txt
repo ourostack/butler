@@ -90,7 +90,7 @@ Effective-spec audit helper:
       case "$AUDIT_MOUNT_CONTRACT" in
         canonical-pre-gateway|canonical-gateway)
         test -n "$AUDIT_EXPECTED_IMAGE_REFERENCE" || return 1
-        test "$AUDIT_EXPECTED_ICON" = https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png || return 1
+        case "$AUDIT_EXPECTED_ICON" in https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png|https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png) ;; *) return 1 ;; esac
         set -- --mount-contract "$AUDIT_MOUNT_CONTRACT" --expected-image-reference "$AUDIT_EXPECTED_IMAGE_REFERENCE" --expected-icon "$AUDIT_EXPECTED_ICON"
         case "$AUDIT_SYNC_SOURCE" in
           bundle) AUDIT_SYNC_ENABLED=$(bundle_sync_enabled) || return $?; set -- "$@" --sync-enabled "$AUDIT_SYNC_ENABLED" ;;
@@ -357,11 +357,19 @@ Effective-spec audit helper:
       esac
       )
     }
+    # An image that names no icon is from before 0.2.0-alpha.5, when every container had the second one.
+    sanctuary_image_icon() {
+      (
+      ICON_LABEL=$(docker image inspect --format '{{with .Config.Labels}}{{index . "net.unraid.docker.icon"}}{{end}}' "$1") || return $?
+      printf '%s\n' "${ICON_LABEL:-https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png}"
+      )
+    }
     create_sanctuary_container() {
       (
       CREATE_IMAGE_ID=$1
       CREATE_IMAGE_REFERENCE=$2
       CREATE_MOUNT_CONTRACT=$3
+      CREATE_ICON=$(sanctuary_image_icon "$CREATE_IMAGE_ID") || return $?
       test "$(sanctuary_image_mount_contract "$CREATE_IMAGE_ID")" = "$CREATE_MOUNT_CONTRACT" || return 1
       test "$(docker image inspect --format '{{.Id}}' "$CREATE_IMAGE_REFERENCE")" = "$CREATE_IMAGE_ID" || return 1
       case "$CREATE_MOUNT_CONTRACT" in
@@ -371,7 +379,7 @@ Effective-spec audit helper:
       esac
       docker create --pull=never --name ouro-butler --network host --restart unless-stopped --user 10001:10001 \
         --label net.unraid.docker.managed=dockerman \
-        --label "net.unraid.docker.icon=https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png" \
+        --label "net.unraid.docker.icon=$CREATE_ICON" \
         --mount "type=bind,src=/mnt/user/appdata/ouro-butler/runtime/.ouro-cli,dst=/home/ouro/.ouro-cli" \
         --mount "type=bind,src=/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro,dst=/home/ouro/AgentBundles/butler.ouro" \
         --mount "type=bind,src=/boot/config/custom/ouro-events/spool,dst=/run/ouro-events,readonly" \
@@ -472,7 +480,7 @@ Effective-spec audit helper:
       PIN_SOURCE_IMAGE_ORIGIN=$(docker image inspect --format '{{with .Config.Labels}}{{index . "org.opencontainers.image.source"}}{{end}}' "$PIN_SOURCE_IMAGE_ID") || return $?
       case "$PIN_SOURCE_IMAGE_ORIGIN" in https://github.com/ourostack/ouroboros|https://github.com/ourostack/butler) ;; *) return 1 ;; esac
       test "$(docker inspect --format '{{with .Config.Labels}}{{index . "net.unraid.docker.managed"}}{{end}}' "$PIN_SOURCE_CONTAINER")" = dockerman || return $?
-      test "$(docker inspect --format '{{with .Config.Labels}}{{index . "net.unraid.docker.icon"}}{{end}}' "$PIN_SOURCE_CONTAINER")" = https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png
+      test "$(docker inspect --format '{{with .Config.Labels}}{{index . "net.unraid.docker.icon"}}{{end}}' "$PIN_SOURCE_CONTAINER")" = "$(sanctuary_image_icon "$PIN_SOURCE_IMAGE_ID")"
       )
     }
     assert_legacy_alpha742_source() {
@@ -490,7 +498,7 @@ Effective-spec audit helper:
         assert_sanctuary_update_source_pin ouro-butler "$EXPECTED_SOURCE_IMAGE_ID" || return $?
         EXPECTED_SOURCE_IMAGE_REFERENCE=$(docker inspect --format '{{.Config.Image}}' ouro-butler) || return $?
         EXPECTED_SOURCE_MOUNT_CONTRACT=$(sanctuary_image_mount_contract "$EXPECTED_SOURCE_IMAGE_ID") || return $?
-        audit_effective ouro-butler "$EXPECTED_SOURCE_IMAGE_ID" "$AUDIT_RUNNER_IMAGE_ID" "$EXPECTED_SOURCE_MOUNT_CONTRACT" "$EXPECTED_SOURCE_IMAGE_REFERENCE" https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png
+        audit_effective ouro-butler "$EXPECTED_SOURCE_IMAGE_ID" "$AUDIT_RUNNER_IMAGE_ID" "$EXPECTED_SOURCE_MOUNT_CONTRACT" "$EXPECTED_SOURCE_IMAGE_REFERENCE" "$(sanctuary_image_icon "$EXPECTED_SOURCE_IMAGE_ID")"
       fi
     }
     validate_sanctuary_roots() {
@@ -873,7 +881,7 @@ Effective-spec audit helper:
         [$expectedImage, $outputPath] = array_slice($argv, 1);
         $expectedPath = "/boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml";
         $expectedUrls = ["https://github.com/ourostack/ouroboros/releases/latest/download/sanctuary.xml", "https://github.com/ourostack/butler/releases/latest/download/sanctuary.xml", "https://raw.githubusercontent.com/ourostack/ouroboros/main/deploy/unraid/sanctuary.xml"];
-        $expectedIcon = "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png";
+        $expectedIcons = ["https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png", "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"];
         $communityAppsEntryPath = "/usr/local/emhttp/plugins/community.applications/include/exec.php";
         $communityAppsHelperPath = "/usr/local/emhttp/plugins/community.applications/include/previous_apps_helpers.php";
         $communityAppsDependencies = ["/usr/local/emhttp/plugins/community.applications/include/paths.php", "/usr/local/emhttp/plugins/community.applications/include/plugin_identity.php", "/usr/local/emhttp/plugins/community.applications/include/helpers.php"];
@@ -908,12 +916,12 @@ Effective-spec audit helper:
         $resolved = $templates->getUserTemplate("ouro-butler");
         if ($resolved !== $expectedPath) exit(5);
         $xml = @simplexml_load_file($resolved);
-        if (!$xml || (string)$xml->Name !== "ouro-butler" || (string)$xml->Repository !== $expectedImage || !in_array((string)$xml->TemplateURL, $expectedUrls, true) || (string)$xml->Icon !== $expectedIcon || trim((string)$xml->WebUI) !== "") exit(6);
+        if (!$xml || (string)$xml->Name !== "ouro-butler" || (string)$xml->Repository !== $expectedImage || !in_array((string)$xml->TemplateURL, $expectedUrls, true) || !in_array((string)$xml->Icon, $expectedIcons, true) || trim((string)$xml->WebUI) !== "") exit(6);
         $containers = $client->getDockerContainers();
         $matches = array_values(array_filter($containers, fn($container) => $container["Name"] === "ouro-butler"));
         if (count($matches) !== 1) exit(7);
         $container = $matches[0];
-        if ($container["Image"] !== $expectedImage || $container["Manager"] !== "dockerman" || $container["Icon"] !== $expectedIcon || !empty($container["Url"])) exit(8);
+        if ($container["Image"] !== $expectedImage || $container["Manager"] !== "dockerman" || $container["Icon"] !== (string)$xml->Icon || !empty($container["Url"])) exit(8);
         $communityAppsInstalled = $container["Name"] === (string)$xml->Name && (str_starts_with(str_replace("library/", "", $container["Image"]), (string)$xml->Repository) || str_starts_with($container["Image"], (string)$xml->Repository));
         if (!$communityAppsInstalled) exit(9);
         if ($isDelegated) {
@@ -925,7 +933,7 @@ Effective-spec audit helper:
           $helperUpdateCount = 0;
           $helperRows = PreviousAppsHelpers::collectDockerApplications(true, "true", "docker", $containers, $helperUpdateCount, [], [], [], []);
           if (!is_array($helperRows)) exit(9);
-          $helperMatches = array_values(array_filter($helperRows, fn($row) => is_array($row) && ($row["InstallPath"] ?? null) === $expectedPath && ($row["Name"] ?? null) === "ouro-butler" && ($row["Repository"] ?? null) === $expectedImage && in_array($row["TemplateURL"] ?? null, $expectedUrls, true) && ($row["Icon"] ?? null) === $expectedIcon));
+          $helperMatches = array_values(array_filter($helperRows, fn($row) => is_array($row) && ($row["InstallPath"] ?? null) === $expectedPath && ($row["Name"] ?? null) === "ouro-butler" && ($row["Repository"] ?? null) === $expectedImage && in_array($row["TemplateURL"] ?? null, $expectedUrls, true) && ($row["Icon"] ?? null) === (string)$xml->Icon));
           if (count($helperMatches) !== 1) exit(9);
           $communityAppsStateModel = "previous-apps-helper-v1";
           $communityAppsImplementationPath = $communityAppsHelperPath;
@@ -2066,7 +2074,7 @@ Update:
     validate_exact_image_id "$AUDIT_RUNNER_IMAGE_ID"
     TARGET_MOUNT_CONTRACT=$(sanctuary_image_mount_contract "$IMAGE_ID")
     test "$TARGET_MOUNT_CONTRACT" = canonical-gateway
-    TEMPLATE_ICON=https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png
+    TEMPLATE_ICON=$(sanctuary_image_icon "$IMAGE_ID")
     DOCKERMAN_TEMPLATE_PATH=/boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml
     DOCKERMAN_TEMPLATE_JOURNAL=/boot/config/custom/ouro-butler/docker-man-template-transaction.json
     test "$DOCKERMAN_TEMPLATE_PATH" = /boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml
@@ -2683,7 +2691,7 @@ Restore:
       && rm -f "$HOST_RESTORE_INSTALLER" \
       && docker image inspect "$IMAGE_ID" >/dev/null \
       && create_sanctuary_container "$IMAGE_ID" "$RESTORE_VERSION_IMAGE" "$RESTORE_MOUNT_CONTRACT" \
-      && audit_effective ouro-butler "$IMAGE_ID" "$AUDIT_RUNNER_IMAGE_ID" "$RESTORE_MOUNT_CONTRACT" "$RESTORE_VERSION_IMAGE" https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png bundle \
+      && audit_effective ouro-butler "$IMAGE_ID" "$AUDIT_RUNNER_IMAGE_ID" "$RESTORE_MOUNT_CONTRACT" "$RESTORE_VERSION_IMAGE" "$(sanctuary_image_icon "$IMAGE_ID")" bundle \
       && assert_only_running_butler - \
       && docker start ouro-butler \
       && assert_only_running_butler ouro-butler \

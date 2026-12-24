@@ -18,7 +18,11 @@ const TEMPLATE_URLS = new Set([
   "https://github.com/ourostack/butler/releases/latest/download/sanctuary.xml",
   "https://raw.githubusercontent.com/ourostack/ouroboros/main/deploy/unraid/sanctuary.xml",
 ])
-const ICON = "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"
+// His own icon, and the one every release up to 0.2.0-alpha.4 used.
+const ICONS = new Set([
+  "https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png",
+  "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png",
+])
 const COMMUNITY_APPS_ENTRY_PATH = "/usr/local/emhttp/plugins/community.applications/include/exec.php"
 const COMMUNITY_APPS_HELPER_PATH = "/usr/local/emhttp/plugins/community.applications/include/previous_apps_helpers.php"
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u
@@ -108,7 +112,7 @@ function templateIdentity(bytes, expectedRepository) {
   }
   if (identity.name !== "ouro-butler" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/u.test(identity.name)) throw new Error("template technical name is invalid")
   if (identity.repository !== expectedRepository || !VERSION_TAG.test(identity.repository)) throw new Error("template version reference is invalid")
-  if (!TEMPLATE_URLS.has(identity.templateUrl) || identity.icon !== ICON) throw new Error("template identity is invalid")
+  if (!TEMPLATE_URLS.has(identity.templateUrl) || !ICONS.has(identity.icon)) throw new Error("template identity is invalid")
   const webUi = directChildren(document, "WebUI")
   if (webUi.length !== 1 || webUi[0].form !== "empty" || Object.keys(webUi[0].attributes).length !== 0) throw new Error("template WebUI must be exactly empty")
   return identity
@@ -225,7 +229,7 @@ function validateJournalRecord(raw, state) {
   if (record.schemaVersion !== 1 || !["rollback", "committing"].includes(record.state)) throw new Error("template transaction journal state is invalid")
   const target = object(record.target, "template transaction journal target")
   exactKeys(target, ["path", "name", "templateUrl", "icon"], "template transaction journal target")
-  if (target.path !== state.targetPath || target.name !== "ouro-butler" || !TEMPLATE_URLS.has(target.templateUrl) || target.icon !== ICON) throw new Error("template transaction journal target is invalid")
+  if (target.path !== state.targetPath || target.name !== "ouro-butler" || !TEMPLATE_URLS.has(target.templateUrl) || !ICONS.has(target.icon)) throw new Error("template transaction journal target is invalid")
   const prior = object(record.priorTemplate, "template transaction journal prior template")
   exactKeys(prior, ["present", "bytesBase64", "metadata"], "template transaction journal prior template")
   if (typeof prior.present !== "boolean") throw new Error("template transaction journal prior presence is invalid")

@@ -58,7 +58,7 @@ describe("Media Server Butler Community Apps release", () => {
     expect(template).toContain("<Project>https://ouroboros.bot/butler/</Project>")
     // The release carries the template the release job wrote; main's copy keeps the version it was committed with.
     expect(template).toContain("<TemplateURL>https://github.com/ourostack/butler/releases/latest/download/sanctuary.xml</TemplateURL>")
-    expect(template).toContain("<Icon>https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png</Icon>")
+    expect(template).toContain("<Icon>https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png</Icon>")
     expect(template).not.toContain("REPLACE_WITH_EXACT_LOCAL_IMAGE_ID")
     expect(template).not.toMatch(/<Registry\s*\/>/u)
     expect(template).not.toMatch(/<Support\s*\/>/u)
@@ -202,7 +202,7 @@ describe("Media Server Butler Community Apps release", () => {
     expect(update).toContain('create_sanctuary_container "$IMAGE_ID"')
     expect(update).toContain('"$VERSION_IMAGE"')
     expect(runbook).toContain('--label net.unraid.docker.managed=dockerman')
-    expect(runbook).toContain('--label "net.unraid.docker.icon=https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"')
+    expect(runbook).toContain('--label "net.unraid.docker.icon=$CREATE_ICON"')
     expect(runbook).toContain('verify_dockerman_and_community_apps "$FINAL_PROOF_VERSION_IMAGE" "$FINAL_INSTALL_PATH"')
     expect(update).toContain("write_dockerman_final_proof")
     expect(update).toContain("recover_dockerman_template_transaction")

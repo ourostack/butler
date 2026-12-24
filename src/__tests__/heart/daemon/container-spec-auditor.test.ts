@@ -260,6 +260,16 @@ describe("Sanctuary pre-activation container auditor", () => {
     expect(auditSanctuaryContainerSpec(spec, { expectedImage: "sha256:" + "a".repeat(64), expectedImageReference, expectedIcon, expectedEnvironment }).ok).toBe(false)
   })
 
+  it("accepts his own icon, but only on the container that is expected to have it", () => {
+    const own = "https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png"
+    const spec = validInspect()
+    const options = { expectedImage: "sha256:" + "a".repeat(64), expectedImageReference, expectedEnvironment }
+    expect(auditSanctuaryContainerSpec(spec, { ...options, expectedIcon: own }).ok).toBe(false)
+    spec.Config.Labels["net.unraid.docker.icon"] = own
+    expect(auditSanctuaryContainerSpec(spec, { ...options, expectedIcon: own })).toEqual({ ok: true, violations: [] })
+    expect(auditSanctuaryContainerSpec(spec, { ...options, expectedIcon }).ok).toBe(false)
+  })
+
   it("accepts the image's package activation under the Butler's new name, with the bundle mounted under that name", () => {
     const spec = validInspect()
     spec.Args[2] = "butler"

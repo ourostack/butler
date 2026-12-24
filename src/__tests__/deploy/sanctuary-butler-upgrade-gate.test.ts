@@ -1126,6 +1126,16 @@ describe("the Butler's name follows the image", () => {
     it("moves the bundle and trust Targets to butler for a butler image, keeping the host folders", () => {
       expect(upgrade.pinTemplateText(template("sanctuary"), reference, "butler", parseDockerManTemplateXml)).toEqual({ text: pinned("butler"), warnings: [], skipped: false })
     })
+    it("shows the icon the image names, and the earlier one again for an image that names none", () => {
+      const own = "https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png"
+      const labels = (value: unknown) => () => JSON.stringify(value)
+      expect(upgrade.imageIcon(reference, labels({ "net.unraid.docker.icon": own }))).toBe(own)
+      for (const none of [null, {}]) expect(upgrade.imageIcon(reference, labels(none))).toBe("https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png")
+      const withIcon = (icon: string) => pinned("butler").replace("</Container>", `  <Icon>${icon}</Icon>\n</Container>`)
+      const forward = upgrade.pinTemplateText(withIcon(upgrade.EARLIER_ICON), reference, "butler", parseDockerManTemplateXml, undefined, own)
+      expect(forward.text).toBe(withIcon(own))
+      expect(upgrade.pinTemplateText(forward.text!, reference, "butler", parseDockerManTemplateXml, undefined, upgrade.EARLIER_ICON).text).toBe(withIcon(upgrade.EARLIER_ICON))
+    })
     it("leaves a sanctuary template's Targets alone for a sanctuary image", () => {
       expect(upgrade.pinTemplateText(template("sanctuary"), reference, "sanctuary", parseDockerManTemplateXml)).toEqual({ text: pinned("sanctuary"), warnings: [], skipped: false })
     })

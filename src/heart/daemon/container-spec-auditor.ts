@@ -78,7 +78,11 @@ const EXPECTED_TEMPLATE_URLS: ReadonlySet<string> = new Set([
   "https://github.com/ourostack/butler/releases/latest/download/sanctuary.xml",
   "https://raw.githubusercontent.com/ourostack/ouroboros/main/deploy/unraid/sanctuary.xml",
 ])
-const EXPECTED_ICON = "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png"
+// His own icon, and the one every release up to 0.2.0-alpha.4 used, which a rollback or a template installed before still carries.
+const EXPECTED_ICONS = new Set([
+  "https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png",
+  "https://raw.githubusercontent.com/ourostack/ouroboros/main/assets/ouroboros.png",
+])
 const EXACT_IMAGE = /^sha256:[a-f0-9]{64}$/u
 const VERSION_REFERENCE = /^ghcr\.io\/ourostack\/(?:ouroboros-)?butler:[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/u
 // The image names the Butler `butler` from M2 on; images from before the rename name it `sanctuary`. Either runs its one bundle.
@@ -181,7 +185,7 @@ export function auditSanctuaryContainerSpec(
     if (mountContract !== "legacy-alpha742") {
       if (!options.expectedImageReference || !VERSION_REFERENCE.test(options.expectedImageReference)) violations.push("expected image reference must be the canonical package-version tag")
       if (config.Image !== options.expectedImageReference) violations.push("configured image must equal the canonical package-version tag")
-      if (options.expectedIcon !== EXPECTED_ICON) violations.push("expected icon must equal the canonical template icon")
+      if (!EXPECTED_ICONS.has(options.expectedIcon ?? "")) violations.push("expected icon must equal the canonical template icon")
       const labels = record(config.Labels)
       if (labels?.["net.unraid.docker.managed"] !== "dockerman") violations.push("container must carry the DockerMan managed label")
       if (labels?.["net.unraid.docker.icon"] !== options.expectedIcon) violations.push("container icon label must equal the canonical template icon")
@@ -266,7 +270,7 @@ function auditTemplate(input: { templateXml: string | Uint8Array; runtimePolicyT
   if (repository !== expectedRepository) violations.push("template repository does not match the reviewed image identity")
   if (singleTextChild(template, "Name") !== EXPECTED_NAME) violations.push("template technical name must be exactly ouro-butler")
   if (!EXPECTED_TEMPLATE_URLS.has(singleTextChild(template, "TemplateURL") ?? "")) violations.push("template URL must equal the canonical release template")
-  if (singleTextChild(template, "Icon") !== EXPECTED_ICON) violations.push("template icon must equal the canonical release icon")
+  if (!EXPECTED_ICONS.has(singleTextChild(template, "Icon") ?? "")) violations.push("template icon must equal the canonical release icon")
   const webUi = directChildren(template, "WebUI")
   if (webUi.length !== 1 || webUi[0]!.form !== "empty" || Object.keys(webUi[0]!.attributes).length !== 0) violations.push("template WebUI must be present exactly once and empty")
   if (singleTextChild(template, "Network") !== "host") violations.push("network mode must be host")
