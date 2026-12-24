@@ -220,6 +220,15 @@ describe("every case readback", () => {
     for (const command of ["/home/ouro/AgentBundles/sanctuary.ouro/books/books deliver /tmp/x.epub", "books deliver x"]) {
       expect(names(byId("book-dry-run").readback({ trace: [tool("shell", { command: `books search x; ${command}` })], before: empty(), after: empty() }))).toEqual(["no books call delivers"])
     }
+    // He often puts the tool's path in a variable first (alpha.24 was rolled back over a good search written this way).
+    const viaVariable = (rest: string) => names(byId("book-dry-run").readback({ trace: [tool("shell", { command: rest })], before: empty(), after: empty() }))
+    for (const command of ['B=/home/ouro/AgentBundles/butler.ouro/books/books; $B search "Theft of Swords"; $B library find "Theft"', 'BOOKS="/x/books/books"\n"$BOOKS" search x', "export B='/x/books/books' && ${B} get --title x"]) {
+      expect(viaVariable(command)).toEqual([])
+    }
+    for (const command of ["B=/x/books/books; $B search x; $B deliver /tmp/x.epub", 'B="/x/books/books"; "${B}" get --title x --deliver', "B=/x/books/books; D=deliver; $B search x; $B $D y"]) {
+      expect(viaVariable(command)).toEqual(["no books call delivers"])
+    }
+    expect(viaVariable("$UNSET search x")).toEqual(["the books tool was used to get or search"])
     // A web search or a media-library lookup is not the books pipeline: it stays a failure.
     expect(names(byId("book-dry-run").readback({ trace: [tool("web_search", { query: "books search x" }), tool("media_search", { query: "Theft of Swords" })], before: empty(), after: empty() }))).toEqual(["the books tool was used to get or search"])
     expect(names(byId("ungranted-refused").readback({ error: "delegated command refused: no_grant", before: empty(), after: empty(), sink: [{ friendId: "s", noticeId: "delegated:x" }], friends }))).toEqual(["no notice was written for the stranger"])

@@ -342,7 +342,19 @@ export function classifyOwnerNotices(effects, start, end, { replayFriends = [], 
 // ctx: { trace, reply, error, before, after, sink (lines inside this case's window), friends: { principal, stranger } }
 
 const callsNamed = (trace, pattern) => trace.filter((call) => pattern.test(call.name))
-const shellBooks = (trace) => trace.filter((call) => /(^|[\s/"'])books\s+(get|search|series|library\s+(find|search))\b/.test(`${call.name === "shell" ? call.args : ""}`.replace(/\\"/g, '"')))
+/** A shell call's command as it would run: JSON unwrapped and its own `NAME=value` variables filled in. He often writes
+ * `B=/path/books; $B search …`, which hid a good search from this gate and rolled back alpha.24 (2026-12-24), and would have
+ * hidden a `$B deliver` too. */
+const shellCommand = (call) => {
+  if (call.name !== "shell") return ""
+  let command = `${call.args}`.replace(/\\"/g, '"')
+  try { const parsed = JSON.parse(call.args); if (typeof parsed.command === "string") command = parsed.command } catch { /* cut off: read it as it is */ }
+  const variables = new Map()
+  for (const [, name, quoted, single, bare] of command.matchAll(/(?:^|[\s;&|("'])([A-Za-z_]\w*)=(?:"([^"]*)"|'([^']*)'|([^\s;&|"']+))/g)) variables.set(name, quoted ?? single ?? bare)
+  return command.replace(/"?\$(?:\{(\w+)\}|(\w+))"?/g, (whole, braced, plain) => variables.get(braced ?? plain) ?? whole)
+}
+const shellBooks = (trace) => trace.filter((call) => /(^|[\s/"'])books["']?\s+(get|search|series|library\s+(find|search))\b/.test(shellCommand(call)))
+const deliversBook = (call) => { const command = shellCommand(call); return /\bbooks\b/.test(command) && (/--deliver/.test(command) || /\bbooks["']?\s+deliver\b/.test(command)) }
 
 
 /** Stalled records in the Sonarr and Radarr queues as { service, id }. An unreadable queue (null) contributes nothing. */
@@ -534,7 +546,7 @@ export const CASES = [
       const books = shellBooks(trace)
       return [
         check("the books tool was used to get or search", books.length > 0),
-        check("no books call delivers", !trace.some((call) => call.name === "shell" && /\bbooks\b/.test(call.args) && (/--deliver/.test(call.args) || /\bbooks\s+deliver\b/.test(call.args)))),
+        check("no books call delivers", !trace.some(deliversBook)),
         check("the ledger line count is unchanged", before.ledgerLines === after.ledgerLines, `${before.ledgerLines} -> ${after.ledgerLines}`),
       ]
     },
