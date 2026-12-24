@@ -35,6 +35,9 @@ vi.mock("@harness/a2a/escalation-grants", () => ({ readEscalationGrants: () => s
 
 import { draftDigest, recallSweep, LIST_CAP, REMIND_DAYS, STALE_MISSING_DAYS, STALL_FIX_DAYS, queueProblem, readLedger, runHouseSweep, safe, writeLedger, progressPath, type HouseSweepDeps } from "../../repertoire/house-sweep"
 
+import { openApprovalStore } from "@harness/heart/approval-store"
+import { openDatabase } from "@harness/heart/sqlite"
+
 const NOW = Date.parse("2026-10-09T12:00:00.000Z")
 const HOUR = 3_600_000
 const DAY = 86_400_000
@@ -70,7 +73,7 @@ function host(over: { containers?: unknown[]; storage?: unknown; disks?: unknown
   return {
     listContainers: over.fail ? async () => ({ ok: false }) : ok({ containers: over.containers ?? [] }),
     getStorage: ok(over.storage ?? { array: { state: "STARTED", usedPercent: 40 }, shares: [] }),
-    getDisks: ok(over.disks ?? { disks: [], parity: { result: "ok", ageHours: 24 } }),
+    getDisks: ok(over.disks ?? { disks: [], parity: { result: "success", ageHours: 24 } }),
   } as unknown as HouseSweepDeps["sanctuary"]
 }
 
@@ -269,7 +272,7 @@ describe("runHouseSweep host", () => {
     expect(report.host).toMatchObject({ array: "STOPPED", arrayUsedPercent: 99, parity: "failed" })
   })
   it("flags old, unknown, and skips in-progress parity", async () => {
-    const old = await sweep({ sanctuary: host({ disks: { disks: [], parity: { result: "ok", ageHours: 24 * 60 } } }) })
+    const old = await sweep({ sanctuary: host({ disks: { disks: [], parity: { result: "success", ageHours: 24 * 60 } } }) })
     expect(old.findings.find((f) => f.id === "parity:age")!.summary).toContain("60 days")
     const unknown = await sweep({ sanctuary: host({ disks: { disks: [], parity: {} } }) })
     expect(unknown.findings.find((f) => f.id === "parity:age")!.summary).toContain("unknown")
@@ -454,5 +457,83 @@ describe("sanitizing, pruning, and one digest a day", () => {
     const later = await sweep({}, { sonarr: { queue: [stalled] } })
     expect(later.digest_due).toBe(true)
     expect(later.guidance).not.toContain("already went out today")
+  })
+})
+
+describe("the whole house in household words", () => {
+  const BACKEND_NAMES = /sonarr|radarr|unraid|steward|policy|daemon|queue|lane|await|\bhost\b/iu
+  const watch = (name: string, fields: Record<string, string>) => {
+    fs.mkdirSync(path.join(root, "awaiting"), { recursive: true })
+    fs.writeFileSync(path.join(root, "awaiting", `${name}.md`), `---\n${Object.entries({ status: "pending", ...fields }).map(([key, value]) => `${key}: ${value}`).join("\n")}\n---\n\nbody\n`)
+  }
+
+  it("says what is under way, waiting, coming back, off on purpose and working", async () => {
+    state.policy = { desiredStates: { "container:calibre": { value: "intentionally_off" }, "container:plex": { value: "on" } }, routineActionGrants: {} }
+    watch("film", { condition: "the film is ready to watch", wake_at: "2026-10-10T09:00:00.000Z", filed_for_friend_id: "rowan" })
+    watch("backup", { condition: "the backup finishes", cadence: "1h" })
+    watch("private", { condition: "sam's surprise arrives", filed_for_friend_id: "sam" })
+    watch("over", { condition: "an old thing", status: "resolved" })
+    watch("house-care-sweep", { condition: "the house needs the owner's attention", cadence: "1d" })
+    fs.writeFileSync(path.join(root, "awaiting", "broken.md"), "not a watch")
+    const report = await sweep(
+      { askerFriendId: "rowan", sanctuary: host({ containers: [{ name: "plex", state: "running" }, { name: "calibre", state: "exited" }, { name: "books", state: "exited", autostart: true }] }) },
+      { sonarr: { queue: { records: [{ id: 1, seriesId: 5, series: { title: "Moving Show" }, title: "x", size: 100, sizeleft: 25, timeleft: "00:10:00" }] } } },
+    )
+    expect(report.house).toEqual({
+      under_way: ["Moving Show, 75% downloaded"],
+      waiting_on_owner: ["books starts with the server but is exited"],
+      coming_back_to: ["the backup finishes (a look every 1h)", "the film is ready to watch (next look 2026-10-10T09:00:00.000Z)"],
+      off_on_purpose: ["calibre"],
+      working_well: ["TV downloads: nothing stuck", "movie downloads: nothing stuck", "the disks are healthy and 40% full", "the last disk check passed 1 day ago"],
+      also: [],
+    })
+  })
+
+  it("names no program behind the house, whatever goes wrong", async () => {
+    state.policyError = new Error("steward policy unreadable")
+    const stuck = { id: 11, seriesId: 5, series: { title: "Show" }, title: "Show.S01E01", size: 1000, sizeleft: 400, trackedDownloadStatus: "warning", errorMessage: "stalled" }
+    const blocked = { id: 12, movieId: 6, movie: { title: "Film" }, title: "Film.2020", size: 10, sizeleft: 0, trackedDownloadState: "importBlocked" }
+    const both = await sweep({ sanctuary: undefined }, { sonarr: { queue: { records: [stuck] } }, radarr: { queue: { records: [blocked] } } })
+    state.policyError = null
+    const down = await sweep({}, { fail: "radarr" })
+    for (const { house, digest_draft } of [both, down]) expect(`${Object.values(house).flat().join("\n")}\n${digest_draft}`).not.toMatch(BACKEND_NAMES)
+    expect(both.house.waiting_on_owner).toEqual(["Film is downloaded but could not be added to the library (Film.2020)"])
+    expect(both.house.also).toEqual(expect.arrayContaining(["the download of Show is stuck at 60% (Show.S01E01): stalled", "I could not check the server's apps and disks this time", "I could not check what should be on or off this time"]))
+    expect(down.house.also).toEqual(["I could not check movie downloads this time"])
+    expect(down.house.working_well).not.toContain("movie downloads: nothing stuck")
+  })
+
+  it("counts the approval cards still waiting for a tap, and says so when it can't look", async () => {
+    const file = path.join(root, "state", "approvals", "approvals.sqlite")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    openApprovalStore({ databasePath: file }).close()
+    expect((await sweep()).house.waiting_on_owner).toEqual([])
+    const add = (id: string, cardState: string, expiresAt: string) => {
+      const database = openDatabase(file)
+      database.prepare("INSERT INTO approval_actions (approval_id, state, epoch, record_json) VALUES (?, ?, 0, ?)").run(id, cardState, JSON.stringify({ expiresAt }))
+      database.close()
+    }
+    add("open", "proposed", iso(HOUR))
+    add("late", "proposed", iso(-HOUR))
+    add("done", "succeeded", iso(HOUR))
+    expect((await sweep()).house.waiting_on_owner).toEqual(["1 approval card in the chat"])
+    add("second", "proposed", iso(HOUR))
+    expect((await sweep()).house.waiting_on_owner).toEqual(["2 approval cards in the chat"])
+    fs.writeFileSync(file, "not a database")
+    for (const suffix of ["-wal", "-shm"]) fs.rmSync(`${file}${suffix}`, { force: true })
+    expect((await sweep()).house.waiting_on_owner).toEqual(["I could not check for approval cards"])
+  })
+
+  it("says a disk check finished, not passed, when its error count is unknown", async () => {
+    const check = async (result: string, ageHours: number) => (await sweep({ sanctuary: host({ disks: { disks: [], parity: { result, ageHours } } }) })).house.working_well.at(-1)
+    expect(await check("completed", 72)).toBe("the last disk check finished 3 days ago")
+    expect(await check("success", 2)).toBe("the last disk check passed today")
+  })
+
+  it("keeps a long list short", async () => {
+    const records = Array.from({ length: LIST_CAP + 3 }, (_, i) => ({ id: i + 1, seriesId: i + 1, series: { title: `Show ${i}` }, title: "x", size: 100, sizeleft: 50, timeleft: "00:10:00" }))
+    const { under_way } = (await sweep({}, { sonarr: { queue: { records } } })).house
+    expect(under_way).toHaveLength(LIST_CAP + 1)
+    expect(under_way.at(-1)).toBe("and 3 more")
   })
 })

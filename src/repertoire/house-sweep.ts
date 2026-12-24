@@ -6,6 +6,8 @@ import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { readStewardPolicy } from "../heart/steward-policy"
 import { viewDelegatedCommandGrants } from "@ouro.bot/cli/a2a/delegated-command-grants"
 import { readEscalationGrants } from "@ouro.bot/cli/a2a/escalation-grants"
+import { parseAwaitFile } from "@ouro.bot/cli/heart/awaiting/await-parser"
+import { openDatabase } from "@ouro.bot/cli/heart/sqlite"
 import type { ToolContext } from "@ouro.bot/cli/repertoire/tools-base"
 
 /**
@@ -48,8 +50,19 @@ export interface Finding {
   alreadyReported: boolean
 }
 
+/** The whole house in household words: what a person asking "how is everything?" wants to hear, with no names of the programs behind it. */
+export interface HousePicture {
+  under_way: string[]
+  waiting_on_owner: string[]
+  coming_back_to: string[]
+  off_on_purpose: string[]
+  working_well: string[]
+  also: string[]
+}
+
 export interface HouseSweepReport {
   checkedAt: string
+  house: HousePicture
   scope: "live" | "replay"
   queue: Record<"sonarr" | "radarr", { total: number; stalled: number; importProblems: number } | { unavailable: string }>
   sources: Record<"sonarr" | "radarr" | "host" | "policy" | "grants", "ok" | string>
@@ -70,6 +83,8 @@ export interface HouseSweepDeps {
   credentialsPath?: string
   /** A replay identity's sweep treats every finding as new and never touches the owner's "already told" ledger. */
   replay?: boolean
+  /** Whose question this is; a watch he keeps for anyone else stays out of the picture. */
+  askerFriendId?: string
 }
 
 type Dict = Record<string, unknown>
@@ -160,15 +175,17 @@ export function queueProblem(item: Dict, nowMs: number): string | null {
 interface ArrSummary {
   queue: { total: number; stalled: number; importProblems: number }
   findings: Omit<Finding, "alreadyReported">[]
+  /** One line per download that is moving. */
+  moving: string[]
 }
 
 const nameOf = (service: "sonarr" | "radarr", item: Dict): string =>
   text(service === "sonarr" ? dict(item.series).title : dict(item.movie).title) || text(item.title) || "an unknown title"
 
 function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
-  const label = service === "sonarr" ? "Sonarr" : "Radarr"
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
+  const moving: string[] = []
   let stalled = 0
   let importProblems = 0
   const inFlight = new Set<number>()
@@ -186,16 +203,16 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const problem = queueProblem(item, nowMs) ?? (frozen ? `no progress for ${Math.floor((nowMs - Date.parse(since)) / HOUR_MS)}h` : null)
     const importState = lower(item.trackedDownloadState)
     const importBlocked = importState === "importfailed" || importState === "importblocked"
-    if (problem === null && !importBlocked) continue
     const size = num(item.size) ?? 0
     const percent = size > 0 ? Math.round(((size - left) / size) * 100) : 0
     const name = nameOf(service, item)
+    if (problem === null && !importBlocked) { moving.push(`${name}, ${percent}% downloaded`); continue }
     const release = clip(text(item.title), 80)
     const refs = { service, queueId }
     if (importBlocked) {
       importProblems += 1
       const id = `imports:${service}:${queueId}`
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${label} cannot import ${name} (${release}): ${problem ?? importState}`, fingerprint: fingerprintOf(id, importState) })
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, importState) })
       continue
     }
     stalled += 1
@@ -206,7 +223,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       : service === "sonarr" ? { tool: "media_fill_missing", args: { service_id: subjectId }, note: "keeps the partial download; replaces it only when a seeded alternative is grabbed" } : undefined
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: fix ? "fix" : "owner", fix, fingerprint: fingerprintOf(id, "stuck"),
-      summary: `${label} download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
+      summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
     })
   }
 
@@ -221,7 +238,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const series = service === "sonarr" && subjectId !== null
     findings.push({
       id, area: "downloads", severity: "warn", next: series ? "fix" : "owner",
-      summary: `${label} recorded a failed download: ${clip(text(event.sourceTitle), 90)}`,
+      summary: `a download failed: ${clip(text(event.sourceTitle), 90)}`,
       fingerprint: fingerprintOf(id, "failed"),
       ...(series ? { fix: { tool: "media_fill_missing", args: { service_id: subjectId }, note: "looks for another release" } } : {}),
     })
@@ -252,7 +269,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
         : { tool: "media_search_now", args: { kind: "movie", service_id: subjectId }, note: "triggers a Radarr search" },
     })
   }
-  return { queue: { total: items.length, stalled, importProblems }, findings }
+  return { queue: { total: items.length, stalled, importProblems }, findings, moving }
 }
 
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
@@ -263,14 +280,16 @@ function okData(result: unknown): Dict | null {
 }
 
 type HostSummary = NonNullable<HouseSweepReport["host"]>
+interface HostPicture { running: number; offOnPurpose: string[]; disksRead: boolean; storageRead: boolean }
 
-async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, policyStates: Record<string, Dict> | null, nowMs: number, findings: Omit<Finding, "alreadyReported">[]): Promise<{ summary: HostSummary; problem: string | null }> {
+async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, policyStates: Record<string, Dict> | null, nowMs: number, findings: Omit<Finding, "alreadyReported">[]): Promise<{ summary: HostSummary; picture: HostPicture; problem: string | null }> {
   const [containersResult, storageResult, disksResult] = await Promise.all([sanctuary.listContainers(), sanctuary.getStorage(), sanctuary.getDisks()])
   const containers = okData(containersResult)
   const storage = okData(storageResult)
   const disks = okData(disksResult)
   const unavailable = [containers ? "" : "containers", storage ? "" : "storage", disks ? "" : "disks"].filter(Boolean)
   const summary: HostSummary = { array: null, arrayUsedPercent: null, parity: null, parityAgeDays: null, containers: 0 }
+  const picture: HostPicture = { running: 0, offOnPurpose: [], disksRead: disks !== null, storageRead: storage !== null }
 
   for (const container of list(containers?.containers).map(dict)) {
     summary.containers += 1
@@ -282,10 +301,12 @@ async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, po
     const wantedOn = ["on", "always_on", "expected_on"].includes(value)
     const wantedOff = /^(?:off|disabled|paused|intentionally_off|intentionally_paused)$/u.test(value)
     const running = state === "running"
+    if (running) picture.running += 1
+    else if (wantedOff) picture.offOnPurpose.push(name)
     const id = `containers:${name}`
-    if (wantedOn && !running) findings.push({ id, area: "containers", severity: "critical", next: "owner", summary: `${name} should be on by the steward policy but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`) })
-    else if (wantedOff && running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} should be off by the steward policy but is running`, fingerprint: fingerprintOf(id, "up") })
-    else if (!value && container.autostart === true && !running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} starts with the array but is ${state}, and the policy says nothing about it`, fingerprint: fingerprintOf(id, `down:${state}`) })
+    if (wantedOn && !running) findings.push({ id, area: "containers", severity: "critical", next: "owner", summary: `${name} should be on but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`) })
+    else if (wantedOff && running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} should be off but is running`, fingerprint: fingerprintOf(id, "up") })
+    else if (!value && container.autostart === true && !running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} starts with the server but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`) })
   }
 
   const arrayInfo = dict(storage?.array)
@@ -314,7 +335,7 @@ async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, po
     if (result === "failed") findings.push({ id: "parity:result", area: "parity", severity: "critical", next: "owner", summary: `the last parity check failed (${num(parity.errors) ?? "unknown"} errors)`, fingerprint: fingerprintOf("parity:result", "failed") })
     else if (result !== "in_progress" && (summary.parityAgeDays === null || summary.parityAgeDays >= PARITY_MAX_AGE_DAYS)) findings.push({ id: "parity:age", area: "parity", severity: "warn", next: "owner", summary: summary.parityAgeDays === null ? "parity check age is unknown" : `the last parity check was ${summary.parityAgeDays} days ago`, fingerprint: fingerprintOf("parity:age", summary.parityAgeDays === null ? "unknown" : "old") })
   }
-  return { summary, problem: unavailable.length > 0 ? `${unavailable.join(", ")} unreadable` : null }
+  return { summary, picture, problem: unavailable.length > 0 ? `${unavailable.join(", ")} unreadable` : null }
 }
 
 async function sweepGrants(agentRoot: string, policy: ReturnType<typeof readStewardPolicy> | null, nowMs: number, findings: Omit<Finding, "alreadyReported">[]): Promise<string> {
@@ -350,6 +371,69 @@ async function sweepGrants(agentRoot: string, policy: ReturnType<typeof readStew
   }
 }
 
+// ---- the whole house, in household words ---------------------------------------------------------------------------
+
+const SOURCE_WORDS: Record<keyof HouseSweepReport["sources"], string> = {
+  sonarr: "TV downloads", radarr: "movie downloads", host: "the server's apps and disks", policy: "what should be on or off", grants: "who may do what",
+}
+
+/** How many approval cards still wait for a tap. The store is his own; one that can't be read is an unanswered question, not zero. */
+function approvalsWaiting(agentRoot: string, nowMs: number): number | null {
+  const file = path.join(agentRoot, "state", "approvals", "approvals.sqlite")
+  if (!fs.existsSync(file)) return 0
+  try {
+    const database = openDatabase(file, { readonly: true })
+    try {
+      const rows = database.prepare("SELECT record_json FROM approval_actions WHERE state = 'proposed'").all() as { record_json: string }[]
+      return rows.filter((row) => Date.parse(text(dict(JSON.parse(row.record_json)).expiresAt)) > nowMs).length
+    } finally { database.close() }
+  } catch { return null }
+}
+
+/** What he watches and will come back to on his own: the owner's watches and his own, never one he keeps for someone else. */
+function watches(agentRoot: string, askerFriendId: string | undefined): string[] {
+  const dir = path.join(agentRoot, "awaiting")
+  let names: string[]
+  try { names = fs.readdirSync(dir).filter((name) => name.endsWith(".md") && name !== "house-care-sweep.md").sort() } catch { return [] }
+  return names.flatMap((name) => {
+    try {
+      const file = path.join(dir, name)
+      const watch = parseAwaitFile(fs.readFileSync(file, "utf8"), file)
+      if (watch.status !== "pending" || !watch.condition || (watch.filed_for_friend_id && watch.filed_for_friend_id !== askerFriendId)) return []
+      const when = watch.wake_at ? ` (next look ${watch.wake_at})` : watch.cadence ? ` (a look every ${watch.cadence})` : ""
+      return [`${watch.condition}${when}`]
+    } catch { return [] }
+  })
+}
+
+const capped = (lines: string[]): string[] => {
+  const all = [...new Set(lines.map((line) => clip(safe(line), 220)))]
+  return all.length > LIST_CAP ? [...all.slice(0, LIST_CAP), `and ${all.length - LIST_CAP} more`] : all
+}
+
+function housePicture(input: { agentRoot: string; askerFriendId?: string; nowMs: number; queue: HouseSweepReport["queue"]; moving: string[]; host?: HostSummary; picture?: HostPicture; findings: readonly Finding[] }): HousePicture {
+  const { host, picture, findings } = input
+  const clear = (area: FindingArea): boolean => !findings.some((finding) => finding.area === area)
+  const well: string[] = []
+  for (const service of ["sonarr", "radarr"] as const) {
+    const state = input.queue[service]
+    if ("total" in state && state.stalled === 0 && state.importProblems === 0) well.push(`${SOURCE_WORDS[service]}: nothing stuck`)
+  }
+  if (picture && picture.running > 0 && clear("containers")) well.push(`${picture.running} apps are running, and nothing that should be on is off`)
+  if (picture?.disksRead && picture.storageRead && clear("disk")) well.push(`the disks are healthy${host?.arrayUsedPercent != null ? ` and ${host.arrayUsedPercent}% full` : ""}`)
+  if (picture?.disksRead && (host?.parity === "success" || host?.parity === "completed") && clear("parity")) well.push(`the last disk check ${host.parity === "success" ? "passed" : "finished"}${host.parityAgeDays === null ? "" : host.parityAgeDays === 0 ? " today" : ` ${host.parityAgeDays} day${host.parityAgeDays === 1 ? "" : "s"} ago`}`)
+  const cards = approvalsWaiting(input.agentRoot, input.nowMs)
+  const cardLine = cards === null ? ["I could not check for approval cards"] : cards > 0 ? [`${cards} approval card${cards === 1 ? "" : "s"} in the chat`] : []
+  return {
+    under_way: capped(input.moving),
+    waiting_on_owner: capped([...cardLine, ...findings.filter((finding) => finding.next === "owner" && finding.area !== "sweep").map((finding) => finding.summary)]),
+    coming_back_to: capped(watches(input.agentRoot, input.askerFriendId)),
+    off_on_purpose: capped(picture?.offOnPurpose ?? []),
+    working_well: well,
+    also: capped(findings.filter((finding) => finding.next !== "owner" || finding.area === "sweep").map((finding) => finding.summary)),
+  }
+}
+
 // ---- the sweep ---------------------------------------------------------------------------------------------------
 
 const SEVERITY_ORDER: Record<FindingSeverity, number> = { critical: 0, warn: 1, info: 2 }
@@ -374,12 +458,13 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const queue: HouseSweepReport["queue"] = { sonarr: { unavailable: "not read" }, radarr: { unavailable: "not read" } }
   const unavailable = (source: keyof HouseSweepReport["sources"], reason: string): void => {
     sources[source] = reason
-    findings.push({ id: `sweep:${source}`, area: "sweep", severity: "warn", next: "owner", summary: `the sweep could not read ${source}: ${clip(reason, 120)}`, fingerprint: fingerprintOf(`sweep:${source}`, "unavailable") })
+    findings.push({ id: `sweep:${source}`, area: "sweep", severity: "warn", next: "owner", summary: `I could not check ${SOURCE_WORDS[source]} this time`, fingerprint: fingerprintOf(`sweep:${source}`, "unavailable") })
   }
 
   const credentials = readCredentials(deps.credentialsPath ?? path.join(deps.agentRoot, "mcp", "media-credentials.json"))
   const progress = dict(readJson(progressPath(deps.agentRoot)).items)
   const nextProgress: Dict = {}
+  const moving: string[] = []
   for (const service of ["sonarr", "radarr"] as const) {
     const creds = credentials[service]
     if (!creds) { queue[service] = { unavailable: "no credentials" }; unavailable(service, "no credentials in the media credential file"); continue }
@@ -393,6 +478,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, nowMs, progress, nextProgress)
       queue[service] = summary.queue
       findings.push(...summary.findings)
+      moving.push(...summary.moving)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       queue[service] = { unavailable: clip(reason, 120) }
@@ -409,11 +495,13 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   try { policy = readStewardPolicy(deps.agentRoot) } catch (error) { unavailable("policy", error instanceof Error ? error.message : String(error)) }
 
   let host: HouseSweepReport["host"]
+  let picture: HostPicture | undefined
   if (!deps.sanctuary) unavailable("host", "the Unraid read runtime is not attached to this turn")
   else {
     try {
       const swept = await sweepHost(deps.sanctuary, policy ? policy.desiredStates as unknown as Record<string, Dict> : null, nowMs, findings)
       host = swept.summary
+      picture = swept.picture
       if (swept.problem) unavailable("host", swept.problem)
     } catch (error) {
       unavailable("host", error instanceof Error ? error.message : String(error))
@@ -446,6 +534,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const shownIds = new Set(shown.map((finding) => finding.id))
   const report: HouseSweepReport = {
     checkedAt: new Date(nowMs).toISOString(),
+    house: housePicture({ agentRoot: deps.agentRoot, askerFriendId: deps.askerFriendId, nowMs, queue, moving, host, picture, findings: ordered }),
     scope,
     queue,
     sources,
