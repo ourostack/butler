@@ -68,7 +68,7 @@ describe("Sanctuary owner full-visibility activation", () => {
 
     expect(prepared.requiredToolCalls).toEqual({
       names: requiredNames,
-      retryMessage: "Before answering, read current active work, cares, system health, service state, storage, notifications, and the download queue. Current tool facts outrank care history; a stale care is a recheck item, not a present-tense fact. Then give the owner one compact household summary; do not ask him to choose a status slice.",
+      retryMessage: "Still needed for the whole picture: current active work, cares, system health, service state, storage, notifications and the download queue. A stale care is something to recheck, not a present fact.",
       requireSuccessfulResults: true,
       validateRequiredToolResult: expect.any(Function),
       validateToolCallBeforeDispatch: expect.any(Function),
@@ -76,7 +76,7 @@ describe("Sanctuary owner full-visibility activation", () => {
       validateTerminalAnswer: expect.any(Function),
     })
     expect(apiRequest.mock.calls.filter(([method]) => method === "sendMessage")).toHaveLength(1)
-    expect(apiRequest).toHaveBeenCalledWith("sendMessage", expect.objectContaining({ text: expect.stringMatching(/won't guess or reuse old alerts/iu) }), undefined)
+    expect(apiRequest).toHaveBeenCalledWith("sendMessage", expect.objectContaining({ text: expect.stringContaining("I checked the house but didn't get the answer written.") }), undefined)
     await app.stop()
   })
 })

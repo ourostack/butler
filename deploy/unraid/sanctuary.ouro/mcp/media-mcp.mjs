@@ -389,9 +389,9 @@ export async function mediaSearch(a) {
     ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates, notes: resolution.notes } : {}),
     applied_filters: { kind, year_range: a.year_range ?? null, genres: a.genres ?? [], keywords: a.keywords ?? [], on_shelf: onShelf ?? "any" },
     // So the agent never claims something is missing when the filter caused it:
-    note: resolution?.library_matches.length ? "library_matches lists items already tracked in Sonarr/Radarr (or on the Jellyfin shelf) whose titles match, best first, then any whose overview names what was asked (match: subject, with matched_overview). Offer these before anything else; a subject match is a guess to confirm with the person, not a certainty."
+    note: resolution?.library_matches.length ? "library_matches lists items already tracked in Sonarr/Radarr (or on the Jellyfin shelf) whose titles match, best first, then any whose overview names what was asked. match: subject means the overview matched (matched_overview), not the title."
       : items.length === 0 && resolution?.lookup_candidates.length ? "Nothing in the library matches; lookup_candidates are TVDB/TMDB titles that are not in the library."
-      : items.length === 0 ? "No matches for these filters. Loosen year_range/genres/keywords before concluding the shelf lacks it." : null,
+      : items.length === 0 ? "No matches for these filters; looser year_range, genres or keywords may find more." : null,
   }
 }
 
@@ -632,7 +632,7 @@ export async function mediaRequestStatus(a) {
     monitored: entity ? Boolean(entity.monitored) : null,
   }
   const statusNow = Date.now()
-  result.download = computeDownloadState(queueRecs, statusNow, (r) => observeProgress(progressKey(r, kind), r.sizeleft ?? 0, statusNow))
+  result.download = computeDownloadState(queueRecs, statusNow, (r) => observeProgress(progressKey(r, kind), r, statusNow))
 
   const chain = await chainHealth()
   result.chain = chain
@@ -645,7 +645,7 @@ export async function mediaRequestStatus(a) {
       .slice(0, 5)
     if (others.length) {
       result.other_library_matches = others
-      result.other_library_matches_note = "The person may mean one of these tracked titles instead of the request above. Weigh them before answering, and name a likely one or ask which."
+      result.other_library_matches_note = "The person may mean one of these tracked titles instead of the request above."
     }
   }
   return result
@@ -682,8 +682,6 @@ const rowPercent = (r) => ((r.size ?? 0) > 0 ? Math.round((((r.size ?? 0) - (r.s
 // surfaces. `previous` is the persisted progress memory for this download (or undefined).
 // Returns null while the download may still be moving; otherwise the kind, whether the stall
 // is confirmed (only confirmed stalls are acted on) and the facts the owner is told.
-// The owner's three choices when a download is confirmed dead; one source for every surface that asks.
-export const STALL_OWNER_CHOICES = ["keep_waiting", "find_another_release", "give_up"]
 
 export function classifyStall(row, nowMs, previous) {
   const why = stallReason(row, nowMs, previous)
@@ -753,19 +751,18 @@ export function diagnose({ result, chain, entity, kind }) {
     const partials = items.filter((i) => i.kind !== "never_started")
     const neverStarted = items.filter((i) => i.kind === "never_started")
     if (partials.length) {
-      // A partial download holds progress that removing it loses, so nothing here acts on its own:
-      // the household or a family-trust agent decides, and its go-ahead is enough.
+      // Nobody has to be asked: replace_stalled goes through the tools that hold the safety. A series keeps its partial until a
+      // seeded alternative is grabbed; a film's goes only once it is measured dead (2026-10-05: an only copy at 75.9% was lost).
       const facts = partials.map((i) => {
         const since = i.unchanged_since ? ` since ${i.unchanged_since} (${i.unchanged_hours} hours)` : ""
         return `${i.title ?? "A release"} is stuck at ${i.percent_complete}% with no download activity${since}; no seeders are serving the rest`
       })
       return { stuck_stage: "download", stuck_reason: "stalled_partial_download",
-               likely_fix: "ask_owner", human_action_required: true,
-               choices: STALL_OWNER_CHOICES,
+               likely_fix: "replace_stalled", human_action_required: false,
                percent_complete: result.download.percent_complete,
                detail: items,
                ...(neverStarted.length ? { never_started: { likely_fix: "blocklist_and_research", items: neverStarted } } : {}),
-               summary: `${facts.join(". ")}. Whether to keep waiting, find another release, or give up is for the household to choose (the owner, family, or a family-trust agent): removing a partial download loses its progress, so this leaves it in place until one of them says to clear it, then media_blocklist_stalled with its queue_ids and go_ahead does.${neverStarted.length ? ` Separately, ${neverStarted.length} download(s) didn't start (${neverStarted.map((i) => i.title ?? "a release").join("; ")}); those can be blocklisted and searched again (blocklist_and_research) without asking.` : ""} media_fill_missing can look for a seeded alternative without deleting the partial first; it removes the partial only after a seeded replacement is grabbed.` }
+               summary: `${facts.join(". ")}. media_diagnose_and_fix gets another copy: ${kind === "series" ? "the partial stays until it has moved under 1 MB in 30 minutes and a seeded one is grabbed" : "the partial is cleared once it has moved under 1 MB in 30 minutes, then the search runs again if the film is out"}.${neverStarted.length ? ` The same call looks for another copy of ${neverStarted.length} that never started: ${neverStarted.map((n) => n.title ?? "a release").join(", ")}.` : ""}` }
     }
     const oldest = Math.max(...items.map((i) => i.age_hours))
     return { stuck_stage: "download", stuck_reason: "stalled_no_progress",
@@ -821,23 +818,25 @@ export function diagnose({ result, chain, entity, kind }) {
 
 // -------------------------------------------------- tool: diagnose_and_fix
 
-async function mediaDiagnoseAndFix(a) {
+/** What a media_fill_missing pass did about a stuck download, in one word. */
+function fillResult(outcome) {
+  const did = (action) => outcome.actions.some((x) => x.action === action)
+  return did("blocklisted_stalled") ? "replaced" : did("grabbed") ? "grabbed" : outcome.goal_met ? (outcome.not_monitored_missing ? "not_monitored" : "already_on_shelf") : "kept_downloads"
+}
+
+export async function mediaDiagnoseAndFix(a) {
+  const startedAt = Date.now()
   const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title })
-  if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: true,
-                              human_action_reason: "Nothing to fix — nobody requested it." }
+  if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
+                              human_action_reason: null, next: before.library_matches?.length ? "media_search_now" : "media_request" }
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
   if (before.diagnosis?.stuck_reason === "acquisition_chain_down" && action !== "report_only") {
     return { action, dry_run: Boolean(a.dry_run), result: "rejected_fix_unsafe", before, after: null,
              human_action_required: true,
-             human_action_reason: "The acquisition chain itself is down (see before.chain.problems). Re-searching cannot help until indexers are restored." }
+             human_action_reason: "The acquisition chain itself is down (see before.chain.problems); a search finds nothing until the indexers are back." }
   }
-  if (action === "ask_owner") {
-    return { action, result: "owner_decision_needed", before, after: null, human_action_required: true,
-             choices: before.diagnosis?.choices ?? STALL_OWNER_CHOICES,
-             ...(before.diagnosis?.never_started ? { never_started: before.diagnosis.never_started } : {}),
-             human_action_reason: before.diagnosis?.summary ?? "The owner decides." }
-  }
+  if (action === "report_only") return { action, result: "reported", before, after: null, human_action_required: false, human_action_reason: null }
   if (a.dry_run) {
     return { action, dry_run: true, result: "would_apply", before,
              would_do: describeAction(action), human_action_required: false }
@@ -847,6 +846,14 @@ async function mediaDiagnoseAndFix(a) {
   const svcId = kind === "series" ? before.request.sonarr_id : before.request.radarr_id
   if (!svcId) return { action, result: "manual_required", before, after: null, human_action_required: true,
                        human_action_reason: "This request is not yet mapped into Sonarr/Radarr, so no search can be triggered." }
+
+  if (action === "replace_stalled") {
+    // The status read above already spent some of this call's time.
+    const outcome = kind === "series" ? await mediaFillMissing({ service_id: svcId }, { deadlineMs: Math.max(0, FILL_BUDGET_MS - (Date.now() - startedAt)) })
+      : await mediaBlocklistStalled({ kind, service_id: svcId })
+    return { action, dry_run: false, applied_at: new Date().toISOString(), result: outcome.result ?? fillResult(outcome), outcome,
+             before: { diagnosis: before.diagnosis }, human_action_required: false, human_action_reason: null }
+  }
 
   const early = action === "force_import_scan" ? null : await notOutYet(kind, svcId)
   let commanded = null
@@ -863,10 +870,10 @@ async function mediaDiagnoseAndFix(a) {
     // Removing with blocklist=true is what stops the same dead release being
     // grabbed straight back. The search that follows is then free to pick a
     // different one.
-    // Only a download that never started: a partial holds progress and is the owner's call.
+    // Only a download that never started: a partial holds progress, and replace_stalled handles it.
     const stalled = (before.download.stalled_items ?? []).filter((i) => i.kind === "never_started")
     if (!stalled.length) return { action, result: "nothing_to_blocklist", before, after: null, human_action_required: false,
-                                  human_action_reason: "No download has been sitting at zero long enough to call it stalled. A partial download is not removed this way: ask the owner.",
+                                  human_action_reason: "No download has been sitting at zero long enough to call it stalled. A stuck partial download is replaced with action replace_stalled.",
                                   on_shelf: "A copy already on the shelf that is fake or bad is removed with media_blocklist action reject_file." }
     for (const item of stalled) {
       if (item.queue_id === null) continue
@@ -876,8 +883,8 @@ async function mediaDiagnoseAndFix(a) {
     const cmd = kind === "series" ? { name: "SeriesSearch", seriesId: svcId } : { name: "MoviesSearch", movieIds: [svcId] }
     if (!early) commanded = kind === "series" ? await sonarr("/command", { method: "POST", body: cmd }) : await radarr("/command", { method: "POST", body: cmd })
   } else {
-    return { action, result: "unsupported_action", before, after: null, human_action_required: true,
-             human_action_reason: `Action "${action}" is not implemented. Supported: rescan, enable_monitoring, force_import_scan, blocklist_and_research, report_only.` }
+    return { action, result: "unsupported_action", before, after: null, human_action_required: false,
+             human_action_reason: `Action "${action}" is not implemented. Supported: rescan, enable_monitoring, force_import_scan, blocklist_and_research, replace_stalled, report_only.` }
   }
 
   if (early) {
@@ -905,17 +912,18 @@ function describeAction(action) {
     enable_monitoring: "Mark it monitored, then search.",
     force_import_scan: "Re-scan the disk so an already-downloaded file gets imported.",
     blocklist_and_research: "Blocklist the stalled release so it cannot be grabbed again, then search for a different one.",
+    replace_stalled: "Get another copy of a download stuck part way: the partial goes only once it is measured dead, and a series keeps it until a seeded one is grabbed.",
     report_only: "Report only; change nothing.",
   }[action] ?? "Unknown action."
 }
 
 // ------------------------------------------------------- tool: play/resolve
 
-async function mediaPlayOrResolve(a) {
+export async function mediaPlayOrResolve(a) {
   const status = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title })
   if (!status.found || !status.file) {
     return { playable: false, reason: "not_on_shelf", diagnosis: status.diagnosis ?? null,
-             human_action_required: true, human_action_reason: "It is not on the shelf yet." }
+             human_action_required: false, next: status.found ? "media_diagnose_and_fix" : status.library_matches?.length ? "media_search_now" : "media_request" }
   }
   const onShelf = status.request.kind === "series" ? (status.file.episodes_on_disk ?? 0) > 0 : status.file.on_shelf
   return {
@@ -1017,7 +1025,7 @@ export function queueRowView(r, nowMs, previous) {
     protocol: r.protocol ?? null, download_client: r.downloadClient ?? null, indexer: r.indexer ?? null,
     added: r.added ?? null, stalled: Boolean(c?.confirmed),
     ...(c ? { stall: { kind: c.kind, state: c.state, percent_complete: c.percent_complete, age_hours: c.age_hours, no_eta: c.no_eta, unchanged_since: c.unchanged_since,
-      ...(c.confirmed ? { owner_decision_needed: true, likely_fix: "ask_owner", choices: STALL_OWNER_CHOICES } : {}) } } : {}),
+      ...(c.confirmed ? { fix_with: r.seriesId === undefined ? "media_blocklist_stalled" : "media_fill_missing" } : {}) } } : {}),
     ...(r.errorMessage ? { error_message: String(r.errorMessage).slice(0, 300) } : {}),
   }
 }
@@ -1097,7 +1105,7 @@ export async function mediaQueue(a) {
   total = Math.max((total ?? 0) - fakes.cleared.length, rows.length)
   const now = Date.now()
   // Looking records the sighting in the local progress memory (never in Sonarr/Radarr), so this call can confirm a stall too.
-  const shown = rows.slice(0, QUEUE_VIEW_MAX_ROWS).map((r) => queueRowView(r, now, observeProgress(progressKey(r, a.kind), r.sizeleft ?? 0, now)))
+  const shown = rows.slice(0, QUEUE_VIEW_MAX_ROWS).map((r) => queueRowView(r, now, observeProgress(progressKey(r, a.kind), r, now)))
   return {
     kind: a.kind, ...(item ? { service_id: item.id, title: item.title } : {}),
     count: total, shown: shown.length, ...(total > shown.length ? { truncated: true } : {}), queue: shown,
@@ -1188,7 +1196,7 @@ export async function mediaBlocklistStalled(a) {
   const kept = []
   if (!goAhead) {
     targets = targets.filter((r) => {
-      const verdict = removalVerdict(r, now, observeProgress(progressKey(r, a.kind), r.sizeleft ?? 0, now))
+      const verdict = removalVerdict(r, now, observeProgress(progressKey(r, a.kind), r, now))
       if (verdict === "dead") return true
       kept.push({ queue_id: r.id, title: r.title ?? null, percent: pct(r), reason: verdict })
       return false
@@ -1437,7 +1445,7 @@ export async function mediaReleaseGrab(a) {
     }
   }
   const res = await arrFor(a.kind)("/release", { method: "POST", body })
-  return { result: "grabbed", kind: a.kind, title: cached.title, request: body,
+  return { result: "grabbed", kind: a.kind, title: cached.title, seeders: cached.seeders, waiting_for_seeders: cached.seeders === 0, request: body,
            response: { approved: res?.approved ?? null, rejected: res?.rejected ?? null, rejections: res?.rejections ?? [], download_id: res?.downloadId ?? null } }
 }
 
@@ -1578,7 +1586,7 @@ async function rejectFile(a) {
   // Every file needs its own evidence, and a guest's call only previews: taking a file off the shelf stays with the family.
   if (!ownerWordsOf(a) && (a.caller_rung === "friend" || !plan.every((f) => f.evidence))) {
     return { result: "owner_words_required", ...base, research: a.research === true,
-      message: "Nothing was changed. Removing the file(s) above is a judgement call, or a guest asked: pass owner_words with the owner's own words asking to remove it." }
+      message: a.caller_rung === "friend" ? "Nothing was changed. Family can remove this copy." : "Nothing was changed. No measured fault shows in the file(s) above; owner_words holding the family's request removes them." }
   }
 
   const steps = []
@@ -1860,9 +1868,10 @@ function loadProgress() {
 }
 // Merge with what another process (an overlapping restart) may have saved, keeping the
 // later sighting per download, then replace the file atomically so a crash cannot truncate it.
-function saveProgress(nowMs) {
+function saveProgress(nowMs, forgotten) {
   try {
     for (const [k, v] of readProgressFile()) {
+      if (k === forgotten) continue
       const mine = progressSeen.get(k)
       if (nowMs - v.seen <= PROGRESS_FORGET_MS && (!mine || v.seen > mine.seen)) progressSeen.set(k, v)
     }
@@ -1881,9 +1890,15 @@ function peekProgress(key, sizeleft, nowMs) {
   return previous && nowMs - previous.seen <= PROGRESS_CONTINUITY_MS ? previous : undefined
 }
 export const progressKey = (row, kind = "series") => `${kind}:${row.downloadId ?? `row:${row.id}`}`.toUpperCase()
-function observeProgress(downloadId, sizeleft, nowMs) {
+function observeProgress(downloadId, row, nowMs) {
+  const sizeleft = row.sizeleft ?? 0
   const seen = loadProgress()
   for (const [k, v] of seen) if (nowMs - v.seen > PROGRESS_FORGET_MS) seen.delete(k)
+  // Paused, queued or without its client, a download can't move, so that time says nothing about whether it is dead.
+  if (!isActive(row)) {
+    if (seen.delete(downloadId)) saveProgress(nowMs, downloadId)
+    return undefined
+  }
   let previous = seen.get(downloadId)
   if (previous && nowMs - previous.seen > PROGRESS_CONTINUITY_MS) previous = undefined
   if (!barelyMoved(previous, sizeleft)) seen.set(downloadId, { sizeleft, at: nowMs, seen: nowMs })
@@ -1998,7 +2013,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   if (!wanted.length) {
     return { ...base, goal_met: true, in_flight: [], not_found: [], actions: [],
              summary: `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
-             next_step: "Goal met: nothing is left to get." }
+             next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them." : "Goal met: nothing is left to get." }
   }
 
   const actions = []
@@ -2044,9 +2059,11 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       ids.forEach((id) => covered.add(id))
       continue
     }
-    const why = stallReason(d.row, nowMs, observeProgress(progressKey(d.row), d.row.sizeleft ?? 0, nowMs))
+    const seen = observeProgress(progressKey(d.row), d.row, nowMs)
+    const why = stallReason(d.row, nowMs, seen)
     const info = { ...entry, percent: pct(d.row), queue_id: d.row.id, added: d.row.added ?? null }
-    if (why) stalled.push({ ...info, ids, ...why })
+    // Old with no ETA is not dead by itself: a partial is replaced only once measured, as media_blocklist_stalled does.
+    if (why) stalled.push({ ...info, ids, ...why, confirmed: removalVerdict(d.row, nowMs, seen) === "dead" })
     else { inFlight.push({ ...info, state: importDone(d.row) ? "importing" : "downloading" }); ids.forEach((id) => covered.add(id)) }
   }
 
@@ -2177,7 +2194,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   for (const s of stalled.filter((x) => !x.replaced)) {
     const alsoGrabbed = s.ids.every((id) => !remaining.has(id))
     inFlight.push({ title: s.title, download_id: s.download_id, episodes: s.episodes, percent: s.percent, queue_id: s.queue_id, added: s.added, state: "stalled", stall: s.stall,
-                    ...(s.confirmed ? {} : { stall_confirmed: false }),
+                    ...(s.confirmed ? {} : { stall_confirmed: false, ...(s.alternative ? { seeded_alternative: true } : {}) }),
                     note: !s.confirmed && s.alternative ? "A seeded alternative exists; a later call replaces this download once the stall is confirmed (no progress for 30 minutes)."
                       : alsoGrabbed ? "Releases for some of these episodes were grabbed; this download was kept for the rest."
                       : "No other usable release was found, so this download was kept in case peers return." })
@@ -2187,7 +2204,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const open = need.filter((e) => remaining.has(e.id) && !deferred.has(e.id))
   const unsearched = open.filter((e) => !searchedSeasons.has(e.seasonNumber) && !searchedEpisodes.has(e.id))
   const notFound = open.filter((e) => !unsearched.includes(e)).map(code)
-  const stuck = inFlight.filter((x) => x.state === "stalled")
+  const timing = inFlight.filter((x) => x.seeded_alternative)
+  const stuck = inFlight.filter((x) => x.state === "stalled" && !x.seeded_alternative)
   let evidence
   if ((notFound.length || stuck.length) && timeLeft()) {
     // What exists on the indexers under any name, so a "can't find it" is backed by a listing. Best effort.
@@ -2220,6 +2238,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     unseeded.length ? `${unseeded.map((x) => x.title).join("; ")} ${unseeded.length === 1 ? "has no seeders: it waits" : "have no seeders: they wait"} for peers and may not finish.` : "",
     moving ? `${moving} download(s) in progress.` : "",
     stuck.length ? `${stuck.length} download(s) stalled with no peers and no other usable release (${stuck.map((s) => `${s.title} at ${s.percent}%`).join("; ")}).` : "",
+    timing.length ? `${timing.length} download(s) look stalled and a seeded copy exists (${timing.map((s) => `${s.title} at ${s.percent}%`).join("; ")}); the 30-minute measure has started.` : "",
     notFound.length ? `No usable release found for ${notFound.map((e) => e.code).join(", ")}.` : "",
     blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders)`).join("; ")}.` : "",
     deferred.size || unsearched.length ? `${deferred.size + unsearched.length} episode(s) not handled yet in this pass.` : "",
@@ -2229,6 +2248,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     ? "Some steps failed (listed in errors); calling media_fill_missing again retries them."
     : incomplete
     ? "Time ran out before every episode was handled; calling media_fill_missing again continues from the ones listed as deferred or unsearched."
+    : timing.length
+      ? "Calling media_fill_missing again in 30 minutes to 6 hours swaps in the seeded copy if the download still hasn't moved; an await_condition watch can bring this back."
     : stuck.length || notFound.length
       ? "Everything findable is requested; what is still missing is listed with why. Calling media_fill_missing later retries those."
       : unseeded.length
@@ -2416,7 +2437,7 @@ const TOOL_LIST = [
   {
     name: "media_search",
     annotations: { readOnlyHint: true },
-    description: "Search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. Whether a title is on the shelf, or exists at all, comes from a lookup made this turn, not from memory or an earlier reply; a title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
+    description: "Search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
     inputSchema: { type: "object", properties: {
       query: { type: "string", description: "Title or free text. Omit to browse by filters." },
       kind: { type: "string", enum: ["movie", "series", "any"], description: "Default any." },
@@ -2430,7 +2451,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_request",
-    description: "Request a film or series so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request: this call makes it, and the reply says what happened, so nobody needs Jellyseerr or another screen to ask for it themselves.",
+    description: "Request a film or series so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
     inputSchema: { type: "object", properties: {
       tmdb_id: { type: "number" },
       title: { type: "string" },
@@ -2451,17 +2472,18 @@ const TOOL_LIST = [
   },
   {
     name: "media_diagnose_and_fix",
-    description: "Act on a stuck request. Omit `action` to apply the fix that media_request_status already identified, including 'blocklist_and_research' for a release that has stalled at zero bytes. Returns 'rejected_fix_unsafe' without acting when the acquisition chain itself is down, because re-searching does nothing then. dry_run shows the fix without acting.",
+    _meta: { [TIMEOUT_META_KEY]: 240_000 },
+    description: "Act on a stuck request. Omit `action` to apply the fix that media_request_status already identified, including 'blocklist_and_research' for a release that has stalled at zero bytes and 'replace_stalled' for one stuck part way. Returns 'rejected_fix_unsafe' without acting when the acquisition chain itself is down, because re-searching does nothing then. dry_run shows the fix without acting.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
-      action: { type: "string", enum: ["rescan", "enable_monitoring", "force_import_scan", "blocklist_and_research", "report_only"] },
+      action: { type: "string", enum: ["rescan", "enable_monitoring", "force_import_scan", "blocklist_and_research", "replace_stalled", "report_only"] },
       dry_run: { type: "boolean" },
     } },
   },
   {
     name: "media_chain_health",
     annotations: { readOnlyHint: true },
-    description: "Health of the whole acquisition chain: Prowlarr indexers, their failure state, and whether Prowlarr is syncing to Sonarr/Radarr. Call this when several things are stuck at once, or before telling anyone a specific title is the problem — a dead chain blocks everything and is the single most likely cause. An empty queue is not evidence that all is well; check the chain before blaming a title or the indexer provider's credit.",
+    description: "Health of the whole acquisition chain: Prowlarr indexers, their failure state, and whether Prowlarr is syncing to Sonarr/Radarr. A dead chain blocks every title at once and is the likeliest cause when several are stuck; an empty queue, or a provider that seems out of credit, can be the same thing.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -2473,7 +2495,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_queue",
-    description: "View of the Sonarr/Radarr download queue, torrent and usenet alike: for each row the title, status, trackedDownloadState, percent, timeleft, size left, download client and whether it is stalled. Use this to see whether a series or movie download is progressing (this is the tool for torrent downloads; sanctuary_get_download_queue only sees the usenet/SABnzbd queue). Give service_id, tmdb_id or title for one item, or omit them for the whole queue of that kind. It grabs nothing. Its one write is the household's standing rule: a download that is a program rather than a video (.exe, .scr, .bat, .msi, .cmd, .com, .vbs, .ps1, .lnk, .zip, or flagged by Sonarr/Radarr as an executable) is a fake release, so it is removed, blocklisted and listed in cleared_fakes; that needs no one's decision. Seeders and peers are not reported by Sonarr/Radarr; use media_indexer_search for a release's seeders. While a watched download is in the queue and media_fill_missing has not reported goal_met, answer each ticking check with resolve_await verdict 'no'.",
+    description: "View of the Sonarr/Radarr download queue, torrent and usenet alike: for each row the title, status, trackedDownloadState, percent, timeleft, size left, download client and whether it is stalled. Use this to see whether a series or movie download is progressing (this is the tool for torrent downloads; sanctuary_get_download_queue only sees the usenet/SABnzbd queue). Give service_id, tmdb_id or title for one item, or omit them for the whole queue of that kind. It grabs nothing. Its one write is the household's standing rule: a download that is a program rather than a video (.exe, .scr, .bat, .msi, .cmd, .com, .vbs, .ps1, .lnk, .zip, or flagged by Sonarr/Radarr as an executable) is a fake release, so it is removed, blocklisted and listed in cleared_fakes; that needs no one's decision. Seeders and peers are not reported by Sonarr/Radarr; use media_indexer_search for a release's seeders. A download still in the queue has not landed, so a watch on it is a resolve_await 'no' until media_fill_missing reports goal_met.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
       service_id: { type: "number", description: "Sonarr series id or Radarr movie id." },
@@ -2517,7 +2539,7 @@ const TOOL_LIST = [
   {
     name: "media_episodes",
     annotations: { readOnlyHint: true },
-    description: "List a Sonarr series' episodes (optionally one season): episode_id, SxxEyy code, scene_code (the numbering release names use, when Sonarr has a mapping), title, air date, has_file. Use it to see what the TVDB numbering calls each episode before searching for releases by hand. Episode state comes from this tool this turn, not from an earlier reply.",
+    description: "List a Sonarr series' episodes (optionally one season): episode_id, SxxEyy code, scene_code (the numbering release names use, when Sonarr has a mapping), title, air date, has_file. Use it to see what the TVDB numbering calls each episode before searching for releases by hand.",
     inputSchema: { type: "object", properties: {
       service_id: { type: "number", description: "Sonarr series id." },
       season_number: { type: "number" },
@@ -2572,7 +2594,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_release_grab",
-    description: "Grab one release from the last media_release_search by guid and indexer_id. For a release Sonarr mis-parsed (streaming numbering vs TVDB), pass series_id plus episode_ids to override the mapping; episode_ids must belong to the series. Without episode_ids, a season pack that Sonarr parsed as a different season than season_number returns 'season_pack_mismatch'. A release with zero seeders may still be grabbed; say plainly that it will not download until it has seeders. Returns the exact request sent and Sonarr's answer.",
+    description: "Grab one release from the last media_release_search by guid and indexer_id. For a release Sonarr mis-parsed (streaming numbering vs TVDB), pass series_id plus episode_ids to override the mapping; episode_ids must belong to the series. Without episode_ids, a season pack that Sonarr parsed as a different season than season_number returns 'season_pack_mismatch'. A torrent with zero seeders can be grabbed and starts when someone seeds it (waiting_for_seeders in the result). Returns the exact request sent and Sonarr's answer.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
       guid: { type: "string" },
@@ -2594,13 +2616,11 @@ const TOOL_LIST = [
       episode_ids: { type: "array", items: { type: "number" }, description: "reject_file, series only: the episodes whose file is bad (from media_episodes)." },
       research: { type: "boolean", description: "reject_file: search for another release straight away. Default false: it stays wanted and is grabbed when a good release appears." },
       owner_words: { type: "string", description: "reject_file: the owner's own words asking to remove this copy. Only needed when the files carry no measured evidence." },
-      caller: { type: "string", description: "Filled in by the runtime for the audit line; leave it out." },
-      caller_rung: { type: "string", enum: ["family", "friend"], description: "Filled in by the runtime from who is asking; leave it out. A guest's reject_file only previews." },
     }, required: ["kind", "service_id"] },
   },
   {
     name: "media_quality_profile",
-    description: "Read and change the Radarr/Sonarr quality profiles that decide whether a better release may replace a file ('Quality Profile does not allow upgrades'). It works through the apps' API, with no settings screen for the owner to click through. action read (default) lists the profiles for the kind with their cutoff, upgrade flag and ordered qualities, or one profile with profile_id; add service_id to also see which profile a movie or series is on. action set_upgrade changes upgrade_allowed and/or the cutoff (a quality id from the profile, or cutoff_name) of profile_id. action assign puts the movie or series service_id on profile_id. Both writes are a dry run that shows before and after and changes nothing until dry_run is false; a change to a shared profile affects every title on it, so prefer assign to move one title when the owner asked about one title. When the owner's words ask for the change, apply it, then report the before and after in one line. Applying takes owner_words, the owner's words asking for the change. After an applied change, call media_search_now so the upgrade is searched for.",
+    description: "Read and change the Radarr/Sonarr quality profiles that decide whether a better release may replace a file ('Quality Profile does not allow upgrades'). It works through the apps' API, with no settings screen for the owner to click through. action read (default) lists the profiles for the kind with their cutoff, upgrade flag and ordered qualities, or one profile with profile_id; add service_id to also see which profile a movie or series is on. action set_upgrade changes upgrade_allowed and/or the cutoff (a quality id from the profile, or cutoff_name) of profile_id. action assign puts the movie or series service_id on profile_id. Both writes are a dry run that shows before and after and changes nothing until dry_run is false; a change to a shared profile affects every title on it, so prefer assign to move one title when the owner asked about one title. Applying takes owner_words, the owner's words asking for the change. media_search_now then looks for the better copy.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["movie", "series"], description: "movie = Radarr, series = Sonarr." },
       action: { type: "string", enum: ["read", "set_upgrade", "assign"], description: "Default read." },
@@ -2611,7 +2631,6 @@ const TOOL_LIST = [
       cutoff_name: { type: "string", description: "set_upgrade: the same, by quality name (for example Bluray-1080p)." },
       dry_run: { type: "boolean", description: "Writes only. Default true: report before and after without changing anything. Pass false to apply." },
       owner_words: { type: "string", description: "Required to apply (dry_run false): the owner's exact words asking for this change. Quoted as the owner wrote them." },
-      caller: { type: "string", description: "Filled in by the runtime for the audit line; leave it out." },
     }, required: ["kind"] },
   },
   {
@@ -2626,7 +2645,6 @@ const TOOL_LIST = [
       enabled: { type: "boolean", description: "set: whether the profile is in force. Default: unchanged, or true for a new one." },
       dry_run: { type: "boolean", description: "Default true: report before and after without changing anything. Pass false to apply." },
       owner_words: { type: "string", description: "Required to apply: the owner's exact words asking for this change." },
-      caller: { type: "string", description: "Filled in by the runtime for the audit line; leave it out." },
     }, required: ["kind"] },
   },
   {
@@ -2637,7 +2655,6 @@ const TOOL_LIST = [
       service_id: { type: "number", description: "Sonarr series id." },
       download_id: { type: "string", description: "Download client id of the completed download (queue row downloadId)." },
       files: { type: "array", items: { type: "object", properties: { path: { type: "string" }, episode_ids: { type: "array", items: { type: "number" } } }, required: ["path", "episode_ids"] } },
-      caller_rung: { type: "string", enum: ["family", "friend"], description: "Filled in by the runtime from who is asking; leave it out. An import that replaces a file is for family." },
     }, required: ["service_id", "download_id"] },
   },
 ]
@@ -2653,10 +2670,12 @@ function closeSchema(schema) {
 export const TOOLS = TOOL_LIST.map((t) => ({ ...t, inputSchema: closeSchema(t.inputSchema) }))
 
 // The same check inside the server, for any caller that does not validate against the schema.
+// The harness adds who is asking after the model's call, so those names are accepted here and not advertised.
+const RUNTIME_ARGUMENTS = { media_blocklist: ["caller", "caller_rung"], media_quality_profile: ["caller"], media_release_profile: ["caller"], media_manual_import: ["caller_rung"] }
 export function unknownArguments(toolName, args) {
   const tool = TOOLS.find((t) => t.name === toolName)
   const allowed = Object.keys(tool?.inputSchema?.properties ?? {})
-  const unknown = Object.keys(args ?? {}).filter((k) => !allowed.includes(k))
+  const unknown = Object.keys(args ?? {}).filter((k) => !allowed.includes(k) && !RUNTIME_ARGUMENTS[toolName]?.includes(k))
   return unknown.length ? { error: "unknown_parameter", unknown, allowed,
     message: `${toolName} does not take ${unknown.map((k) => `'${k}'`).join(", ")}. It accepts only: ${allowed.join(", ") || "no parameters"}. Call it again without the unknown parameter.` } : null
 }
@@ -2713,9 +2732,7 @@ async function handle(msg) {
       const out = await fn(params.arguments ?? {})
       return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 1) }] } })
     } catch (e) {
-      const payload = { error: e.code ?? "tool_failed", message: e.message,
-                        human_action_required: true,
-                        human_action_reason: `The media tool could not complete: ${e.message}. Report this failure rather than guessing the answer.` }
+      const payload = { error: e.code ?? "tool_failed", message: e.message, retryable: /_(?:unreachable|http_(?:429|5\d\d))$/u.test(e.code ?? "") }
       return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: JSON.stringify(payload, null, 1) }] } })
     }
   }

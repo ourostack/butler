@@ -3,21 +3,46 @@ import { normalizeSanctuaryMediaText } from "./sanctuary-media-optimization"
 
 const LEGACY_CATALOG_TOOL = "sanctuary_search_media_catalog"
 const MEDIA_SEARCH_TOOL = "media_search"
-const HOUSEHOLD_JARGON = /\b(?:bounded|catalog|inventory|endpoint|backend|data shape|pars(?:e|ed|ing)|json|jellyfin|unmanic|sanctuary_search_media_catalog)\b/iu
-const NEGATED_MEDIA_ACCESS = /\b(?:not|never|none|nothing|zero|inaccessible|invisible|unavailable|broken|failed|failing)\b|\b(?:isn[’']t|won[’']t)\b|\bno\s+access\b|\b(?:lost|lacks?|lacking|without)\s+access\b|\bonly\s+\d|\bfewer\s+than\b|\bsome\s+of\b|\b(?:part|portion|subset)\s+of\b|\bi\s+(?:can(?:not|[’']t)|do\s+not|don[’']t|have\s+no)\b|\bi[’']m\s+not\b/iu
-const REPORT_LABEL = /(?:^|\n)\s*(?:version|house|the house|render check|status|result)\s*:/iu
+// These checks catch an answer that contradicts what the read returned: a count, or on the shelf or not. Anything unclear
+// passes: how he says it is his, and a wrong rejection costs the person a whole round.
+// Chosen by the Butler's maintainer, 2026-12-23, as a judgement: each rejection already states what the read found, so a
+// third in a row is likelier this check misreading him than him insisting, and without a stop the turn ends with no answer.
+const MAX_REJECTIONS = 2
+const LATER = /\b(?:when(?:ever)?|once|until|till|as\s+soon\s+as|if|after|before)\b[^.!?;]*/giu
+const PLEASANTRY = /\b(?:no\s+(?:problems?|worries|trouble|complaints?|issues?)|not\s+a\s+problem|not\s+only)\b/giu
+const SOON = "(?:(?:all|both|already|now|right|currently|yet|actually)\\s+)*"
+const SHELF = "(?:on\\s+(?:the|our)\\s+shelf|on\\s+jellyfin|in\\s+(?:the|our)\\s+(?:library|collection)|available|there|here|ready(?:\\s+to\\s+watch)?)"
+const IT = "(?:it|that|both|them|all\\s+(?:of\\s+them|three))"
+const ABSENT = new RegExp(`\\b(?:not|isn[’']t|aren[’']t|never)\\s+${SOON}${SHELF}\\b|\\b(?:we|you|i)\\s+(?:don[’']t|do\\s+not|haven[’']t)\\b(?=\\s*(?:[.,;!?—-]|$)|\\s+${SOON}(?:have|got)\\b)|\\b(?:couldn[’']t|can[’']t|didn[’']t|did\\s+not)\\s+find\\s+${IT}\\b|\\bmissing\\b|(?:\\bis|[’']s)\\s+gone\\b|\\bnot\\s+yet\\b(?!\\s+in\\b)`, "iu")
+const PRESENT = new RegExp(`(?:\\bis|\\bare|[’']s|[’']re|\\bgot\\s+${IT})\\s+${SOON}${SHELF}\\b|\\b(?:we|you)\\s+do\\b(?!\\s+not)|\\b(?:we|you)(?:\\s+(?:already\\s+)?have|[’']ve(?:\\s+already)?\\s+got)\\s+${IT}\\b|\\bcan\\s+watch\\s+${IT}\\s+(?:now|right|tonight)\\b`, "iu")
+const ON_ITS_WAY = /\b(?:grabbing|getting|fetching|downloading|requested|requesting|searching|looking\s+for|on\s+(?:its|the)\s+way|coming)\b/iu
+const DENIES_ACCESS = /\b(?:can(?:not|[’']t)|couldn[’']t|unable\s+to|don[’']t\s+have|have\s+no|lost)\s+(?:(?:currently|actually|even|to|any)\s+)*(?:see|browse|access|view|reach)(?:\s+to)?\s*(?:(?:it|them|anything|everything|(?:any\s+of\s+)?(?:the|our)\s+(?:\w+\s+)?(?:library|shelf|titles?|films?|movies?|shows?|jellyfin)|jellyfin)\b|[.,;!]|$)|\b(?:library|shelf|jellyfin)\s+is\s+(?:currently\s+)?(?:down|invisible|unavailable|inaccessible|not\s+(?:visible|accessible|available))\b/iu
+const MEDIA_COUNT = /(?<![\d,.])(\d[\d,]*)\s+(?:titles?|movies?|films?|shows?|episodes?|items?)\b/giu
+// A count of part of the shelf ("episodes of The Kite Show") is not the shelf's size, so only these words may surround the question.
+const WHOLE_SHELF_COUNT = /^(?:(?:hey|so|ok|and|how|many|count|the|of|all|our|my|movies|films|film|movie|shows|show|tv|episodes|titles|items|or|do|does|have|has|got|we|you|i|can|see|are|is|there|in|on|shelf|library|lib|jellyfin|now|right|currently|total|altogether)(?:\s+|$))+$/u
+
+/** Whether the answer says it is on the shelf (true), says it isn't (false), or leaves it open. What will be true later is not a claim about now. */
+function saysOnShelf(answer: string): boolean | undefined {
+  const now = answer.replace(PLEASANTRY, " ").replace(LATER, " ").trim()
+  const absent = ABSENT.test(now)
+  const present = PRESENT.test(now)
+  const opens = /^(?:yes|yep|yeah)\b/iu.test(now) ? true : /^(?:no|nope)\b/iu.test(now) ? false : undefined
+  // A "yes" or "no" that the rest pulls against is his to have meant.
+  if (absent !== present) return opens === undefined || opens === present ? present : undefined
+  return absent || ON_ITS_WAY.test(now) ? undefined : opens
+}
+
 const TITLE_LIST_GLUE = new Set(["and", "are", "catalog", "film", "films", "from", "have", "here", "in", "is", "library", "movie", "movies", "on", "shelf", "show", "shows", "the", "these", "titles", "we"])
-const COUNT_ANSWER_GLUE = new Set(["and", "are", "currently", "episodes", "film", "films", "have", "in", "items", "library", "movie", "movies", "on", "shelf", "show", "shows", "the", "there", "tv", "we"])
 
 type MediaRequestKind = "visibility" | "title_lookup" | "taste_recommendation" | "other"
 
 interface CatalogEvidence {
   query: string
-  totalItems: number
-  matchedItems: number
+  /** The whole shelf's size; media_search reports only how many titles one search matched, so it has none. */
+  totalItems: number | null
   titles: string[]
-  /** True when the evidence came from media_search, which reports per-title shelf state. */
-  fromMediaSearch: boolean
+  /** What the read says about each title: on the shelf, not on it, or unknown. */
+  shelf: { title: string; onShelf: boolean | undefined }[]
 }
 
 function requestKind(request: string, titleQuery: string): MediaRequestKind {
@@ -38,6 +63,7 @@ function requestedListCount(request: string): number | null {
 const NOT_A_TITLE = /^(?:any|an|a|no|some)\s+(?:idea|clue|eta|update|updates|news|word|sense|guess|info|information|time|way|chance)\b/u
 
 function requestedTitle(request: string): string {
+  if (/\bhow many\b/u.test(request)) return ""
   const conversationalSuffixRemoved = request.replace(/\s+(?:please|(?:right\s+)?now|currently)$/u, "")
   const haveMatch = conversationalSuffixRemoved.match(/\b(?:do|did|can|could)\s+(?:we|you)\s+(?:have|got|stock)\s+(.+)$/u)
   if (haveMatch) return NOT_A_TITLE.test(haveMatch[1]!) ? "" : haveMatch[1]!.replace(/^(?:the\s+)?(?:movie|film|show)\s+/u, "").trim()
@@ -49,32 +75,22 @@ function includesNormalizedPhrase(text: string, phrase: string): boolean {
   return ` ${normalizeSanctuaryMediaText(text)} `.includes(` ${normalizeSanctuaryMediaText(phrase)} `)
 }
 
-function catalogTitleGroundingRejection(answer: string, current: CatalogEvidence, expectedCount: number | null): string | undefined {
-  let remainder = ` ${normalizeSanctuaryMediaText(answer)} `
-  const titles = [...new Set(current.titles.map(normalizeSanctuaryMediaText).filter(Boolean))].sort((left, right) => right.length - left.length)
-  const mentioned: string[] = []
-  for (const title of titles) {
-    const phrase = ` ${title} `
-    if (!remainder.includes(phrase)) continue
-    mentioned.push(title)
-    remainder = remainder.replaceAll(phrase, " ")
-  }
-  const hasUnverifiedWords = remainder.split(/\s+/u).some((word) => word && !TITLE_LIST_GLUE.has(word))
-  const hasExactCount = expectedCount === null || (titles.length === expectedCount && mentioned.length === expectedCount)
-  if (mentioned.length === 0 || !hasExactCount || hasUnverifiedWords) return "Name exactly the returned catalog titles; do not add or substitute unverified titles."
-  return undefined
+function titleListRejection(answer: string, evidence: CatalogEvidence, listCount: number): string | undefined {
+  const { titles, shelf } = evidence
+  const distinct = [...new Set(titles.map(normalizeSanctuaryMediaText).filter(Boolean))]
+  const claimsShelf = saysOnShelf(answer) === true
+  if (distinct.length === 0) return claimsShelf ? "The search returned no titles." : undefined
+  const named = distinct.filter((title) => includesNormalizedPhrase(answer, title)).length
+  const wanted = Math.min(listCount, distinct.length)
+  if (named < wanted) return `The search returned: ${titles.join(", ")}. The answer names ${named} of the ${wanted} asked for.`
+  const elsewhere = shelf.filter(({ title, onShelf }) => onShelf === false && includesNormalizedPhrase(answer, title)).map(({ title }) => title)
+  return claimsShelf && elsewhere.length > 0 ? `The search says these are not on the shelf: ${elsewhere.join(", ")}.` : undefined
 }
 
-function catalogCountGroundingRejection(answer: string, current: CatalogEvidence): string | undefined {
-  const formattedCount = new Intl.NumberFormat("en-US").format(current.totalItems)
-  let remainder = ` ${normalizeSanctuaryMediaText(answer)} `
-  const countPhrase = ` ${normalizeSanctuaryMediaText(formattedCount)} `
-  const countOccurrences = remainder.split(countPhrase).length - 1
-  if (countOccurrences === 0) return `Report the current verified shelf count of ${formattedCount}.`
-  if (countOccurrences !== 1) return "Report the verified shelf count once."
-  remainder = remainder.replaceAll(countPhrase, " ")
-  if (remainder.split(/\s+/u).some((word) => word && !COUNT_ANSWER_GLUE.has(word))) return "Report only the verified count in ordinary household language."
-  return undefined
+/** Whether the answer gives the shelf's size, exactly or rounded. */
+function givesCount(answer: string, total: number): boolean {
+  return [...answer.matchAll(/(?<![\d,.])(\d[\d,]*(?:\.\d+)?)(\s*(?:k|thousand)\b)?/giu)]
+    .some(([, number, thousands]) => Math.abs(Number(number!.replaceAll(",", "")) * (thousands ? 1000 : 1) - total) <= total * 0.02)
 }
 
 function parseCatalogEvidence(result: string, args: Record<string, string>): CatalogEvidence | null {
@@ -89,9 +105,32 @@ function parseCatalogEvidence(result: string, args: Record<string, string>): Cat
     return {
       query: normalizeSanctuaryMediaText(args.query ?? ""),
       totalItems: parsed.data.totalItems as number,
-      matchedItems: parsed.data.matchedItems as number,
       titles,
-      fromMediaSearch: false,
+      shelf: titles.map((title) => ({ title, onShelf: true })),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** media_search reports shelf state per title, tracked in Sonarr/Radarr (library_matches) or not (items). */
+function parseMediaSearchEvidence(result: string, args: Record<string, string>): CatalogEvidence | null {
+  try {
+    const parsed = JSON.parse(result) as { matched?: unknown; items?: unknown; library_matches?: unknown }
+    if (!Number.isSafeInteger(parsed.matched) || !Array.isArray(parsed.items)) return null
+    const read = (entries: unknown[], field: "on_shelf" | "has_file"): CatalogEvidence["shelf"] => entries.flatMap((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return []
+      const item = entry as Record<string, unknown>
+      if (typeof item.title !== "string" || !item.title.trim()) return []
+      const state = item[field]
+      return [{ title: item.title.trim(), onShelf: typeof state === "boolean" ? state : undefined }]
+    })
+    const items = read(parsed.items, "on_shelf")
+    return {
+      query: normalizeSanctuaryMediaText(args.query ?? ""),
+      totalItems: null,
+      titles: items.map(({ title }) => title),
+      shelf: [...items, ...(Array.isArray(parsed.library_matches) ? read(parsed.library_matches, "has_file") : [])],
     }
   } catch {
     return null
@@ -99,31 +138,16 @@ function parseCatalogEvidence(result: string, args: Record<string, string>): Cat
 }
 
 /**
- * media_search reports shelf state per title, so it can ground both "what do we own"
- * and "what is worth adding" from one read. The legacy catalog read can only prove
- * absence by returning zero matches for an exact title query.
+ * On the shelf, not on it, or undefined when the read leaves it open: a search for only part of the title, a near title, two
+ * titles alike that differ, or a shelf state it could not read.
  */
-function parseMediaSearchEvidence(result: string, args: Record<string, string>): CatalogEvidence | null {
-  try {
-    const parsed = JSON.parse(result) as { matched?: unknown; items?: unknown }
-    if (!Number.isSafeInteger(parsed.matched) || !Array.isArray(parsed.items)) return null
-    const titles: string[] = []
-    for (const entry of parsed.items) {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
-      const item = entry as { title?: unknown; on_shelf?: unknown }
-      if (typeof item.title !== "string" || !item.title.trim()) continue
-      titles.push(item.title.trim())
-    }
-    return {
-      query: normalizeSanctuaryMediaText(args.query ?? ""),
-      totalItems: parsed.matched as number,
-      matchedItems: parsed.matched as number,
-      titles,
-      fromMediaSearch: true,
-    }
-  } catch {
-    return null
-  }
+function shelfVerdict(evidence: CatalogEvidence, requested: string): boolean | undefined {
+  if (evidence.query !== requested) return undefined
+  const near = evidence.shelf.filter(({ title }) => includesNormalizedPhrase(title, requested))
+  const states = new Set(near.map(({ onShelf }) => onShelf))
+  if (states.size > 1) return undefined
+  if (states.has(true)) return near.some(({ title }) => normalizeSanctuaryMediaText(title) === requested) ? true : undefined
+  return states.has(undefined) ? undefined : false
 }
 
 /** A search names the requested title when it is that title or a complete, non-glue phrase inside it ("Moonstruck" for "moonstruck on blu ray"). */
@@ -132,33 +156,10 @@ function searchNamesRequestedTitle(query: string, requested: string): boolean {
   return includesNormalizedPhrase(requested, query) && query.split(" ").some((word) => !TITLE_LIST_GLUE.has(word))
 }
 
-function sentenceCount(answer: string): number {
-  return answer.split(/[.!?]+(?:\s+|$)/u).filter((part) => part.trim()).length
-}
-
-function hasGroundedFirstPersonVisibility(answer: string, formattedCount: string): boolean {
-  if (NEGATED_MEDIA_ACCESS.test(answer) || answer.split(formattedCount).length - 1 !== 1) return false
-  const escapedCount = formattedCount.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
-  const mediaNoun = "(?:titles?|movies?|films?|shows?|episodes?|items?)"
-  const countedObject = `(?:all\\s+|about\\s+|around\\s+|exactly\\s+|roughly\\s+)?${escapedCount}\\s+${mediaNoun}\\b`
-  const contextObject = `(?:it|(?:(?:the|our)\\s+)?(?:full\\s+)?(?:library|shelf))(?:\\s+(?:now|again))?(?=\\s*(?:[.!?;,:—-]|$))`
-  const accessObject = `(?:${contextObject}|${countedObject})`
-  const firstPersonAccess = [
-    new RegExp(`\\bi\\s+(?:(?:can\\s+(?:(?:absolutely|clearly|currently|definitely|now|plainly|readily)\\s+)?|(?:currently|now)\\s+)?(?:see|browse|access|view))\\s+${accessObject}`, "iu"),
-    new RegExp(`\\bi(?:\\s+have|[’']ve\\s+got)\\s+(?:(?:full\\s+)?access\\s+to\\s+${accessObject}|${countedObject})`, "iu"),
-    new RegExp(`\\bi(?:\\s+am|[’']m)\\s+(?:(?:currently|now)\\s+)?(?:looking\\s+at|able\\s+to\\s+(?:see|browse|access|view))\\s+${accessObject}`, "iu"),
-    /\b(?:(?:the|our)\s+)?(?:full\s+)?(?:library|shelf)\s+is\s+(?:fully\s+)?(?:visible|accessible)\s+to\s+me\b/iu,
-  ]
-  const groundedCount = new RegExp(`\\b${escapedCount}\\s+${mediaNoun}\\b`, "iu")
-  return firstPersonAccess.some((pattern) => pattern.test(answer)) && groundedCount.test(answer)
-}
-
-function commonAnswerRejection(answer: string, technicalDetailRequested: boolean): string | undefined {
+function commonAnswerRejection(answer: string): string | undefined {
   if (/\b(?:you'?d|you\s+would|you\s+need\s+to|please)\b.*\b(?:check|look at|poke|nudge)\b.*\b(?:log|logs|dashboard|jellyfin|unmanic)\b/iu.test(answer)) {
-    return "Do not send the owner to check Jellyfin, Unmanic, dashboards, or logs for ordinary library visibility while safe catalog tools are available. Use the catalog evidence, or if the catalog read itself fails, say exactly what I could and could not verify."
+    return "This sends the person to check something the catalog tools can read here."
   }
-  if (REPORT_LABEL.test(answer)) return "Answer conversationally; do not use status-report labels such as version:, house:, render check:, status:, or result:."
-  if (!technicalDetailRequested && HOUSEHOLD_JARGON.test(answer)) return "Use household language such as shelf or library; omit implementation jargon unless technical detail was requested."
   return undefined
 }
 
@@ -166,10 +167,6 @@ export function sanctuaryMediaCatalogRequiredToolCalls(
   request: string,
   advertisedToolNames: readonly string[],
 ): { names: readonly string[]; retryMessage: string; requireSuccessfulResults: true; validateRequiredToolResult(name: string, result: string, args: Record<string, string>): boolean; validateToolCallBeforeDispatch(name: string, args: Record<string, string>): string | undefined; validateTerminalAnswer(answer: string): string | undefined } | undefined {
-  // Prefer media_search when the media surface is installed: it grounds both what is
-  // on the shelf and what is worth adding. Fall back to the legacy restricted read.
-  const catalogTool = advertisedToolNames.includes(MEDIA_SEARCH_TOOL) ? MEDIA_SEARCH_TOOL : LEGACY_CATALOG_TOOL
-  if (!advertisedToolNames.includes(catalogTool)) return undefined
   const normalized = normalizeSanctuaryMediaText(request)
   const mentionsMedia = /\b(?:film|films|movie|movies|shows|tv|jellyfin|watch|shelf|stock|catalog|library|lib)\b/u.test(normalized)
   const asksCatalog = /\b(?:have|got|stock|catalog|library|lib|shelf|jellyfin|favorite|favourite|recommend|suggest|pick|watch|add|see|show|list|browse|access)\b/u.test(normalized)
@@ -180,13 +177,17 @@ export function sanctuaryMediaCatalogRequiredToolCalls(
   if (operationalOnly || (!mentionsMedia && !requestedTitleQuery) || !asksCatalog) return undefined
 
   const kind = requestKind(normalized, requestedTitleQuery)
-  const asksForCount = /\b(?:how many|count)\b/u.test(normalized)
+  const asksForCount = /\b(?:how many|count)\b/u.test(normalized) && WHOLE_SHELF_COUNT.test(normalized)
   const listCount = requestedListCount(normalized)
   // Picking something to watch is a conversation, not a catalog read. Forcing a lookup and a title into every reply threw away
   // the greeting and the questions (2026-10-11, Rach handoff); the shelf-claim answer gate holds whatever a reply says is on the shelf.
   if (kind === "taste_recommendation" || (kind === "other" && !listCount && !asksForCount)) return undefined
-  const technicalDetailRequested = /\b(?:technical|technically|implementation|endpoint|backend|debug|detail|internals?)\b/u.test(normalized)
+  // Only the restricted catalog read knows the size of the whole shelf; for a title, media_search also sees what is not on it.
+  const preferred = kind === "visibility" || asksForCount ? [LEGACY_CATALOG_TOOL, MEDIA_SEARCH_TOOL] : [MEDIA_SEARCH_TOOL, LEGACY_CATALOG_TOOL]
+  const catalogTool = preferred.find((tool) => advertisedToolNames.includes(tool))
+  if (!catalogTool) return undefined
   let latestEvidence: CatalogEvidence | undefined
+  let rejections = 0
   const names = [catalogTool]
   emitNervesEvent({
     component: "senses",
@@ -197,13 +198,7 @@ export function sanctuaryMediaCatalogRequiredToolCalls(
   return {
     names,
     requireSuccessfulResults: true,
-    retryMessage: asksForCount
-      ? `Use ${catalogTool} before answering, then report only the current shelf count in ordinary household language.`
-      : kind === "visibility"
-      ? `Use ${catalogTool} before answering. Lead with the direct answer from current catalog evidence, report the shelf count in ordinary household language, and stop without sampled titles or a follow-up question.`
-      : kind === "title_lookup"
-        ? `Use ${catalogTool} with the requested title before answering. Confirm its presence or absence directly from current catalog evidence.`
-        : `Use ${catalogTool} with limit ${listCount} before answering, then name exactly the returned catalog titles.`,
+    retryMessage: `Still needed: ${catalogTool}${kind === "title_lookup" ? " with the requested title" : listCount ? ` with limit ${listCount}` : ""}.`,
     validateRequiredToolResult(name: string, result: string, args: Record<string, string>): boolean {
       if (name !== catalogTool) return false
       const current = catalogTool === MEDIA_SEARCH_TOOL ? parseMediaSearchEvidence(result, args) : parseCatalogEvidence(result, args)
@@ -220,38 +215,28 @@ export function sanctuaryMediaCatalogRequiredToolCalls(
       return undefined
     },
     validateTerminalAnswer(answer: string): string | undefined {
-      const commonRejection = commonAnswerRejection(answer, technicalDetailRequested)
-      if (commonRejection) return commonRejection
-      const latest = latestEvidence
-      if (asksForCount && latest) return catalogCountGroundingRejection(answer, latest)
-
-      if (kind === "visibility") {
-        if (answer.length > 240 || answer.includes("\n") || sentenceCount(answer) > 2) return "Answer library visibility in no more than two short sentences and 240 characters."
-        if (!/^yes\b/iu.test(answer.trim())) return "Lead with a direct yes when the current catalog read succeeds."
-        if (latest) {
-          const formattedCount = new Intl.NumberFormat("en-US").format(latest.totalItems)
-          if (!hasGroundedFirstPersonVisibility(answer, formattedCount)) return `Reply in one or two sentences. A valid shape is: Yes—I can see the library now. It contains ${formattedCount} titles.`
-        }
-        if (/\b(?:titles? like|such as|including)\b/iu.test(answer)) return "Do not sample titles for a visibility question; answer whether the shelf is visible and give the current count."
-        if ([...answer.matchAll(/\byes\b/giu)].length > 1) return "Give one answer once; do not repeat the yes or restate the response."
-        if (answer.includes("?")) return "Answer the visibility question and stop without asking a new question."
-      }
-
-      if (kind === "title_lookup" && latest?.query) {
-        // The dispatch guard admitted latest.query as the requested title (or the title inside it), so ground the answer in that search.
-        const exactMatch = latest.titles.some((title) => normalizeSanctuaryMediaText(title) === latest.query)
-        const expectedLead = exactMatch ? /^yes\b/iu : /^no\b/iu
-        if (!expectedLead.test(answer.trim())) return `Lead with ${exactMatch ? "yes" : "no"} based on the current title search.`
-        if (!includesNormalizedPhrase(answer, latest.query)) return "Name the requested title in the direct answer."
-      }
-
-      if (kind === "other" && latest) {
-        if (!latest.fromMediaSearch) return catalogTitleGroundingRejection(answer, latest, listCount)
-        if (latest.titles.length > 0 && !latest.titles.some((title) => includesNormalizedPhrase(answer, title))) {
-          return "Name titles the current search returned; do not add unverified ones."
-        }
-      }
-      return undefined
+      const rejection = commonAnswerRejection(answer) ?? (latestEvidence ? contradiction(answer, latestEvidence) : undefined)
+      if (!rejection || rejections >= MAX_REJECTIONS) return undefined
+      rejections += 1
+      return rejection
     },
+  }
+
+  function contradiction(answer: string, evidence: CatalogEvidence): string | undefined {
+    const { totalItems } = evidence
+    if (asksForCount || kind === "visibility") {
+      const said = answer.replace(PLEASANTRY, " ").trim()
+      if (kind === "visibility" && (DENIES_ACCESS.test(said) || /^(?:no|nope)\b/iu.test(said))) return "The library read just worked, so the shelf is visible."
+      if (totalItems === null || givesCount(answer, totalItems)) return undefined
+      const tooMany = [...answer.matchAll(MEDIA_COUNT)].some(([, number]) => Number(number!.replaceAll(",", "")) > totalItems)
+      return asksForCount || tooMany ? `The shelf holds ${new Intl.NumberFormat("en-US").format(totalItems)} movies and episodes in all.` : undefined
+    }
+    if (kind === "title_lookup") {
+      const onShelf = shelfVerdict(evidence, requestedTitleQuery)
+      const said = saysOnShelf(answer)
+      if (onShelf === undefined || said === undefined || said === onShelf) return undefined
+      return `The search ${onShelf ? "found" : "did not find"} ${evidence.query} on the shelf.`
+    }
+    return titleListRejection(answer, evidence, listCount!)
   }
 }

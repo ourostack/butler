@@ -116,11 +116,10 @@ describe("runHouseSweep queue findings", () => {
     expect(recallSweep(root, "replay")).toBeUndefined()
     expect(fs.existsSync(path.join(root, "state", "house-sweep", "last-report.json"))).toBe(false)
   })
-  it("treats a stalled movie as an owner item and reads an array payload", async () => {
+  it("has another copy of a stalled movie looked for, and reads an array payload", async () => {
     const report = await sweep({}, { radarr: { queue: [{ id: 3, movieId: 9, movie: { title: "Film" }, title: "Film.2020", size: 10, sizeleft: 5, status: "failed" }, { noid: true }] } })
     const finding = report.findings.find((f) => f.id === "downloads:radarr:3")!
-    expect(finding.next).toBe("owner")
-    expect(finding.fix).toBeUndefined()
+    expect(finding).toMatchObject({ next: "fix", fix: { tool: "media_blocklist_stalled", args: { kind: "movie", service_id: 9, queue_ids: [3] } } })
     expect(report.queue.radarr).toEqual({ total: 2, stalled: 1, importProblems: 0 })
   })
   it("uses fallback names and no fix for a stall without ids", async () => {
@@ -156,17 +155,21 @@ describe("runHouseSweep queue findings", () => {
         { id: 103, date: "bad" },
         { id: 104, date: iso(-DAY), sourceTitle: "NoSubject" },
       ] } },
-      radarr: { history: [{ id: 5, date: iso(-DAY), movieId: 2, sourceTitle: "Movie" }] },
+      radarr: {
+        history: [{ id: 5, date: iso(-DAY), movieId: 2, sourceTitle: "Movie" }, { id: 6, date: iso(-DAY), movieId: 2, sourceTitle: "Movie again" }, { id: 7, date: iso(-DAY), movieId: 3, sourceTitle: "Already here" }, { id: 8, date: iso(-DAY), movieId: 4, sourceTitle: "Long missing" }, { id: 9, date: iso(-DAY), sourceTitle: "No film named" }],
+        missing: { records: [{ id: 2, title: "Movie", monitored: true, added: iso(-DAY / 24) }, { id: 4, title: "Long missing", monitored: true, added: iso(-400 * DAY) }] },
+      },
     })
     const ids = report.findings.map((f) => f.id)
     expect(ids).toContain("downloads:sonarr:failed:100")
     expect(ids).toContain("downloads:sonarr:failed:104")
-    expect(ids).toContain("downloads:radarr:failed:5")
+    // One search per film Radarr still wants: not a second for the same film, one already here, or one listed as missing.
+    expect(ids.filter((id) => id.includes("radarr")).sort()).toEqual(["downloads:radarr:failed:5", "downloads:radarr:failed:9", "missing:radarr:4"])
     expect(ids).not.toContain("downloads:sonarr:failed:101")
     expect(ids).not.toContain("downloads:sonarr:failed:102")
     expect(report.findings.find((f) => f.id === "downloads:sonarr:failed:100")!.fix?.tool).toBe("media_fill_missing")
     expect(report.findings.find((f) => f.id === "downloads:sonarr:failed:104")!.fix).toBeUndefined()
-    expect(report.findings.find((f) => f.id === "downloads:radarr:failed:5")!.fix).toBeUndefined()
+    expect(report.findings.find((f) => f.id === "downloads:radarr:failed:5")!.fix).toMatchObject({ tool: "media_search_now", args: { kind: "movie", service_id: 2 } })
   })
   it("reports monitored-but-missing items past the grace period", async () => {
     const report = await sweep({}, {
@@ -380,8 +383,7 @@ describe("runHouseSweep reporting ledger", () => {
   it("blocklists and re-searches a grab stalled past STALL_FIX_DAYS, and never forces it", async () => {
     const grab = { id: 7, movieId: 70, movie: { title: "Pawn Parade" }, title: "R", size: 100, sizeleft: 90, status: "warning", errorMessage: "stalled" }
     const early = (await sweep({}, { radarr: { queue: [grab] } })).findings.find((f) => f.id === "downloads:radarr:7")!
-    expect(early).toMatchObject({ next: "owner" })
-    expect(early.fix).toBeUndefined()
+    expect(early).toMatchObject({ next: "fix", fix: { tool: "media_blocklist_stalled" } })
     const late = (await sweep({ now: () => NOW + STALL_FIX_DAYS * DAY + 1 }, { radarr: { queue: [grab] }, sonarr: { queue: [stalled] } })).findings
     expect(late.find((f) => f.id === "downloads:radarr:7")).toMatchObject({ next: "fix", fingerprint: early.fingerprint, fix: { tool: "media_blocklist_stalled", args: { kind: "movie", service_id: 70, queue_ids: [7] } } })
     // The show's stall clock started this sweep, so it still gets the gentler fill first.

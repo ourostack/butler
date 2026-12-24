@@ -408,7 +408,7 @@ export function createSanctuaryMediaOptimizationClient(options: ClientOptions) {
           sizeMultipleOfMedian: typicalBytes === 0 ? null : round(source.sizeBytes / typicalBytes),
           likelySpaceOpportunity,
           opportunityConfidence: "low" as const,
-          opportunityReason: likelySpaceOpportunity ? "Older codec and unusual cohort size; confirm with a sample encode before acting" : "No reliable savings claim; sample encode required",
+          opportunityReason: likelySpaceOpportunity ? "Older codec and unusual cohort size; confirm with a sample encode before acting" : "Savings not measured.",
         }
       })
       .sort((left, right) => right.sizeBytes - left.sizeBytes || left.ordinal - right.ordinal)

@@ -52,6 +52,7 @@ describe("Media Server Butler Community Apps release", () => {
     const screenshot = /<Screenshot>https:\/\/raw\.githubusercontent\.com\/ourostack\/butler\/main\/([^<]+)<\/Screenshot>/u.exec(template)?.[1]
     expect(fs.existsSync(screenshot!)).toBe(true)
     expect(template).toContain("<Overview>Media Server Butler")
+    expect(template).toContain("<Changes>What changed in each release: https://github.com/ourostack/butler/releases</Changes>")
     expect(template).toContain(`<Repository>ghcr.io/ourostack/butler:${packageVersion.version}</Repository>`)
     expect(template).toContain("<Registry>https://github.com/ourostack/butler/pkgs/container/butler</Registry>")
     expect(template).toContain("<Support>https://github.com/ourostack/butler/issues</Support>")

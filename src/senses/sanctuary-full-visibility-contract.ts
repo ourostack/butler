@@ -6,14 +6,14 @@ const REQUIRED_TOOL_NAMES = ["query_active_work", "query_cares", "unraid_get_sys
 const WHOLE_STATUS_REQUESTS = new Set(["what are you working on", "what's going on with sanctuary"])
 
 function unsupportedCurrentClaim(answer: string, queueUnavailable: boolean, authorizedDockerClaims: readonly string[]): string | undefined {
-  if (queueUnavailable && answer.trim().length === 0) return "Give the owner the current results that did complete and say plainly that the download queue is currently unavailable; do not return an empty answer."
+  if (queueUnavailable && answer.trim().length === 0) return "The answer was empty. The other reads completed; the download queue didn't answer this time."
   if (queueUnavailable) {
     const unsupportedQueueClaim = answer.split(/[,;!?\n]|(?<!\d)\.(?!\d)/u).some((clause) => {
       if (!/\b(?:download(?:s| queue)?|queue|SABnzbd)\b/iu.test(clause)) return false
       const explicitlyUnverified = /\b(?:(?:cannot|can't|could not|couldn't|unable to) (?:currently )?(?:be )?(?:verif(?:y|ied)|read|check(?:ed)?|confirm(?:ed)?)|(?:do not|don't) know(?: whether)?|unknown|unavailable|unverified|stale|historical|previous|prior|failed)\b|\bneeds? (?:a )?(?:fresh |authoritative )*(?:check|read|verification)\b/iu.test(clause)
       return !explicitlyUnverified
     })
-    if (unsupportedQueueClaim) return "The current download-queue read is unavailable. Preserve the other current results, but do not claim a queue state; say plainly that downloads could not be verified."
+    if (unsupportedQueueClaim) return "The download queue didn't answer this time, so its state is unknown. The other results are current."
   }
   const unsupported = answer.replace(/docker\.img/giu, "docker image").split(/[,;!?\n]|(?<!\d)\.(?!\d)/u).some((sentence) => {
     if (!/docker image(?: disk)?/iu.test(sentence)) return false
@@ -96,9 +96,10 @@ export function isSanctuaryCurrentStatusIntent(request: string): boolean {
   return wholeScope && current && concern
 }
 
-export function sanctuaryFullVisibilityEmptyResponse(request: string): string | undefined {
+/** What he says when every check ran and the turn still ended with no answer. */
+export function sanctuaryFullVisibilityEmptyResponse(request: string, queueUnavailable = false): string | undefined {
   return isSanctuaryCurrentStatusIntent(request)
-    ? "I couldn't finish a trustworthy Sanctuary status check because a current check was unavailable. I won't guess or reuse old alerts; please try again shortly."
+    ? `I checked the house but didn't get the answer written. Ask me again and I'll have it.${queueUnavailable ? " The download queue didn't answer this time." : ""}`
     : undefined
 }
 
@@ -109,7 +110,7 @@ export function sanctuaryFullVisibilityRequiredToolCalls(request: string, _adver
   const completed = new Set<string>()
   return {
     names: REQUIRED_TOOL_NAMES,
-    retryMessage: "Before answering, read current active work, cares, system health, service state, storage, notifications, and the download queue. Current tool facts outrank care history; a stale care is a recheck item, not a present-tense fact. Then give the owner one compact household summary; do not ask him to choose a status slice.",
+    retryMessage: "Still needed for the whole picture: current active work, cares, system health, service state, storage, notifications and the download queue. A stale care is something to recheck, not a present fact.",
     requireSuccessfulResults: true,
     validateRequiredToolResult: (name, result) => {
       const validation = successfulCurrentResult(name, result)
@@ -118,7 +119,7 @@ export function sanctuaryFullVisibilityRequiredToolCalls(request: string, _adver
       return validation.valid
     },
     validateTerminalAnswer: (answer) => unsupportedCurrentClaim(answer, queueUnavailable, authorizedDockerClaims()),
-    emptyResponseFallback: () => REQUIRED_TOOL_NAMES.every((name) => completed.has(name)) ? sanctuaryFullVisibilityEmptyResponse(request) : undefined,
+    emptyResponseFallback: () => REQUIRED_TOOL_NAMES.every((name) => completed.has(name)) ? sanctuaryFullVisibilityEmptyResponse(request, queueUnavailable) : undefined,
   }
 }
 
