@@ -18,7 +18,6 @@ describe("the Butler never hedges", () => {
 
   it("no model-visible product text lectures or refuses", () => {
     const texts: Array<[string, string]> = [
-      ["PRODUCT.md", fs.readFileSync(path.join(BUNDLE, "product", "PRODUCT.md"), "utf8")],
       ["report_failure", reportFailureToolDefinition.tool.function.description ?? ""],
       ["OWN_PERSONA_NOTE_REFUSAL", OWN_PERSONA_NOTE_REFUSAL],
       ["PSYCHE_REFUSAL", PSYCHE_REFUSAL],

@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { gzipSync } from "node:zlib"
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest"
 import { namesIn } from "@harness/heart/source-grounding"
-import { SANCTUARY_PACKAGE_MANAGED_FILES, SANCTUARY_STARTER_PSYCHE_FILES, sanctuaryGitExcludeText } from "../../heart/daemon/sanctuary-bundle-migration"
+import { SANCTUARY_PACKAGE_MANAGED_FILES, SANCTUARY_RETIRED_FILES, SANCTUARY_STARTER_PSYCHE_FILES, sanctuaryGitExcludeText } from "../../heart/daemon/sanctuary-bundle-migration"
 import { syncNow } from "@harness/heart/sync"
 import { registerGlobalLogSink } from "@harness/nerves/index"
 import { findHedges, REPLY_HEDGE_TERMS } from "@harness/eval/readback/hedges"
@@ -2754,7 +2754,7 @@ describe("bundle sync around the run (M1c)", () => {
   const byResult = (suite: { results: Array<{ id: string }> }, id: string) => suite.results.find((entry) => entry.id === id) as { status: string; checks: Array<{ name: string; ok: boolean; detail?: string }> } | undefined
 
   it("pins what it never tracks and the psyche to the release's own lists", () => {
-    expect(gate.NEVER_TRACKED).toEqual([...SANCTUARY_PACKAGE_MANAGED_FILES, "bundle-meta.json", "psyche/.release-marker"])
+    expect(gate.NEVER_TRACKED).toEqual([...SANCTUARY_PACKAGE_MANAGED_FILES, ...SANCTUARY_RETIRED_FILES, "bundle-meta.json", "psyche/.release-marker"])
     expect(gate.PSYCHE_FILES.map((name: string) => `psyche/${name}`)).toEqual([...SANCTUARY_STARTER_PSYCHE_FILES])
     expect(gate.NEVER_EXCUSED).toEqual(expect.arrayContaining(["no-sync-residue", "psyche-git-tracked"]))
   })

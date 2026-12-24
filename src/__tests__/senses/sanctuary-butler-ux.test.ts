@@ -76,10 +76,6 @@ type VoiceMode = "casual" | "recommendation" | "incident"
 
 type Transcript = { id: string; voice: VoiceMode; audience: "owner" | "family"; user: string; reply: string; tools: string[]; evidence?: { pending?: number; opportunities?: number; queueError?: string; notifications?: string[] } }
 
-function product(): string {
-  return fs.readFileSync(path.join(bundleRoot, "product", "PRODUCT.md"), "utf8")
-}
-
 function psyche(name: string): string {
   return fs.readFileSync(path.join(bundleRoot, "psyche", `${name}.md`), "utf8")
 }
@@ -582,23 +578,9 @@ describe("Media Server Butler household UX", () => {
     expect(soul).not.toMatch(/\b(?:Dross|Lindon|Eithan|Abidan|Monarch|Cradle)\b/u)
   })
 
-  it("keeps reply shape in the product rules and the incident tone in the psyche", () => {
-    // M1b: how a reply is shaped is a product rule; how the Butler carries itself in an incident is psyche.
-    expect(product()).toContain("Answer first, then stop.")
-    expect(product()).toContain("On Telegram I use only `*bold*`, `_italic_` and backticks.")
+  it("keeps the incident tone in the psyche, and tool rules out of it", () => {
     expect(psyche("SOUL")).toContain("When something is broken or someone is worried, I set the flourish aside: facts, calm, useful action.")
     expect(psyche("SOUL")).not.toContain("2.6 gb")
-  })
-
-  it("keeps the duty rules in the product rules, not the psyche", () => {
-    // M1b: duties ship as product/PRODUCT.md, which changes only by release; the psyche carries none of them.
-    for (const duty of [
-      "comes from a tool I called this turn",
-      "When no tool reaches the source, I say it is unverified.",
-      "A promise to follow up is a watch.",
-      "I call `report_failure` with the asker's words",
-      "When I change SOUL, IDENTITY, LORE or ASPIRATIONS, I tell {{owner}} in one line",
-    ]) expect(product(), duty).toContain(duty)
     for (const name of ["SOUL", "IDENTITY", "LORE", "TACIT", "ASPIRATIONS"]) expect(psyche(name), name).not.toContain("report_failure")
   })
 
@@ -746,9 +728,6 @@ describe("Media Server Butler household UX", () => {
       expect(visibility.reply).toContain(heading)
     }
     expect(visibility.reply).not.toMatch(/daemon|dead.?letter|policy lane|private.?runtime|SABnzbd|Sonarr|Radarr|Deluge/iu)
-    // M1b: the whole-house status shape is a product rule; the starter TACIT starts empty.
-    expect(product()).toContain("active work, what waits on {{owner}}, snoozed wake times, services quiet on purpose, healthy systems and other current issues")
-    expect(product()).toContain("I leave out daemons, event queues, provider lanes and backend service names.")
     expect(psyche("TACIT")).not.toMatch(/daemon|event-queue|provider-lane/u)
     const storage = transcripts.find((entry) => entry.id === "storage-creative")!
     expect(storage.reply).not.toMatch(/\b94 GB\b/u)
