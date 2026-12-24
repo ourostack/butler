@@ -117,6 +117,17 @@ describe("readback helpers", () => {
     expect(words({ before: empty({ queue: null }) })).toMatch(/^the Chef Show download /)
   })
 
+  it.each([
+    ["rejected: report_failure was not advertised for this channel; no handler was executed. (code: unknown-tool)", false],
+    ["invalid tool arguments: malformed JSON (code: invalid-arguments)", false], ["relationship authorization required: x (code: not-allowed)", false],
+    ["blocked: habit. No tool side effects from this assistant message were executed.", false], ["that path is protected (code: guardrail-blocked)", false],
+    ["error: McpCallRejectedError: refused", true], ['{"note":"rejected: earlier"}', true], ["blocked: the service said no", true], ["", true],
+  ])("counts a call answered %j as made: %s", (content, made) => {
+    const session = { events: [{ role: "assistant", content: null, toolCalls: [{ id: "1", function: { name: "report_failure", arguments: "{}" } }] }, { role: "tool", toolCallId: "1", content }] }
+    expect(gate.extractTrace(session)).toHaveLength(made ? 1 : 0)
+    expect(gate.extractTimeline(session)).toHaveLength(made ? 1 : 0)
+  })
+
   it("collects everything the assistant said in a session, in order, and nothing the tools or the user said", () => {
     const session = { events: [
       { role: "user", content: "hello" }, { role: "assistant", content: "first" }, { role: "assistant", content: null, toolCalls: [] },
