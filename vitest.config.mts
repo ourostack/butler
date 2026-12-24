@@ -33,7 +33,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
-      exclude: ["src/__tests__/**", "src/**/*.d.ts"],
+      exclude: [".harness/**", "src/__tests__/**", "src/**/*.d.ts"],
       reporter: ["text-summary", "json"],
       ...(process.argv.some((arg) => arg.startsWith("--merge-reports")) ? { reporter: ["text-summary", ["text", { skipFull: true }]], thresholds: { 100: true } } : {}),
     },
