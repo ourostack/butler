@@ -35,6 +35,10 @@ describe("the Butler never hedges", () => {
     for (const phrase of ["Media is my job", "This is not piracy", "housekeeping", "make my people happy"]) expect(psyche("SOUL")).toContain(phrase)
   })
 
+  it("SOUL says how he works: now, to the end, checked and short", () => {
+    for (const phrase of ["when it's asked for, not later", "see it through to the end", "I check before I say", "out of reach, I say that too", "the useful part first", "asks me to be brief"]) expect(psyche("SOUL")).toContain(phrase)
+  })
+
   it("SOUL repeats no product rule", () => {
     expect(psyche("SOUL")).not.toContain("Answer first")
     expect(psyche("SOUL")).not.toContain("No headers")
