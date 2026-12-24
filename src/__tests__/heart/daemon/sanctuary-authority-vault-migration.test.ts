@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { migrateSanctuaryAuthorityVault } from "../../../heart/daemon/sanctuary-authority-vault-migration"
+import { migrateSanctuaryAuthorityVault, VAULT_BUSY_WAITS_MS } from "../../../heart/daemon/sanctuary-authority-vault-migration"
 import { createLogger, type LogEvent } from "@harness/nerves/index"
 import { setRuntimeLogger } from "@harness/nerves/runtime"
 
@@ -51,6 +51,31 @@ describe("fixed Sanctuary vault handoff", () => {
     runtime.refreshRuntimeCredentialConfig.mockResolvedValue({ ok: true, config: { telegramBotToken: newToken, telegramAuthorizedUserId: "99", telegramAuthorizedChatId: "99" } })
     runtime.refreshMachineRuntimeCredentialConfig.mockResolvedValue({ ok: true, config: {} })
     await expect(migrateSanctuaryAuthorityVault("restore", { token: newToken, botId: "123", ownerUserId: "42", ownerChatId: "42" })).rejects.toThrow(/readback/u)
+  })
+  it("waits out a vault that is refusing logins, then goes on", async () => {
+    fixture()
+    const busy = { ok: false, reason: "unavailable", error: "vault login for butler@example.invalid failed: HTTP 429 Too many login requests" }
+    runtime.refreshRuntimeCredentialConfig.mockResolvedValueOnce(busy).mockResolvedValueOnce(busy)
+    runtime.refreshMachineRuntimeCredentialConfig.mockResolvedValueOnce(busy)
+    const pause = vi.fn(async () => undefined)
+    expect(await migrateSanctuaryAuthorityVault("presence", undefined, "butler", pause)).toEqual({ tokenPresent: true })
+    expect(pause.mock.calls).toEqual([[65_000], [65_000], [65_000]])
+  })
+  it("says the vault is busy when it refuses for longer than the waits, naming no account", async () => {
+    fixture()
+    runtime.refreshRuntimeCredentialConfig.mockResolvedValue({ ok: false, reason: "unavailable", error: "vault login for butler@example.invalid failed: HTTP 429 Too many login requests" })
+    const pause = vi.fn(async () => undefined)
+    const failure = await migrateSanctuaryAuthorityVault("remove", undefined, "butler", pause).catch((error: unknown) => error as Error)
+    expect(failure).toMatchObject({ code: "vault-busy", message: "Sanctuary vault is refusing logins: too many login requests" })
+    expect(pause).toHaveBeenCalledTimes(VAULT_BUSY_WAITS_MS.length)
+    expect(runtime.upsertRuntimeCredentialConfig).not.toHaveBeenCalled()
+  })
+  it("never waits for a failure that waiting can't fix", async () => {
+    fixture()
+    runtime.refreshRuntimeCredentialConfig.mockResolvedValue({ ok: false, reason: "unavailable", error: "username or password is incorrect" })
+    const pause = vi.fn(async () => undefined)
+    await expect(migrateSanctuaryAuthorityVault("presence", undefined, "butler", pause)).rejects.toThrow("Sanctuary vault owner is unavailable")
+    expect(pause).not.toHaveBeenCalled()
   })
   it("snapshots matching bot/owner identity without writing either owner", async () => {
     fixture()
