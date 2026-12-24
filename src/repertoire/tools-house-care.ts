@@ -67,14 +67,14 @@ export const houseSweepToolDefinition: ToolDefinition = {
     type: "function",
     function: {
       name: "house_sweep",
-      description: "The daily house-care sweep in one read-only call. It checks stalled or failed downloads, monitored-but-missing episodes and movies, and failed imports in Sonarr and Radarr; disk, array capacity and parity; container state against the steward policy; and delegation, escalation and standing-permission grants that expire or no longer work. It returns a compact report: the queue state, the findings (each says whether a tool may fix it and which), the ids that are new since the owner was last told (fresh), and whether a digest is due. It changes nothing in the house. Run it when the owner asks about the house or for a sweep, and on the daily house-care await.",
+      description: "The daily house-care sweep in one read-only call. It checks stalled or failed downloads, monitored-but-missing episodes and movies, and failed imports in Sonarr and Radarr; disk, array capacity and parity; container state against the steward policy; and delegation, escalation and standing-permission grants that expire or no longer work. It returns `house`, the whole picture in household words (what is under way, what waits on the owner, what you are coming back to, what is off on purpose, what is working well, and anything else), which is the answer when someone asks how the house is doing. For the daily digest it also returns the queue state, the findings (each says whether a tool may fix it and which), the ids that are new since the owner was last told (fresh), and whether a digest is due. It changes nothing in the house. Run it when the owner asks about the house or for a sweep, and on the daily house-care await.",
       parameters: { type: "object", properties: {}, additionalProperties: false },
     },
   },
   handler: async (_args, ctx) => {
     if (!ctx?.agentRoot) return JSON.stringify({ error: "house sweep runtime is unavailable", code: "sweep-runtime-missing" })
     if (sweepYieldsToReplay(ctx, (injected.now ?? Date.now)())) return REPLAY_YIELD
-    const report = await runHouseSweep({ agentRoot: ctx.agentRoot, sanctuary: ctx.sanctuary, replay: replayAsker(ctx), now: injected.now, ...injected.sweepDeps })
+    const report = await runHouseSweep({ agentRoot: ctx.agentRoot, sanctuary: ctx.sanctuary, replay: replayAsker(ctx), askerFriendId: askerFriendId(ctx), now: injected.now, ...injected.sweepDeps })
     return JSON.stringify(report)
   },
   ax: {
