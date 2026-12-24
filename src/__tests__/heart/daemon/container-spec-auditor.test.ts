@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { auditSanctuaryContainerSpec as auditSpec, auditSanctuaryPersistentTemplate as auditPersistent, auditSanctuaryStagedFiles as auditStaged } from "../../../heart/daemon/container-spec-auditor"
 import { runContainerSpecAuditorCli as runAuditorCli, runContainerSpecAuditorMain } from "../../../heart/daemon/container-spec-auditor-main"
-import { sanctuaryContainerInspectFixture as validInspect } from "@harness/__tests__/fixtures/sanctuary-container"
+import { sanctuaryContainerInspectFixture as validInspect } from "../../fixtures/sanctuary-container"
 
 // These retained fixtures describe the pre-gateway package image.
 type PreGatewayInput<T> = Omit<T, "mountContract"> & { mountContract?: T extends { mountContract: infer C } ? C : never }

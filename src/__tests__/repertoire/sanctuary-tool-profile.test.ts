@@ -6,7 +6,7 @@ import { getChannelCapabilities } from "@ouro.bot/friends"
 import { resetIdentity, setAgentName } from "@harness/heart/identity"
 import { approvalPolicyForToolName, execTool, getToolsForChannel, resolveToolDefinition, selectToolsForChannel } from "@harness/repertoire/tools"
 import { baseToolDefinitions } from "@harness/repertoire/tools-base"
-import { SANCTUARY_OWNER_ADDITIONS } from "@harness/__tests__/fixtures/sanctuary-containment"
+import { SANCTUARY_OWNER_ADDITIONS } from "../fixtures/sanctuary-containment"
 import { useButlerProduct } from "../test-helpers/butler-product"
 
 // These turns are the Butler's, whose tools come from its product, so the product is loaded as on its image.

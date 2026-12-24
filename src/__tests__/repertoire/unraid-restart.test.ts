@@ -57,7 +57,7 @@ import { claimExternalEvent, commitExternalEventDisposition, readExternalEventRe
 import { acquireSessionTurnLease, currentSessionTurnLease } from "@harness/mind/session-transaction"
 import { authorizeRoutineActionRequester } from "../../repertoire/unraid-restart-requester"
 import type { ToolContext } from "@harness/repertoire/tools-base"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 

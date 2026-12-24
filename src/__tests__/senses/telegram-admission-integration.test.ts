@@ -13,7 +13,7 @@ import { FileTelegramAdmissionStore, FIXED_ADMISSION_ACKNOWLEDGEMENT } from "@ha
 import { openApprovalStore } from "@harness/heart/approval-store"
 import { FileApprovalCheckpointStore, FileApprovalTokenStore } from "@harness/heart/approval-files"
 import { commitApprovalProposal } from "@harness/heart/tool-approval"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 

@@ -40,7 +40,7 @@ import { sanctuarySchedulerLivenessReceiptMac } from "../../../heart/daemon/sanc
 import { writeSanctuaryAcceptanceMarker } from "../../../heart/daemon/sanctuary-acceptance-marker"
 import { FileTelegramAdmissionStore } from "@harness/senses/telegram-admission"
 import { FileTelegramEffectJournal, FIXED_ADMISSION_ACKNOWLEDGEMENT, prepareTelegramEffect } from "@harness/senses/telegram-effect-adapter"
-import { SANCTUARY_OWNER_ADDITIONS, sanctuaryContainmentBoundariesFixture } from "@harness/__tests__/fixtures/sanctuary-containment"
+import { SANCTUARY_OWNER_ADDITIONS, sanctuaryContainmentBoundariesFixture } from "../../fixtures/sanctuary-containment"
 import { useButlerProduct } from "../../test-helpers/butler-product"
 
 useButlerProduct()

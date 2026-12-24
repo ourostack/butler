@@ -20,7 +20,7 @@ import { stewardPolicyToolDefinition } from "../../repertoire/tools-steward-poli
 import { readStewardPolicy } from "../../heart/steward-policy"
 import { product as butlerProduct } from "../../products/butler"
 import { baseToolDefinitions } from "@harness/repertoire/tools-base"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 

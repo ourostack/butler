@@ -3,7 +3,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
-import { SANCTUARY_OWNER_ADDITIONS } from "@harness/__tests__/fixtures/sanctuary-containment"
+import { SANCTUARY_OWNER_ADDITIONS } from "../../fixtures/sanctuary-containment"
 
 const durabilityProbe = vi.hoisted(() => ({
   descriptors: new Map<number, string>(),

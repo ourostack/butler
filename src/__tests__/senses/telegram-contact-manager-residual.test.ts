@@ -22,7 +22,7 @@ import { butlerOwnerSession } from "../../products/butler-telegram"
 import type { TelegramLongPollOptions } from "@harness/senses/telegram-client"
 import { withSessionTurnLease } from "@harness/mind/session-transaction"
 import { getSenseSessionPath } from "@harness/senses/shared-turn"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 

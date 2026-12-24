@@ -16,9 +16,9 @@ import { resolveToolDefinition } from "@harness/repertoire/tools"
 import { SANCTUARY_SYSTEM_QUERY } from "../../repertoire/tools-unraid"
 import { telegramLifecycleMac } from "@harness/senses/telegram-evidence"
 import { createTelegramAuditLedger, TELEGRAM_ACCEPTANCE_AUDIT_HEAD_RELATIVE_PATH, TELEGRAM_ACCEPTANCE_AUDIT_RELATIVE_PATH } from "@harness/senses/telegram-audit-ledger"
-import { sanctuaryContainerInspectFixture } from "@harness/__tests__/fixtures/sanctuary-container"
+import { sanctuaryContainerInspectFixture } from "../fixtures/sanctuary-container"
 import { useButlerProduct } from "../test-helpers/butler-product"
-import { SANCTUARY_OWNER_ADDITIONS, sanctuaryContainmentBoundariesFixture } from "@harness/__tests__/fixtures/sanctuary-containment"
+import { SANCTUARY_OWNER_ADDITIONS, sanctuaryContainmentBoundariesFixture } from "../fixtures/sanctuary-containment"
 
 useButlerProduct()
 

@@ -107,7 +107,7 @@ vi.mock("../../senses/sanctuary-grounding", async (importOriginal) => {
 
 import type { UnraidRestartAttempt } from "../../repertoire/unraid-restart"
 import { createSanctuaryToolContext, ensureSanctuarySourceRuntimeReady, runWithSanctuaryToolReceiptCollection, sanctuaryJellyfinDeviceId } from "../../senses/sanctuary-runtime"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 

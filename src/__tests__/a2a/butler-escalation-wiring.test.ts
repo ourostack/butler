@@ -3,7 +3,7 @@ import { delegationOptionsFor, escalationOptionsFor } from "@harness/a2a/escalat
 import { loadProduct } from "@harness/heart/product/active"
 import { product as butlerProduct } from "../../products/butler"
 import { BUTLER_PRODUCT_PATH } from "../test-helpers/butler-product"
-import { RELATIONSHIP_FIXTURE } from "@harness/__tests__/test-helpers/relationship-roles"
+import { RELATIONSHIP_FIXTURE } from "../test-helpers/relationship-roles"
 
 /** His own version: his releases carry the fixes his owner is told about. */
 const RUNNING_VERSION = butlerProduct.version
