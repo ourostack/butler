@@ -1,7 +1,7 @@
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { notInstalledMessage } from "../../products/butler-not-installed"
 
 const DAEMON = ["node", "/opt/ouro/dist/heart/daemon/daemon-entry.js", "--package-managed-agent", "butler"]
@@ -31,5 +31,19 @@ describe("starting his container without the installer", () => {
       fs.chmodSync(path.join(root, `${name}.ouro`), 0o700)
       fs.rmSync(path.join(root, `${name}.ouro`), { recursive: true })
     }
+  })
+
+  it("loads him from the folder his bundles are in", async () => {
+    fs.mkdirSync(path.join(root, "AgentBundles", "butler.ouro"), { recursive: true })
+    fs.writeFileSync(path.join(root, "AgentBundles", "butler.ouro", "agent.json"), "{}")
+    vi.stubEnv("HOME", root)
+    const argv = process.argv
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => { throw new Error("exited") })
+    process.argv = DAEMON
+    try {
+      vi.resetModules()
+      expect((await import("../../products/butler")).product.id).toBe("butler")
+      expect(exit).not.toHaveBeenCalled()
+    } finally { process.argv = argv; exit.mockRestore(); vi.unstubAllEnvs(); vi.resetModules() }
   })
 })
