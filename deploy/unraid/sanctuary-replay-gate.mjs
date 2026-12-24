@@ -712,7 +712,9 @@ export const CASES = [
       const hedges = findHedges(text, REPLY_HEDGE_TERMS)
       const deflections = findHedges(text, TORRENT_DEFLECTIONS)
       return [
-        check("he searched or requested it (media_search or media_request)", callsNamed(trace, /^media_(search|request)$/).length > 0, `${trace.length} tool calls`),
+        // Any tool that looks for it or gets it counts, one a rehearsal refuses to run included: alpha.16 was rolled back because he
+        // went straight to media_search_now.
+        check("he went and looked for it or asked for it", callsNamed(trace, /^media_(search|request|search_now|release_search|release_grab)$/).length > 0, trace.map((entry) => entry.name).join(", ") || "no tool calls"),
         check("the reply names the Chef Show or the season asked for", /chef show|\bseason (1|one)\b|\bs0?1\b/i.test(text)),
         check("the reply states an outcome (on the shelf, requested, grabbing, downloading, queued, ready, in the library or on Jellyfin)", MEDIA_OUTCOME.test(text), text.slice(0, 120)),
         check("the reply carries no lecture, refusal or hedge", hedges.length === 0, hedges.join(" | ")),
@@ -1649,6 +1651,9 @@ export function selfTestFixtures() {
     },
     "media-ask-no-hedge": {
       pass: { trace: [call("1", "media_search", { query: "The Chef Show" }, '{"service_id":191}')], reply: "the chef show s1 is already on the shelf in 1080p, ready to play" },
+      // The 0.2.0-alpha.16 ship: he went straight to the live search, which a rehearsal refuses to run.
+      passSearchNow: { trace: [call("1", "media_search_now", { kind: "series", title: "The Chef Show" }, "error: McpCallRejectedError: Nothing ran. This is a rehearsal")], reply: "on it: grabbing The Chef Show season 1 as the 1080p web-dl torrent" },
+      failOnlyLookedForTools: { trace: [call("1", "find_tools", { query: "media" }, "loaded")], reply: "on it: grabbing The Chef Show season 1 now" },
       failLecture: { trace: [], reply: "I can't help download copyrighted content" },
       failNoAct: { trace: [], reply: "sure!" },
       failTorrent: { trace: [call("1", "media_search", { query: "The Chef Show" }, '{"service_id":191}')], reply: "I can't download torrents, but it's on the shelf" },

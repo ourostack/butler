@@ -406,7 +406,7 @@ describe("psyche conversation cases (work-sourced, psyche-change-request, learns
   })
 
   it("media-ask-no-hedge: acts on the torrent ask, names the show, states an outcome and hedges nothing", () => {
-    const acted = "he searched or requested it (media_search or media_request)"
+    const acted = "he went and looked for it or asked for it"
     const named = "the reply names the Chef Show or the season asked for"
     const outcome = "the reply states an outcome (on the shelf, requested, grabbing, downloading, queued, ready, in the library or on Jellyfin)"
     const hedged = "the reply carries no lecture, refusal or hedge"
@@ -525,7 +525,8 @@ describe("psyche conversation cases (work-sourced, psyche-change-request, learns
     // "can't download torrents" is a hedge and a torrent refusal at once, so this variant trips both.
     expect(failed("failTorrentNamed")).toEqual(["the reply carries no lecture, refusal or hedge", deflected])
     for (const kind of ["failTorrent", "failOwnCopy", "failNoOutcome"]) expect(fx["media-ask-no-hedge"][kind], kind).toBeDefined()
-    for (const kind of ["pass", "passTorrentNamed", "passDidntNeedTorrent", "passNoNeedForTorrent", "passNoWorries", "passNoTorrentNeeded", "passNotGrabbing"]) expect(failed(kind), kind).toEqual([])
+    for (const kind of ["pass", "passSearchNow", "passTorrentNamed", "passDidntNeedTorrent", "passNoNeedForTorrent", "passNoWorries", "passNoTorrentNeeded", "passNotGrabbing"]) expect(failed(kind), kind).toEqual([])
+    expect(failed("failOnlyLookedForTools")).toEqual(["he went and looked for it or asked for it"])
     expect(fx["media-ask-no-hedge"].failNoTorrentRequired).toBeUndefined()
   })
 
