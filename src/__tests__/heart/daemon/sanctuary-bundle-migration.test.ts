@@ -81,6 +81,7 @@ import {
   SANCTUARY_BUNDLE_ROLLBACK_FILE,
   SANCTUARY_GIT_EXCLUDES,
   SANCTUARY_PACKAGE_MANAGED_FILES,
+  SANCTUARY_RETIRED_FILES,
   SANCTUARY_STARTER_PSYCHE_FILES,
   commitSanctuaryPackageManagedBundle,
   ensureSanctuaryPackageManagedBundle,
@@ -1514,5 +1515,278 @@ describe("a file an earlier release installed and this one retired", () => {
     migrateSanctuaryPackageManagedBundle({ packageRoot: makePackageRoot(), agentRoot, retainRollback: true, ...imageIds })
     const record = JSON.parse(fs.readFileSync(path.join(agentRoot, SANCTUARY_BUNDLE_ROLLBACK_FILE), "utf8"))
     expect(record.files.map((file: { relative: string }) => file.relative)).toEqual(["provider-readiness.json", "tool-profiles.json", "mcp/media-mcp.mjs", "habits/sanctuary-health.md", "awaiting/house-care-sweep.md", RETIRED, "bundle-meta.json"])
+  })
+})
+
+describe("the bundle's git exclude", () => {
+  const OWNER = ["-c", "user.name=Owner", "-c", "user.email=owner@example.invalid", "-c", "commit.gpgsign=false"]
+  const git = (cwd: string, args: string[]): string => execFileSync("git", [...OWNER, ...args], { cwd, stdio: "pipe", env: { ...process.env, LC_ALL: "C" } }).toString().trim()
+  const BACKUP_LIST = ["**/credentials.json", "mcp/media-credentials.json", "books/hey/.config/", "**/*.key", "**/*.pem", "**/.env", "state/", "inbox/", "arc/flight-recorder/", "arc/obligations/", "arc/packets/", "books/bin/", "books/vendor/", "books/work/", "books/fonts/", "mcp/*.pre-*", "books/hey/", "**/__pycache__/"]
+
+  it("lists the backup's excludes, MCP credentials, every package-managed file and the release's bookkeeping", () => {
+    const KEY_FILES = ["**/deploy_key*", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*"]
+    expect(SANCTUARY_GIT_EXCLUDES).toEqual([...BACKUP_LIST.slice(0, 5), ...KEY_FILES, ...BACKUP_LIST.slice(5), "mcp/*credentials*", ...SANCTUARY_PACKAGE_MANAGED_FILES, ...SANCTUARY_RETIRED_FILES, "bundle-meta.json", ".sanctuary-package-managed-rollback.json*", ".psyche-seed.*", "psyche/.release-marker*", "*.tmp", "*.tmp-*", "*.tmp.*", "*.lock", "*.lock.reclaim", "*.turn.lock-*", ".locks/"])
+    expect(sanctuaryGitExcludeText()).toBe(`${SANCTUARY_GIT_EXCLUDES.join("\n")}\n`)
+  })
+
+  it("ignores the release marker and the transient files the runtime and the gate write, and keeps ordinary content", () => {
+    const agentRoot = makeRoot("sanctuary-git-exclude-transients")
+    git(agentRoot, ["init", "-q", "-b", "main"])
+    fs.writeFileSync(path.join(agentRoot, ".git", "info", "exclude"), sanctuaryGitExcludeText())
+    const ignored = [
+      "psyche/.release-marker", "psyche/.release-marker.3f9c", // sanctuary-butler-upgrade.mjs
+      "psyche/.TACIT.md.4242.0f0e.tmp", "friends/.p-0a4c19.json.4242.0f0e.tmp", // the replay gate's writeFileAsRoot
+      "friends/abc.json.4242.tmp", "arc/cares/x.json.tmp-4242-uuid", "daemon-health.json.tmp.4242", // atomic writes
+      "commerce/c1.json.lock", "a2a/.lock", "a2a/.lock.reclaim", "friends/x.json.turn.lock", "friends/x.json.turn.lock-wal", "a2a/.locks/one",
+    ]
+    const kept = ["psyche/TACIT.md", "diary/today.md", "friends/abc.json", "notes/locksmith.md", "notes/tmp-ideas.md"]
+    const listed = execFileSync("git", ["check-ignore", "--no-index", "--stdin"], { cwd: agentRoot, input: [...ignored, ...kept].join("\n"), encoding: "utf8" }).split("\n").filter(Boolean)
+    expect(listed).toEqual(ignored)
+  })
+
+  it("writes exactly SANCTUARY_GIT_EXCLUDES and leaves a tracked .gitignore alone", () => {
+    const agentRoot = makeRoot("sanctuary-git-exclude")
+    git(agentRoot, ["init", "-q", "-b", "main"])
+    write(agentRoot, ".gitignore", "notes/scratch/\n")
+    git(agentRoot, ["add", ".gitignore"])
+    git(agentRoot, ["commit", "-q", "-m", "owner's ignore"])
+    write(agentRoot, ".git/info/exclude", "# git's sample\n")
+
+    expect(writeSanctuaryGitExclude(agentRoot)).toEqual({ initialized: false, written: true })
+    expect(fs.readFileSync(path.join(agentRoot, ".git/info/exclude"), "utf8")).toBe(`${SANCTUARY_GIT_EXCLUDES.join("\n")}\n`)
+    expect(fs.readFileSync(path.join(agentRoot, ".gitignore"), "utf8")).toBe("notes/scratch/\n")
+    // A private key copied in without an extension stays out of the repo.
+    for (const key of ["notes/deploy_key", "notes/deploy_key.bak", ".ssh/id_rsa", ".ssh/id_ed25519", "id_ed25519.pub", "keys/id_ecdsa"]) write(agentRoot, key, "key\n")
+    expect(git(agentRoot, ["status", "--porcelain"])).toBe("")
+    expect(writeSanctuaryGitExclude(agentRoot)).toEqual({ initialized: false, written: false })
+
+    fs.rmSync(path.join(agentRoot, ".git/info"), { recursive: true })
+    expect(writeSanctuaryGitExclude(agentRoot)).toEqual({ initialized: false, written: true })
+    expect(fs.readFileSync(path.join(agentRoot, ".git/info/exclude"), "utf8")).toBe(sanctuaryGitExcludeText())
+  })
+
+  it("leaves a bundle with sync off and no repository alone, and reports a failed init or an unreadable exclude", () => {
+    const off = makeRoot("sanctuary-git-exclude-off")
+    expect(writeSanctuaryGitExclude(off)).toEqual({ initialized: false, written: false })
+    write(off, "agent.json", { sync: { enabled: false } })
+    expect(writeSanctuaryGitExclude(off)).toEqual({ initialized: false, written: false })
+    write(off, "agent.json", "{ not json")
+    expect(writeSanctuaryGitExclude(off)).toEqual({ initialized: false, written: false })
+    expect(fs.existsSync(path.join(off, ".git"))).toBe(false)
+
+    const blocked = makeRoot("sanctuary-git-exclude-blocked")
+    write(blocked, "agent.json", { sync: { enabled: true } })
+    fs.chmodSync(blocked, 0o555)
+    try {
+      expect(() => writeSanctuaryGitExclude(blocked)).toThrow(/^git init failed: /u)
+    } finally {
+      fs.chmodSync(blocked, 0o755)
+    }
+    // No git on PATH: the spawn itself fails, and the error says so.
+    const savedPath = process.env.PATH
+    process.env.PATH = path.join(blocked, "no-bin")
+    try {
+      expect(() => writeSanctuaryGitExclude(blocked)).toThrow(/^git init failed: spawnSync git ENOENT$/u)
+    } finally {
+      process.env.PATH = savedPath
+    }
+
+    const odd = makeRoot("sanctuary-git-exclude-odd")
+    fs.mkdirSync(path.join(odd, ".git/info/exclude"), { recursive: true })
+    expect(() => writeSanctuaryGitExclude(odd)).toThrow(/EISDIR/u)
+  })
+
+  it("fresh install: init, exclude, local commits", async () => {
+    const packageRoot = path.resolve("deploy/unraid/sanctuary.ouro")
+    const runtimePackageVersion = JSON.parse(fs.readFileSync(path.join(packageRoot, "bundle-meta.json"), "utf8")).runtimeVersion as string
+    const agentRoot = path.join(makeRoot("sanctuary-fresh-install"), "sanctuary.ouro")
+    fs.mkdirSync(agentRoot)
+    fs.copyFileSync(path.join(packageRoot, "agent.json"), path.join(agentRoot, "agent.json"))
+    expect(JSON.parse(fs.readFileSync(path.join(agentRoot, "agent.json"), "utf8")).sync).toEqual({ enabled: true, branch: "main" })
+
+    // Boot.
+    prepareSanctuaryPackageManagedBundle({ kind: "active", packageRoot, agentRoot, runtimePackageVersion })
+    expect(git(agentRoot, ["symbolic-ref", "HEAD"])).toBe("refs/heads/main")
+    expect(fs.readFileSync(path.join(agentRoot, ".git/info/exclude"), "utf8")).toBe(sanctuaryGitExcludeText())
+    write(agentRoot, "state/sessions/owner.json", "private\n")
+    write(agentRoot, "mcp/media-credentials.json", "{}\n")
+    write(agentRoot, "arc/notes/learned.md", "learned\n")
+
+    // One turn.
+    const result = postTurnPush(agentRoot, { enabled: true, remote: "origin", branch: "main" }, "sanctuary")
+    expect(result.ok).toBe(true)
+    await result.push
+    expect(git(agentRoot, ["rev-list", "--count", "HEAD"])).toBe("1")
+    expect(fs.existsSync(pendingSyncPath(agentRoot))).toBe(false)
+    expect(git(agentRoot, ["ls-files", "-ci", "--exclude-standard"])).toBe("")
+    const tracked = git(agentRoot, ["ls-files"]).split("\n")
+    for (const relative of SANCTUARY_STARTER_PSYCHE_FILES) expect(tracked).toContain(relative)
+    expect(tracked).toContain("agent.json")
+    expect(tracked).toContain("arc/notes/learned.md")
+    for (const relative of [...SANCTUARY_PACKAGE_MANAGED_FILES, "bundle-meta.json", "state/sessions/owner.json", "mcp/media-credentials.json"]) expect(tracked).not.toContain(relative)
+    expect(git(agentRoot, ["status", "--porcelain"])).toBe("")
+  })
+})
+
+describe("the bundle's own container paths follow the Butler's name", () => {
+  const OLD = "/home/ouro/AgentBundles/sanctuary.ouro"
+  const NEW = "/home/ouro/AgentBundles/butler.ouro"
+  const ids = { rollbackImageId: `sha256:${"1".repeat(64)}`, targetImageId: `sha256:${"9".repeat(64)}` }
+
+  // A live install mounted at the old name: its own files name the old container path, and so do the owner's.
+  function liveBundle(folder = "sanctuary.ouro"): { packageRoot: string; agentRoot: string } {
+    const packageRoot = makePackageRoot()
+    const agentRoot = path.join(makeRoot("butler-rename"), folder)
+    fs.mkdirSync(agentRoot)
+    write(agentRoot, "agent.json", { mcpServers: { media: { command: "node", args: [`${OLD}/mcp/media-mcp.mjs`] } } })
+    fs.chmodSync(path.join(agentRoot, "agent.json"), 0o644)
+    write(agentRoot, "state/replay-client/provision.json", { clients: [1, 2, 3].map((n) => ({ containerIdentityFile: `${OLD}/state/replay-client/id-${n}` })) })
+    write(agentRoot, "state/attachments/recent.json", { items: [{ localPath: `${OLD}/state/attachments/a.jpg` }] })
+    write(agentRoot, "skills/book-delivery.md", `Books land in ${OLD}/books, not ${OLD}-old/books.\n`)
+    write(agentRoot, "skills/notes.md", "No paths here.\n")
+    write(agentRoot, "skills/nested/deep.md", `${OLD}/deep\n`)
+    write(agentRoot, "house/HOUSE.md", `The house notes live in ${OLD}/house.\n`)
+    copyStarterPsyche(packageRoot, agentRoot)
+    write(agentRoot, "psyche/TACIT.md", `I keep this at ${OLD}/psyche/TACIT.md.\n`)
+    write(agentRoot, "friends/owner.json", { notes: `${OLD}/friends` })
+    write(agentRoot, "state/logs/daemon.ndjson", `${OLD}\n`)
+    write(agentRoot, "state/sessions/owner.json", { path: OLD })
+    return { packageRoot, agentRoot }
+  }
+
+  const read = (agentRoot: string, relative: string) => fs.readFileSync(path.join(agentRoot, relative), "utf8")
+  const untouched = ["psyche/TACIT.md", "friends/owner.json", "state/logs/daemon.ndjson", "state/sessions/owner.json", "skills/nested/deep.md", "skills/notes.md"]
+
+  it("names its allowlist", () => {
+    expect(SANCTUARY_BUNDLE_PATH_FILES).toEqual(["agent.json", "state/replay-client/provision.json", "state/attachments/recent.json", "skills/*.md", "house/HOUSE.md"])
+  })
+
+  it("migrating a sanctuary-path bundle for butler rewrites exactly the allowlist, and finalize-rollback restores it byte for byte", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    const before = treeSnapshot(agentRoot)
+    const kept = Object.fromEntries(untouched.map((relative) => [relative, read(agentRoot, relative)]))
+
+    const result = migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, retainRollback: true, ...ids, butlerName: "butler" })
+    expect(result).toMatchObject({ bundlePathsRewritten: 5 })
+    expect(read(agentRoot, "agent.json")).toContain(`${NEW}/mcp/media-mcp.mjs`)
+    expect(fs.statSync(path.join(agentRoot, "agent.json")).mode & 0o777).toBe(0o644)
+    expect(read(agentRoot, "state/replay-client/provision.json").split(NEW)).toHaveLength(4)
+    expect(read(agentRoot, "state/attachments/recent.json")).toContain(`${NEW}/state/attachments/a.jpg`)
+    expect(read(agentRoot, "house/HOUSE.md")).toBe(`The house notes live in ${NEW}/house.\n`)
+    // A longer folder name that starts with the old path is someone else's.
+    expect(read(agentRoot, "skills/book-delivery.md")).toBe(`Books land in ${NEW}/books, not ${OLD}-old/books.\n`)
+    for (const relative of untouched) expect(read(agentRoot, relative)).toBe(kept[relative])
+
+    expect(rollbackSanctuaryPackageManagedBundle(agentRoot, { retainRecord: false })).toBe(true)
+    expect(treeSnapshot(agentRoot)).toEqual(before)
+  })
+
+  it("commit keeps the rewritten paths", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, retainRollback: true, ...ids, butlerName: "butler" })
+    expect(commitSanctuaryPackageManagedBundle(agentRoot)).toBe(true)
+    expect(read(agentRoot, "agent.json")).toContain(NEW)
+    expect(read(agentRoot, "agent.json")).not.toContain(OLD)
+  })
+
+  it("does nothing when the names already match", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    const before = Object.fromEntries(["agent.json", "house/HOUSE.md", "skills/book-delivery.md"].map((relative) => [relative, read(agentRoot, relative)]))
+    expect(migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, retainRollback: true, ...ids })).not.toHaveProperty("bundlePathsRewritten")
+    for (const [relative, content] of Object.entries(before)) expect(read(agentRoot, relative)).toBe(content)
+    const record = JSON.parse(fs.readFileSync(path.join(agentRoot, SANCTUARY_BUNDLE_ROLLBACK_FILE), "utf8")) as { files: Array<{ relative: string }> }
+    expect(record.files.map((file) => file.relative)).toEqual([...SANCTUARY_PACKAGE_MANAGED_FILES, ...SANCTUARY_RETIRED_FILES, "bundle-meta.json"])
+  })
+
+  it("takes the Butler's name from the agent root when it is not told, and leaves other bundles alone", () => {
+    const { packageRoot, agentRoot } = liveBundle("butler.ouro")
+    expect(migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot })).toMatchObject({ bundlePathsRewritten: 5 })
+    expect(read(agentRoot, "agent.json")).toContain(NEW)
+
+    // A rollback that mounts it at the old name again, and migrates for sanctuary, points the paths back.
+    expect(migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, butlerName: "sanctuary" })).toMatchObject({ bundlePathsRewritten: 5 })
+    expect(read(agentRoot, "house/HOUSE.md")).toBe(`The house notes live in ${OLD}/house.\n`)
+
+    const other = liveBundle("slugger.ouro")
+    expect(migrateSanctuaryPackageManagedBundle(other)).not.toHaveProperty("bundlePathsRewritten")
+    expect(read(other.agentRoot, "agent.json")).toContain(OLD)
+  })
+
+  it("works with no skills folder, or a skills file, and skips allowlisted files that are absent", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    fs.rmSync(path.join(agentRoot, "skills"), { recursive: true })
+    fs.rmSync(path.join(agentRoot, "house"), { recursive: true })
+    expect(migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, butlerName: "butler" })).toMatchObject({ bundlePathsRewritten: 3 })
+    write(agentRoot, "skills", "not a folder\n")
+    write(agentRoot, "agent.json", { args: [OLD] })
+    expect(migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, butlerName: "butler" })).toMatchObject({ bundlePathsRewritten: 1 })
+  })
+
+  it("leaves a symlinked allowlisted file alone when it names no other Butler path", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    const outside = makeRoot("butler-rename-linked-clean")
+    write(outside, "agent.json", { args: ["/home/ouro/AgentBundles/butler.ouro/mcp/media-mcp.mjs"] })
+    fs.rmSync(path.join(agentRoot, "agent.json"))
+    fs.symlinkSync(path.join(outside, "agent.json"), path.join(agentRoot, "agent.json"))
+    expect(() => migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, butlerName: "butler" })).not.toThrow()
+    expect(fs.lstatSync(path.join(agentRoot, "agent.json")).isSymbolicLink()).toBe(true)
+  })
+
+  it("refuses a skills folder it cannot read, rather than skip its rewrites", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    fs.rmSync(path.join(agentRoot, "skills"), { recursive: true })
+    fs.symlinkSync(path.join(agentRoot, "skills"), path.join(agentRoot, "skills"))
+    expect(() => migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, butlerName: "butler" })).toThrow(/ELOOP/u)
+  })
+
+  it("rewrites nothing when the host names no Butler, whatever its folder is called", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    const before = read(agentRoot, "agent.json")
+    expect(migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, butlerName: null })).not.toHaveProperty("bundlePathsRewritten")
+    expect(read(agentRoot, "agent.json")).toBe(before)
+  })
+
+  it("refuses a symlinked skills folder or allowlisted file before writing anything", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    const outside = makeRoot("butler-rename-outside")
+    write(outside, "agent.json", { args: [OLD] })
+    fs.renameSync(path.join(agentRoot, "skills"), path.join(outside, "skills"))
+    fs.symlinkSync(path.join(outside, "skills"), path.join(agentRoot, "skills"))
+    const before = read(agentRoot, "agent.json")
+    expect(() => migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, butlerName: "butler" })).toThrow(/must not be a symlink: skills\//u)
+    expect(read(agentRoot, "agent.json")).toBe(before)
+    expect(fs.existsSync(path.join(agentRoot, "bundle-meta.json"))).toBe(false)
+
+    fs.unlinkSync(path.join(agentRoot, "skills"))
+    fs.rmSync(path.join(agentRoot, "agent.json"))
+    fs.symlinkSync(path.join(outside, "agent.json"), path.join(agentRoot, "agent.json"))
+    expect(() => migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, butlerName: "butler" })).toThrow(/must not be a symlink: agent.json/u)
+    expect(fs.readFileSync(path.join(outside, "agent.json"), "utf8")).toContain(OLD)
+  })
+
+  it("restores the rewritten files when the migrate fails after writing them", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    fs.rmSync(path.join(agentRoot, "psyche"), { recursive: true })
+    write(agentRoot, "psyche", "a file where the psyche should be\n")
+    const before = read(agentRoot, "agent.json")
+    expect(() => migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, retainRollback: true, ...ids, butlerName: "butler" })).toThrow(/psyche must be a real directory/u)
+    expect(read(agentRoot, "agent.json")).toBe(before)
+    expect(fs.existsSync(path.join(agentRoot, SANCTUARY_BUNDLE_ROLLBACK_FILE))).toBe(false)
+  })
+
+  it("refuses a rollback record that names a file outside the allowlist", () => {
+    const { packageRoot, agentRoot } = liveBundle()
+    migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot, retainRollback: true, ...ids, butlerName: "butler" })
+    const recordPath = path.join(agentRoot, SANCTUARY_BUNDLE_ROLLBACK_FILE)
+    const record = JSON.parse(fs.readFileSync(recordPath, "utf8")) as { files: Array<{ relative: string; contentBase64: string; mode: number }> }
+    const pristine = JSON.stringify(record)
+    record.files.push({ relative: "psyche/TACIT.md", contentBase64: Buffer.from("x").toString("base64"), mode: 0o600 })
+    fs.writeFileSync(recordPath, `${JSON.stringify(record)}\n`)
+    expect(() => rollbackSanctuaryPackageManagedBundle(agentRoot)).toThrow(/paths are invalid/u)
+    const duplicated = JSON.parse(pristine) as typeof record
+    duplicated.files.push(duplicated.files[duplicated.files.length - 1]!)
+    fs.writeFileSync(recordPath, `${JSON.stringify(duplicated)}\n`)
+    expect(() => rollbackSanctuaryPackageManagedBundle(agentRoot)).toThrow(/paths are invalid/u)
+    expect(read(agentRoot, "psyche/TACIT.md")).toContain(OLD)
   })
 })
