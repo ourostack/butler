@@ -4,7 +4,7 @@ import * as path from "node:path"
 import { createHash } from "node:crypto"
 
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { sanctuaryContainmentBoundariesFixture } from "@harness/__tests__/fixtures/sanctuary-containment"
+import { sanctuaryContainmentBoundariesFixture } from "../../fixtures/sanctuary-containment"
 
 const fsFaults = vi.hoisted(() => ({
   lstatSync: null as null | ((actual: typeof import("node:fs").lstatSync, target: import("node:fs").PathLike, options?: unknown) => import("node:fs").Stats),
@@ -37,7 +37,7 @@ import {
 import { SANCTUARY_SCENARIO_SOURCES, SANCTUARY_UNIT_16_EVIDENCE_LABELS, validateSanctuaryUnit16EvidenceAssertions } from "../../../heart/daemon/sanctuary-acceptance-harness"
 import { readSanctuaryAcceptanceMarker, secureRenameBoundInodeSync } from "../../../heart/daemon/sanctuary-acceptance-marker"
 import { createSanctuaryAcceptanceScenarioFinalizer } from "../../../heart/daemon/sanctuary-acceptance-adapter"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 

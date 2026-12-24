@@ -15,7 +15,7 @@ vi.mock("@harness/heart/awaiting/a2a-await-delivery", () => ({ defaultNotifyOwne
 import { DIGEST_MAX_LINES, LEAD_IN_MAX_CHARS, digestLines, houseCareToolDefinitions, houseDigestToolDefinition, houseSweepToolDefinition, setHouseCareToolDeps } from "../../repertoire/tools-house-care"
 import { readLedger, rememberSweep } from "../../repertoire/house-sweep"
 import { SELF_FRIEND_ID, type ToolContext } from "@harness/repertoire/tools-base"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 

@@ -27,7 +27,7 @@ import { getSenseSessionPath, runSenseTurn } from "@harness/senses/shared-turn"
 import { createProductionTelegramRelationshipComposition, createTelegramSenseApp, readOrCreateTelegramIdentityKey } from "@harness/senses/telegram"
 import { butlerOwnerSession } from "../../products/butler-telegram"
 import type { TelegramLongPollOptions } from "@harness/senses/telegram-client"
-import { SANCTUARY_OWNER_ADDITIONS } from "@harness/__tests__/fixtures/sanctuary-containment"
+import { SANCTUARY_OWNER_ADDITIONS } from "../fixtures/sanctuary-containment"
 import { useButlerProduct } from "../test-helpers/butler-product"
 
 // Authorized on the owner profile but provided by the packaged `media` MCP

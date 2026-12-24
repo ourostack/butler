@@ -6,7 +6,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import * as ts from "typescript"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { sanctuaryContainmentBoundariesFixture } from "@harness/__tests__/fixtures/sanctuary-containment"
+import { sanctuaryContainmentBoundariesFixture } from "../../fixtures/sanctuary-containment"
 
 import {
   createSanctuaryAcceptanceHarnessDependencies,

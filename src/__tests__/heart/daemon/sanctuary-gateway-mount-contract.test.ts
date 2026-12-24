@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import * as fs from "node:fs"
 import { auditSanctuaryContainerSpec, auditSanctuaryPersistentTemplate, auditSanctuaryStagedFiles } from "../../../heart/daemon/container-spec-auditor"
 import { runContainerSpecAuditorCli } from "../../../heart/daemon/container-spec-auditor-main"
-import { sanctuaryContainerInspectFixture } from "@harness/__tests__/fixtures/sanctuary-container"
+import { sanctuaryContainerInspectFixture } from "../../fixtures/sanctuary-container"
 
 const image = `sha256:${"a".repeat(64)}`
 const reference = "ghcr.io/ourostack/ouroboros-butler:0.1.0-alpha.816"

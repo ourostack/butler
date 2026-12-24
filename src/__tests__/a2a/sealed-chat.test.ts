@@ -12,7 +12,7 @@ import { sendSealedA2AChat } from "@harness/a2a/client"
 import { EMPTY_CHAT_REPLY, openChatMessage, sealChatMessage } from "@harness/a2a/sealed-chat"
 import { loadOrMintA2AIdentityFile, type A2AIdentity } from "@harness/a2a/identity"
 import { FileA2ASeenLedger } from "@harness/a2a/seen-ledger"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 

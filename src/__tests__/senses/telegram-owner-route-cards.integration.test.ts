@@ -17,7 +17,7 @@ import { FileTelegramUpdateInboxStore, type TelegramLongPollOptions } from "@har
 import { APPROVAL_RELAY_FILE } from "@harness/a2a/approval-relay"
 import { operatorTrustDir } from "@harness/a2a/operator-trust"
 import type { OwnerRouteItem } from "@harness/senses/telegram-owner-route"
-import { useRelationshipRoles } from "@harness/__tests__/test-helpers/relationship-roles"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
 
