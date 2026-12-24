@@ -1672,6 +1672,15 @@ describe("Sanctuary acceptance adapter semantic proofs", () => {
       readFixedFile: (file) => { if (file === ledgerPath) return `${JSON.stringify(receipt)}\n`; if (file === identityPath) return "z".repeat(43); throw Object.assign(new Error("missing"), { code: "ENOENT" }) },
     }), agentRoot)).rejects.toThrow("Telegram turn receipt ledger row is invalid")
 
+    // Signed with the right key, so only the grounding's own shape can refuse it.
+    for (const grounding of [{ ...receipt.toolGroundings[0], extra: true }, { ...receipt.toolGroundings[0], toolName: "unraid_restart_container" }, { ...receipt.toolGroundings[0], facts: null }]) {
+      const reshaped = { ...unsignedReceipt, toolGroundings: [grounding] }
+      const row = JSON.stringify({ ...reshaped, receiptMac: butlerTelegramReceiptMac(identityKey, reshaped) })
+      await expect(readDefaultSanctuaryScenarioFacts("unit-16d-whats-up", scenarioHandleDigest, unit16Deps({
+        readFixedFile: (file) => { if (file === ledgerPath) return `${row}\n`; if (file === identityPath) return identityKey; throw Object.assign(new Error("missing"), { code: "ENOENT" }) },
+      }), agentRoot)).rejects.toThrow("Telegram turn receipt ledger row is invalid")
+    }
+
     for (const patch of [
       { deliveries: [{ ...receipt.deliveries[0], utf16Units: text.length + 1 }] },
       { deliveries: [{ ...receipt.deliveries[0], redactedText: "x".repeat(1_201), utf16Units: 1_201 }] },

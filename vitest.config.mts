@@ -29,6 +29,14 @@ export default defineConfig({
   test: {
     globals: true,
     include: ["src/__tests__/**/*.test.ts"],
+    // CI adds up the four shards' coverage and fails below 100%, so no line of his ships untested.
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.ts"],
+      exclude: [".harness/**", "src/__tests__/**", "src/**/*.d.ts"],
+      reporter: ["text-summary", "json"],
+      ...(process.argv.some((arg) => arg.startsWith("--merge-reports")) ? { reporter: ["text-summary", ["text", { skipFull: true }]], thresholds: { 100: true } } : {}),
+    },
     // Need Docker.
     exclude: ["src/__tests__/eval/*.integration.test.ts"],
     setupFiles: ["test-helpers/isolated-tmpdir", "nerves/global-capture", "test-helpers/trusted-uid", "test-helpers/no-built-in-desk", "test-helpers/no-image-product", "test-helpers/in-memory-a2a-keys"].map((file) => `${harness}/__tests__/${file}.ts`),

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Replay gate for the Sanctuary Butler: exercises the live Butler's behaviour over its real A2A path after an
+// Replay gate for the Butler: exercises the live Butler's behaviour over its real A2A path after an
 // upgrade, and reads the outcome back from machine state (tool traces, policy hashes, ledgers, queues), never from
 // reply text alone. Host-side, root, plain Node, no dependencies. Subcommands:
 //

@@ -1735,6 +1735,14 @@ describe("Sanctuary live scenario capture", () => {
     expect(deriveSanctuaryScenarioAssertions(label, before, after, 400_000)).toBeNull()
   })
 
+  it.each(["inspectedRecordCount", "opaqueSubjectCount"] as const)("proves no identity when %s was never counted", (field) => {
+    const before = base()
+    const after = base()
+    expect(deriveSanctuaryScenarioAssertions("unit-12c-1-opaque-identity", before, after, 400_000)).not.toBeNull()
+    after.identity = { ...after.identity!, [field]: undefined }
+    expect(deriveSanctuaryScenarioAssertions("unit-12c-1-opaque-identity", before, after, 400_000)).toBeNull()
+  })
+
   it("requires one new turn with exactly one canonical session and Friends identity", () => {
     const before = base()
     const after = base()
