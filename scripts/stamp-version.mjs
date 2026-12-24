@@ -2,7 +2,8 @@
 // Writes a release's version where the image carries it: package.json, its lockfile, the bundle it seeds and the
 // Unraid template.
 //   node scripts/stamp-version.mjs <version>
-// main keeps 0.2.0-alpha.0; the release workflow stamps its own checkout and commits nothing.
+// main keeps 0.2.0-alpha.0, and its template keeps the image tag `latest`, because Unraid's app store reads the template
+// from main. The release workflow stamps its own checkout and commits nothing.
 import { readFileSync, writeFileSync } from "node:fs"
 
 const version = process.argv[2]
