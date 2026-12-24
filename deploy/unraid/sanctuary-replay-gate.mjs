@@ -106,7 +106,12 @@ const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex")
 
 // ---- pure readback helpers ---------------------------------------------------------------------------------------
 
-/** Tool calls of one session in order, each with its arguments text and the tool result that answered it. */
+// Since Ouroboros 0.1.0-alpha.2904 a call the engine refused stays in the session with the reason. No handler ran, so it is not
+// something he did: counted, a refused report would pass as a filed one, and a refused removal as a download removed.
+const REFUSED_BY_ENGINE = /^(?:rejected|invalid tool arguments|relationship authorization required|orientation hold|commerce authority required|unknown):|^blocked: .*No tool side effects from this assistant message were executed|^[^\n{]*\(code: guardrail-blocked\)/
+const refusedByEngine = (result) => REFUSED_BY_ENGINE.test(result ?? "")
+
+/** Tool calls of one session in order, each with its arguments text and the tool result that answered it. Calls the engine refused are left out. */
 export function extractTrace(session) {
   const events = Array.isArray(session?.events) ? session.events : []
   const results = new Map()
@@ -114,7 +119,7 @@ export function extractTrace(session) {
   const trace = []
   for (const event of events) {
     if (event.role !== "assistant") continue
-    for (const call of event.toolCalls ?? []) trace.push({ name: call.function?.name ?? "", args: call.function?.arguments ?? "", result: results.get(call.id) ?? "" })
+    for (const call of event.toolCalls ?? []) if (!refusedByEngine(results.get(call.id))) trace.push({ name: call.function?.name ?? "", args: call.function?.arguments ?? "", result: results.get(call.id) ?? "" })
   }
   return trace
 }
@@ -129,6 +134,7 @@ export function extractTimeline(session) {
     if (event.role !== "assistant") continue
     if (typeof event.content === "string" && event.content.length > 0) timeline.push({ kind: "reply", text: event.content })
     for (const call of event.toolCalls ?? []) {
+      if (refusedByEngine(results.get(call.id))) continue
       timeline.push({ kind: "call", name: call.function?.name ?? "", args: call.function?.arguments ?? "", result: results.get(call.id) ?? "" })
       const answer = settleAnswer(call)
       if (answer) timeline.push({ kind: "reply", text: answer })

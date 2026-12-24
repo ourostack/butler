@@ -137,6 +137,13 @@ function makeCallbacks(overrides: Partial<ChannelCallbacks> = {}): ChannelCallba
   }
 }
 
+// A refused tool call is something the agent did: it stays in the history, with its answer.
+function expectRefusalKept(messages: unknown[], callId: string, fragment: string): void {
+  const history = messages as ChatCompletionMessageParam[]
+  expect(history.some((message) => message.role === "assistant" && message.tool_calls?.some((call) => call.id === callId))).toBe(true)
+  expect(history.filter((message) => message.role === "tool" && message.tool_call_id === callId).map((message) => message.content).join("\n")).toContain(fragment)
+}
+
 function expectProviderOnlyRejection(messages: unknown[], callId: string, fragment: string): void {
   const canonicalCallIds = (messages as ChatCompletionMessageParam[]).flatMap((message) => message.role === "assistant"
     ? message.tool_calls?.map((call) => call.id) ?? []
@@ -327,7 +334,7 @@ describe("relationship-scoped canonical option boundaries", () => {
       toolContext: { ...toolContext, relationshipAuthorization: { ...toolContext.relationshipAuthorization, authorizeTool } },
     })).outcome).toBe("blocked")
     expect(custom).not.toHaveBeenCalled()
-    expectProviderOnlyRejection(messages, "blocked-batch-1", "another call in this batch failed current authorization")
+    expectRefusalKept(messages, "blocked-batch-1", "another call in this batch failed current authorization")
   })
 
   it.each([
@@ -750,7 +757,7 @@ describe("runAgent tool loop guard", () => {
     })
 
     expect(execTool).not.toHaveBeenCalled()
-    expectProviderOnlyRejection(messages, "call_fabricated_shell", "was not advertised")
+    expectRefusalKept(messages, "call_fabricated_shell", "was not advertised")
   })
 
   it("reports excluded and valid calls from the production Telegram batch boundary", async () => {
@@ -2109,7 +2116,7 @@ describe("runAgent tool loop guard", () => {
     expect(execTool).not.toHaveBeenCalled()
     // Only the settle after the rejection was shown as started, and nothing reached a handler.
     expect(callbacks.onToolDispatch).not.toHaveBeenCalled()
-    expectProviderOnlyRejection(messages, "call_valid_probe", "another call in this batch had invalid arguments")
+    expectRefusalKept(messages, "call_valid_probe", "another call in this batch had invalid arguments")
     expect(boundaryReceipts).toEqual([
       expect.objectContaining({ name: "probe", reason: "invalid_arguments", invoked: false }),
       expect.objectContaining({ name: "probe", reason: "invalid_arguments", invoked: false }),
@@ -2172,7 +2179,7 @@ describe("runAgent tool loop guard", () => {
       toolContext: { signin: async () => undefined },
     })
 
-    expectProviderOnlyRejection(messages, `call_invalid_${name}`, "invalid tool arguments")
+    expectRefusalKept(messages, `call_invalid_${name}`, "invalid tool arguments")
     expect(result.outcome).toBe(channel === "inner" ? "rested" : "observed")
   })
 
@@ -2869,7 +2876,7 @@ describe("runAgent tool loop guard", () => {
       expect(result.outcome).toBe("settled")
       expect(propose).not.toHaveBeenCalled()
       expect(execTool).not.toHaveBeenCalled()
-      expectProviderOnlyRejection(messages, "call_invalid_restart", "invalid tool arguments")
+      expectRefusalKept(messages, "call_invalid_restart", "invalid tool arguments")
     })
 
     it.each([
@@ -2901,7 +2908,7 @@ describe("runAgent tool loop guard", () => {
       expect(result.outcome).toBe("settled")
       expect(execTool).not.toHaveBeenCalled()
       expect(propose).not.toHaveBeenCalled()
-      expectProviderOnlyRejection(messages, "call_schema_drift", expectedFragment)
+      expectRefusalKept(messages, "call_schema_drift", expectedFragment)
     })
 
     it("rejects every valid companion when one call in the batch has invalid arguments", async () => {
@@ -2924,7 +2931,7 @@ describe("runAgent tool loop guard", () => {
 
       expect(execTool).not.toHaveBeenCalled()
       expect(propose).not.toHaveBeenCalled()
-      expectProviderOnlyRejection(messages, "call_valid", "another call in this batch had invalid arguments")
+      expectRefusalKept(messages, "call_valid", "another call in this batch had invalid arguments")
     })
 
     it("keeps genuinely non-protected low-risk shell calls unchanged", async () => {
@@ -3226,7 +3233,7 @@ describe("runAgent tool loop guard", () => {
       ["unadvertised", [call("probe", "safe"), call("not_advertised", "invalid")]],
       ["sole-call", [call("probe", "safe"), call("observe", "invalid", {})]],
       ["required-dispatch", [call("probe", "safe"), call("probe", "invalid", { value: "blocked" })]],
-    ] as const)("rejects the entire %s batch before any sibling, generated history, or persistence", async (kind, batch) => {
+    ] as const)("rejects the entire %s batch before any sibling or handler runs", async (kind, batch) => {
       const messages: ChatCompletionMessageParam[] = [{ role: "user", content: "test batch" }]
       const { runtime, callerViews, views } = runtimeFor([response("rejected prose", [...batch]), response("", [call("observe", "accepted", {})])], messages)
       const execTool = vi.fn(async () => "receipt")
@@ -3244,11 +3251,17 @@ describe("runAgent tool loop guard", () => {
       expect(execTool).not.toHaveBeenCalled()
       expect(propose).not.toHaveBeenCalled()
       expect(persist).not.toHaveBeenCalled()
-      expect(callerViews[1]).toEqual([{ role: "user", content: "test batch" }])
-      expect(JSON.stringify(views[1])).toContain("rejected prose")
-      expect(JSON.stringify([messages, capture.mock.calls])).not.toMatch(/rejected prose|invalid|dependency missing|"safe"/)
-      expect(messages.filter((message) => message.role === "assistant")).toHaveLength(1)
-      expect(messages.filter((message) => message.role === "tool")).toEqual([{ role: "tool", tool_call_id: "accepted", content: "(silenced)" }])
+      const kept = kind === "malformed" || kind === "unadvertised"
+      expect(callerViews[1]).toHaveLength(kept ? 4 : 1)
+      expect(JSON.stringify([messages, capture.mock.calls])).not.toContain("rejected prose")
+      if (kept) {
+        expectRefusalKept(messages, "safe", kind === "malformed" ? "another call in this batch had invalid arguments" : "was not advertised")
+        expectRefusalKept(messages, "invalid", kind === "malformed" ? "malformed JSON" : "was not advertised")
+      } else {
+        expect(JSON.stringify(views[1])).toContain("rejected prose")
+        expect(JSON.stringify([messages, capture.mock.calls])).not.toMatch(/invalid|dependency missing|"safe"/)
+      }
+      expect(messages.findLast((message) => message.role === "tool")).toEqual({ role: "tool", tool_call_id: "accepted", content: "(silenced)" })
     })
 
     it.each(["success", "failure"] as const)("promotes accepted tool/result exactly once after handler %s", async (kind) => {
@@ -3671,7 +3684,7 @@ describe("runAgent tool loop guard", () => {
       } as any)
 
       expect(execTool.mock.calls.map(([name]) => name)).toEqual(["sanctuary_get_media_optimization", "unraid_get_storage"])
-      expectProviderOnlyRejection(messages, "invalid-storage", "invalid tool arguments")
+      expectRefusalKept(messages, "invalid-storage", "invalid tool arguments")
       expect(messages).not.toContainEqual(expect.objectContaining({ tool_call_id: "settle-missing-storage" }))
       expect(result).toMatchObject({ outcome: "blocked", completion: { intent: "blocked" } })
     })
