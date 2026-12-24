@@ -103,6 +103,8 @@ jobs:
       - uses: actions/setup-node@v6
         with: { node-version: 22, cache: npm }
       - run: npm ci --no-audit --no-fund
+      # The image carries its template with the version filled in, as a release does.
+      - run: node scripts/stamp-version.mjs 0.2.0-alpha.0
       - run: npm run build
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6

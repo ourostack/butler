@@ -3078,7 +3078,7 @@ ${call}`
     expect(template).toContain('Default="/mnt/user/appdata/ouro-butler/runtime/.ouro-cli"')
     expect(template).toContain('Default="/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro"')
     expect(template).not.toContain('/mnt/user/appdata/ouro-butler/AgentBundles')
-    expect(template).toContain(`<Repository>ghcr.io/ourostack/butler:${JSON.parse(fs.readFileSync("package.json", "utf8")).version}</Repository>`)
+    expect(template).toContain("<Repository>ghcr.io/ourostack/butler:latest</Repository>")
     expect(template).toContain('Default="/boot/config/custom/ouro-events/spool" Mode="ro"')
     expect(template).not.toContain('Default="/mnt/user/appdata/sabnzbd/sabnzbd.ini"')
     expect(runbook).toContain("Media Server Butler operator runbook")

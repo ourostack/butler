@@ -51,9 +51,12 @@ describe("versioned Sanctuary gateway deployment mounts", () => {
   })
 
   it("packages the gateway image contract and the one narrow read-only socket mount", () => {
+    // main's template names the newest image for Unraid's app store; a release fills in its version, and a server takes only that.
     const xml = fs.readFileSync("deploy/unraid/sanctuary.xml", "utf8")
-    const packageVersion = JSON.parse(fs.readFileSync("package.json", "utf8")).version
-    expect(auditSanctuaryPersistentTemplate({ templateXml: xml, runtimePolicyText: policy, expectedImageReference: `ghcr.io/ourostack/butler:${packageVersion}`, mountContract: "canonical-gateway" }).ok).toBe(true)
+    const expectedImageReference = "ghcr.io/ourostack/butler:0.2.0-alpha.7"
+    const audit = (templateXml: string) => auditSanctuaryPersistentTemplate({ templateXml, runtimePolicyText: policy, expectedImageReference, mountContract: "canonical-gateway" }).ok
+    expect(audit(xml.replace("ghcr.io/ourostack/butler:latest", expectedImageReference))).toBe(true)
+    expect(audit(xml)).toBe(false)
     expect(fs.readFileSync("deploy/unraid/Dockerfile", "utf8")).toContain('bot.ouro.sanctuary.mount-contract="canonical-gateway"')
   })
   it.each(["canonical-pre-gateway", "canonical-gateway"] as const)("requires exactly the %s image contract through upgrade and rollback", (mountContract) => {

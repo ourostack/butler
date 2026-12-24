@@ -126,6 +126,9 @@ jobs:
             echo "::error::Nobody can pull $IMAGE:$VERSION without signing in (found: ${found:-nothing}). If the package is private, make it public at https://github.com/orgs/ourostack/packages/container/butler/settings, then rerun the failed job."
             exit 1
           fi
+      # Unraid's app store reads the template on main, which can't name a version, so it names this tag.
+      - name: Point latest at this version
+        run: docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
       # https://ouroboros.bot/butler/install.sh and every installed template read these two from the latest release.
       - name: Tag and release
         run: gh release create "v$VERSION" deploy/unraid/install.sh deploy/unraid/sanctuary.xml --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes --latest

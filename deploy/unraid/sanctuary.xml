@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>ouro-butler</Name>
-  <Repository>ghcr.io/ourostack/butler:0.2.0-alpha.0</Repository>
+  <Repository>ghcr.io/ourostack/butler:latest</Repository>
   <Registry>https://github.com/ourostack/butler/pkgs/container/butler</Registry>
   <Network>host</Network>
   <Shell>sh</Shell>

@@ -6,8 +6,6 @@ import { pathToFileURL } from "node:url"
 
 import { describe, expect, it } from "vitest"
 
-const packageVersion = JSON.parse(fs.readFileSync("package.json", "utf8")) as { version: string }
-
 describe("Media Server Butler Community Apps release", () => {
   it("builds and loads SQLite against the image libc instead of trusting an incompatible prebuild", () => {
     const dockerfile = fs.readFileSync("deploy/unraid/Dockerfile", "utf8")
@@ -33,7 +31,7 @@ describe("Media Server Butler Community Apps release", () => {
     const template = fs.readFileSync("deploy/unraid/sanctuary.xml", "utf8")
 
     expect(template.match(/<Name>[^<]+<\/Name>/gu)).toEqual(["<Name>ouro-butler</Name>"])
-    expect(template.match(/<Repository>[^<]+<\/Repository>/gu)).toEqual([`<Repository>ghcr.io/ourostack/butler:${packageVersion.version}</Repository>`])
+    expect(template.match(/<Repository>[^<]+<\/Repository>/gu)).toEqual(["<Repository>ghcr.io/ourostack/butler:latest</Repository>"])
     expect(template.match(/<Config\b/gu)).toHaveLength(6)
     expect(template).toContain('Target="/run/ouro-authority"')
     expect(template).toContain('Default="/run/ouro-authority" Mode="ro"')
@@ -53,11 +51,10 @@ describe("Media Server Butler Community Apps release", () => {
     expect(fs.existsSync(screenshot!)).toBe(true)
     expect(template).toContain("<Overview>Media Server Butler")
     expect(template).toContain("<Changes>What changed in each release: https://github.com/ourostack/butler/releases</Changes>")
-    expect(template).toContain(`<Repository>ghcr.io/ourostack/butler:${packageVersion.version}</Repository>`)
     expect(template).toContain("<Registry>https://github.com/ourostack/butler/pkgs/container/butler</Registry>")
     expect(template).toContain("<Support>https://github.com/ourostack/butler/issues</Support>")
     expect(template).toContain("<Project>https://ouroboros.bot/butler/</Project>")
-    // The release carries the template the release job wrote; main's copy keeps the version it was committed with.
+    // The release carries the template the release job wrote; main's copy, which the store reads, names the newest image.
     expect(template).toContain("<TemplateURL>https://github.com/ourostack/butler/releases/latest/download/sanctuary.xml</TemplateURL>")
     expect(template).toContain("<Icon>https://raw.githubusercontent.com/ourostack/butler/main/deploy/unraid/icon.png</Icon>")
     expect(template).not.toContain("REPLACE_WITH_EXACT_LOCAL_IMAGE_ID")
@@ -110,7 +107,7 @@ describe("Media Server Butler Community Apps release", () => {
     expect(workflow).toContain("provenance: mode=max")
     expect(workflow).toContain("sbom: true")
     // The image that is pushed was checked first, and the release comes last.
-    const steps = ["scripts/smoke-image.sh butler:test", "push-by-digest=true", "docker buildx imagetools create", "https://ghcr.io/token", "gh release create"].map((step) => workflow.indexOf(step))
+    const steps = ["scripts/smoke-image.sh butler:test", "push-by-digest=true", "docker buildx imagetools create", "https://ghcr.io/token", 'imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"', "gh release create"].map((step) => workflow.indexOf(step))
     expect(steps.every((step) => step > 0)).toBe(true)
     expect(steps).toEqual([...steps].sort((a, b) => a - b))
     expect(workflow).toContain("if: github.ref == 'refs/heads/main'")
