@@ -754,6 +754,7 @@ export class SanctuaryAuthorityRootLifecycle {
     // The start step needs the vault, and by then the Butler is stopped. Ask it once first, while he is still running: a vault
     // that is busy or away then costs a wait or a refusal, never an outage.
     if (!fs.existsSync(this.#p(UPGRADE)) && !new SanctuaryAuthorityRootLifecycle({ ...this.#transaction, targetImageId: input.targetImageId }, this.#options).#tokensAbsent()) throw new Error("Sanctuary root token custody is not exclusive")
+    if (!fs.existsSync(this.#p(UPGRADE))) await this.#letChatsFinish()
     let journal = fs.existsSync(this.#p(UPGRADE)) ? this.#upgradeJournal() : this.#beginUpgrade(input)
     // A rollback that stopped partway has already restored some records; resuming
     // forward from its step list would act on a predecessor that the list calls switched.
@@ -781,6 +782,33 @@ export class SanctuaryAuthorityRootLifecycle {
     // still undoes it exactly. Running `upgrade` again without the hold commits it. A completed upgrade cannot be rolled back.
     if (input.holdCommit && journal.closing !== "commit") return
     this.#commitUpgrade(journal)
+  }
+
+  /**
+   * Let him finish answering before he is stopped: a turn cut off here is only answered after the upgrade. A turn that outlasts
+   * the limit, or a check that fails, doesn't hold the upgrade up; his next start runs that turn again.
+   */
+  async #letChatsFinish(): Promise<void> {
+    const until = Date.now() + CHAT_TURN_WAIT_MS
+    let waited = false
+    for (;;) {
+      let answering: number
+      try {
+        answering = Number(this.#docker(["exec", "ouro-butler", "/usr/local/bin/node", "-e", CHATS_BEING_ANSWERED, "/home/ouro/AgentBundles"], undefined, 30_000))
+        if (!Number.isSafeInteger(answering)) throw new Error("the count of chats being answered is not a number")
+      } catch (error) {
+        emitNervesEvent({ level: "warn", component: "daemon", event: "daemon.sanctuary_upgrade_chat_check_failed", message: "could not tell whether the Butler is answering someone; upgrading anyway", meta: { error: String(error) } })
+        return
+      }
+      if (answering === 0) return
+      if (Date.now() >= until) {
+        emitNervesEvent({ level: "warn", component: "daemon", event: "daemon.sanctuary_upgrade_chat_wait_ended", message: "a chat was still being answered at the time limit; upgrading anyway", meta: { answering, waitedMs: CHAT_TURN_WAIT_MS } })
+        return
+      }
+      if (!waited) emitNervesEvent({ component: "daemon", event: "daemon.sanctuary_upgrade_waiting_for_chat", message: "waiting for the Butler to finish answering before stopping him", meta: { answering } })
+      waited = true
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+    }
   }
 
   /** Past the bundle's commit there is no way back, so whoever finds this journal after a crash finishes it. */
@@ -1206,6 +1234,38 @@ export class SanctuaryAuthorityRootLifecycle {
     ], input === undefined ? undefined : JSON.stringify(input), VAULT_STEP_TIMEOUT_MS))
   }
 }
+
+/**
+ * How long an upgrade waits for a chat being answered. Chosen 2026-12-23 by the Butler's agent, fairly sure: the longest of the 13
+ * turns in two days of the live Butler's log took 5 min 49 s, and a stuck turn must not block a release.
+ */
+const CHAT_TURN_WAIT_MS = 10 * 60_000
+
+/**
+ * Prints how many people's chats are being answered: a turn holds its session's lock row from start to finish. Runs inside the
+ * Butler's container, where the row's pid means something; a row whose process has gone is left over from a crash.
+ */
+export const CHATS_BEING_ANSWERED = `
+const fs = require("node:fs"), path = require("node:path"), { DatabaseSync } = require("node:sqlite")
+const list = (dir) => { try { return fs.readdirSync(dir) } catch { return [] } }
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch (error) { return error.code === "EPERM" } }
+let answering = 0
+for (const agent of list(process.argv[1])) {
+  const sessions = path.join(process.argv[1], agent, "state", "sessions")
+  for (const friend of list(sessions)) for (const name of list(path.join(sessions, friend, "telegram"))) {
+    if (!name.endsWith(".turn.lock")) continue
+    const db = new DatabaseSync(path.join(sessions, friend, "telegram", name), { readOnly: true })
+    try {
+      const row = db.prepare("SELECT pid FROM session_turn_lease").get()
+      if (row && alive(row.pid)) answering += 1
+    } catch (error) {
+      if (/locked/.test(error.message)) answering += 1
+      else if (!/no such table/.test(error.message)) throw error
+    } finally { db.close() }
+  }
+}
+console.log(answering)
+`
 
 /** The usual two minutes for a vault step, plus every wait it may take when the vault refuses logins (it reads two items). */
 const VAULT_STEP_TIMEOUT_MS = 120_000 + 2 * VAULT_BUSY_WAITS_MS.reduce((total, waitMs) => total + waitMs, 0)
