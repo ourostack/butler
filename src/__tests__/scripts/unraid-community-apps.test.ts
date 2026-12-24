@@ -27,6 +27,17 @@ describe("Media Server Butler Community Apps release", () => {
     expect(profile).toContain("<Forum>https://github.com/ourostack/butler/issues</Forum>")
   })
 
+  it("reads well on the store's public page", () => {
+    // The store shows README.md but turns a relative link into a raw file address: "#install" became a 404.
+    const links = [...fs.readFileSync("README.md", "utf8").matchAll(/\]\(([^)]+)\)/gu)].map((link) => link[1])
+    expect(links.length).toBeGreaterThan(0)
+    expect(links.filter((link) => !link.startsWith("https://"))).toEqual([])
+    // It shows each setting's description too, so none may carry a name only our own server uses.
+    const descriptions = [...fs.readFileSync("deploy/unraid/sanctuary.xml", "utf8").matchAll(/ Description="([^"]*)"/gu)].map((match) => match[1])
+    expect(descriptions).toHaveLength(6)
+    expect(descriptions.filter((description) => /sanctuary/iu.test(description))).toEqual([])
+  })
+
   it("publishes one complete versioned Community Apps template", () => {
     const template = fs.readFileSync("deploy/unraid/sanctuary.xml", "utf8")
 

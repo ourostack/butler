@@ -12,7 +12,7 @@ He notices when something your household counts on stops working, fixes what you
 
 **Status:** alpha. He runs our own server every day; the installer is new. Expect rough edges, and keep your own backups.
 
-[Install](#install) · [What he does](#what-he-does) · [What he can't do without you](#what-he-cant-do-without-you) · [Updates](#updates) · [Build him](#build-him) · [More from Ouro](https://github.com/ourostack)
+[Install](https://github.com/ourostack/butler#install) · [What he does](https://github.com/ourostack/butler#what-he-does) · [What he can't do without you](https://github.com/ourostack/butler#what-he-cant-do-without-you) · [Updates](https://github.com/ourostack/butler#updates) · [Build him](https://github.com/ourostack/butler#build-him) · [More from Ouro](https://github.com/ourostack)
 
 ## Install
 
@@ -24,7 +24,7 @@ less /tmp/ouro-butler-install.sh   # optional: read it first
 bash /tmp/ouro-butler-install.sh
 ```
 
-It asks a few questions, reads secrets with the terminal's echo off, and says what it's doing. When it finishes, say hello to your bot. The [install guide](deploy/unraid/INSTALL.md) covers each step, telling him about your home, and removing him.
+It asks a few questions, reads secrets with the terminal's echo off, and says what it's doing. When it finishes, say hello to your bot. The [install guide](https://github.com/ourostack/butler/blob/main/deploy/unraid/INSTALL.md) covers each step, telling him about your home, and removing him.
 
 ## What he does
 
@@ -45,7 +45,7 @@ It asks a few questions, reads secrets with the terminal's echo off, and says wh
 - **Restarting an app** waits for your yes too, unless you've told him he may restart that one.
 - **Your Telegram bot's token** stays with the root service, and he talks through it.
 
-He does look after downloads by himself: if you [connect Sonarr or Radarr](deploy/unraid/INSTALL.md#connect-your-media-apps), he clears stuck ones, asks for another copy, fetches what you monitor but don't have, and deletes a file that is plainly fake. [Security](SECURITY.md) says what is enforced from outside and what rests on his own rules.
+He does look after downloads by himself: if you [connect Sonarr or Radarr](https://github.com/ourostack/butler/blob/main/deploy/unraid/INSTALL.md#connect-your-media-apps), he clears stuck ones, asks for another copy, fetches what you monitor but don't have, and deletes a file that is plainly fake. [Security](https://github.com/ourostack/butler/blob/main/SECURITY.md) says what is enforced from outside and what rests on his own rules.
 
 ## Updates
 
@@ -60,6 +60,6 @@ git clone https://github.com/ourostack/butler && cd butler
 npm ci && npm run build
 ```
 
-[AGENTS.md](AGENTS.md) says how the tests run and how a change ships. Found something wrong? [Open an issue](https://github.com/ourostack/butler/issues); for a security problem, [report it privately](SECURITY.md).
+[AGENTS.md](https://github.com/ourostack/butler/blob/main/AGENTS.md) says how the tests run and how a change ships. Found something wrong? [Open an issue](https://github.com/ourostack/butler/issues); for a security problem, [report it privately](https://github.com/ourostack/butler/blob/main/SECURITY.md).
 
-[MIT](LICENSE)
+[MIT](https://github.com/ourostack/butler/blob/main/LICENSE)
