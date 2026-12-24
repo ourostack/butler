@@ -67,6 +67,27 @@ describe("the Butler's Telegram receipts", () => {
     fs.rmSync(agentRoot, { recursive: true })
   })
 
+  it("adds nothing to a ledger that holds a malformed delivery or grounding", async () => {
+    const agentRoot = fs.mkdtempSync(path.join(os.tmpdir(), "butler-receipt-shape-"))
+    const ledger = path.join(agentRoot, "state", "acceptance", "telegram-turns.ndjson")
+    const facts = { serverName: "house", unraidVersion: "7", apiVersion: "4", arrayState: "STARTED", degraded: false }
+    const record = () => butlerTelegramAcceptance.recordTurn({
+      marker: { scenarioHandleDigest, label: "unit-16d-whats-up" }, agentRoot, identityKey: "k".repeat(43), status: "success", errorCategory: null, updateId: 1, messageId: "2",
+      deliveries: [{ messageId: 3, text: "all well" }], redact: (text) => text,
+      toolReceipts: { toolResultDigests: ["b".repeat(64)], toolGroundings: [{ toolName: "unraid_get_system", resultDigest: "b".repeat(64), groundingDigest: sanctuaryGroundingDigest(facts), sourceIdentityDigest: "9".repeat(64), observedAt: "2026-08-20T16:00:00.000Z", facts }] },
+      providerInvocationCount: 1, toolInvocationCount: 1,
+    })
+    await record()
+    const row = JSON.parse(fs.readFileSync(ledger, "utf8"))
+    for (const patch of [{ deliveries: [null] }, { toolGroundings: [null] }, { toolGroundings: [{ ...row.toolGroundings[0], extra: true }] }, { toolGroundings: [{ ...row.toolGroundings[0], facts: null }] }]) {
+      const bad = `${JSON.stringify({ ...row, ...patch })}\n`
+      fs.writeFileSync(ledger, bad)
+      await expect(record()).rejects.toThrow("Telegram turn receipt ledger row is invalid")
+      expect(fs.readFileSync(ledger, "utf8")).toBe(bad)
+    }
+    fs.rmSync(agentRoot, { recursive: true })
+  })
+
   it.each([
     ["unit-16d-whats-up", " What’s up? ", "unraid_get_system"],
     ["unit-16d-whats-up", "status", "unraid_get_system"],

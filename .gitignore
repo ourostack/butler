@@ -5,3 +5,4 @@ coverage/
 .s5-*
 *.tsbuildinfo
 .DS_Store
+.vitest-reports/

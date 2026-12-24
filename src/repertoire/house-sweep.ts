@@ -421,7 +421,7 @@ function housePicture(input: { agentRoot: string; askerFriendId?: string; nowMs:
   }
   if (picture && picture.running > 0 && clear("containers")) well.push(`${picture.running} apps are running, and nothing that should be on is off`)
   if (picture?.disksRead && picture.storageRead && clear("disk")) well.push(`the disks are healthy${host?.arrayUsedPercent != null ? ` and ${host.arrayUsedPercent}% full` : ""}`)
-  if (picture?.disksRead && (host?.parity === "success" || host?.parity === "completed") && clear("parity")) well.push(`the last disk check ${host.parity === "success" ? "passed" : "finished"}${host.parityAgeDays === null ? "" : host.parityAgeDays === 0 ? " today" : ` ${host.parityAgeDays} day${host.parityAgeDays === 1 ? "" : "s"} ago`}`)
+  if (picture?.disksRead && (host?.parity === "success" || host?.parity === "completed") && host.parityAgeDays !== null && clear("parity")) well.push(`the last disk check ${host.parity === "success" ? "passed" : "finished"}${host.parityAgeDays === 0 ? " today" : ` ${host.parityAgeDays} day${host.parityAgeDays === 1 ? "" : "s"} ago`}`)
   const cards = approvalsWaiting(input.agentRoot, input.nowMs)
   const cardLine = cards === null ? ["I could not check for approval cards"] : cards > 0 ? [`${cards} approval card${cards === 1 ? "" : "s"} in the chat`] : []
   return {

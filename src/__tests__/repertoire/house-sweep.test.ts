@@ -530,6 +530,15 @@ describe("the whole house in household words", () => {
     expect(await check("success", 2)).toBe("the last disk check passed today")
   })
 
+  it("leaves out what it doesn't know: how full the disks are, when a check ran, when it looks again", async () => {
+    watch("someday", { condition: "the new season is out" })
+    fs.mkdirSync(path.join(root, "awaiting", "a-folder.md"))
+    const { house } = await sweep({ sanctuary: host({ storage: { array: { state: "STARTED" }, shares: [] }, disks: { disks: [], parity: { result: "success" } } }) })
+    expect(house.coming_back_to).toEqual(["the new season is out"])
+    expect(house.working_well).toContain("the disks are healthy")
+    expect(house.working_well.join()).not.toContain("disk check")
+  })
+
   it("keeps a long list short", async () => {
     const records = Array.from({ length: LIST_CAP + 3 }, (_, i) => ({ id: i + 1, seriesId: i + 1, series: { title: `Show ${i}` }, title: "x", size: 100, sizeleft: 50, timeleft: "00:10:00" }))
     const { under_way } = (await sweep({}, { sonarr: { queue: { records } } })).house

@@ -101,7 +101,7 @@ export async function authorizeRoutineActionRequester(ctx: ToolContext | undefin
   const lease = requester.event
   if (current.agent !== lease.agent || current.source !== lease.source || current.eventId !== lease.eventId || current.eventType !== "health.observed"
     || current.generation !== lease.generation || current.observationRevision !== lease.observationRevision || current.claimOwner !== lease.claimOwner
-    || current.executionState !== "running" || !(Date.parse(current.claimExpiresAt ?? "") > Date.now())
+    || current.executionState !== "running" || !(Date.parse(String(current.claimExpiresAt)) > Date.now())
     || current.transition === "recovered" || current.pendingObservation !== null) return { allowed: false, reason: "current health event claim or observation changed" }
   return { allowed: true, requester, receiptId: authorization.receiptId, profileVersion: authorization.profileVersion }
 }

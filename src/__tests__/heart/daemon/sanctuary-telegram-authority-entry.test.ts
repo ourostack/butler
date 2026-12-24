@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   loadSanctuaryTelegramAuthorityConfig,
+  readPrivateFile,
   runSanctuaryTelegramAuthorityCli,
   startSanctuaryTelegramAuthority,
 } from "../../../heart/daemon/sanctuary-telegram-authority-entry"
@@ -278,6 +279,18 @@ describe("Sanctuary Telegram authority process", () => {
     expect(api.stop).toHaveBeenCalledOnce()
     expect(fs.existsSync(f.config.readinessPath)).toBe(false)
     expect(fs.existsSync(f.config.lockPath)).toBe(false)
+  })
+
+  it("reads root's private file only when its group is root's too", () => {
+    const f = fixture()
+    const real = fs.fstatSync(fs.openSync(f.config.tokenPath, "r"))
+    const stat = vi.spyOn(fs, "fstatSync")
+    try {
+      stat.mockReturnValue(Object.assign(Object.create(Object.getPrototypeOf(real)), real, { uid: 0, gid: 0 }))
+      expect(readPrivateFile(f.config.tokenPath, 0)).toContain("123456:")
+      stat.mockReturnValue(Object.assign(Object.create(Object.getPrototypeOf(real)), real, { uid: 0, gid: 20 }))
+      expect(() => readPrivateFile(f.config.tokenPath, 0)).toThrow("private file is unsafe")
+    } finally { stat.mockRestore() }
   })
 
   it("refuses non-root startup, unsafe private files, changed bot identity, and a live singleton", async () => {

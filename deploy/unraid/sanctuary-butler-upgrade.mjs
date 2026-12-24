@@ -1,5 +1,5 @@
 #!/usr/local/bin/node
-// Sanctuary Butler automated update path.
+// The Butler's automated update path.
 //
 // One tool for the whole upgrade, built after a manual upgrade attempt took the
 // household's Telegram bot down twice: once from a hand-rolled migration, once
