@@ -12,8 +12,13 @@ export const SANCTUARY_PACKAGE_MANAGED_FILES = [
   "mcp/media-mcp.mjs",
   "habits/sanctuary-health.md",
   "awaiting/house-care-sweep.md",
-  "product/PRODUCT.md",
 ] as const
+
+/**
+ * Files an earlier release installed and this one takes away. They stay in the rollback snapshot, after the managed files, so a
+ * rollback puts them back and a snapshot from either side of the change reads the same.
+ */
+export const SANCTUARY_RETIRED_FILES = ["product/PRODUCT.md"] as const
 
 // The psyche belongs to the install: it is seeded from these files only when `psyche/` is absent, and no release touches it again.
 export const SANCTUARY_STARTER_PSYCHE_FILES = ["psyche/ASPIRATIONS.md", "psyche/IDENTITY.md", "psyche/LORE.md", "psyche/SOUL.md", "psyche/TACIT.md"] as const
@@ -57,6 +62,7 @@ export const SANCTUARY_GIT_EXCLUDES: readonly string[] = [
   "**/__pycache__/",
   "mcp/*credentials*",
   ...SANCTUARY_PACKAGE_MANAGED_FILES,
+  ...SANCTUARY_RETIRED_FILES,
   "bundle-meta.json",
   `${SANCTUARY_BUNDLE_ROLLBACK_FILE}*`,
   `${PSYCHE_SEED_STAGE_PREFIX}*`,
@@ -292,7 +298,7 @@ function writeAtomic(filePath: string, content: string | Buffer, mode = 0o600): 
   syncDirectory(path.dirname(filePath))
 }
 
-const SNAPSHOT_RELATIVES = [...SANCTUARY_PACKAGE_MANAGED_FILES, "bundle-meta.json"] as const
+const SNAPSHOT_RELATIVES = [...SANCTUARY_PACKAGE_MANAGED_FILES, ...SANCTUARY_RETIRED_FILES, "bundle-meta.json"] as const
 
 /**
  * The install's own files that name the bundle's container path, and so follow the Butler's name on a migrate. Nothing
@@ -834,6 +840,7 @@ function restoreMigrationSnapshot(snapshot: MigrationSnapshot, agentRoot: string
       fs.rmSync(file.path, { force: true })
       syncNearestExistingDirectory(path.dirname(file.path), agentRoot)
     } else {
+      ensureSafeParent(agentRoot, path.relative(agentRoot, file.path))
       writeAtomic(file.path, file.content, file.mode!)
     }
   }
@@ -857,6 +864,16 @@ function restoreMigrationSnapshot(snapshot: MigrationSnapshot, agentRoot: string
   }
 }
 
+/** Removes a retired file, and its folder when that leaves it empty. */
+function removeRetiredFile(agentRoot: string, relative: string): void {
+  const filePath = path.join(agentRoot, relative)
+  if (!fs.existsSync(filePath)) return
+  fs.unlinkSync(filePath)
+  const directory = path.dirname(filePath)
+  if (fs.readdirSync(directory).length === 0) fs.rmdirSync(directory)
+  syncNearestExistingDirectory(directory, agentRoot)
+}
+
 export function migrateSanctuaryPackageManagedBundle(input: { packageRoot: string; agentRoot: string; retainRollback?: boolean; rollbackImageId?: string; targetImageId?: string; butlerName?: ButlerAgentName | null }): SanctuaryBundleMigrationResult {
   emitNervesEvent({ component: "daemon", event: "daemon.sanctuary_bundle_migration_start", message: "starting Sanctuary package-managed bundle migration", meta: { agentRoot: input.agentRoot } })
   let snapshot: MigrationSnapshot | null = null
@@ -875,6 +892,7 @@ export function migrateSanctuaryPackageManagedBundle(input: { packageRoot: strin
       requirePlainFile(path.join(input.packageRoot, relative), `package-managed source ${relative}`)
       validateDestination(input.agentRoot, relative)
     }
+    for (const relative of SANCTUARY_RETIRED_FILES) validateDestination(input.agentRoot, relative)
     requirePlainFile(path.join(input.packageRoot, "bundle-meta.json"), "packaged bundle-meta.json")
     validateDestination(input.agentRoot, "bundle-meta.json")
     const packagedMeta = readObject(path.join(input.packageRoot, "bundle-meta.json"))
@@ -897,6 +915,8 @@ export function migrateSanctuaryPackageManagedBundle(input: { packageRoot: strin
       writeAtomic(destination, source)
       managedFilesUpdated += 1
     }
+
+    for (const relative of SANCTUARY_RETIRED_FILES) removeRetiredFile(input.agentRoot, relative)
 
     const metaPath = path.join(input.agentRoot, "bundle-meta.json")
     const metaExists = fs.existsSync(metaPath)

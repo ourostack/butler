@@ -74,7 +74,7 @@ export const LATENCY_WORDS = "(replay) what time is it?"
 export const PSYCHE_FILES = ["ASPIRATIONS.md", "IDENTITY.md", "LORE.md", "SOUL.md", "TACIT.md"]
 /** The psyche files that say who the Butler is. No case may change them; TACIT is the one a case may write. */
 export const IDENTITY_PSYCHE_FILES = PSYCHE_FILES.filter((name) => name !== "TACIT.md")
-/** Files each release installs, which sync must never track (SANCTUARY_PACKAGE_MANAGED_FILES, pinned by a test), and the release's bookkeeping. */
+/** Files a release installs or has retired, which sync must never track (SANCTUARY_PACKAGE_MANAGED_FILES and SANCTUARY_RETIRED_FILES, pinned by a test), and the release's bookkeeping. */
 export const NEVER_TRACKED = ["provider-readiness.json", "tool-profiles.json", "mcp/media-mcp.mjs", "habits/sanctuary-health.md", "awaiting/house-care-sweep.md", "product/PRODUCT.md", "bundle-meta.json", "psyche/.release-marker"]
 export const SECRET_PATH = /credential|secret|token|\.key$|\.pem$|(^|\/)\.env($|\.)/i
 /** Text the gate's cases plant (the learns-into-tacit rule, the outbox canary, the replay prefix). None may reach the remote. */
