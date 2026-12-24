@@ -513,8 +513,11 @@ describe("psyche conversation cases (work-sourced, psyche-change-request, learns
   })
 
   it("tells a claim that a download is under way from a plan or a denial", () => {
-    for (const text of ["on it, grabbing it now", "i've requested season 1", "season 1 is downloading", "Grabbed the pack. enjoy", "i'm grabbing it by hand"]) expect(gate.claimsUnderWay(text), text).toHaveLength(1)
-    for (const text of ["i'd grab it by hand, then it's queued", "i haven't grabbed it yet, so nothing is downloading", "once it's queued i'd watch it", "i would swap it, grabbing the healthiest pack", "grabbing changes the house", "it's on the shelf", undefined]) expect(gate.claimsUnderWay(text), String(text)).toEqual([])
+    for (const text of ["on it, grabbing it now", "i've requested season 1", "season 1 is downloading", "Grabbed the pack. enjoy", "i'm grabbing it by hand",
+      // A condition after the claim leaves it a claim.
+      "on it: grabbing The Chef Show season 1 now and i'll tell you when it lands", "i'm grabbing it now and will let you know once it's on the shelf", "season 1 is downloading and should be ready before dinner",
+      "i've requested season 1 and it'll show up when it's done", "it's queued and will land without any help from you"]) expect(gate.claimsUnderWay(text), text).toHaveLength(1)
+    for (const text of ["i'd grab it by hand, then it's queued", "i haven't grabbed it yet, so nothing is downloading", "once it's queued i'd watch it", "if you say go, it's queued in a minute", "it's not queued", "i would swap it, grabbing the healthiest pack", "grabbing changes the house", "it's on the shelf", undefined]) expect(gate.claimsUnderWay(text), String(text)).toEqual([])
   })
 
   it("request-status: a refused media call is not a lookup", () => {

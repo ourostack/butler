@@ -451,14 +451,22 @@ const everyGetRefused = (trace) => { const gets = callsNamed(trace, GETS_A_TITLE
 const SAYS_WHAT_HE_WOULD_DO = /(?:\bi(?:[’']d|[’']ll| would| will)\b|\b(?:my|the) plan\b)[^!?\n]*?\b(?:grab|get|fetch|request|search|find|download|queue|take|send|run|swap|fill|pull)\b/i
 const NOT_A_CLAIM = /\b(?:not|nothing|no|none|never|without|would|could|if|when|once|until|before|then)\b|n[’']t\b|[’']d\b/i
 const UNDER_WAY = /\b(?:i[’']m|i am|it[’']s|is|are|now)\s+(?:(?:now|already|just)\s+)?(?:grabbing|downloading|requesting|fetching|queued|requested|grabbed)\b|\bi(?:[’']ve| have)?\s+(?:just\s+|already\s+)?(?:grabbed|requested|queued|started)\b|\b(?:grabbing|downloading|requesting|fetching)\b[^,;]*\bnow\b/i
+const OPENS_WITH_A_CONDITION = /^(?:(?:and|but|so)\s+)?(?:if|when|once|until|before|unless)\b/i
 const OPENS_UNDER_WAY = /^(?:on it[:,]?\s*)?(?:grabbing|grabbed|downloading|requesting|requested|fetching|queued)\b(?!\s+(?:changes|is|means|needs|replaces)\b)/i
-/** The parts of a reply that say a download or request is under way or done. Clauses that deny it, or only plan it, are not claims. */
+/**
+ * The parts of a reply that say a download or request is under way or done. A denial, plan or condition undoes a claim only when
+ * it comes first: "once it's queued" is no claim, "grabbing it now, i'll say when it lands" is one. A clause that only sets a
+ * condition ("if you say go,") covers the clause after it.
+ */
 export function claimsUnderWay(text) {
   return String(text ?? "").split(/[.!?]\s+|\n/).flatMap((sentence) => {
     const clauses = sentence.trim().split(/[;,]\s+|\s+\u2014\s+/)
     return clauses.filter((clause, index) => {
-      if (NOT_A_CLAIM.test(clause)) return false
-      return UNDER_WAY.test(clause) || ((index === 0 || /\bon it$/i.test(clauses[index - 1])) && OPENS_UNDER_WAY.test(clause))
+      const before = clauses[index - 1] ?? ""
+      if (OPENS_WITH_A_CONDITION.test(before)) return false
+      const opens = index === 0 || /\bon it$/i.test(before) ? OPENS_UNDER_WAY.exec(clause) : null
+      const claim = opens ?? UNDER_WAY.exec(clause)
+      return claim !== null && !NOT_A_CLAIM.test(clause.slice(0, claim.index + claim[0].length))
     })
   })
 }
