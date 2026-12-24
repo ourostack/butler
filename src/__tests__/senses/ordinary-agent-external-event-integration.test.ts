@@ -106,7 +106,7 @@ afterAll(() => {
 })
 
 async function fixture() {
-  const { setAgentName, getAgentRoot, getRepoRoot, getAgentBundlesRoot } = await import("@harness/heart/identity")
+  const { setAgentName, getAgentRoot, getAgentBundlesRoot } = await import("@harness/heart/identity")
   const { cacheProviderCredentialRecords, createProviderCredentialRecord } = await import("@harness/heart/provider-credentials")
   const { readAgentConfigForAgent } = await import("@harness/heart/auth/auth-flow")
   const { createPrivateRuntimeWorker } = await import("@harness/senses/private-runtime-worker")
@@ -116,8 +116,8 @@ async function fixture() {
   setAgentName("plainagent")
   const agentRoot = getAgentRoot()
   fs.mkdirSync(agentRoot, { recursive: true })
-  fs.cpSync(path.join(getRepoRoot(), "deploy/unraid/sanctuary.ouro/psyche"), path.join(agentRoot, "psyche"), { recursive: true })
-  const agentJson = JSON.parse(fs.readFileSync(path.join(getRepoRoot(), "deploy/unraid/sanctuary.ouro/agent.json"), "utf8"))
+  fs.cpSync(path.resolve("deploy/unraid/sanctuary.ouro/psyche"), path.join(agentRoot, "psyche"), { recursive: true })
+  const agentJson = JSON.parse(fs.readFileSync(path.resolve("deploy/unraid/sanctuary.ouro/agent.json"), "utf8"))
   agentJson.humanFacing = { provider: "minimax", model: "MiniMax-M3" }
   agentJson.agentFacing = { provider: "minimax", model: "MiniMax-M3" }
   fs.writeFileSync(path.join(agentRoot, "agent.json"), `${JSON.stringify(agentJson, null, 2)}\n`)

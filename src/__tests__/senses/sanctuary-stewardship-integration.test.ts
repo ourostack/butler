@@ -162,7 +162,7 @@ afterAll(() => {
 
 async function fixture(desired = "intentionally_off", grant = true) {
   const { FileFriendStore } = await import("@ouro.bot/friends")
-  const { setAgentName, getAgentRoot, getRepoRoot, getAgentBundlesRoot } = await import("@harness/heart/identity")
+  const { setAgentName, getAgentRoot, getAgentBundlesRoot } = await import("@harness/heart/identity")
   const { cacheProviderCredentialRecords, createProviderCredentialRecord, readCachedProviderCredentialRecord } = await import("@harness/heart/provider-credentials")
   const { readAgentConfigForAgent } = await import("@harness/heart/auth/auth-flow")
   const { cacheRuntimeCredentialConfig, cacheMachineRuntimeCredentialConfig } = await import("@harness/heart/runtime-credentials")
@@ -181,9 +181,9 @@ async function fixture(desired = "intentionally_off", grant = true) {
   setAgentName("sanctuary")
   const agentRoot = getAgentRoot()
   fs.mkdirSync(agentRoot, { recursive: true })
-  fs.cpSync(path.join(getRepoRoot(), "deploy/unraid/sanctuary.ouro/psyche"), path.join(agentRoot, "psyche"), { recursive: true })
+  fs.cpSync(path.resolve("deploy/unraid/sanctuary.ouro/psyche"), path.join(agentRoot, "psyche"), { recursive: true })
   for (const name of ["agent.json", "tool-profiles.json"]) {
-    fs.copyFileSync(path.join(getRepoRoot(), "deploy/unraid/sanctuary.ouro", name), path.join(agentRoot, name))
+    fs.copyFileSync(path.resolve("deploy/unraid/sanctuary.ouro", name), path.join(agentRoot, name))
   }
   // This composition scripts MiniMax model replies, so its copy of the bundle runs both lanes on MiniMax whatever the
   // packaged default provider is.
