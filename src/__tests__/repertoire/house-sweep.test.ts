@@ -33,7 +33,7 @@ vi.mock("../../heart/steward-policy", () => ({
 vi.mock("@harness/a2a/delegated-command-grants", () => ({ viewDelegatedCommandGrants: () => ({ state: "trusted", grants: state.delegated, ignored: [] }) }))
 vi.mock("@harness/a2a/escalation-grants", () => ({ readEscalationGrants: () => state.escalation }))
 
-import { draftDigest, recallSweep, LIST_CAP, REMIND_DAYS, STALE_MISSING_DAYS, STALL_FIX_DAYS, queueProblem, readLedger, runHouseSweep, safe, writeLedger, progressPath, type HouseSweepDeps } from "../../repertoire/house-sweep"
+import { choiceSinceSweep, readBlockedChoices, draftDigest, recallSweep, LIST_CAP, REMIND_DAYS, STALE_MISSING_DAYS, STALL_FIX_DAYS, queueProblem, readLedger, runHouseSweep, safe, writeLedger, progressPath, type HouseSweepDeps } from "../../repertoire/house-sweep"
 
 import { openApprovalStore } from "@harness/heart/approval-store"
 import { openDatabase } from "@harness/heart/sqlite"
@@ -63,7 +63,7 @@ function fakeFetch(routes: { sonarr?: Routes; radarr?: Routes; fail?: "sonarr" |
     const service = url.startsWith("http://sonarr") ? "sonarr" : "radarr"
     if (routes.fail === service) return { ok: false, status: routes.status ?? 500, json: async () => ({}) }
     const table = (routes[service] ?? {}) as Routes
-    const key = url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
+    const key = url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
     return { ok: true, status: 200, json: async () => table[key] ?? { records: [] } }
   }) as unknown as typeof fetch
 }
@@ -171,6 +171,113 @@ describe("runHouseSweep queue findings", () => {
     expect(report.findings.find((f) => f.id === "downloads:sonarr:failed:104")!.fix).toBeUndefined()
     expect(report.findings.find((f) => f.id === "downloads:radarr:failed:5")!.fix).toMatchObject({ tool: "media_search_now", args: { kind: "movie", service_id: 2 } })
   })
+  describe("failures that are not news", () => {
+    const failed = (id: number, over: Record<string, unknown> = {}) => ({ id, date: iso(-2 * DAY), seriesId: 4, episodeId: 40, downloadId: "AB", sourceTitle: `R${id}`, ...over })
+    const grab = (over: Record<string, unknown> = {}) => ({ id: 1, eventType: "grabbed", date: iso(-2 * DAY - HOUR), episodeId: 40, downloadId: "ab", data: { releaseSource: "Rss", indexer: "Lime", downloadUrl: "http://127.0.0.1:9696/x" }, ...over })
+    const push = (over: Record<string, unknown> = {}) => grab({ data: { releaseSource: "ReleasePush", indexer: null, downloadUrl: "http://127.0.0.1:18999/x", ...over } })
+    const ids = async (sonarr: Routes, extra: Partial<HouseSweepDeps> = {}) => (await sweep(extra, { sonarr })).findings.map((f) => f.id).filter((id) => id.includes(":failed:"))
+    it("leaves out a test release pushed from the machine itself, whatever sits in the queue", async () => {
+      expect(await ids({ history: [failed(1)], grabs: [push()] })).toEqual([])
+      expect(await ids({ history: [failed(1)], grabs: [push({ downloadUrl: "http://localhost:1/x" })] })).toEqual([])
+      expect(await ids({ history: [failed(1)], grabs: [push({ downloadUrl: "http://[::1]:1/x" })] })).toEqual([])
+      const film = { history: [{ id: 5, date: iso(-DAY), movieId: 2, downloadId: "AB", sourceTitle: "Film" }], missing: { records: [{ id: 2, title: "Film", added: iso(-HOUR) }] } }
+      expect((await sweep({}, { radarr: { ...film, grabs: [push()] } })).findings).toEqual([])
+      expect((await sweep({}, { radarr: film })).findings.map((f) => f.id)).toEqual(["downloads:radarr:failed:5"])
+    })
+    it("leaves a test release out of the queue findings too", async () => {
+      const queue = [{ id: 9, seriesId: 4, downloadId: "AB", title: "T", size: 10, sizeleft: 10, status: "failed" }]
+      expect((await sweep({}, { sonarr: { queue, grabs: [push()] } })).findings).toEqual([])
+      expect((await sweep({}, { sonarr: { queue, grabs: [grab()] } })).findings).toHaveLength(1)
+    })
+    it("keeps a real failure: from an indexer reached on this machine, pushed by a tracker, or with no address", async () => {
+      expect(await ids({ history: [failed(1)], grabs: [grab()] })).toHaveLength(1)
+      expect(await ids({ history: [failed(1)], grabs: [push({ indexer: "Lime" })] })).toHaveLength(1)
+      expect(await ids({ history: [failed(1)], grabs: [push({ downloadUrl: "https://tracker.example/x" })] })).toHaveLength(1)
+      expect(await ids({ history: [failed(1)], grabs: [push({ downloadUrl: undefined })] })).toHaveLength(1)
+    })
+    it("does not bring back a failure another grab replaced once the queue empties", async () => {
+      const replaced = { history: [failed(1)], grabs: [grab(), grab({ date: iso(-DAY), downloadId: "cd" }), grab({ date: "bad" }), { eventType: "grabbed", date: iso(0) }] }
+      expect(await ids({ ...replaced, queue: [{ id: 9, seriesId: 4, episodeId: 40, size: 10, sizeleft: 5, timeleft: "00:10:00" }] })).toEqual([])
+      expect(await ids(replaced)).toEqual([])
+      // When the later one failed too, that is the one to tell.
+      expect(await ids({ ...replaced, history: [failed(2, { date: iso(-HOUR), downloadId: "CD" }), failed(1)] })).toEqual(["downloads:sonarr:failed:2"])
+      // His own stall repair grabs the new copy first and fails the old one just after.
+      expect(await ids({ history: [failed(1, { date: iso(-DAY + 2000) })], grabs: [grab(), grab({ date: iso(-DAY), downloadId: "cd" })] })).toEqual([])
+      // A test push replaces nothing.
+      expect(await ids({ history: [failed(1)], grabs: [{ ...push(), date: iso(-DAY), downloadId: "cd" }] })).toEqual(["downloads:sonarr:failed:1"])
+    })
+  })
+
+  describe("a copy only the owner can allow", () => {
+    const file = () => path.join(root, "state", "media", "blocklisted-choices.json")
+    const record = (over: Record<string, unknown> = {}, at = NOW) => {
+      fs.mkdirSync(path.dirname(file()), { recursive: true })
+      fs.writeFileSync(file(), JSON.stringify({ 4: [{ at, blocklist_ids: [77], seeders: 6, episode_ids: [40], title: "Text from the file", ...over }] }))
+    }
+    const episode = (over: Record<string, unknown> = {}) => ({ id: 40, seriesId: 4, seasonNumber: 2, episodeNumber: 3, monitored: true, hasFile: false, series: { title: "The Kite Show" }, ...over })
+    const sonarr = (over: Routes = {}): Routes => ({ episodes: [episode()], blocklist: { records: [{ id: 77, seriesId: 4, sourceTitle: "The.Kite.Show.S02E03.1080p-MADEUP" }] }, history: [{ id: 1, date: iso(-DAY), seriesId: 4, episodeId: 40, sourceTitle: "Failed" }, { id: 2, date: iso(-DAY), seriesId: 4, episodeId: 55, sourceTitle: "Another episode" }], ...over })
+    const found = async (over: Routes = {}, extra: Partial<HouseSweepDeps> = {}) => (await sweep(extra, { sonarr: sonarr(over) })).findings.find((f) => f.id === "choice:sonarr:4:40")
+
+    it("names the copy and its seeders from Sonarr, and drops the vaguer failure line for that episode only", async () => {
+      record()
+      const report = await sweep({}, { sonarr: sonarr() })
+      expect(report.findings.map((f) => f.id)).toEqual(["choice:sonarr:4:40", "downloads:sonarr:failed:2"])
+      expect(report.findings[0]).toMatchObject({ next: "owner", alreadyReported: false })
+      expect(report.findings[0]!.summary).toBe("The Kite Show S02E03: the only right copy is one that was ruled out before, The.Kite.Show.S02E03.1080p-MADEUP (6 seeders). Want me to try it again?")
+      expect(report.house.waiting_on_owner).toContain(report.findings[0]!.summary)
+      expect(JSON.stringify(report)).not.toContain("Text from the file")
+    })
+    it("counts more episodes, one seeder and a show with no name", async () => {
+      record({ seeders: 1, episode_ids: [40, 41] })
+      expect((await found({ episodes: [episode({ series: undefined }), episode({ id: 41, episodeNumber: undefined })] }))!.summary).toMatch(/^A show S02E03 and 1 more: .*\(1 seeder\)/u)
+      expect((await found({ episodes: [episode({ episodeNumber: undefined })] }))!.summary).toMatch(/^The Kite Show S02E00: /u)
+    })
+    it("is told once, even when another copy has more seeders the next day", async () => {
+      record()
+      const first = await found()
+      writeLedger(root, { [first!.id]: { fingerprint: first!.fingerprint, reportedAt: iso(0) } })
+      record({ blocklist_ids: [78], seeders: 9 })
+      expect((await found({ blocklist: { records: [{ id: 78, seriesId: 4, sourceTitle: "Another" }] } }))!.alreadyReported).toBe(true)
+    })
+    it("goes once the episode is here, on its way, unmonitored or another show's, the copy is off the blocklist, or the record is old", async () => {
+      record()
+      for (const over of [{ hasFile: true }, { monitored: false }, { seriesId: 9 }, { id: undefined }]) expect(await found({ episodes: [episode(over)] })).toBeUndefined()
+      expect(await found({ queue: [{ id: 9, seriesId: 4, episodeId: 40, size: 10, sizeleft: 5, timeleft: "00:10:00" }] })).toBeUndefined()
+      expect(await found({ blocklist: { records: [{ seriesId: 4 }, { id: 77, seriesId: 9 }] } })).toBeUndefined()
+      record({}, NOW - 3 * DAY)
+      expect(await found()).toBeUndefined()
+    })
+    it("ignores a record it cannot use", () => {
+      for (const bad of [{ seeders: 0 }, { seeders: "6" }, { blocklist_ids: ["77"] }, { episode_ids: [] }]) { record(bad); expect(readBlockedChoices(root)).toEqual([]) }
+      fs.writeFileSync(file(), JSON.stringify({ x: [{ at: NOW, blocklist_ids: [1], seeders: 1, episode_ids: [1] }], 4: [{ blocklist_ids: [1], seeders: 1, episode_ids: [1] }] }))
+      expect(readBlockedChoices(root)).toEqual([])
+    })
+    it("knows when a fix left a choice the last sweep has not shown", async () => {
+      record({}, NOW + 1)
+      expect(choiceSinceSweep(root, "live", NOW + 2)).toBe(false)
+      await sweep({}, { sonarr: sonarr() })
+      expect(choiceSinceSweep(root, "live", NOW + 2)).toBe(true)
+      // A time still to come is a wrong clock; waiting for it would hold every digest back.
+      expect(choiceSinceSweep(root, "live", NOW)).toBe(false)
+      expect(await found()).toBeUndefined()
+      await sweep({ now: () => NOW + HOUR }, { sonarr: sonarr() })
+      expect(choiceSinceSweep(root, "live", NOW + HOUR)).toBe(false)
+    })
+    it("names each episode's own copy, asks once about two copies of one, and keeps ids when seeders trade places", async () => {
+      const both = (a: number, b: number) => {
+        fs.mkdirSync(path.dirname(file()), { recursive: true })
+        fs.writeFileSync(file(), JSON.stringify({ 4: [{ at: NOW, blocklist_ids: [77], seeders: a, episode_ids: [40] }, { at: NOW, blocklist_ids: [78], seeders: b, episode_ids: [41] }, { at: NOW, blocklist_ids: [79], seeders: 1, episode_ids: [41] }] }))
+      }
+      const routes = { sonarr: sonarr({ history: [], episodes: [episode(), episode({ id: 41, episodeNumber: 4 })], blocklist: { records: [77, 78, 79].map((id) => ({ id, seriesId: 4, sourceTitle: `Copy${id}` })) } }) }
+      const read = async () => (await sweep({}, routes)).findings.map((f) => [f.id, f.fingerprint, /Copy\d+/u.exec(f.summary)![0]])
+      both(6, 5)
+      const first = await read()
+      expect(first.map(([id, , copy]) => [id, copy])).toEqual([["choice:sonarr:4:40", "Copy77"], ["choice:sonarr:4:41", "Copy78"]])
+      both(5, 6)
+      expect(await read()).toEqual(first)
+    })
+  })
+
   it("reports monitored-but-missing items past the grace period", async () => {
     const report = await sweep({}, {
       sonarr: { missing: { records: [

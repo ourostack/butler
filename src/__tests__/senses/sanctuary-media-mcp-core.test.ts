@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -1275,6 +1275,114 @@ describe("media MCP — media_fill_missing", () => {
     blocklist = [{ id: 77, seriesId: 191, sourceTitle: "The Kite Show [Season 2] (2020) [WEB-DL 1080p]", episodeIds: [14472, 14473, 14474, 14475, 14476] }, { id: 78, seriesId: 191, sourceTitle: "The Kite Show S02E05 1080p HEVC x265 MeGusta" }]
   }
   const s2 = ["S02E01", "S02E02", "S02E03", "S02E04", "S02E05"]
+
+  describe("titles that several episodes share", () => {
+    const ep = (id: number, seasonNumber: number, episodeNumber: number, title: string, over: Record<string, unknown> = {}) => ({ id, seasonNumber, episodeNumber, title, airDate: "2020-09-24", airDateUtc: "2020-09-24T07:00:00Z", hasFile: false, monitored: false, ...over })
+    const pick = (guid: string, title: string, seeders: number, id: number, over: Record<string, unknown> = {}) => rel(guid, title, seeders, { seasonNumber: Number(/S(\d+)/.exec(title)![1]), episodeNumbers: [Number(/E(\d+)/.exec(title)![1])], mappedEpisodeInfo: [{ id }], ...over })
+    const grabbed = () => calls.filter((c) => c.method === "POST" && c.url.includes("/release")).map((c) => c.body.guid)
+    beforeEach(() => {
+      // Seasons 1 and 2 both have a "Kite Night Gala" and a "Week 3"; only season 2's are monitored, and neither is on the shelf.
+      episodes = [ep(301, 1, 3, "Week 3"), ep(302, 1, 4, "Kite Night Gala"), ep(401, 2, 3, "Week 3", { monitored: true }), ep(402, 2, 4, "Kite Night Gala", { monitored: true }), ep(403, 2, 5, "Tartine", { hasFile: true })]
+    })
+
+    it.each([["Week 3", 3, 301, 401], ["Kite Night Gala", 4, 302, 402]])("never grabs season 1's %s for season 2", async (title, n, first, second) => {
+      releases = { "seasonNumber=2": [pick("wrong", `The Kite Show S01E0${n} ${title} 1080p WEB-DL`, 90, first), pick("right", `The Kite Show S02E0${n} ${title} 1080p WEB-DL`, 2, second)] }
+      const out = await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
+      expect(grabbed()).toEqual(["right"])
+      expect(out.actions[0]).toMatchObject({ matched_by: "sonarr_parse", episodes: [`S02E0${n}`] })
+      expect(out.rejected_releases).toContainEqual(expect.objectContaining({ title: expect.stringContaining("S01E0"), reason: "holds_other_episodes" }))
+    })
+
+    it("knows the other season's titles even when one season was asked for", async () => {
+      releases = { "seasonNumber=2": [pick("wrong", "The Kite Show S01E04 Kite Night Gala 1080p WEB-DL", 90, 302)] }
+      await mod.mediaFillMissing({ series: "kite show", season_number: 2 }, { nowMs: now })
+      expect(grabbed()).toEqual([])
+    })
+
+    it("does not take a counter for a name when the other season spells it out", () => {
+      const spelled = ep(301, 1, 11, "Week Eleven")
+      const wanted = ep(401, 2, 11, "Week 11")
+      const ctx = { seriesId: 191, seriesTitle: "The Kite Show", wanted: [wanted], have: [], episodes: [spelled, wanted] }
+      expect(mod.matchReleaseToEpisodes(pick("w", "The Kite Show S01E11 Week 11 1080p", 5, 301), ctx)).toEqual({ reject: "holds_other_episodes" })
+      expect(mod.matchReleaseToEpisodes(pick("r", "The Kite Show S02E11 Week 11 1080p", 5, 401), ctx)).toEqual({ episode_ids: [401], basis: "sonarr_parse" })
+    })
+
+    it("takes the longer title when one title is part of another, and a unique title over wrong numbering", () => {
+      const gala = ep(401, 2, 1, "Kite Night Gala")
+      const returns = ep(402, 2, 2, "Kite Night Gala Returns")
+      const ctx = { seriesId: 191, seriesTitle: "The Kite Show", wanted: [gala], have: [], episodes: [gala, returns] }
+      expect(mod.matchReleaseToEpisodes(rel("a", "The Kite Show S02E02 Kite Night Gala Returns 1080p", 5), ctx)).toEqual({ reject: "holds_other_episodes" })
+      expect(mod.matchReleaseToEpisodes(rel("b", "The Kite Show S09E09 Kite Night Gala 1080p", 5), ctx)).toEqual({ episode_ids: [401], basis: "episode_title" })
+    })
+
+    it.each([
+      ["Blind Kites, Part Two", "Blind Kites, Part 2", "Blind Kites Part 2"],
+      ["Night Two Results", "Night 2 Results", "Night 2 Results"],
+      ["Live Finale (2)", "Live Finale", "Live Finale"],
+      ["Grand Kite Pt. II", "Grand Kite", "Grand Kite Part II"],
+    ])("does not tell %s from %s by name", (other, own, inName) => {
+      const first = ep(301, 1, 2, other)
+      const wanted = ep(401, 2, 2, own)
+      const ctx = { seriesId: 191, seriesTitle: "The Kite Show", wanted: [wanted], have: [], episodes: [first, wanted] }
+      expect(mod.matchReleaseToEpisodes(pick("w", `The Kite Show S01E02 ${inName} 1080p`, 5, 301), ctx)).toEqual({ reject: "holds_other_episodes" })
+      expect(mod.matchReleaseToEpisodes(pick("r", `The Kite Show S02E02 ${inName} 1080p`, 5, 401), ctx)).toEqual({ episode_ids: [401], basis: "sonarr_parse" })
+    })
+
+    it("does not take one episode named by season and year for the whole season", () => {
+      const all = [ep(401, 2, 3, "Week 3"), ep(402, 2, 4, "Week 4")]
+      const match = (title: string, wanted = all) => mod.matchReleaseToEpisodes(rel("p", title, 5), { seriesId: 191, seriesTitle: "The Kite Show", wanted, have: [], episodes: all })
+      expect(match("The Kite Show Season 2 2020 Week 3 1080p")).toEqual({ episode_ids: [401], basis: "season_and_air_year" })
+      expect(match("The Kite Show Season 2 2020 Week 3 1080p", [all[1]])).toEqual({ reject: "no_episode_match" })
+      expect(match("The Kite Show Season 2 2020 1080p")).toEqual({ episode_ids: [401, 402], basis: "season_and_air_year" })
+    })
+
+    it("imports a shared title only into the episode whose number the file carries", async () => {
+      queue = [packRow(9, 401, { sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked", downloadId: "D1", title: "The Kite Show" })]
+      const importOf = async (name: string) => {
+        calls = []
+        manual = [{ path: "/d/a.mkv", name, quality: q, languages: langs }]
+        await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
+        return calls.find((c) => c.method === "POST" && c.url.includes("/command"))?.body.files.map((f: any) => f.episodeIds)
+      }
+      expect(await importOf("The Kite Show S01E03 Week 3 1080p")).toBeUndefined()
+      expect(await importOf("The Kite Show Week 3 1080p")).toBeUndefined()
+      expect(await importOf("The Kite Show S02E03E04 Week 3 1080p")).toBeUndefined()
+      expect(await importOf("The Kite Show S02E03 Week 3 1080p")).toEqual([[401]])
+    })
+  })
+
+  describe("a seeded copy that is only blocklisted", () => {
+    const choices = () => JSON.parse(readFileSync(join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "blocklisted-choices.json"), "utf8"))
+    it("names it with its seeders instead of saying nothing was found, and leaves the choice for the sweep", async () => {
+      blockThePack()
+      releases["seasonNumber=2"].find((r: any) => r.guid === "g-2020").seeders = 6
+      const out = await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
+      expect(out.summary).toContain("The Kite Show [Season 2] (2020) [WEB DL 1080p] (6 seeders) for S02E01")
+      expect(out.summary).toContain("the owner's choice")
+      expect(out.summary).not.toContain("No usable release")
+      expect(Object.keys(out)[0]).toBe("summary")
+      const mine = { at: now, blocklist_ids: [77], seeders: 6, episode_ids: [14472, 14473, 14474, 14475, 14476] }
+      expect(choices()).toEqual({ 191: [mine] })
+      // Looking at another season leaves this one's choice alone.
+      await mod.mediaFillMissing({ series: "kite show", season_number: 1 }, { nowMs: now })
+      expect(choices()).toEqual({ 191: [mine] })
+      // Once the episodes are here there is nothing left to choose.
+      episodes = episodes.map((e) => ({ ...e, hasFile: true }))
+      await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
+      expect(choices()).toEqual({})
+    })
+    it("leaves no choice for a copy nobody seeds", async () => {
+      blockThePack()
+      await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
+      expect(() => choices()).toThrow()
+    })
+    it("still answers when the choice cannot be written", async () => {
+      blockThePack()
+      releases["seasonNumber=2"].find((r: any) => r.guid === "g-2020").seeders = 6
+      mkdirSync(join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "blocklisted-choices.json"), { recursive: true })
+      expect((await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })).summary).toContain("(6 seeders)")
+    })
+  })
 
   it("reports a matching release that is only blocklisted, and leaves it alone without the owner's words", async () => {
     blockThePack()

@@ -1759,10 +1759,38 @@ export const seriesBaseTitle = (title) => normalizeTitle(String(title ?? "").rep
 // An episode title is evidence only when it is distinctive enough not to appear by chance:
 // several words, or one long word that is not a generic release term.
 const GENERIC_TITLE_WORDS = new Set(["special", "specials", "episode", "finale", "premiere", "extended", "complete", "unknown", "untitled", "trailer", "preview", "bonus"])
+// "Week 3", "Part Two": a counter, not a name. Every season can have one, and another season may spell it differently.
+const COUNTER_TITLE = /^(?:week|day|night|part|episode|chapter|round|game|hour|audition|auditions) (?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen)$/
 function episodeTitleIn(releaseNorm, episode) {
   const t = normalizeTitle(episode.title)
-  const distinctive = t.includes(" ") ? t.length >= 6 : t.length >= 7 && !GENERIC_TITLE_WORDS.has(t) && !/^[0-9]+$/.test(t)
+  const distinctive = t.includes(" ") ? t.length >= 6 && !COUNTER_TITLE.test(t) : t.length >= 7 && !GENERIC_TITLE_WORDS.has(t) && !/^[0-9]+$/.test(t)
   return distinctive && hasWord(releaseNorm, t)
+}
+
+// Releases and episode lists write "Live Finale, Part Two", "Live Finale (2)" and "Live Finale" for one another. So a
+// title is split into its words and its counters as digits: two titles with the same words are alike when their counters
+// are the same, or when one has none. "Part One" and "Part Two" stay apart.
+const NUMBER_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen"]
+const ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
+function titleParts(title) {
+  const counters = []
+  const words = normalizeTitle(title)
+    .replace(new RegExp(`\\b(?:part|pt) (${ROMAN.join("|")})\\b`, "g"), (_, n) => String(ROMAN.indexOf(n) + 1))
+    .replace(new RegExp(`\\b(?:${NUMBER_WORDS.join("|")})\\b`, "g"), (n) => String(NUMBER_WORDS.indexOf(n) + 1))
+    .replace(/\b(?:(?:part|pt) )?([0-9]+)\b/g, (_, n) => { counters.push(Number(n)); return "#" })
+  return { words: words.replace(/#/g, " ").replace(/ +/g, " ").trim(), counters: counters.join(",") }
+}
+const alike = (a, b) => a.words === b.words && (a.counters === b.counters || !a.counters || !b.counters)
+
+// The episodes of a series a name identifies by title. `episodes` is the whole series: a title two episodes share
+// (2026-12-23: a season 28 release was grabbed for season 29 because both had a "Week 3") says nothing about which one
+// it is, and neither does a title that is only part of another episode's longer title found in the same name.
+function episodesTitledIn(nameNorm, episodes) {
+  const found = episodes.filter((e) => episodeTitleIn(nameNorm, e))
+  if (!found.length) return []
+  const parts = episodes.map((e) => titleParts(e.title))
+  const titles = found.map((e) => normalizeTitle(e.title))
+  return found.filter((e, i) => parts.filter((other) => alike(titleParts(e.title), other)).length === 1 && titles.every((t, j) => i === j || !hasWord(t, titles[i])))
 }
 
 // Season named in a release title: "Season 2", "Temporada 2", "S02" (not "S02E01").
@@ -1793,7 +1821,8 @@ export function matchReleaseToEpisodes(release, ctx) {
   return { reject: "blocklisted", ...(m.episode_ids ? { would_match: { episode_ids: m.episode_ids, basis: m.basis } } : {}) }
 }
 
-function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, have }, rejections) {
+// `episodes` is every episode of the series, whatever its season, file or monitoring.
+function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, have, episodes = [...wanted, ...have] }, rejections) {
   const title = release.title ?? ""
   const norm = normalizeTitle(title)
   const base = seriesBaseTitle(seriesTitle)
@@ -1807,10 +1836,13 @@ function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, ha
   if (years.size && ![...years].some((y) => wantedYears.has(y))) return { reject: "year_mismatch", years: [...years] }
   // Episode titles are looked for in the name with the series name taken out.
   const rest = ` ${norm} `.replace(` ${base} `, " ").trim()
-  const byTitle = wanted.filter((e) => episodeTitleIn(rest, e))
-  if (byTitle.length) return { episode_ids: byTitle.map((e) => e.id), basis: "episode_title" }
-  if (have.some((e) => episodeTitleIn(rest, e))) return { reject: "holds_episodes_we_have" }
   const wantedById = new Map(wanted.map((e) => [e.id, e]))
+  const haveIds = new Set(have.map((e) => e.id))
+  const holdsOthers = (ids) => (ids.some((id) => haveIds.has(id)) ? "holds_episodes_we_have" : "holds_other_episodes")
+  const titled = episodesTitledIn(rest, episodes).map((e) => e.id)
+  const byTitle = titled.filter((id) => wantedById.has(id))
+  if (byTitle.length) return { episode_ids: byTitle, basis: "episode_title" }
+  if (titled.length) return { reject: holdsOthers(titled) }
   const mapped = (release.mappedEpisodeInfo ?? []).map((e) => e.id).filter((id) => id !== undefined && id !== null)
   const mappedWanted = mapped.filter((id) => wantedById.has(id))
   if (mappedWanted.length) {
@@ -1821,10 +1853,12 @@ function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, ha
   // ("The Kite Show [Season 2] (2020)"), whatever Sonarr's scene mapping says it holds.
   const season = seasonInTitle(title) ?? (release.fullSeason ? release.seasonNumber ?? null : null)
   if (season !== null && years.size && !/\bE[0-9]{1,3}\b/i.test(title)) {
-    const covered = wanted.filter((e) => e.seasonNumber === season && years.has(airYear(e)))
+    // "Season 2 (2020) Week 3" is one episode, not the season: a title that is no proof by itself still narrows a pack.
+    const named = new Set(episodes.filter((e) => { const t = normalizeTitle(e.title); return e.seasonNumber === season && t.length >= 6 && t !== "complete" && t !== "extended" && hasWord(rest, t) }).map((e) => e.id))
+    const covered = wanted.filter((e) => e.seasonNumber === season && years.has(airYear(e)) && (!named.size || named.has(e.id)))
     if (covered.length) return { episode_ids: covered.map((e) => e.id), basis: "season_and_air_year" }
   }
-  return { reject: mapped.length ? "holds_episodes_we_have" : "no_episode_match" }
+  return { reject: mapped.length ? holdsOthers(mapped) : "no_episode_match" }
 }
 
 // Why a download is not going to finish on its own, or null while it may still be moving.
@@ -1910,6 +1944,28 @@ function observeProgress(downloadId, row, nowMs) {
 const importDone = (row) => (row.sizeleft ?? 0) === 0 || row.status === "completed"
 const importNeeded = (row) => importDone(row) && ["importPending", "importBlocked", "importFailed"].includes(row.trackedDownloadState)
 
+// The owner's open choices per series: { "<seriesId>": [{ at, blocklist_ids, seeders, episode_ids }] }, best seeded first.
+// A pass replaces what it looked at and leaves other seasons' choices alone.
+// Ids and counts only. house_sweep reads each title back from Sonarr, so nothing written here reaches the owner as text.
+const choicesPath = () => join(dirname(progressPath()), "blocklisted-choices.json")
+function saveChoices(seriesId, choices, scope, nowMs) {
+  try {
+    let all = {}
+    try { all = JSON.parse(readFileSync(choicesPath(), "utf8")) ?? {} } catch { /* first one, or unreadable: start empty */ }
+    if (!choices.length && !all[seriesId]) return
+    const looked = new Set(scope.map((e) => e.id))
+    const others = (Array.isArray(all[seriesId]) ? all[seriesId] : []).filter((c) => !(c?.episode_ids ?? []).some((id) => looked.has(id)))
+    all[seriesId] = [...choices.map((c) => ({ at: nowMs, ...c })), ...others]
+    if (!all[seriesId].length) delete all[seriesId]
+    mkdirSync(dirname(choicesPath()), { recursive: true, mode: 0o700 })
+    const tmp = `${choicesPath()}.tmp-${process.pid}`
+    writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 })
+    renameSync(tmp, choicesPath())
+  } catch (e) {
+    process.stderr.write(`media-mcp: blocklisted choices not saved: ${e.message}\n`)
+  }
+}
+
 async function seriesGrabHistory(seriesId) {
   const list = await sonarr("/history/series", { query: { seriesId, eventType: "grabbed" } })
   return Array.isArray(list) ? list : []
@@ -1921,9 +1977,10 @@ async function runningImportFor(downloadId) {
     && (c.body?.files ?? []).some((f) => String(f.downloadId ?? "").toUpperCase() === String(downloadId).toUpperCase()))
 }
 
-// Map a finished download's files to the wanted episodes by title. Only a file whose name
-// holds exactly one wanted episode title, and the only file holding it, is imported.
-async function importByTitle(seriesId, seriesTitle, downloadId, wantedEps) {
+// Map a finished download's files to the wanted episodes by title. Only a file whose name holds exactly one episode's
+// title, that episode being wanted, and the only file holding it, is imported. A title other episodes share counts only
+// when the name also carries that episode's own number and no other.
+async function importByTitle(seriesId, seriesTitle, downloadId, wantedEps, episodes) {
   if (await runningImportFor(downloadId)) return { action: "import_already_running", download_id: downloadId }
   const rows = await previewRows(seriesId, downloadId)
   const base = seriesBaseTitle(seriesTitle)
@@ -1931,8 +1988,11 @@ async function importByTitle(seriesId, seriesTitle, downloadId, wantedEps) {
   const unmatched = []
   for (const r of rows) {
     const rest = ` ${normalizeTitle(`${r.name ?? ""} ${r.relativePath ?? ""}`)} `.replace(` ${base} `, " ").trim()
-    const ids = wantedEps.filter((e) => episodeTitleIn(rest, e)).map((e) => e.id)
-    if (ids.length === 1) picks.push({ row: r, ids })
+    const titled = episodesTitledIn(rest, episodes)
+    const codes = new Set([...`${r.name ?? ""} ${r.relativePath ?? ""}`.matchAll(/\bS0*([0-9]{1,2})\s*E0*([0-9]{1,3})(?![0-9]|[\s-]*E[0-9]|-[0-9])/gi)].map((m) => `S${code2(Number(m[1]))}E${code2(Number(m[2]))}`))
+    const numbered = codes.size === 1 ? episodes.filter((e) => codes.has(sxe(e)) && hasWord(rest, normalizeTitle(e.title))) : []
+    const ids = (titled.length ? titled : numbered).map((e) => e.id)
+    if (ids.length === 1 && wantedEps.some((e) => e.id === ids[0])) picks.push({ row: r, ids })
     else unmatched.push(r.name ?? r.path)
   }
   const counts = new Map()
@@ -1941,7 +2001,7 @@ async function importByTitle(seriesId, seriesTitle, downloadId, wantedEps) {
   for (const p of picks) if (!unique.includes(p)) unmatched.push(p.row.name ?? p.row.path)
   if (!unique.length) {
     return { action: "import_needs_mapping", download_id: downloadId, unmatched_files: unmatched,
-             note: "No file names an episode title. Map them with media_manual_import (preview, then import by title from media_episodes)." }
+             note: "No file names a title that only one episode has. Map them with media_manual_import (preview, then import by title from media_episodes)." }
   }
   const files = unique.map(({ row: r, ids }) => ({ path: r.path, seriesId, episodeIds: ids, quality: r.quality, languages: r.languages, releaseGroup: r.releaseGroup ?? "",
     indexerFlags: r.indexerFlags ?? 0, releaseType: r.releaseType ?? "unknown", downloadId }))
@@ -2001,7 +2061,9 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   const seriesYear = Number((await attempt("read series", () => sonarr(`/series/${seriesId}`)))?.year) || null
   const season = a.season_number === undefined || a.season_number === null ? null : Number(a.season_number)
-  const scope = (await seriesEpisodes(seriesId, season ?? undefined)).filter((e) => (season === null ? e.seasonNumber > 0 : true))
+  // Every season, even when one was asked for: whether a title names one episode depends on all of them.
+  const episodes = await seriesEpisodes(seriesId)
+  const scope = episodes.filter((e) => (season === null ? e.seasonNumber > 0 : e.seasonNumber === season))
   const aired = (e) => Boolean(e.airDateUtc ?? e.airDate) && Date.parse(e.airDateUtc ?? e.airDate) <= nowMs
   const missing = scope.filter((e) => !e.hasFile && aired(e))
   const wanted = missing.filter((e) => e.monitored)
@@ -2011,6 +2073,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
                  on_shelf: { count: have.length, of: scope.filter(aired).length },
                  ...(missing.length > wanted.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}) }
   if (!wanted.length) {
+    saveChoices(seriesId, [], scope, nowMs)
     return { ...base, goal_met: true, in_flight: [], not_found: [], actions: [],
              summary: `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
              next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them." : "Goal met: nothing is left to get." }
@@ -2052,7 +2115,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const entry = { title: d.row?.title ?? d.title ?? null, download_id: d.row?.downloadId ?? d.key, episodes: ids.map((id) => sxe(byId.get(id))) }
     if (!d.row) { inFlight.push({ ...entry, state: "just_grabbed" }); ids.forEach((id) => covered.add(id)); continue }
     if (importNeeded(d.row)) {
-      const done = mayAct() ? await attempt(`import ${d.row.downloadId}`, () => importByTitle(seriesId, seriesTitle, d.row.downloadId, ids.map((id) => byId.get(id)))) : undefined
+      const done = mayAct() ? await attempt(`import ${d.row.downloadId}`, () => importByTitle(seriesId, seriesTitle, d.row.downloadId, ids.map((id) => byId.get(id)), episodes)) : undefined
       if (done) actions.push(done)
       inFlight.push({ ...entry, state: done?.action === "import_needs_mapping" ? "downloaded_needs_mapping" : done ? "importing" : mayAct() ? "downloaded_import_failed" : "downloaded_import_next_call" })
       if (!done) cutShort = true
@@ -2086,7 +2149,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const consider = (raw) => {
     for (const r of Array.isArray(raw) ? raw : []) {
       if (!r?.guid || candidates.has(r.guid) || rejected.has(r.guid)) continue
-      const m = matchReleaseToEpisodes(r, { seriesId, seriesTitle, seriesYear, wanted: need, have })
+      const m = matchReleaseToEpisodes(r, { seriesId, seriesTitle, seriesYear, wanted: need, have, episodes })
       const sameAsInFlight = inFlightTitles.has(normalizeTitle(r.title))
       if (m.would_match && !sameAsInFlight) blockedMatches.set(r.guid, { raw: r, ids: m.would_match.episode_ids, basis: m.would_match.basis })
       if (m.reject || sameAsInFlight) { rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: sameAsInFlight ? "same_release_as_stalled_download" : m.reject }); continue }
@@ -2229,6 +2292,14 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     if (blockedReport.some((x) => normalizeTitle(x.title) === normalizeTitle(b.raw.title))) continue
     blockedReport.push({ title: b.raw.title ?? null, seeders: b.raw.seeders ?? null, episodes: b.ids.map((id) => sxe(byId.get(id))), blocklist_ids })
   }
+  // Seeded copies he may take only with the owner's yes. The next house_sweep reads them and puts each in the digest.
+  const openIds = new Set(open.map((e) => e.id))
+  const choices = [...blockedLeft.values()].filter(({ b, blocklist_ids }) => (b.raw.seeders ?? 0) > 0 && blocklist_ids.length && b.ids.some((id) => openIds.has(id)))
+    .sort((x, y) => y.b.raw.seeders - x.b.raw.seeders)
+    .map(({ b, blocklist_ids }) => ({ blocklist_ids, seeders: b.raw.seeders, episode_ids: b.ids.filter((id) => openIds.has(id)) }))
+  saveChoices(seriesId, choices, scope, nowMs)
+  const blockedCodes = new Set(blockedReport.flatMap((x) => x.episodes))
+  const nowhere = notFound.filter((e) => !blockedCodes.has(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0
   const moving = inFlight.filter((x) => x.state !== "stalled").length
   const unseeded = actions.filter((x) => x.action === "grabbed" && x.may_never_finish)
@@ -2239,8 +2310,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     moving ? `${moving} download(s) in progress.` : "",
     stuck.length ? `${stuck.length} download(s) stalled with no peers and no other usable release (${stuck.map((s) => `${s.title} at ${s.percent}%`).join("; ")}).` : "",
     timing.length ? `${timing.length} download(s) look stalled and a seeded copy exists (${timing.map((s) => `${s.title} at ${s.percent}%`).join("; ")}); the 30-minute measure has started.` : "",
-    notFound.length ? `No usable release found for ${notFound.map((e) => e.code).join(", ")}.` : "",
-    blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders)`).join("; ")}.` : "",
+    nowhere.length ? `No usable release found for ${nowhere.map((e) => e.code).join(", ")}.` : "",
+    blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders) for ${x.episodes.join(", ")}`).join("; ")}.${choices.length ? " Whether to try a seeded one again is the owner's choice; house_sweep now lists it as a finding." : ""}` : "",
     deferred.size || unsearched.length ? `${deferred.size + unsearched.length} episode(s) not handled yet in this pass.` : "",
     errors.length ? `${errors.length} step(s) failed: ${errors.map((x) => x.step).join("; ")}.` : "",
   ].filter(Boolean).join(" ")
@@ -2258,10 +2329,11 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const blockedHint = !blockedReport.length ? ""
     : ownerRetry ? " The owner's retry could not take the blocklisted release back (see errors and blocklisted_matches)."
     : " The only matching release is on the blocklist; media_fill_missing with retry_blocklisted set to the asker's own words takes it off and grabs it."
-  return { ...base, goal_met: false, in_flight: inFlight, not_found: notFound, actions,
+  // The answer comes before the lists: a long series lists hundreds of unmonitored episodes.
+  return { summary, next_step: nextStep + blockedHint, ...base, goal_met: false, in_flight: inFlight, not_found: notFound, actions,
            ...(deferred.size ? { deferred: need.filter((e) => deferred.has(e.id)).map(code) } : {}), ...(unsearched.length ? { unsearched: unsearched.map(code) } : {}),
            searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
-           ...(errors.length ? { errors } : {}), ...(incomplete ? { incomplete: true } : {}), summary, next_step: nextStep + blockedHint, held: passHeld }
+           ...(errors.length ? { errors } : {}), ...(incomplete ? { incomplete: true } : {}), held: passHeld }
 }
 
 // ------------------------------------------------- tool: quality profiles
