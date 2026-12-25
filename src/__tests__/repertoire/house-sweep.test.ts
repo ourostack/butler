@@ -203,6 +203,15 @@ describe("runHouseSweep queue findings", () => {
       expect(await ids({ ...replaced, history: [failed(2, { date: iso(-HOUR), downloadId: "CD" }), failed(1)] })).toEqual(["downloads:sonarr:failed:2"])
       // His own stall repair grabs the new copy first and fails the old one just after.
       expect(await ids({ history: [failed(1, { date: iso(-DAY + 2000) })], grabs: [grab(), grab({ date: iso(-DAY), downloadId: "cd" })] })).toEqual([])
+      // Its own grab is older than the history read here, so any grab in it came later.
+      expect(await ids({ history: [failed(1, { date: iso(-HOUR), downloadId: "old" })], grabs: [grab()] })).toEqual([])
+      // The same download, allowed and grabbed again after it failed: only a failure after that second grab is news.
+      const again = [grab(), grab({ date: iso(-DAY) })]
+      expect(await ids({ history: [failed(1)], grabs: again })).toEqual([])
+      expect(await ids({ history: [failed(2, { date: iso(-HOUR) }), failed(1)], grabs: again })).toEqual(["downloads:sonarr:failed:2"])
+      // A failure that names no download goes by its own time.
+      expect(await ids({ history: [failed(1, { downloadId: undefined })], grabs: [grab()] })).toHaveLength(1)
+      expect(await ids({ history: [failed(1, { downloadId: undefined })], grabs: [grab({ date: iso(-DAY) })] })).toEqual([])
       // A test push replaces nothing.
       expect(await ids({ history: [failed(1)], grabs: [{ ...push(), date: iso(-DAY), downloadId: "cd" }] })).toEqual(["downloads:sonarr:failed:1"])
     })
@@ -234,10 +243,12 @@ describe("runHouseSweep queue findings", () => {
     })
     it("is told once, even when another copy has more seeders the next day", async () => {
       record()
-      const first = await found()
+      const blocklist = { records: [77, 78].map((id) => ({ id, seriesId: 4, episodeIds: [40], sourceTitle: `Copy${id}` })) }
+      const first = await found({ blocklist })
       writeLedger(root, { [first!.id]: { fingerprint: first!.fingerprint, reportedAt: iso(0) } })
       record({ blocklist_ids: [78], seeders: 9 })
-      expect((await found({ blocklist: { records: [{ id: 78, seriesId: 4, sourceTitle: "Another" }] } }))!.alreadyReported).toBe(true)
+      const next = await found({ blocklist })
+      expect(next).toMatchObject({ alreadyReported: true, summary: expect.stringContaining("Copy78") })
     })
     it("goes once the episode is here, on its way, unmonitored or another show's, the copy is off the blocklist, or the record is old", async () => {
       record()
@@ -268,13 +279,32 @@ describe("runHouseSweep queue findings", () => {
         fs.mkdirSync(path.dirname(file()), { recursive: true })
         fs.writeFileSync(file(), JSON.stringify({ 4: [{ at: NOW, blocklist_ids: [77], seeders: a, episode_ids: [40] }, { at: NOW, blocklist_ids: [78], seeders: b, episode_ids: [41] }, { at: NOW, blocklist_ids: [79], seeders: 1, episode_ids: [41] }] }))
       }
-      const routes = { sonarr: sonarr({ history: [], episodes: [episode(), episode({ id: 41, episodeNumber: 4 })], blocklist: { records: [77, 78, 79].map((id) => ({ id, seriesId: 4, sourceTitle: `Copy${id}` })) } }) }
+      const routes = { sonarr: sonarr({ history: [], episodes: [episode(), episode({ id: 41, episodeNumber: 4 })], blocklist: { records: [[77, 40], [78, 41], [79, 41]].map(([id, one]) => ({ id, seriesId: 4, episodeIds: [one], sourceTitle: `Copy${id}` })) } }) }
       const read = async () => (await sweep({}, routes)).findings.map((f) => [f.id, f.fingerprint, /Copy\d+/u.exec(f.summary)![0]])
       both(6, 5)
       const first = await read()
       expect(first.map(([id, , copy]) => [id, copy])).toEqual([["choice:sonarr:4:40", "Copy77"], ["choice:sonarr:4:41", "Copy78"]])
       both(5, 6)
       expect(await read()).toEqual(first)
+    })
+    it("asks again when a copy covers another episode too, or when the copy the owner allowed failed as well", async () => {
+      record()
+      const first = await found()
+      writeLedger(root, { [first!.id]: { fingerprint: first!.fingerprint, reportedAt: iso(0) } })
+      const row = { id: 77, seriesId: 4, episodeIds: [40], sourceTitle: "Copy77" }
+      expect((await found({ blocklist: { records: [row] } }))!.alreadyReported).toBe(true)
+      expect((await found({ blocklist: { records: [{ ...row, id: 90 }, row] } }))!.alreadyReported).toBe(false)
+      expect((await found({ blocklist: { records: [{ ...row, id: 90, episodeIds: [55] }, row] } }))!.alreadyReported).toBe(true)
+      fs.writeFileSync(file(), JSON.stringify({ 4: [{ at: NOW, blocklist_ids: [77], seeders: 9, episode_ids: [40] }, { at: NOW, blocklist_ids: [78], seeders: 2, episode_ids: [40, 41] }] }))
+      const pack = await found({ episodes: [episode(), episode({ id: 41, episodeNumber: 4 })], blocklist: { records: [row, { id: 78, seriesId: 4, sourceTitle: "Pack78" }] } })
+      expect(pack).toMatchObject({ alreadyReported: false, summary: expect.stringMatching(/S02E03 and 1 more: .*Pack78/u) })
+    })
+    it("is not hidden by a test release for the same episode", async () => {
+      record()
+      const queue = [{ id: 9, seriesId: 4, episodeId: 40, downloadId: "AB", size: 10, sizeleft: 10, status: "failed" }]
+      const grabs = [{ eventType: "grabbed", date: iso(-HOUR), episodeId: 40, downloadId: "ab", data: { releaseSource: "ReleasePush", downloadUrl: "http://127.0.0.1:1/x" } }]
+      expect(await found({ queue, grabs })).toBeDefined()
+      expect(await found({ queue })).toBeUndefined()
     })
   })
 

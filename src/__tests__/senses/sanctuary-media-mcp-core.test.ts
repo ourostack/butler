@@ -1320,12 +1320,17 @@ describe("media MCP — media_fill_missing", () => {
       ["Night Two Results", "Night 2 Results", "Night 2 Results"],
       ["Live Finale (2)", "Live Finale", "Live Finale"],
       ["Grand Kite Pt. II", "Grand Kite", "Grand Kite Part II"],
+      ["Semi-Finals", "Semifinals", "Semifinals"],
+      ["Grey Kites Fly", "Gray Kites Fly", "Gray Kites Fly"],
+      ["Week Sixteen", "Week 16", "Week 16"],
+      ["Kites of Twenty-One", "Kites of 21", "Kites of 21"],
+      ["Kite Gala", "Kite Gala 2", "Kite Gala 2"],
     ])("does not tell %s from %s by name", (other, own, inName) => {
       const first = ep(301, 1, 2, other)
       const wanted = ep(401, 2, 2, own)
       const ctx = { seriesId: 191, seriesTitle: "The Kite Show", wanted: [wanted], have: [], episodes: [first, wanted] }
       expect(mod.matchReleaseToEpisodes(pick("w", `The Kite Show S01E02 ${inName} 1080p`, 5, 301), ctx)).toEqual({ reject: "holds_other_episodes" })
-      expect(mod.matchReleaseToEpisodes(pick("r", `The Kite Show S02E02 ${inName} 1080p`, 5, 401), ctx)).toEqual({ episode_ids: [401], basis: "sonarr_parse" })
+      expect(mod.matchReleaseToEpisodes(pick("r", `The Kite Show S02E02 ${inName} 1080p`, 5, 401), ctx)).toMatchObject({ episode_ids: [401] })
     })
 
     it("does not take one episode named by season and year for the whole season", () => {
@@ -1333,7 +1338,28 @@ describe("media MCP — media_fill_missing", () => {
       const match = (title: string, wanted = all) => mod.matchReleaseToEpisodes(rel("p", title, 5), { seriesId: 191, seriesTitle: "The Kite Show", wanted, have: [], episodes: all })
       expect(match("The Kite Show Season 2 2020 Week 3 1080p")).toEqual({ episode_ids: [401], basis: "season_and_air_year" })
       expect(match("The Kite Show Season 2 2020 Week 3 1080p", [all[1]])).toEqual({ reject: "no_episode_match" })
+      expect(match("The Kite Show Season 2 2020 Week Three 1080p")).toEqual({ episode_ids: [401], basis: "season_and_air_year" })
       expect(match("The Kite Show Season 2 2020 1080p")).toEqual({ episode_ids: [401, 402], basis: "season_and_air_year" })
+    })
+
+    it("still takes a title over wrong numbering when the numbered episode is clearly another one", () => {
+      const match = (title: string, episodes: any[], mapped: number) => mod.matchReleaseToEpisodes(pick("t", title, 5, mapped), { seriesId: 191, seriesTitle: "The Kite Show", wanted: [episodes[1]], have: [], episodes })
+      const byTitle = { episode_ids: [401], basis: "episode_title" }
+      expect(match("The Kite Show S02E04 Kite Wedding 1080p", [ep(400, 2, 4, "Kite Weekend"), ep(401, 2, 5, "Kite Wedding")], 400)).toEqual(byTitle)
+      expect(match("The Kite Show S02E04 Kite Gala Part 2 1080p", [ep(400, 2, 4, "Kite Gala Part 1"), ep(401, 2, 5, "Kite Gala Part 2")], 400)).toEqual(byTitle)
+      expect(match("The Kite Show S09E09 Kite Gala 2 1080p", [ep(400, 2, 4, "Kite Gala"), ep(401, 2, 5, "Kite Gala 2")], 999)).toEqual(byTitle)
+      expect(match("The Kite Show S02E04 Tartine 1080p", [ep(400, 2, 4, "X"), ep(401, 2, 5, "Tartine")], 400)).toEqual(byTitle)
+    })
+
+    it("does not import a file its number gives to another season's nearly same title", async () => {
+      episodes = [ep(301, 1, 3, "Grey Kites Fly"), ep(401, 2, 3, "Gray Kites Fly", { monitored: true })]
+      queue = [packRow(9, 401, { sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked", downloadId: "D1", title: "The Kite Show" })]
+      manual = [{ path: "/d/a.mkv", name: "The Kite Show S01E03 Gray Kites Fly 1080p", quality: q, languages: langs }]
+      await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
+      expect(calls.filter((c) => c.method === "POST" && c.url.includes("/command") && c.body.files)).toEqual([])
+      manual = [{ path: "/d/a.mkv", name: "The Kite Show S02E03 Gray Kites Fly 1080p", quality: q, languages: langs }]
+      await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
+      expect(calls.filter((c) => c.method === "POST" && c.url.includes("/command") && c.body.files)).toHaveLength(1)
     })
 
     it("imports a shared title only into the episode whose number the file carries", async () => {

@@ -26,7 +26,7 @@ export const PARITY_MAX_AGE_DAYS = 45
 export const MISSING_GRACE_DAYS = 3
 export const FAILED_HISTORY_DAYS = 3
 /** Grabs are read back further than failures, so a failure's own grab, which says where the release came from, is found too. */
-const GRAB_HISTORY_DAYS = 10
+const GRAB_HISTORY_DAYS = 30
 /** A choice older than this was not found again by a later fill, which the daily sweep runs. */
 const CHOICE_MAX_AGE_DAYS = 2
 export const GRANT_WARNING_DAYS = 7
@@ -205,6 +205,9 @@ function isTestPush(grab: Dict): boolean {
   try { return /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/u.test(new URL(text(data.downloadUrl)).hostname) } catch { return false }
 }
 
+const testDownloadIds = (grabsPayload: unknown): Set<string> =>
+  new Set(records(grabsPayload).filter((grab) => grab.eventType === "grabbed" && isTestPush(grab)).map((grab) => lower(grab.downloadId)).filter(Boolean))
+
 interface ArrSummary {
   queue: { total: number; stalled: number; importProblems: number }
   findings: Omit<Finding, "alreadyReported">[]
@@ -226,10 +229,10 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   let importProblems = 0
   const inFlight = new Set<number>()
   const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
-  const testDownloads = new Set(grabs.filter(isTestPush).map((grab) => lower(grab.downloadId)).filter(Boolean))
+  const testDownloads = testDownloadIds(grabsPayload)
   for (const item of items) {
     const queueId = num(item.id)
-    if (queueId === null || testDownloads.has(lower(item.downloadId))) continue
+    if (queueId === null) continue
     const subjectId = num(service === "sonarr" ? item.seriesId : item.movieId)
     if (subjectId !== null) inFlight.add(subjectId)
     const key = `${service}:${queueId}`
@@ -281,13 +284,14 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const wantedFilms = new Set(records(missingPayload).filter((row) => row.monitored !== false && row.isAvailable !== false).map((row) => num(row.id)))
   const filmsOffered = new Set<number>()
   const lastGrab = new Map<number, number>()
-  const grabbedAt = new Map<string, number>()
+  const grabTimes = new Map<string, number[]>()
   for (const grab of grabs) {
     const itemId = num(service === "sonarr" ? grab.episodeId : grab.movieId)
     if (itemId === null || isTestPush(grab)) continue
     const at = Date.parse(text(grab.date)) || 0
     lastGrab.set(itemId, Math.max(lastGrab.get(itemId) ?? 0, at))
-    if (lower(grab.downloadId)) grabbedAt.set(`${lower(grab.downloadId)}:${itemId}`, at)
+    const key = `${lower(grab.downloadId)}:${itemId}`
+    grabTimes.set(key, [...(grabTimes.get(key) ?? []), at])
   }
   for (const event of records(historyPayload)) {
     const when = Date.parse(text(event.date))
@@ -296,11 +300,15 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
     if (subjectId !== null && inFlight.has(subjectId)) continue
     if (testDownloads.has(lower(event.downloadId))) continue
-    // Another grab came after this one's own, so it was replaced (a stalled download is failed just after its
-    // replacement is grabbed, so the failure's own time would not show that). While that sat in the queue the failure was only hidden, and it came back as news
-    // once the queue emptied; how the later grab went is what counts, and it has its own event if it failed too.
+    // Another grab came after this one's own, so it was replaced: a stalled download is failed just after its replacement
+    // is grabbed, so the failure's own time would not show that. While the replacement sat in the queue the failure was
+    // only hidden, and it came back as news once the queue emptied. How the later grab went is what counts, and it has its
+    // own event if it failed too.
     const itemId = num(service === "sonarr" ? event.episodeId : event.movieId)
-    if (itemId !== null && (lastGrab.get(itemId) ?? 0) > (grabbedAt.get(`${lower(event.downloadId)}:${itemId}`) ?? when)) continue
+    // The same download can be grabbed again after it failed, so its own grab is the last one before the failure; none in
+    // the history read here means it is older than all of it.
+    const ownGrab = lower(event.downloadId) ? Math.max(0, ...(grabTimes.get(`${lower(event.downloadId)}:${itemId}`) ?? []).filter((at) => at <= when)) : when
+    if (itemId !== null && (lastGrab.get(itemId) ?? 0) > ownGrab) continue
     // The owner's choice for this episode says more than "a download failed", and that line's fix has already run.
     if (service === "sonarr" && itemId !== null && chosenEpisodes.has(itemId)) continue
     // A film is searched for once, and only while Radarr still wants it: a search would fetch another copy of one already here.
@@ -344,20 +352,23 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
   for (const seriesId of new Set(open.map((choice) => choice.seriesId))) {
     const blocklist = records(await arrGet("sonarr", creds, `/blocklist?seriesIds=${seriesId}&page=1&pageSize=1000`, fetchImpl))
     const episodes = records(await arrGet("sonarr", creds, `/episode?seriesId=${seriesId}&includeSeries=true`, fetchImpl))
-    for (const choice of open.filter((one) => one.seriesId === seriesId).sort((a, b) => b.seeders - a.seeders)) {
+    for (const choice of open.filter((one) => one.seriesId === seriesId).sort((a, b) => b.episodeIds.length - a.episodeIds.length || b.seeders - a.seeders)) {
       const wanted = episodes.filter((episode) => choice.episodeIds.includes(num(episode.id) ?? 0) && episode.seriesId === seriesId && episode.monitored === true && episode.hasFile !== true && !taken.has(num(episode.id)))
       const entry = blocklist.find((row) => choice.blocklistIds.includes(num(row.id) ?? 0) && row.seriesId === seriesId)
       if (wanted.length === 0 || !entry) continue
-      // The best seeded copy speaks for its episodes; a second copy of the same ones is not a second question.
+      // The copy with the most episodes speaks for them, then the best seeded: a second copy of the same ones is not a
+      // second question, and seeders trading places between looks does not change which episodes are asked about together.
       for (const episode of wanted) { taken.add(num(episode.id)); chosen.add(num(episode.id)!) }
       const pad = (value: unknown): string => String(num(value) ?? 0).padStart(2, "0")
-      // Named by its first episode, not by the copy: two copies whose seeders trade places are still one choice, told once.
+      // Told once, whichever copy is best that day; told again when it covers other episodes, or when another copy of them was
+      // ruled out since, as when the one the owner allowed failed too.
       const id = `choice:sonarr:${seriesId}:${Math.min(...wanted.map((episode) => num(episode.id)!))}`
+      const ruledOut = Math.max(...blocklist.filter((row) => row === entry || list(row.episodeIds).some((one) => wanted.some((episode) => episode.id === one))).map((row) => num(row.id) ?? 0))
       const name = clip(text(dict(wanted[0]!.series).title) || "A show", 50)
       findings.push({
         id, area: "missing", severity: "warn", next: "owner",
         summary: `${name} S${pad(wanted[0]!.seasonNumber)}E${pad(wanted[0]!.episodeNumber)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}: the only right copy is one that was ruled out before, ${clip(safe(text(entry.sourceTitle)), 80)} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`,
-        fingerprint: fingerprintOf(id, "blocked"),
+        fingerprint: fingerprintOf(id, `${wanted.map((episode) => num(episode.id)).join(",")}:${ruledOut}`),
       })
     }
   }
@@ -562,12 +573,14 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     if (!creds) { queue[service] = { unavailable: "no credentials" }; unavailable(service, "no credentials in the media credential file"); continue }
     try {
       const sonarr = service === "sonarr"
-      const [queuePayload, missingPayload, historyPayload, grabsPayload] = await Promise.all([
+      const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
         arrGet(service, creds, sonarr ? "/queue?pageSize=200&includeSeries=true" : "/queue?pageSize=200&includeMovie=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
         arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
       ])
+      const tests = testDownloadIds(grabsPayload)
+      const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
       const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, nowMs, progress, nextProgress)
       queue[service] = summary.queue
