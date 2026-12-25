@@ -2560,7 +2560,7 @@ async function sizesToPutBack(resolution) {
     const to = Object.fromEntries(Object.entries(from).map(([key, now]) => [key, lowered.some((x) => x[key] === now) ? own[key] : now]))
     // Sonarr turns down a minimum over the preferred size, or either over the maximum, so a number somebody chose comes first.
     if (to.max && to.preferred > to.max) to.preferred = to.max
-    to.min = Math.min(to.min, to.preferred || Infinity, to.max || Infinity)
+    if (to.min) to.min = Math.min(to.min, to.preferred || Infinity, to.max || Infinity)
     const changed = Object.keys(from).filter((key) => from[key] !== to[key])
     const only = (sizes) => Object.fromEntries(changed.map((key) => [key, sizes[key]]))
     return changed.length ? [{ body: { ...d, minSize: to.min, preferredSize: to.preferred, maxSize: to.max }, shown: { quality: d.quality.name, from: only(from), to: only(to) } }] : []
