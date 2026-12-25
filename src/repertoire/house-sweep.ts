@@ -379,29 +379,39 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
   return { findings, episodes: chosen }
 }
 
-/** Season packs that came in over the owner's size limit. Sonarr can't weigh a pack per episode, so nothing stops one before it is grabbed. */
-async function packsOverLimit(creds: ArrCredentials, grabsPayload: unknown, nowMs: number, fetchImpl: typeof fetch): Promise<Omit<Finding, "alreadyReported">[]> {
+/** The size limits the owner has set for Sonarr, oldest first, from the media tool's audit file. */
+function sizeLimitsSet(agentRoot: string): Dict[] {
+  try {
+    return fs.readFileSync(path.join(agentRoot, "state", "media", "quality-profile-audit.ndjson"), "utf8").trim().split("\n").map((line) => dict(JSON.parse(line)))
+      .filter((line) => line.action === "set_size_limit" && line.kind === "series" && line.planned)
+  } catch { return [] }
+}
+
+/** Packs Sonarr picked itself that average over the owner's size limit, which it can't weigh per episode. */
+function packsOverLimit(agentRoot: string, grabsPayload: unknown, historyPayload: unknown, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  const limits = sizeLimitsSet(agentRoot)
+  const failed = new Set(records(historyPayload).map((event) => lower(event.downloadId)))
   const packs = new Map<string, Dict[]>()
   for (const grab of records(grabsPayload)) {
-    if (grab.eventType !== "grabbed" || !lower(grab.downloadId) || isTestPush(grab) || nowMs - Date.parse(text(grab.date)) > FAILED_HISTORY_DAYS * DAY_MS) continue
-    packs.set(lower(grab.downloadId), [...(packs.get(lower(grab.downloadId)) ?? []), grab])
+    const download = lower(grab.downloadId)
+    // A copy somebody picked is their choice, and its history may hold only the episodes they wanted from the pack.
+    if (grab.eventType !== "grabbed" || !download || failed.has(download) || /^(?:InteractiveSearch|ReleasePush)$/u.test(text(dict(grab.data).releaseSource)) || nowMs - Date.parse(text(grab.date)) > FAILED_HISTORY_DAYS * DAY_MS) continue
+    packs.set(download, [...(packs.get(download) ?? []), grab])
   }
-  const several = [...packs].map(([download, rows]) => ({ download, grab: rows[0]!, episodes: new Set(rows.map((row) => num(row.episodeId))).size })).filter((pack) => pack.episodes > 1)
-  if (several.length === 0) return []
-  // The media tool names the format it sets "Size limit 1080p: 5 GB", so Sonarr itself says what the limit is.
-  const limits = new Map(records(await arrGet("sonarr", creds, "/customformat", fetchImpl)).flatMap((format) => {
-    const named = /^Size limit (\d+)p: ([\d.]+) GB$/u.exec(text(format.name))
-    return named ? [[Number(named[1]), Number(named[2])] as const] : []
-  }))
-  return several.flatMap(({ download, grab, episodes }) => {
-    const resolution = num(dict(dict(grab.quality).quality).resolution) ?? 0
-    const limit = limits.get(resolution)
+  return [...packs].flatMap(([download, rows]) => {
+    const grab = rows[0]!
+    const episodes = new Set(rows.map((row) => num(row.episodeId))).size
+    const resolution = num(dict(dict(grab.quality).quality).resolution)
+    const set = limits.filter((line) => line.resolution === resolution)
+    const limit = num(set.at(-1)?.max_gb)
+    const then = num(set.filter((line) => Date.parse(text(line.at)) <= Date.parse(text(grab.date))).at(-1)?.max_gb)
     const each = Number(dict(grab.data).size) / 1e9 / episodes
-    if (limit === undefined || !(each > limit)) return []
+    // Over the limit there was when it was picked, and over today's.
+    if (episodes < 2 || !limit || !then || !(each > Math.max(limit, then))) return []
     const id = `downloads:sonarr:pack:${download}`
     return [{
       id, area: "downloads", severity: "info", next: "owner", fingerprint: fingerprintOf(id, "over-limit"),
-      summary: `Sonarr took a pack of ${episodes} episodes at about ${each.toFixed(1)} GB each, over your ${limit} GB limit for ${resolution}p: ${clip(text(grab.sourceTitle), 90)}. Want me to look for a smaller copy?`,
+      summary: `Sonarr took a pack of ${episodes} episodes at about ${each.toFixed(2)} GB each, over your ${limit} GB limit for ${resolution}p: ${clip(text(grab.sourceTitle), 90)}. Want me to look for a smaller copy?`,
     } satisfies Omit<Finding, "alreadyReported">]
   })
 }
@@ -615,7 +625,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
       const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, nowMs, progress, nextProgress)
       queue[service] = summary.queue
-      findings.push(...choices.findings, ...summary.findings, ...(sonarr ? await packsOverLimit(creds, grabsPayload, nowMs, fetchImpl) : []))
+      findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
       moving.push(...summary.moving)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)

@@ -63,7 +63,7 @@ function fakeFetch(routes: { sonarr?: Routes; radarr?: Routes; fail?: "sonarr" |
     const service = url.startsWith("http://sonarr") ? "sonarr" : "radarr"
     if (routes.fail === service) return { ok: false, status: routes.status ?? 500, json: async () => ({}) }
     const table = (routes[service] ?? {}) as Routes
-    const key = url.includes("/history/since") ? "grabs" : url.includes("/customformat") ? "formats" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
+    const key = url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
     return { ok: true, status: 200, json: async () => table[key] ?? { records: [] } }
   }) as unknown as typeof fetch
 }
@@ -276,20 +276,29 @@ describe("runHouseSweep queue findings", () => {
       await sweep({ now: () => NOW + HOUR }, { sonarr: sonarr() })
       expect(choiceSinceSweep(root, "live", NOW + HOUR)).toBe(false)
     })
-    it("names a pack that came in over the size limit per episode, and nothing else", async () => {
-      const pack = (downloadId: string, gb: number, episodes: number[], over: Record<string, unknown> = {}) => episodes.map((episodeId) => ({ eventType: "grabbed", date: iso(-DAY), episodeId, downloadId, sourceTitle: `Kite.Show.${downloadId}`, quality: { quality: { resolution: 1080 } }, data: { indexer: "Lime", size: String(gb * 1e9) }, ...over }))
-      const packs = async (grabs: unknown[], formats: unknown = [{ name: "Not English" }, { name: "Size limit 1080p: 5 GB" }]) =>
-        (await sweep({}, { sonarr: { grabs, formats } })).findings.filter((f) => f.id.startsWith("downloads:sonarr:pack:"))
+    it("names a pack Sonarr picked over the size limit per episode, and nothing else", async () => {
+      const limit = (max_gb: number, days: number, over: Record<string, unknown> = {}) => JSON.stringify({ action: "set_size_limit", kind: "series", resolution: 1080, at: iso(-days * DAY), max_gb, planned: {}, ...over })
+      const audit = (...lines: string[]) => {
+        fs.mkdirSync(path.join(root, "state", "media"), { recursive: true })
+        fs.writeFileSync(path.join(root, "state", "media", "quality-profile-audit.ndjson"), `${lines.join("\n")}\n`)
+      }
+      const pack = (downloadId: string, gb: number, episodes: number[], over: Record<string, unknown> = {}, source = "Search") => episodes.map((episodeId) => ({ eventType: "grabbed", date: iso(-DAY), episodeId, downloadId, sourceTitle: `Kite.Show.${downloadId}`, quality: { quality: { resolution: 1080 } }, data: { indexer: "Lime", releaseSource: source, size: String(gb * 1e9) }, ...over }))
+      const packs = async (grabs: unknown[]) => (await sweep({}, { sonarr: { grabs, history: [{ downloadId: "BROKEN" }] } })).findings.filter((f) => f.id.startsWith("downloads:sonarr:pack:"))
       const grabs = [
         ...pack("OVER", 12, [1, 2]), ...pack("within", 10, [1, 2]), ...pack("single", 9, [3, 3]), ...pack("uhd", 40, [1, 2], { quality: { quality: { resolution: 2160 } } }),
-        ...pack("odd", 40, [1, 2], { quality: null }), ...pack("unsized", 0, [1, 2], { data: {} }), ...pack("old", 40, [1, 2], { date: iso(-10 * DAY) }), ...pack("", 40, [1, 2]),
-        ...pack("test", 40, [1, 2], { data: { releaseSource: "ReleasePush", downloadUrl: "http://127.0.0.1:1/x", size: "40000000000" } }), ...pack("failed", 40, [1, 2], { eventType: "downloadFailed" }),
+        ...pack("unsized", 0, [1, 2], { data: {} }), ...pack("old", 40, [1, 2], { date: iso(-10 * DAY) }), ...pack("", 40, [1, 2]), ...pack("broken", 40, [1, 2]),
+        ...pack("chosen", 40, [1, 2], {}, "InteractiveSearch"), ...pack("test", 40, [1, 2], {}, "ReleasePush"), ...pack("failed", 40, [1, 2], { eventType: "downloadFailed" }),
       ]
+      expect(await packs(grabs)).toEqual([])
+      audit(limit(5, 5), limit(9, 2, { kind: "movie" }), limit(9, 2, { planned: undefined }))
       const found = await packs(grabs)
       expect(found).toMatchObject([{ id: "downloads:sonarr:pack:over", severity: "info", next: "owner", alreadyReported: false }])
-      expect(found[0]!.summary).toBe("Sonarr took a pack of 2 episodes at about 6.0 GB each, over your 5 GB limit for 1080p: Kite.Show.OVER. Want me to look for a smaller copy?")
-      expect(await packs(grabs, [])).toEqual([])
-      expect(await packs(pack("single", 9, [3]))).toEqual([])
+      expect(found[0]!.summary).toBe("Sonarr took a pack of 2 episodes at about 6.00 GB each, over your 5 GB limit for 1080p: Kite.Show.OVER. Want me to look for a smaller copy?")
+      // Picked before the limit, before it was lowered, or under one since raised or taken off.
+      for (const lines of [[limit(5, 0)], [limit(8, 5), limit(5, 0)], [limit(5, 5), limit(8, 0)], [limit(5, 5), limit(0, 0)]]) {
+        audit(...lines)
+        expect(await packs(grabs)).toEqual([])
+      }
     })
     it("names each episode's own copy, asks once about two copies of one, and keeps ids when seeders trade places", async () => {
       const both = (a: number, b: number) => {

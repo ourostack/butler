@@ -133,7 +133,7 @@ describe("media MCP: a size limit", () => {
     const applied = await set()
     expect(applied).toMatchObject({ result: "applied", dry_run: false })
     expect(applied.apps.map((x: any) => x.after)).toEqual(preview.apps.map((x: any) => x.after))
-    expect(applied.apps[1].season_packs).toContain("it may take one that averages more. house_sweep names any that did")
+    expect(applied.apps[1].season_packs).toContain("it may take one that averages more. house_sweep names those Sonarr picked itself")
     expect(applied.applies_to).toContain("Files already on the shelf")
     const before = writes.length
     expect(await set()).toMatchObject({ result: "unchanged" })
@@ -212,40 +212,64 @@ describe("media MCP: a size limit", () => {
     expect(apps.sonarr!.profiles[0].cutoffFormatScore).toBe(0)
   })
 
-  // Through 0.2.0-alpha.64 a limit lowered Sonarr's sizes per minute too, and wrote both down.
-  const lowered = (over: any = {}) => {
-    const sizes = () => apps.sonarr!.definitions.slice(0, 3).map((d) => ({ id: d.id, quality: d.quality.name, min: d.minSize, preferred: d.preferredSize, max: d.maxSize }))
-    const own = sizes()
-    for (const d of apps.sonarr!.definitions.slice(0, 3)) Object.assign(d, { preferredSize: Math.min(d.preferredSize, 90), maxSize: 90 })
-    writeFileSync(auditPath, `${JSON.stringify({ action: "set_size_limit", kind: "series", resolution: 1080, max_gb: 5, before: { max_gb: null, profiles: [{ id: 4, cutoff_format_score: 0 }], mb_per_minute: own }, planned: { max_gb: 5, mb_per_minute: sizes() }, ...over })}\n`, { flag: "a" })
-  }
+  // Through 0.2.0-alpha.64 a limit lowered Sonarr's sizes per minute too, and wrote both down before changing either.
+  const sizes = () => apps.sonarr!.definitions.slice(0, 3).map((d) => ({ id: d.id, quality: d.quality.name, min: d.minSize, preferred: d.preferredSize, max: d.maxSize }))
+  const oldLine = (from: number | null, max_gb: number, before: any, planned: any) =>
+    writeFileSync(auditPath, `${JSON.stringify({ action: "set_size_limit", kind: "series", resolution: 1080, max_gb, before: { max_gb: from, profiles: [], mb_per_minute: before }, planned: { max_gb: max_gb || null, mb_per_minute: planned } })}\n`, { flag: "a" })
+  const at = (own: any[], max: number) => own.map((x) => ({ ...x, preferred: Math.min(x.preferred, max), max: Math.min(x.max ?? max, max) }))
+  const put = (wanted: any[]) => wanted.forEach((x, i) => Object.assign(apps.sonarr!.definitions[i], { minSize: x.min, preferredSize: x.preferred, maxSize: x.max }))
+  const oldLimit = () => { const own = sizes(); oldLine(null, 5, own, at(own, 90)); put(at(own, 90)); return own }
 
   it.each([5, 0])("puts back the sizes per minute an earlier version lowered, in one call (max_gb %i)", async (max_gb) => {
     await set()
-    const original = structuredClone(apps.sonarr!.definitions)
-    lowered()
-    const preview = await set({ max_gb, dry_run: true })
-    expect(preview.apps[1]).toMatchObject({ result: "would_apply", mb_per_minute_put_back: [{ quality: "HDTV-1080p", from: 90, to: 150 }, { quality: "WEBDL-1080p", from: 90, to: 150 }, { quality: "Bluray-1080p Remux", from: 90, to: null }] })
-    expect((await set({ max_gb })).apps[1]).toMatchObject({ result: "applied", mb_per_minute_put_back: preview.apps[1].mb_per_minute_put_back })
-    expect(apps.sonarr!.definitions).toEqual(original)
-    const again = await set({ max_gb })
-    expect(again.apps[1].result).toBe("unchanged")
-    expect(again.apps[1].mb_per_minute_put_back).toBeUndefined()
+    const own = oldLimit()
+    const back = [{ quality: "HDTV-1080p", from: { max: 90 }, to: { max: 150 } }, { quality: "WEBDL-1080p", from: { max: 90 }, to: { max: 150 } }, { quality: "Bluray-1080p Remux", from: { preferred: 90, max: 90 }, to: { preferred: 95, max: null } }]
+    expect((await set({ max_gb, dry_run: true })).apps[1]).toMatchObject({ result: "would_apply", mb_per_minute_put_back: back })
+    expect((await set({ max_gb })).apps[1]).toMatchObject({ result: "applied", mb_per_minute_put_back: back })
+    expect(sizes()).toEqual(own)
+    // Put back once: the same numbers set by hand afterwards are somebody's choice.
+    put(at(own, 90))
+    expect((await set({ max_gb })).apps[1]).not.toHaveProperty("mb_per_minute_put_back")
+    expect(sizes()).toEqual(at(own, 90))
   })
 
-  it("leaves a size somebody changed since, and one the record does not cover", async () => {
+  it("finishes putting them back when the first call stops half way", async () => {
     await set()
-    lowered()
-    apps.sonarr!.definitions[0].maxSize = 120
-    apps.sonarr!.definitions[1].preferredSize = 60
-    apps.sonarr!.definitions.push({ id: 99, quality: { id: 99, name: "New-1080p", resolution: 1080 }, minSize: 0 })
-    expect((await set()).apps[1].mb_per_minute_put_back).toEqual([{ quality: "Bluray-1080p Remux", from: 90, to: null }])
-    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([120, 90, null, 350, undefined])
+    const own = oldLimit()
+    fail = (method, url) => method === "PUT" && url.includes("/qualitydefinition/15")
+    const stopped = (await set()).apps[1]
+    expect(stopped.result).toBe("failed")
+    expect(stopped).not.toHaveProperty("mb_per_minute_put_back")
+    fail = () => false
+    expect((await set()).apps[1].mb_per_minute_put_back.map((x: any) => x.quality)).toEqual(["WEBDL-1080p", "Bluray-1080p Remux"])
+    expect(sizes()).toEqual(own)
+  })
+
+  it.each([["changing it", 5, 8, 144], ["taking it off", 5, 0, null], ["the limit was removed by hand and set again", null, 5, 90]] as const)("finds the sizes from before the limit when %s left the lowered ones", async (_why, from, max_gb, planned) => {
+    await set()
+    const own = oldLimit()
+    oldLine(from, max_gb, sizes(), planned ? at(own, planned) : own)
+    expect((await set()).apps[1].result).toBe("applied")
+    expect(sizes()).toEqual(own)
+  })
+
+  it("leaves each number somebody changed since, and a quality the record does not cover", async () => {
+    await set()
+    oldLimit()
+    Object.assign(apps.sonarr!.definitions[0], { maxSize: 120 })
+    Object.assign(apps.sonarr!.definitions[1], { minSize: 6, preferredSize: 60 })
+    Object.assign(apps.sonarr!.definitions[2], { maxSize: 92 })
+    apps.sonarr!.definitions.push({ id: 99, quality: { id: 99, name: "New-1080p", resolution: 1080 } })
+    await set()
+    // A preferred size can't be above the maximum somebody chose.
+    expect(sizes().map((x) => [x.min, x.preferred, x.max])).toEqual([[4, 50, 120], [6, 60, 150], [35, 92, 92]])
+    expect(apps.sonarr!.definitions.at(-1)).not.toHaveProperty("maxSize")
   })
 
   it("puts nothing back when the record lost what was there before", async () => {
     await set()
-    lowered({ before: { max_gb: 8 } })
+    oldLine(8, 5, sizes(), at(sizes(), 90))
+    put(at(sizes(), 90))
     expect((await set()).apps[1].result).toBe("unchanged")
   })
 
