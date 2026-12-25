@@ -230,6 +230,7 @@ describe("runHouseSweep queue findings", () => {
     it("counts more episodes, one seeder and a show with no name", async () => {
       record({ seeders: 1, episode_ids: [40, 41] })
       expect((await found({ episodes: [episode({ series: undefined }), episode({ id: 41, episodeNumber: undefined })] }))!.summary).toMatch(/^A show S02E03 and 1 more: .*\(1 seeder\)/u)
+      expect((await found({ episodes: [episode({ episodeNumber: undefined })] }))!.summary).toMatch(/^The Kite Show S02E00: /u)
     })
     it("is told once, even when another copy has more seeders the next day", async () => {
       record()
