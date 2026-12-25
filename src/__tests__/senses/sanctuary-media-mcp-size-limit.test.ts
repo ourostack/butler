@@ -143,19 +143,25 @@ describe("media MCP: a size limit", () => {
   })
 
   it("never lets in more than before, and holds an episode named by its date", async () => {
+    apps.sonarr!.definitions[3].maxSize = 0
+    await set({ resolution: 2160, max_gb: 5, kind: "series" })
+    expect(apps.sonarr!.definitions[3].maxSize).toBe(90)
+    await set({ resolution: 2160, max_gb: 0, kind: "series" })
+    apps.sonarr!.definitions[3].maxSize = 350
     await set({ max_gb: 10 })
     expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([150, 150, 180, 350])
     await set()
     expect(apps.sonarr!.rejections(film("daily", 5.4, { minutes: 60 }))[0]).toContain("Size limit 1080p: 5 GB")
   })
 
-  it("keeps shelf files safe under a second limit when the first comes off", async () => {
+  it.each([[1080, 2160], [2160, 1080]])("keeps shelf files safe while a second limit stands, and puts the cutoff back after both (%i off first)", async (first, second) => {
     await set({ resolution: 2160, max_gb: 60 })
     await set()
-    await set({ max_gb: 0 })
+    await set({ resolution: first, max_gb: 0 })
     expect(apps.sonarr!.profiles[0].cutoffFormatScore).toBe(-1)
-    await set({ resolution: 2160, max_gb: 0 })
+    await set({ resolution: second, max_gb: 0 })
     expect(apps.sonarr!.formats).toHaveLength(1)
+    expect(apps.sonarr!.profiles[0].cutoffFormatScore).toBe(0)
   })
 
   it("turns down films and single episodes over the limit, and leaves the limit itself, 4K and normal packs alone", async () => {
@@ -251,6 +257,8 @@ describe("media MCP: a size limit", () => {
     const found = await mod.mediaReleaseSearch({ kind: "movie", service_id: 7 })
     expect(found.only_over_size_limit).toMatchObject({ copies: 2, smallest: { title: "Cartographer 6GB", size_gb: 6.2 }, message: expect.stringContaining("The smallest is 6.2 GB") })
     expect(found.releases.map((r: any) => Boolean(r.over_size_limit))).toEqual([true, true, false])
+    apps.sonarr!.releases = [kite("The Kite Show S01E01 1080p", 3)]
+    expect((await mod.mediaReleaseSearch({ kind: "series", service_id: 20, season_number: 1 })).only_over_size_limit).toBeUndefined()
     const now = await mod.mediaSearchNow({ kind: "movie", service_id: 7 })
     expect(now).toMatchObject({ result: "only_over_size_limit", summary: expect.stringContaining("Nothing was taken for The Cartographer and Pip. Every copy that would do was turned down for its size.") })
     expect(apps.radarr!.commands).toEqual([])
@@ -313,10 +321,14 @@ describe("media MCP: a size limit", () => {
   it("weighs a pack per episode, and gives the size of a blocklisted copy over the limit", async () => {
     await set()
     const pack = (gb: number, episodes: number) => ({ title: "The Kite Show S01 1080p", fullSeason: true, seasonNumber: 1, size: gb * 1e9, quality: { quality: { resolution: 1080 } }, mappedEpisodeInfo: Array.from({ length: episodes }, (_, i) => ({ id: 201 + i })) })
-    const wanted = [{ id: 201, seasonNumber: 1, episodeNumber: 1, title: "Tangled Lines", airDate: "2020-03-01" }]
-    const match = (release: any) => mod.matchReleaseToEpisodes(release, { seriesId: 20, seriesTitle: "The Kite Show", seriesYear: 2019, wanted, have: [], limits: [{ resolution: 1080, max_gb: 5, score: -1, min: 0 }] })
+    const season = (airDate: string) => Array.from({ length: 10 }, (_, i) => ({ id: 201 + i, seasonNumber: 1, episodeNumber: i + 1, title: i ? `Week ${i}` : "Tangled Lines", airDate: i < 3 ? "2020-03-01" : airDate }))
+    const match = (release: any, episodes: any[] = season("2020-04-01")) => mod.matchReleaseToEpisodes(release, { seriesId: 20, seriesTitle: "The Kite Show", seriesYear: 2019, wanted: episodes.slice(0, 1), have: [], episodes, limits: [{ resolution: 1080, max_gb: 5, score: -1, min: 0 }] })
     expect(match(pack(40, 10)).reject).toBeUndefined()
     expect(match(pack(60, 10)).reject).toBe("over_size_limit")
+    // A season still airing, and one episode Sonarr took for the season.
+    expect(match(pack(30, 10), season("2999-01-01")).reject).toBe("over_size_limit")
+    expect(match({ ...pack(30, 10), title: "The Kite Show Season 1 (2020) Tangled Lines 1080p" }).reject).toBe("over_size_limit")
+    expect(match({ ...pack(30, 0), fullSeason: false, title: "The Kite Show Season 1 (2020) 1080p" }).reject).toBeUndefined()
     apps.sonarr!.releases = [kite("The Kite Show S01E01 1080p", 7, { also: ["Release is blocklisted"] })]
     const out = await mod.mediaFillMissing({ service_id: 20 })
     expect(out.blocklisted_matches[0]).toMatchObject({ over_size_limit: "7 GB" })
