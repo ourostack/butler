@@ -46,6 +46,7 @@ describe("media MCP: quality profiles", () => {
         return json(profiles[index])
       }
       if (url.endsWith("/api/v3/qualityprofile")) return json(profiles)
+      if (url.endsWith("/api/v3/customformat")) return json([])
       if (/\/api\/v3\/(movie|series)$/.test(url)) return json(url.includes("/movie") ? [store.movie, { id: 2, qualityProfileId: 4 }, { id: 3, qualityProfileId: 5 }] : [store.series])
       const itemMatch = /\/api\/v3\/(movie|series)\/(\d+)$/.exec(url)
       if (itemMatch) {
@@ -64,7 +65,7 @@ describe("media MCP: quality profiles", () => {
 
   it("reads every profile with its cutoff name, upgrade flag and ordered qualities", async () => {
     const out = await mod.mediaQualityProfile({ kind: "movie" })
-    expect(calls).toEqual([{ method: "GET", url: "http://radarr/api/v3/qualityprofile", body: undefined }])
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(["GET http://radarr/api/v3/qualityprofile", "GET http://radarr/api/v3/customformat"])
     expect(out.result).toBe("profiles")
     expect(out.profiles[0]).toMatchObject({ id: 4, name: "HD-1080p", upgrade_allowed: false, cutoff: 7, cutoff_name: "Bluray-1080p" })
     expect(out.profiles[0].qualities).toEqual([
@@ -76,9 +77,9 @@ describe("media MCP: quality profiles", () => {
   it("reads one profile, shows a cutoff that matches nothing as null, and reads the Sonarr side for series", async () => {
     store.radarr[0] = profileOf({ cutoff: 999 })
     expect((await mod.mediaQualityProfile({ kind: "movie", profile_id: 4 })).profiles[0].cutoff_name).toBeNull()
-    expect(calls.at(-1)!.url).toBe("http://radarr/api/v3/qualityprofile/4")
+    expect(calls.at(-2)!.url).toBe("http://radarr/api/v3/qualityprofile/4")
     const series = await mod.mediaQualityProfile({ kind: "series" })
-    expect(calls.at(-1)!.url).toBe("http://sonarr/api/v3/qualityprofile")
+    expect(calls.at(-2)!.url).toBe("http://sonarr/api/v3/qualityprofile")
     expect(series.profiles[0].id).toBe(1)
     expect((await mod.mediaQualityProfile({ kind: "movie", profile_id: 404 })).result).toBe("no_such_profile")
   })
@@ -160,8 +161,8 @@ describe("media MCP: quality profiles", () => {
   it("is registered as a closed tool with a dry-run description", () => {
     const tool = mod.TOOLS.find((t: any) => t.name === "media_quality_profile")
     expect(tool.inputSchema.additionalProperties).toBe(false)
-    expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(["action", "cutoff", "cutoff_name", "dry_run", "kind", "owner_words", "profile_id", "service_id", "upgrade_allowed"])
-    expect(tool.inputSchema.required).toEqual(["kind"])
+    expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(["action", "cutoff", "cutoff_name", "dry_run", "kind", "max_gb", "owner_words", "profile_id", "resolution", "service_id", "upgrade_allowed"])
+    expect(tool.inputSchema.required).toBeUndefined()
     expect(tool.annotations).toBeUndefined()
     expect(tool.description).toContain("dry run")
     expect(mod.unknownArguments("media_quality_profile", { kind: "movie", click: true })).toMatchObject({ unknown: ["click"] })

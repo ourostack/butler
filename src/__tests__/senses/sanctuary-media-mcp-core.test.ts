@@ -995,6 +995,7 @@ describe("media MCP — release numbering tools", () => {
       if (url.includes("/api/v3/blocklist")) return json({ records: blocklist, totalRecords: blocklist.length })
       if (url.includes("/api/v3/manualimport")) return json(manual)
       if (url.includes("/api/v3/command")) return json({ id: 7, name: JSON.parse(init.body).name, status: "queued" })
+      if (url.endsWith("/api/v3/customformat")) return json([])
       throw new Error(`unexpected ${method} ${url}`)
     })
     vi.resetModules()
@@ -1036,9 +1037,9 @@ describe("media MCP — release numbering tools", () => {
 
   it("release search by episode ids and for a movie, and requires a scope", async () => {
     await mod.mediaReleaseSearch({ kind: "series", service_id: 191, episode_ids: [14472, 14473] })
-    expect(calls.map((c) => c.url)).toEqual(["http://sonarr/api/v3/release?episodeId=14472", "http://sonarr/api/v3/release?episodeId=14473"])
+    expect(calls.map((c) => c.url).filter((url) => url.includes("/release"))).toEqual(["http://sonarr/api/v3/release?episodeId=14472", "http://sonarr/api/v3/release?episodeId=14473"])
     const movie = await mod.mediaReleaseSearch({ kind: "movie", service_id: 3 })
-    expect(calls.at(-1)!.url).toBe("http://radarr/api/v3/release?movieId=3")
+    expect(calls.at(-2)!.url).toBe("http://radarr/api/v3/release?movieId=3")
     expect(movie.releases[0].mapped_movie_id).toBeNull()
     expect(await mod.mediaReleaseSearch({ kind: "series", service_id: 191 })).toEqual({ result: "season_number_or_episode_ids_required" })
     expect(await mod.mediaReleaseSearch({ kind: "tv", service_id: 1 })).toMatchObject({ result: "invalid_kind" })
@@ -1262,6 +1263,7 @@ describe("media MCP — media_fill_missing", () => {
       if (url.startsWith("http://sonarr/api/v3/command") && method === "GET") return json(commands)
       if (url.startsWith("http://sonarr/api/v3/command")) return json({ id: 42, name: body.name, status: "queued" })
       if (url.startsWith("http://prowlarr/api/v1/search")) return json(prowlarrRows)
+      if (url.endsWith("/api/v3/customformat")) return json([])
       throw new Error(`unexpected ${method} ${url}`)
     })
     vi.resetModules()
