@@ -114,7 +114,7 @@ export const houseDigestToolDefinition: ToolDefinition = {
     // The digest comes only from the sweep THIS process ran. Files under state/house-sweep/ are writable by the resident's uid: untrusted bookkeeping, never a source of owner-facing text.
     const last = recallSweep(agentRoot, scope)
     if (!last) return JSON.stringify({ sent: false, error: "no sweep has run in this session: run house_sweep first and use its finding ids.", code: "no-sweep-yet" })
-    if (choiceSinceSweep(agentRoot, scope)) return JSON.stringify({ sent: false, error: "since that sweep, media_fill_missing found a seeded copy only the owner can allow. Run house_sweep again: it names the copy in a finding whose id starts with choice:. Send that with the rest.", code: "choice-waiting" })
+    if (choiceSinceSweep(agentRoot, scope, (injected.now ?? Date.now)())) return JSON.stringify({ sent: false, error: "since that sweep, media_fill_missing found a seeded copy only the owner can allow. Run house_sweep again: it names the copy in a finding whose id starts with choice:. Send that with the rest.", code: "choice-waiting" })
     const known = new Map(last.map((finding) => [finding.id, finding]))
     const unknown = ids.filter((id) => !known.has(id))
     if (unknown.length > 0) return JSON.stringify({ sent: false, error: `unknown finding ids: ${unknown.join(", ")}. Run house_sweep first and use its ids.`, code: "unknown-finding" })

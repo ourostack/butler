@@ -1767,13 +1767,30 @@ function episodeTitleIn(releaseNorm, episode) {
   return distinctive && hasWord(releaseNorm, t)
 }
 
+// Releases and episode lists write "Live Finale, Part Two", "Live Finale (2)" and "Live Finale" for one another. So a
+// title is split into its words and its counters as digits: two titles with the same words are alike when their counters
+// are the same, or when one has none. "Part One" and "Part Two" stay apart.
+const NUMBER_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen"]
+const ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
+function titleParts(title) {
+  const counters = []
+  const words = normalizeTitle(title)
+    .replace(new RegExp(`\\b(?:part|pt) (${ROMAN.join("|")})\\b`, "g"), (_, n) => String(ROMAN.indexOf(n) + 1))
+    .replace(new RegExp(`\\b(?:${NUMBER_WORDS.join("|")})\\b`, "g"), (n) => String(NUMBER_WORDS.indexOf(n) + 1))
+    .replace(/\b(?:(?:part|pt) )?([0-9]+)\b/g, (_, n) => { counters.push(Number(n)); return "#" })
+  return { words: words.replace(/#/g, " ").replace(/ +/g, " ").trim(), counters: counters.join(",") }
+}
+const alike = (a, b) => a.words === b.words && (a.counters === b.counters || !a.counters || !b.counters)
+
 // The episodes of a series a name identifies by title. `episodes` is the whole series: a title two episodes share
 // (2026-12-23: a season 28 release was grabbed for season 29 because both had a "Week 3") says nothing about which one
 // it is, and neither does a title that is only part of another episode's longer title found in the same name.
 function episodesTitledIn(nameNorm, episodes) {
   const found = episodes.filter((e) => episodeTitleIn(nameNorm, e))
+  if (!found.length) return []
+  const parts = episodes.map((e) => titleParts(e.title))
   const titles = found.map((e) => normalizeTitle(e.title))
-  return found.filter((_, i) => titles.every((t, j) => i === j || (t !== titles[i] && !hasWord(t, titles[i]))))
+  return found.filter((e, i) => parts.filter((other) => alike(titleParts(e.title), other)).length === 1 && titles.every((t, j) => i === j || !hasWord(t, titles[i])))
 }
 
 // Season named in a release title: "Season 2", "Temporada 2", "S02" (not "S02E01").
@@ -1836,7 +1853,9 @@ function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, ha
   // ("The Kite Show [Season 2] (2020)"), whatever Sonarr's scene mapping says it holds.
   const season = seasonInTitle(title) ?? (release.fullSeason ? release.seasonNumber ?? null : null)
   if (season !== null && years.size && !/\bE[0-9]{1,3}\b/i.test(title)) {
-    const covered = wanted.filter((e) => e.seasonNumber === season && years.has(airYear(e)))
+    // "Season 2 (2020) Week 3" is one episode, not the season: a title that is no proof by itself still narrows a pack.
+    const named = new Set(episodes.filter((e) => { const t = normalizeTitle(e.title); return e.seasonNumber === season && t.length >= 6 && t !== "complete" && t !== "extended" && hasWord(rest, t) }).map((e) => e.id))
+    const covered = wanted.filter((e) => e.seasonNumber === season && years.has(airYear(e)) && (!named.size || named.has(e.id)))
     if (covered.length) return { episode_ids: covered.map((e) => e.id), basis: "season_and_air_year" }
   }
   return { reject: mapped.length ? holdsOthers(mapped) : "no_episode_match" }
@@ -1925,16 +1944,19 @@ function observeProgress(downloadId, row, nowMs) {
 const importDone = (row) => (row.sizeleft ?? 0) === 0 || row.status === "completed"
 const importNeeded = (row) => importDone(row) && ["importPending", "importBlocked", "importFailed"].includes(row.trackedDownloadState)
 
-// The owner's open choices per series: { "<seriesId>": { at, choices: [{ blocklist_ids, seeders, episode_ids }] } }.
+// The owner's open choices per series: { "<seriesId>": [{ at, blocklist_ids, seeders, episode_ids }] }, best seeded first.
+// A pass replaces what it looked at and leaves other seasons' choices alone.
 // Ids and counts only. house_sweep reads each title back from Sonarr, so nothing written here reaches the owner as text.
 const choicesPath = () => join(dirname(progressPath()), "blocklisted-choices.json")
-function saveChoices(seriesId, choices, nowMs) {
+function saveChoices(seriesId, choices, scope, nowMs) {
   try {
     let all = {}
     try { all = JSON.parse(readFileSync(choicesPath(), "utf8")) ?? {} } catch { /* first one, or unreadable: start empty */ }
-    if (!choices?.length && !all[seriesId]) return
-    if (choices?.length) all[seriesId] = { at: nowMs, choices }
-    else delete all[seriesId]
+    if (!choices.length && !all[seriesId]) return
+    const looked = new Set(scope.map((e) => e.id))
+    const others = (Array.isArray(all[seriesId]) ? all[seriesId] : []).filter((c) => !(c?.episode_ids ?? []).some((id) => looked.has(id)))
+    all[seriesId] = [...choices.map((c) => ({ at: nowMs, ...c })), ...others]
+    if (!all[seriesId].length) delete all[seriesId]
     mkdirSync(dirname(choicesPath()), { recursive: true, mode: 0o700 })
     const tmp = `${choicesPath()}.tmp-${process.pid}`
     writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 })
@@ -2051,7 +2073,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
                  on_shelf: { count: have.length, of: scope.filter(aired).length },
                  ...(missing.length > wanted.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}) }
   if (!wanted.length) {
-    if (season === null) saveChoices(seriesId, null, nowMs)
+    saveChoices(seriesId, [], scope, nowMs)
     return { ...base, goal_met: true, in_flight: [], not_found: [], actions: [],
              summary: `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
              next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them." : "Goal met: nothing is left to get." }
@@ -2275,7 +2297,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const choices = [...blockedLeft.values()].filter(({ b, blocklist_ids }) => (b.raw.seeders ?? 0) > 0 && blocklist_ids.length && b.ids.some((id) => openIds.has(id)))
     .sort((x, y) => y.b.raw.seeders - x.b.raw.seeders)
     .map(({ b, blocklist_ids }) => ({ blocklist_ids, seeders: b.raw.seeders, episode_ids: b.ids.filter((id) => openIds.has(id)) }))
-  if (choices.length || season === null) saveChoices(seriesId, choices, nowMs)
+  saveChoices(seriesId, choices, scope, nowMs)
   const blockedCodes = new Set(blockedReport.flatMap((x) => x.episodes))
   const nowhere = notFound.filter((e) => !blockedCodes.has(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0

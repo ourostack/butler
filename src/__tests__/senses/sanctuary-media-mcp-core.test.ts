@@ -1315,6 +1315,27 @@ describe("media MCP — media_fill_missing", () => {
       expect(mod.matchReleaseToEpisodes(rel("b", "The Kite Show S09E09 Kite Night Gala 1080p", 5), ctx)).toEqual({ episode_ids: [401], basis: "episode_title" })
     })
 
+    it.each([
+      ["Blind Kites, Part Two", "Blind Kites, Part 2", "Blind Kites Part 2"],
+      ["Night Two Results", "Night 2 Results", "Night 2 Results"],
+      ["Live Finale (2)", "Live Finale", "Live Finale"],
+      ["Grand Kite Pt. II", "Grand Kite", "Grand Kite Part II"],
+    ])("does not tell %s from %s by name", (other, own, inName) => {
+      const first = ep(301, 1, 2, other)
+      const wanted = ep(401, 2, 2, own)
+      const ctx = { seriesId: 191, seriesTitle: "The Kite Show", wanted: [wanted], have: [], episodes: [first, wanted] }
+      expect(mod.matchReleaseToEpisodes(pick("w", `The Kite Show S01E02 ${inName} 1080p`, 5, 301), ctx)).toEqual({ reject: "holds_other_episodes" })
+      expect(mod.matchReleaseToEpisodes(pick("r", `The Kite Show S02E02 ${inName} 1080p`, 5, 401), ctx)).toEqual({ episode_ids: [401], basis: "sonarr_parse" })
+    })
+
+    it("does not take one episode named by season and year for the whole season", () => {
+      const all = [ep(401, 2, 3, "Week 3"), ep(402, 2, 4, "Week 4")]
+      const match = (title: string, wanted = all) => mod.matchReleaseToEpisodes(rel("p", title, 5), { seriesId: 191, seriesTitle: "The Kite Show", wanted, have: [], episodes: all })
+      expect(match("The Kite Show Season 2 2020 Week 3 1080p")).toEqual({ episode_ids: [401], basis: "season_and_air_year" })
+      expect(match("The Kite Show Season 2 2020 Week 3 1080p", [all[1]])).toEqual({ reject: "no_episode_match" })
+      expect(match("The Kite Show Season 2 2020 1080p")).toEqual({ episode_ids: [401, 402], basis: "season_and_air_year" })
+    })
+
     it("imports a shared title only into the episode whose number the file carries", async () => {
       queue = [packRow(9, 401, { sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked", downloadId: "D1", title: "The Kite Show" })]
       const importOf = async (name: string) => {
@@ -1340,7 +1361,11 @@ describe("media MCP — media_fill_missing", () => {
       expect(out.summary).toContain("the owner's choice")
       expect(out.summary).not.toContain("No usable release")
       expect(Object.keys(out)[0]).toBe("summary")
-      expect(choices()).toEqual({ 191: { at: now, choices: [{ blocklist_ids: [77], seeders: 6, episode_ids: [14472, 14473, 14474, 14475, 14476] }] } })
+      const mine = { at: now, blocklist_ids: [77], seeders: 6, episode_ids: [14472, 14473, 14474, 14475, 14476] }
+      expect(choices()).toEqual({ 191: [mine] })
+      // Looking at another season leaves this one's choice alone.
+      await mod.mediaFillMissing({ series: "kite show", season_number: 1 }, { nowMs: now })
+      expect(choices()).toEqual({ 191: [mine] })
       // Once the episodes are here there is nothing left to choose.
       episodes = episodes.map((e) => ({ ...e, hasFile: true }))
       await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })

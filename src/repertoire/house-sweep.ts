@@ -141,19 +141,15 @@ export const recallSweep = (agentRoot: string, scope: "live" | "replay"): Rememb
 interface BlockedChoice { seriesId: number; at: number; blocklistIds: number[]; seeders: number; episodeIds: number[] }
 const ids = (value: unknown): number[] => list(value).filter((id): id is number => Number.isSafeInteger(id) && (id as number) > 0).slice(0, 100)
 export function readBlockedChoices(agentRoot: string): BlockedChoice[] {
-  return Object.entries(readJson(path.join(agentRoot, "state", "media", "blocklisted-choices.json"))).flatMap(([key, value]) => {
-    const seriesId = Number(key)
-    const at = num(dict(value).at)
-    // Best seeded first; one copy per series is enough to decide on.
-    const best = dict(list(dict(value).choices)[0])
-    const choice = { seriesId, at: at ?? 0, blocklistIds: ids(best.blocklist_ids), seeders: num(best.seeders) ?? 0, episodeIds: ids(best.episode_ids) }
-    return Number.isSafeInteger(seriesId) && seriesId > 0 && at !== null && choice.seeders > 0 && choice.blocklistIds.length > 0 && choice.episodeIds.length > 0 ? [choice] : []
-  })
+  return Object.entries(readJson(path.join(agentRoot, "state", "media", "blocklisted-choices.json"))).flatMap(([key, value]) => list(value).map(dict).flatMap((entry) => {
+    const choice = { seriesId: Number(key), at: num(entry.at) ?? 0, blocklistIds: ids(entry.blocklist_ids), seeders: num(entry.seeders) ?? 0, episodeIds: ids(entry.episode_ids) }
+    return Number.isSafeInteger(choice.seriesId) && choice.seriesId > 0 && choice.at > 0 && choice.seeders > 0 && choice.blocklistIds.length > 0 && choice.episodeIds.length > 0 ? [choice] : []
+  }))
 }
 /** A fill left the owner a choice after the last sweep, so that sweep's findings are not the whole story yet. */
-export const choiceSinceSweep = (agentRoot: string, scope: "live" | "replay"): boolean => {
+export const choiceSinceSweep = (agentRoot: string, scope: "live" | "replay", nowMs: number): boolean => {
   const at = sweptAt.get(`${path.resolve(agentRoot)}\0${scope}`) ?? 0
-  return at > 0 && readBlockedChoices(agentRoot).some((choice) => choice.at > at)
+  return at > 0 && readBlockedChoices(agentRoot).some((choice) => choice.at > at && choice.at <= nowMs)
 }
 
 export interface LedgerEntry { fingerprint: string; reportedAt: string; goneSince?: string }
@@ -222,16 +218,18 @@ const nameOf = (service: "sonarr" | "radarr", item: Dict): string =>
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
-function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
+function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
   let stalled = 0
   let importProblems = 0
   const inFlight = new Set<number>()
+  const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
+  const testDownloads = new Set(grabs.filter(isTestPush).map((grab) => lower(grab.downloadId)).filter(Boolean))
   for (const item of items) {
     const queueId = num(item.id)
-    if (queueId === null) continue
+    if (queueId === null || testDownloads.has(lower(item.downloadId))) continue
     const subjectId = num(service === "sonarr" ? item.seriesId : item.movieId)
     if (subjectId !== null) inFlight.add(subjectId)
     const key = `${service}:${queueId}`
@@ -282,12 +280,14 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   // Failed downloads Sonarr or Radarr recorded recently (the queue row is gone, the episode or movie may still be missing).
   const wantedFilms = new Set(records(missingPayload).filter((row) => row.monitored !== false && row.isAvailable !== false).map((row) => num(row.id)))
   const filmsOffered = new Set<number>()
-  const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
-  const testDownloads = new Set(grabs.filter(isTestPush).map((grab) => lower(grab.downloadId)).filter(Boolean))
   const lastGrab = new Map<number, number>()
+  const grabbedAt = new Map<string, number>()
   for (const grab of grabs) {
     const itemId = num(service === "sonarr" ? grab.episodeId : grab.movieId)
-    if (itemId !== null && !isTestPush(grab)) lastGrab.set(itemId, Math.max(lastGrab.get(itemId) ?? 0, Date.parse(text(grab.date)) || 0))
+    if (itemId === null || isTestPush(grab)) continue
+    const at = Date.parse(text(grab.date)) || 0
+    lastGrab.set(itemId, Math.max(lastGrab.get(itemId) ?? 0, at))
+    if (lower(grab.downloadId)) grabbedAt.set(`${lower(grab.downloadId)}:${itemId}`, at)
   }
   for (const event of records(historyPayload)) {
     const when = Date.parse(text(event.date))
@@ -296,10 +296,13 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
     if (subjectId !== null && inFlight.has(subjectId)) continue
     if (testDownloads.has(lower(event.downloadId))) continue
-    // A later grab replaced this one. While that sat in the queue the failure was only hidden, and it came back as news
+    // Another grab came after this one's own, so it was replaced (a stalled download is failed just after its
+    // replacement is grabbed, so the failure's own time would not show that). While that sat in the queue the failure was only hidden, and it came back as news
     // once the queue emptied; how the later grab went is what counts, and it has its own event if it failed too.
     const itemId = num(service === "sonarr" ? event.episodeId : event.movieId)
-    if (itemId !== null && (lastGrab.get(itemId) ?? 0) > when) continue
+    if (itemId !== null && (lastGrab.get(itemId) ?? 0) > (grabbedAt.get(`${lower(event.downloadId)}:${itemId}`) ?? when)) continue
+    // The owner's choice for this episode says more than "a download failed", and that line's fix has already run.
+    if (service === "sonarr" && itemId !== null && chosenEpisodes.has(itemId)) continue
     // A film is searched for once, and only while Radarr still wants it: a search would fetch another copy of one already here.
     if (service === "radarr" && subjectId !== null) {
       if (!wantedFilms.has(subjectId) || missingBySubject.has(subjectId) || filmsOffered.has(subjectId)) continue
@@ -332,32 +335,33 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   return { queue: { total: items.length, stalled, importProblems }, findings, moving }
 }
 
-/** The seeded copies only the owner can allow, one finding per series, in Sonarr's own words. */
-async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, queuePayload: unknown, nowMs: number, fetchImpl: typeof fetch): Promise<{ seriesId: number; finding: Omit<Finding, "alreadyReported"> }[]> {
-  const coming = new Set(records(queuePayload).map((item) => num(item.episodeId)))
-  const found: { seriesId: number; finding: Omit<Finding, "alreadyReported"> }[] = []
-  for (const choice of readBlockedChoices(agentRoot)) {
-    if (nowMs - choice.at > CHOICE_MAX_AGE_DAYS * DAY_MS) continue
-    const [episodesPayload, blocklistPayload] = await Promise.all([
-      arrGet("sonarr", creds, `/episode?${choice.episodeIds.map((id) => `episodeIds=${id}`).join("&")}&includeSeries=true`, fetchImpl),
-      arrGet("sonarr", creds, `/blocklist?seriesIds=${choice.seriesId}&page=1&pageSize=1000`, fetchImpl),
-    ])
-    const wanted = records(episodesPayload).filter((episode) => choice.episodeIds.includes(num(episode.id) ?? 0) && episode.seriesId === choice.seriesId && episode.monitored === true && episode.hasFile !== true && !coming.has(num(episode.id)))
-    const entry = records(blocklistPayload).find((row) => choice.blocklistIds.includes(num(row.id) ?? 0) && row.seriesId === choice.seriesId)
-    if (wanted.length === 0 || !entry) continue
-    const pad = (value: unknown): string => String(num(value) ?? 0).padStart(2, "0")
-    const codes = wanted.map((episode) => `S${pad(episode.seasonNumber)}E${pad(episode.episodeNumber)}`)
-    const release = text(entry.sourceTitle)
-    const id = `choice:sonarr:${choice.seriesId}`
-    const name = clip(text(dict(wanted[0]!.series).title) || "A show", 50)
-    found.push({ seriesId: choice.seriesId, finding: {
-      id, area: "missing", severity: "warn", next: "owner",
-      summary: `${name} ${codes[0]}${codes.length > 1 ? ` and ${codes.length - 1} more` : ""}: the only right copy is one that was ruled out before, ${clip(safe(release), 80)} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`,
-      // The episodes, not the copy: two copies whose seeders trade places are still one choice, told once.
-      fingerprint: fingerprintOf(id, codes.join(",")),
-    } })
+/** The seeded copies only the owner can allow, one finding per copy, in Sonarr's own words, and the episodes they are for. */
+async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, queuePayload: unknown, nowMs: number, fetchImpl: typeof fetch): Promise<{ findings: Omit<Finding, "alreadyReported">[]; episodes: Set<number> }> {
+  const taken = new Set(records(queuePayload).map((item) => num(item.episodeId)))
+  const findings: Omit<Finding, "alreadyReported">[] = []
+  const chosen = new Set<number>()
+  const open = readBlockedChoices(agentRoot).filter((choice) => choice.at <= nowMs && nowMs - choice.at <= CHOICE_MAX_AGE_DAYS * DAY_MS)
+  for (const seriesId of new Set(open.map((choice) => choice.seriesId))) {
+    const blocklist = records(await arrGet("sonarr", creds, `/blocklist?seriesIds=${seriesId}&page=1&pageSize=1000`, fetchImpl))
+    const episodes = records(await arrGet("sonarr", creds, `/episode?seriesId=${seriesId}&includeSeries=true`, fetchImpl))
+    for (const choice of open.filter((one) => one.seriesId === seriesId).sort((a, b) => b.seeders - a.seeders)) {
+      const wanted = episodes.filter((episode) => choice.episodeIds.includes(num(episode.id) ?? 0) && episode.seriesId === seriesId && episode.monitored === true && episode.hasFile !== true && !taken.has(num(episode.id)))
+      const entry = blocklist.find((row) => choice.blocklistIds.includes(num(row.id) ?? 0) && row.seriesId === seriesId)
+      if (wanted.length === 0 || !entry) continue
+      // The best seeded copy speaks for its episodes; a second copy of the same ones is not a second question.
+      for (const episode of wanted) { taken.add(num(episode.id)); chosen.add(num(episode.id)!) }
+      const pad = (value: unknown): string => String(num(value) ?? 0).padStart(2, "0")
+      // Named by its first episode, not by the copy: two copies whose seeders trade places are still one choice, told once.
+      const id = `choice:sonarr:${seriesId}:${Math.min(...wanted.map((episode) => num(episode.id)!))}`
+      const name = clip(text(dict(wanted[0]!.series).title) || "A show", 50)
+      findings.push({
+        id, area: "missing", severity: "warn", next: "owner",
+        summary: `${name} S${pad(wanted[0]!.seasonNumber)}E${pad(wanted[0]!.episodeNumber)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}: the only right copy is one that was ruled out before, ${clip(safe(text(entry.sourceTitle)), 80)} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`,
+        fingerprint: fingerprintOf(id, "blocked"),
+      })
+    }
   }
-  return found
+  return { findings, episodes: chosen }
 }
 
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
@@ -564,12 +568,10 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
         arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
       ])
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, nowMs, progress, nextProgress)
-      const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : []
+      const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
+      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, nowMs, progress, nextProgress)
       queue[service] = summary.queue
-      // The choice says more than "a download failed" for the same show, and that line's fix has already run.
-      const chosen = new Set(choices.map((choice) => choice.seriesId))
-      findings.push(...choices.map((choice) => choice.finding), ...summary.findings.filter((finding) => !finding.id.startsWith("downloads:sonarr:failed:") || !chosen.has(Number(finding.fix?.args.service_id))))
+      findings.push(...choices.findings, ...summary.findings)
       moving.push(...summary.moving)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
