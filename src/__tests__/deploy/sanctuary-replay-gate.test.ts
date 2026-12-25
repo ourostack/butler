@@ -100,6 +100,7 @@ describe("readback helpers", () => {
     const kept = (grabs: unknown) => gate.withoutTestPushes(queue, grabs).map((item: { id: number }) => item.id)
     expect(kept([push("ab")])).toEqual([2, 3])
     expect(kept([push("ab", { indexer: "Lime" }), push("cd", { downloadUrl: "https://tracker.example/x" }), push("cd", { downloadUrl: undefined }), push("ab", { releaseSource: "Rss" })])).toEqual([1, 2, 3])
+    expect(kept([push("ab"), { ...push("AB"), data: { releaseSource: "Rss", indexer: "Lime" } }])).toEqual([1, 2, 3])
     expect(kept(null)).toEqual([1, 2, 3])
   })
 

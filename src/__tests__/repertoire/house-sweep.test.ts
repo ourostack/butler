@@ -191,6 +191,8 @@ describe("runHouseSweep queue findings", () => {
     })
     it("keeps a real failure: from an indexer reached on this machine, pushed by a tracker, or with no address", async () => {
       expect(await ids({ history: [failed(1)], grabs: [grab()] })).toHaveLength(1)
+      // The house grabbed the very same download too.
+      expect(await ids({ history: [failed(1)], grabs: [push(), grab()] })).toHaveLength(1)
       expect(await ids({ history: [failed(1)], grabs: [push({ indexer: "Lime" })] })).toHaveLength(1)
       expect(await ids({ history: [failed(1)], grabs: [push({ downloadUrl: "https://tracker.example/x" })] })).toHaveLength(1)
       expect(await ids({ history: [failed(1)], grabs: [push({ downloadUrl: undefined })] })).toHaveLength(1)
@@ -304,6 +306,7 @@ describe("runHouseSweep queue findings", () => {
       const queue = [{ id: 9, seriesId: 4, episodeId: 40, downloadId: "AB", size: 10, sizeleft: 10, status: "failed" }]
       const grabs = [{ eventType: "grabbed", date: iso(-HOUR), episodeId: 40, downloadId: "ab", data: { releaseSource: "ReleasePush", downloadUrl: "http://127.0.0.1:1/x" } }]
       expect(await found({ queue, grabs })).toBeDefined()
+      expect(await found({ queue, grabs, blocklist: { records: [{ id: undefined, seriesId: 4, episodeIds: [40] }, { id: 77, seriesId: 4, sourceTitle: "Copy" }] } })).toBeDefined()
       expect(await found({ queue })).toBeUndefined()
     })
   })

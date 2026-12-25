@@ -1800,17 +1800,23 @@ const nearTitles = (a, b) => (a.counters === b.counters || !a.counters || !b.cou
 // (2026-12-23: a season 28 release was grabbed for season 29 because both had a "Week 3") says nothing about which one
 // it is, and neither does a title that is only part of another episode's longer title found in the same name.
 // `numbered` is the episodes the name's own numbering points at. A title beats wrong numbering, unless the numbered
-// episode's title is nearly the same: then it is that episode, spelled another way.
+// episode's title is nearly the same (then it is that episode, spelled another way), differs only in its counter in
+// another season, or is a bare counter such as "Week 3", which cannot contradict any name.
 function episodesTitledIn(nameNorm, episodes, numbered) {
   const found = episodes.filter((e) => episodeTitleIn(nameNorm, e))
   if (!found.length) return []
   const parts = new Map(episodes.map((e) => [e, titleParts(e.title)]))
   const titles = found.map((e) => normalizeTitle(e.title))
   return found.filter((e, i) => episodes.every((other) => other === e || !mayMean(parts.get(e), parts.get(other)))
-    && numbered.every((other) => other === e || !nearTitles(parts.get(e), parts.get(other)))
+    && numbered.every((other) => other === e || !(COUNTER_TITLE.test(inDigits(normalizeTitle(other.title))) || nearTitles(parts.get(e), parts.get(other))
+      || (other.seasonNumber !== e.seasonNumber && parts.get(other).words === parts.get(e).words)))
     && titles.every((t, j) => i === j || !hasWord(t, titles[i])))
 }
-const codesIn = (name) => [...String(name).matchAll(/\bS0*([0-9]{1,2})\s*E0*([0-9]{1,3})(?![0-9])/gi)].map((m) => `S${code2(Number(m[1]))}E${code2(Number(m[2]))}`)
+// Every episode number a name carries: S01E03, S01.E03, S01E02E03, S01E02-E03 and 1x03, but not 1920x1080.
+const codesIn = (name) => [
+  ...[...String(name).matchAll(/(?<![a-z0-9])S0*([0-9]{1,2})((?:[\s._-]*E[0-9]{1,3})+)(?![0-9])/gi)].flatMap((m) => [...m[2].matchAll(/[0-9]+/g)].map((n) => [m[1], n[0]])),
+  ...[...String(name).matchAll(/(?<![a-z0-9])([0-9]{1,2})x([0-9]{2,3})(?![a-z0-9])/gi)].map((m) => [m[1], m[2]]),
+].map(([season, episode]) => `S${code2(Number(season))}E${code2(Number(episode))}`)
 
 // Season named in a release title: "Season 2", "Temporada 2", "S02" (not "S02E01").
 export function seasonInTitle(title) {

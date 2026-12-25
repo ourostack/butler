@@ -205,8 +205,12 @@ function isTestPush(grab: Dict): boolean {
   try { return /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/u.test(new URL(text(data.downloadUrl)).hostname) } catch { return false }
 }
 
-const testDownloadIds = (grabsPayload: unknown): Set<string> =>
-  new Set(records(grabsPayload).filter((grab) => grab.eventType === "grabbed" && isTestPush(grab)).map((grab) => lower(grab.downloadId)).filter(Boolean))
+/** The downloads that only such a push brought in: one the house grabbed as well is real. */
+function testDownloadIds(grabsPayload: unknown): Set<string> {
+  const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed" && lower(grab.downloadId))
+  const real = new Set(grabs.filter((grab) => !isTestPush(grab)).map((grab) => lower(grab.downloadId)))
+  return new Set(grabs.filter(isTestPush).map((grab) => lower(grab.downloadId)).filter((id) => !real.has(id)))
+}
 
 interface ArrSummary {
   queue: { total: number; stalled: number; importProblems: number }

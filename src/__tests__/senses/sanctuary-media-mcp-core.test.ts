@@ -1351,6 +1351,21 @@ describe("media MCP — media_fill_missing", () => {
       expect(match("The Kite Show S02E04 Tartine 1080p", [ep(400, 2, 4, "X"), ep(401, 2, 5, "Tartine")], 400)).toEqual(byTitle)
     })
 
+    it.each([["Week 3"], ["Episode Three"], ["Disney Kites 1"]])("lets the number decide when the numbered episode is only called %s", (title) => {
+      const all = [ep(301, 1, 3, title), ep(401, 2, 5, "Disney Kites 2")]
+      const ctx = { seriesId: 191, seriesTitle: "The Kite Show", wanted: [all[1]], have: [], episodes: all }
+      expect(mod.matchReleaseToEpisodes(pick("w", "The Kite Show S01E03 Disney Kites 2 1080p", 5, 301), ctx)).toEqual({ reject: "holds_other_episodes" })
+      expect(mod.matchReleaseToEpisodes(pick("r", "The Kite Show S02E05 Disney Kites 2 1080p", 5, 401), ctx)).toMatchObject({ episode_ids: [401] })
+    })
+
+    it.each(["The Kite Show 1x03 Gray Kites Fly 1920x1080", "The Kite Show S01.E03 Gray Kites Fly", "The_Kite_Show_S01E03_Gray_Kites_Fly", "The Kite Show S01E02E03 Gray Kites Fly", "The Kite Show S01E02-E03 Gray Kites Fly"])("reads the number in %s before importing it", async (name) => {
+      episodes = [ep(301, 1, 3, "Grey Kites Fly"), ep(401, 2, 3, "Gray Kites Fly", { monitored: true })]
+      queue = [packRow(9, 401, { sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked", downloadId: "D1", title: "The Kite Show" })]
+      manual = [{ path: "/d/a.mkv", name, quality: q, languages: langs }]
+      await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
+      expect(calls.filter((c) => c.method === "POST" && c.url.includes("/command") && c.body.files)).toEqual([])
+    })
+
     it("does not import a file its number gives to another season's nearly same title", async () => {
       episodes = [ep(301, 1, 3, "Grey Kites Fly"), ep(401, 2, 3, "Gray Kites Fly", { monitored: true })]
       queue = [packRow(9, 401, { sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked", downloadId: "D1", title: "The Kite Show" })]

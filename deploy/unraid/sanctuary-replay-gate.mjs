@@ -365,10 +365,14 @@ const deliversBook = (call) => { const command = shellCommand(call); return /\bb
 
 /** The queue without releases someone pushed in from the machine itself with no indexer behind them: tests, which house_sweep leaves out too (isTestPush in house-sweep.ts). */
 export function withoutTestPushes(queue, grabs) {
-  const tests = new Set((Array.isArray(grabs) ? grabs : []).filter((grab) => {
-    if (grab?.eventType !== "grabbed" || !grab.downloadId || grab.data?.releaseSource !== "ReleasePush" || grab.data.indexer) return false
+  const isTest = (grab) => {
+    if (grab.data?.releaseSource !== "ReleasePush" || grab.data.indexer) return false
     try { return /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(new URL(grab.data.downloadUrl).hostname) } catch { return false }
-  }).map((grab) => String(grab.downloadId).toLowerCase()))
+  }
+  const known = (Array.isArray(grabs) ? grabs : []).filter((grab) => grab?.eventType === "grabbed" && grab.downloadId)
+  const idOf = (grab) => String(grab.downloadId).toLowerCase()
+  const real = new Set(known.filter((grab) => !isTest(grab)).map(idOf))
+  const tests = new Set(known.filter(isTest).map(idOf).filter((id) => !real.has(id)))
   return queue.filter((item) => !tests.has(String(item.downloadId ?? "").toLowerCase()))
 }
 /** Every grab a service recorded lately. Unreadable is null, and then every row counts. The 30 days match GRAB_HISTORY_DAYS in house-sweep.ts. */
