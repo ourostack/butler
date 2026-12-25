@@ -381,10 +381,10 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
 
 /** The size limits the owner has set for Sonarr, oldest first, from the media tool's audit file. */
 function sizeLimitsSet(agentRoot: string): Dict[] {
-  try {
-    return fs.readFileSync(path.join(agentRoot, "state", "media", "quality-profile-audit.ndjson"), "utf8").trim().split("\n").map((line) => dict(JSON.parse(line)))
-      .filter((line) => line.action === "set_size_limit" && line.kind === "series" && line.planned)
-  } catch { return [] }
+  let lines: string[] = []
+  try { lines = fs.readFileSync(path.join(agentRoot, "state", "media", "quality-profile-audit.ndjson"), "utf8").split("\n") } catch { /* no limit was ever set */ }
+  return lines.flatMap((line) => { try { return [dict(JSON.parse(line))] } catch { return [] } })
+    .filter((line) => line.action === "set_size_limit" && line.kind === "series" && line.planned)
 }
 
 /** Packs Sonarr picked itself that average over the owner's size limit, which it can't weigh per episode. */

@@ -266,6 +266,26 @@ describe("media MCP: a size limit", () => {
     expect(apps.sonarr!.definitions.at(-1)).not.toHaveProperty("maxSize")
   })
 
+  it("keeps the order Sonarr asks for when somebody raised only the maximum", async () => {
+    await set()
+    Object.assign(apps.sonarr!.definitions[0], { minSize: 187, preferredSize: 300, maxSize: 400 })
+    const own = sizes()
+    const low = own.map((x) => ({ ...x, min: Math.min(x.min, 90), preferred: Math.min(x.preferred, 90), max: 90 }))
+    oldLine(null, 5, own, low)
+    put(low)
+    apps.sonarr!.definitions[0].maxSize = 120
+    expect((await set()).apps[1].result).toBe("applied")
+    expect(sizes()[0]).toMatchObject({ min: 120, preferred: 120, max: 120 })
+  })
+
+  it("says the sizes were put back when a later step fails", async () => {
+    await set()
+    const own = oldLimit()
+    fail = (method, url) => method === "DELETE" && url.includes("sonarr")
+    expect((await set({ max_gb: 0 })).apps[1]).toMatchObject({ result: "failed", mb_per_minute_put_back: expect.any(Array) })
+    expect(sizes()).toEqual(own)
+  })
+
   it("puts nothing back when the record lost what was there before", async () => {
     await set()
     oldLine(8, 5, sizes(), at(sizes(), 90))

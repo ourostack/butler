@@ -2558,7 +2558,9 @@ async function sizesToPutBack(resolution) {
     }
     const from = { min: d.minSize ?? null, preferred: d.preferredSize ?? null, max: d.maxSize ?? null }
     const to = Object.fromEntries(Object.entries(from).map(([key, now]) => [key, lowered.some((x) => x[key] === now) ? own[key] : now]))
+    // Sonarr turns down a minimum over the preferred size, or either over the maximum, so a number somebody chose comes first.
     if (to.max && to.preferred > to.max) to.preferred = to.max
+    to.min = Math.min(to.min, to.preferred || Infinity, to.max || Infinity)
     const changed = Object.keys(from).filter((key) => from[key] !== to[key])
     const only = (sizes) => Object.fromEntries(changed.map((key) => [key, sizes[key]]))
     return changed.length ? [{ body: { ...d, minSize: to.min, preferredSize: to.preferred, maxSize: to.max }, shown: { quality: d.quality.name, from: only(from), to: only(to) } }] : []
@@ -2591,6 +2593,7 @@ async function setSizeLimit(kind, resolution, maxGb, a) {
   const audit = (more) => auditChange({ ...a, kind }, "media_quality_profile", { action: "set_size_limit", resolution, max_gb: maxGb, ...(otherLimits ? { other_limits: true } : {}), before, ...more })
   // Written first: a call cut short must not lose how things stood before the limit.
   const logged = audit({ planned })
+  let restored = {}
   try {
     let formatId = format?.id
     if (maxGb) {
@@ -2612,12 +2615,12 @@ async function setSizeLimit(kind, resolution, maxGb, a) {
     }
     // One at a time: Sonarr's bulk update leaves its cached sizes in force.
     for (const { body } of putBack) await client(`/qualitydefinition/${body.id}`, { method: "PUT", body })
-    if (putBack.length) audit(sizes)
+    if (putBack.length) audit(restored = sizes)
     if (!maxGb && format) await client(`/customformat/${format.id}`, { method: "DELETE" })
     const { view: after } = await readSizeLimit(kind, resolution)
     return { ...entry, ...sizes, result: "applied", before, after, ...logged }
   } catch (e) {
-    return { ...entry, result: "failed", before, error: e.code ?? "failed", message: `${e.message}. Part of it may be set; the same call again finishes it.`, ...audit({ error: e.message }) }
+    return { ...entry, ...restored, result: "failed", before, error: e.code ?? "failed", message: `${e.message}. Part of it may be set; the same call again finishes it.`, ...audit({ error: e.message }) }
   }
 }
 

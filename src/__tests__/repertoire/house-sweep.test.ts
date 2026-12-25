@@ -290,7 +290,7 @@ describe("runHouseSweep queue findings", () => {
         ...pack("chosen", 40, [1, 2], {}, "InteractiveSearch"), ...pack("test", 40, [1, 2], {}, "ReleasePush"), ...pack("failed", 40, [1, 2], { eventType: "downloadFailed" }),
       ]
       expect(await packs(grabs)).toEqual([])
-      audit(limit(5, 5), limit(9, 2, { kind: "movie" }), limit(9, 2, { planned: undefined }))
+      audit("{cut off", limit(5, 5), limit(9, 2, { kind: "movie" }), limit(9, 2, { planned: undefined }))
       const found = await packs(grabs)
       expect(found).toMatchObject([{ id: "downloads:sonarr:pack:over", severity: "info", next: "owner", alreadyReported: false }])
       expect(found[0]!.summary).toBe("Sonarr took a pack of 2 episodes at about 6.00 GB each, over your 5 GB limit for 1080p: Kite.Show.OVER. Want me to look for a smaller copy?")
