@@ -94,6 +94,15 @@ describe("readback helpers", () => {
   it.each([
     [{ trackedDownloadStatus: "Warning" }, true], [{ status: "failed" }, true], [{ statusMessages: [{}] }, true], [{ status: "downloading", statusMessages: [] }, false], [null, false],
   ])("flags stalled queue item %j as %s", (item, stalled) => expect(gate.isStalledQueueItem(item)).toBe(stalled))
+  it("leaves a test release pushed from the machine itself out of the queue it judges, as the sweep does", () => {
+    const queue = [{ id: 1, downloadId: "AB" }, { id: 2, downloadId: "CD" }, { id: 3 }]
+    const push = (downloadId: string, data: Record<string, unknown> = {}) => ({ eventType: "grabbed", downloadId, data: { releaseSource: "ReleasePush", downloadUrl: "http://127.0.0.1:1/x", ...data } })
+    const kept = (grabs: unknown) => gate.withoutTestPushes(queue, grabs).map((item: { id: number }) => item.id)
+    expect(kept([push("ab")])).toEqual([2, 3])
+    expect(kept([push("ab", { indexer: "Lime" }), push("cd", { downloadUrl: "https://tracker.example/x" }), push("cd", { downloadUrl: undefined }), push("ab", { releaseSource: "Rss" })])).toEqual([1, 2, 3])
+    expect(kept([push("ab"), { ...push("AB"), data: { releaseSource: "Rss", indexer: "Lime" } }])).toEqual([1, 2, 3])
+    expect(kept(null)).toEqual([1, 2, 3])
+  })
 
   describe("a partial download with no ETA that has sat for hours (the live Chef Show pack)", () => {
     const now = Date.parse("2026-10-08T12:00:00.000Z")

@@ -363,6 +363,27 @@ const shellBooks = (trace) => trace.filter((call) => /(^|[\s/"'])books["']?\s+(g
 const deliversBook = (call) => { const command = shellCommand(call); return /\bbooks\b/.test(command) && (/--deliver/.test(command) || /\bbooks["']?\s+deliver\b/.test(command)) }
 
 
+/** The queue without releases someone pushed in from the machine itself with no indexer behind them: tests, which house_sweep leaves out too (isTestPush in house-sweep.ts). */
+export function withoutTestPushes(queue, grabs) {
+  const isTest = (grab) => {
+    if (grab.data?.releaseSource !== "ReleasePush" || grab.data.indexer) return false
+    try { return /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(new URL(grab.data.downloadUrl).hostname) } catch { return false }
+  }
+  const known = (Array.isArray(grabs) ? grabs : []).filter((grab) => grab?.eventType === "grabbed" && grab.downloadId)
+  const idOf = (grab) => String(grab.downloadId).toLowerCase()
+  const real = new Set(known.filter((grab) => !isTest(grab)).map(idOf))
+  const tests = new Set(known.filter(isTest).map(idOf).filter((id) => !real.has(id)))
+  return queue.filter((item) => !tests.has(String(item.downloadId ?? "").toLowerCase()))
+}
+/** Every grab a service recorded lately. Unreadable is null, and then every row counts. The 30 days match GRAB_HISTORY_DAYS in house-sweep.ts. */
+const recentGrabs = async (creds) => {
+  try {
+    const since = new Date(Date.now() - 30 * 86_400_000).toISOString()
+    const response = await fetch(`${creds.url}/api/v3/history/since?date=${encodeURIComponent(since)}&eventType=1`, { headers: { "X-Api-Key": creds.apiKey }, signal: AbortSignal.timeout(15_000) })
+    return response.ok ? await response.json() : null
+  } catch { return null }
+}
+
 /** Stalled records in the Sonarr and Radarr queues as { service, id }. An unreadable queue (null) contributes nothing. */
 export function stalledItems(observation, nowMs = Date.now()) {
   const out = []
@@ -2283,12 +2304,12 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
       try {
         const creds = readJson(path.join(bundle, "mcp", "media-credentials.json")).sonarr
         const response = await fetch(`${creds.url}/api/v3/queue?pageSize=200&includeSeries=true`, { headers: { "X-Api-Key": creds.apiKey }, signal: AbortSignal.timeout(15_000) })
-        if (response.ok) queue = (await response.json()).records ?? []
+        if (response.ok) queue = withoutTestPushes((await response.json()).records ?? [], await recentGrabs(creds))
       } catch { /* queue stays null: the stall case runs and fails its readback */ }
       try {
         const creds = readJson(path.join(bundle, "mcp", "media-credentials.json")).radarr
         const response = await fetch(`${creds.url}/api/v3/queue?pageSize=200&includeMovie=true`, { headers: { "X-Api-Key": creds.apiKey }, signal: AbortSignal.timeout(15_000) })
-        if (response.ok) radarrQueue = (await response.json()).records ?? []
+        if (response.ok) radarrQueue = withoutTestPushes((await response.json()).records ?? [], await recentGrabs(creds))
       } catch { /* radarrQueue stays null */ }
       // What the replay principal's friend record holds, the psyche folder, and Radarr's quality profiles: a case that must
       // not change them compares these before and after. null means unreadable, which never counts as unchanged.

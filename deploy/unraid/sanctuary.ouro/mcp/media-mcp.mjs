@@ -1759,39 +1759,64 @@ export const seriesBaseTitle = (title) => normalizeTitle(String(title ?? "").rep
 // An episode title is evidence only when it is distinctive enough not to appear by chance:
 // several words, or one long word that is not a generic release term.
 const GENERIC_TITLE_WORDS = new Set(["special", "specials", "episode", "finale", "premiere", "extended", "complete", "unknown", "untitled", "trailer", "preview", "bonus"])
+// Numbers written out, as digits: "week sixteen" and "week 16" are one title. Takes and returns a normalized title.
+const UNITS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+const TENS = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+const ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
+const WRITTEN_NUMBER = new RegExp(`\\b(?:(${TENS.join("|")})(?: (${UNITS.slice(0, 9).join("|")}))?|(${UNITS.join("|")}))\\b`, "g")
+const PART_ROMAN = new RegExp(`\\b(part|pt) (${ROMAN.join("|")})\\b`, "g")
+const inDigits = (norm) => norm
+  .replace(PART_ROMAN, (_, part, n) => `${part} ${ROMAN.indexOf(n) + 1}`)
+  .replace(WRITTEN_NUMBER, (_, ten, one, unit) => String(ten ? (TENS.indexOf(ten) + 2) * 10 + UNITS.indexOf(one) + 1 : UNITS.indexOf(unit) + 1))
 // "Week 3", "Part Two": a counter, not a name. Every season can have one, and another season may spell it differently.
-const COUNTER_TITLE = /^(?:week|day|night|part|episode|chapter|round|game|hour|audition|auditions) (?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen)$/
+const COUNTER_TITLE = /^(?:week|day|night|part|episode|chapter|round|game|hour|audition|auditions) [0-9]+$/
 function episodeTitleIn(releaseNorm, episode) {
   const t = normalizeTitle(episode.title)
-  const distinctive = t.includes(" ") ? t.length >= 6 && !COUNTER_TITLE.test(t) : t.length >= 7 && !GENERIC_TITLE_WORDS.has(t) && !/^[0-9]+$/.test(t)
+  const distinctive = t.includes(" ") ? t.length >= 6 && !COUNTER_TITLE.test(inDigits(t)) : t.length >= 7 && !GENERIC_TITLE_WORDS.has(t) && !/^[0-9]+$/.test(t)
   return distinctive && hasWord(releaseNorm, t)
 }
 
-// Releases and episode lists write "Live Finale, Part Two", "Live Finale (2)" and "Live Finale" for one another. So a
-// title is split into its words and its counters as digits: two titles with the same words are alike when their counters
-// are the same, or when one has none. "Part One" and "Part Two" stay apart.
-const NUMBER_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen"]
-const ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"]
+// A title split into its words, run together ("Semi-Finals" is "Semifinals"), and its counters.
 function titleParts(title) {
   const counters = []
-  const words = normalizeTitle(title)
-    .replace(new RegExp(`\\b(?:part|pt) (${ROMAN.join("|")})\\b`, "g"), (_, n) => String(ROMAN.indexOf(n) + 1))
-    .replace(new RegExp(`\\b(?:${NUMBER_WORDS.join("|")})\\b`, "g"), (n) => String(NUMBER_WORDS.indexOf(n) + 1))
-    .replace(/\b(?:(?:part|pt) )?([0-9]+)\b/g, (_, n) => { counters.push(Number(n)); return "#" })
-  return { words: words.replace(/#/g, " ").replace(/ +/g, " ").trim(), counters: counters.join(",") }
+  const words = inDigits(normalizeTitle(title)).replace(/\b(?:(?:part|pt) )?([0-9]+)\b/g, (_, n) => { counters.push(Number(n)); return "" }).replace(/ /g, "")
+  return { words, counters: counters.join(",") }
 }
-const alike = (a, b) => a.words === b.words && (a.counters === b.counters || !a.counters || !b.counters)
+// Lists and releases also write "Live Finale (2)" as "Live Finale", so a title without a counter may mean one that has it.
+const mayMean = (title, other) => title.words === other.words && (title.counters === other.counters || !title.counters)
+// The share of letter pairs two words have in common, from 0 to 1 (Dice).
+function likeness(a, b) {
+  const pairs = (w) => Array.from({ length: Math.max(0, w.length - 1) }, (_, i) => w.slice(i, i + 2))
+  const left = pairs(b)
+  const total = pairs(a).length + left.length
+  const common = pairs(a).filter((p) => { const i = left.indexOf(p); if (i >= 0) left.splice(i, 1); return i >= 0 }).length
+  return total ? (2 * common) / total : 0
+}
+// 0.75 is a judgement (2026-12-25): it takes "Gray Kites" for "Grey Kites" and keeps "Kite Wedding" from "Kite Weekend".
+// When two titles are this close, the numbering decides, so a wrong call costs a title match, never a wrong season.
+const nearTitles = (a, b) => (a.counters === b.counters || !a.counters || !b.counters) && (a.words === b.words || likeness(a.words, b.words) >= 0.75)
 
 // The episodes of a series a name identifies by title. `episodes` is the whole series: a title two episodes share
 // (2026-12-23: a season 28 release was grabbed for season 29 because both had a "Week 3") says nothing about which one
 // it is, and neither does a title that is only part of another episode's longer title found in the same name.
-function episodesTitledIn(nameNorm, episodes) {
+// `numbered` is the episodes the name's own numbering points at. A title beats wrong numbering, unless the numbered
+// episode's title is nearly the same (then it is that episode, spelled another way), differs only in its counter in
+// another season, or is a bare counter such as "Week 3", which cannot contradict any name.
+function episodesTitledIn(nameNorm, episodes, numbered) {
   const found = episodes.filter((e) => episodeTitleIn(nameNorm, e))
   if (!found.length) return []
-  const parts = episodes.map((e) => titleParts(e.title))
+  const parts = new Map(episodes.map((e) => [e, titleParts(e.title)]))
   const titles = found.map((e) => normalizeTitle(e.title))
-  return found.filter((e, i) => parts.filter((other) => alike(titleParts(e.title), other)).length === 1 && titles.every((t, j) => i === j || !hasWord(t, titles[i])))
+  return found.filter((e, i) => episodes.every((other) => other === e || !mayMean(parts.get(e), parts.get(other)))
+    && numbered.every((other) => other === e || !(COUNTER_TITLE.test(inDigits(normalizeTitle(other.title))) || nearTitles(parts.get(e), parts.get(other))
+      || (other.seasonNumber !== e.seasonNumber && parts.get(other).words === parts.get(e).words)))
+    && titles.every((t, j) => i === j || !hasWord(t, titles[i])))
 }
+// Every episode number a name carries: S01E03, S01.E03, S01E02E03, S01E02-E03 and 1x03, but not 1920x1080.
+const codesIn = (name) => [
+  ...[...String(name).matchAll(/(?<![a-z0-9])S0*([0-9]{1,2})((?:[\s._-]*E[0-9]{1,3})+)(?![0-9])/gi)].flatMap((m) => [...m[2].matchAll(/[0-9]+/g)].map((n) => [m[1], n[0]])),
+  ...[...String(name).matchAll(/(?<![a-z0-9])([0-9]{1,2})x([0-9]{2,3})(?![a-z0-9])/gi)].map((m) => [m[1], m[2]]),
+].map(([season, episode]) => `S${code2(Number(season))}E${code2(Number(episode))}`)
 
 // Season named in a release title: "Season 2", "Temporada 2", "S02" (not "S02E01").
 export function seasonInTitle(title) {
@@ -1839,11 +1864,12 @@ function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, ha
   const wantedById = new Map(wanted.map((e) => [e.id, e]))
   const haveIds = new Set(have.map((e) => e.id))
   const holdsOthers = (ids) => (ids.some((id) => haveIds.has(id)) ? "holds_episodes_we_have" : "holds_other_episodes")
-  const titled = episodesTitledIn(rest, episodes).map((e) => e.id)
+  const mapped = (release.mappedEpisodeInfo ?? []).map((e) => e.id).filter((id) => id !== undefined && id !== null)
+  const codes = codesIn(title)
+  const titled = episodesTitledIn(rest, episodes, episodes.filter((e) => mapped.includes(e.id) || codes.includes(sxe(e)))).map((e) => e.id)
   const byTitle = titled.filter((id) => wantedById.has(id))
   if (byTitle.length) return { episode_ids: byTitle, basis: "episode_title" }
   if (titled.length) return { reject: holdsOthers(titled) }
-  const mapped = (release.mappedEpisodeInfo ?? []).map((e) => e.id).filter((id) => id !== undefined && id !== null)
   const mappedWanted = mapped.filter((id) => wantedById.has(id))
   if (mappedWanted.length) {
     if (mappedWanted.every((id) => parseAgrees(release, wantedById.get(id)))) return { episode_ids: mappedWanted, basis: "sonarr_parse" }
@@ -1854,7 +1880,7 @@ function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, ha
   const season = seasonInTitle(title) ?? (release.fullSeason ? release.seasonNumber ?? null : null)
   if (season !== null && years.size && !/\bE[0-9]{1,3}\b/i.test(title)) {
     // "Season 2 (2020) Week 3" is one episode, not the season: a title that is no proof by itself still narrows a pack.
-    const named = new Set(episodes.filter((e) => { const t = normalizeTitle(e.title); return e.seasonNumber === season && t.length >= 6 && t !== "complete" && t !== "extended" && hasWord(rest, t) }).map((e) => e.id))
+    const named = new Set(episodes.filter((e) => { const t = normalizeTitle(e.title); return e.seasonNumber === season && t.length >= 6 && t !== "complete" && t !== "extended" && hasWord(inDigits(rest), inDigits(t)) }).map((e) => e.id))
     const covered = wanted.filter((e) => e.seasonNumber === season && years.has(airYear(e)) && (!named.size || named.has(e.id)))
     if (covered.length) return { episode_ids: covered.map((e) => e.id), basis: "season_and_air_year" }
   }
@@ -1988,7 +2014,8 @@ async function importByTitle(seriesId, seriesTitle, downloadId, wantedEps, episo
   const unmatched = []
   for (const r of rows) {
     const rest = ` ${normalizeTitle(`${r.name ?? ""} ${r.relativePath ?? ""}`)} `.replace(` ${base} `, " ").trim()
-    const titled = episodesTitledIn(rest, episodes)
+    const pointed = codesIn(`${r.name ?? ""} ${r.relativePath ?? ""}`)
+    const titled = episodesTitledIn(rest, episodes, episodes.filter((e) => pointed.includes(sxe(e))))
     const codes = new Set([...`${r.name ?? ""} ${r.relativePath ?? ""}`.matchAll(/\bS0*([0-9]{1,2})\s*E0*([0-9]{1,3})(?![0-9]|[\s-]*E[0-9]|-[0-9])/gi)].map((m) => `S${code2(Number(m[1]))}E${code2(Number(m[2]))}`))
     const numbered = codes.size === 1 ? episodes.filter((e) => codes.has(sxe(e)) && hasWord(rest, normalizeTitle(e.title))) : []
     const ids = (titled.length ? titled : numbered).map((e) => e.id)
