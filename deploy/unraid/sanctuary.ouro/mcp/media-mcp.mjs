@@ -1372,7 +1372,6 @@ function releaseRow(kind, r) {
     guid: r.guid, indexer_id: r.indexerId ?? null, indexer: r.indexer ?? null, title: r.title ?? null, size_bytes: r.size ?? null,
     seeders: r.seeders ?? null, age_days: r.age ?? null, quality: r.quality?.quality?.name ?? null, protocol: r.protocol ?? null,
     rejected: Boolean(r.rejected), rejections, blocklisted: rejections.some((x) => /blocklist/i.test(x)),
-    ...(rejections.some((x) => isOverLimit(x) || /\bSize limit \d+p: /.test(x)) ? { over_size_limit: true } : {}),
   }
   if (kind === "series") {
     return { ...row, full_season: Boolean(r.fullSeason), parsed_season: r.seasonNumber ?? null, parsed_episodes: r.episodeNumbers ?? [],
@@ -1382,15 +1381,38 @@ function releaseRow(kind, r) {
   return { ...row, mapped_movie_id: r.mappedMovieId ?? null }
 }
 
-// The size limit's custom format carries its limit in its name, so the apps' own rejection text says it. A text naming another
-// format too is not about size alone.
+// The size limit's custom format carries its limit in its name, so the apps' own rejection text says it.
 const SIZE_LIMIT_NAME = /^Size limit (\d+)p: ([\d.]+) GB$/
-const isOverLimit = (text) => /is larger than maximum allowed|^Custom Formats Size limit \d+p: [\d.]+ GB have score/i.test(text)
 const sizeGb = (bytes) => Number(((bytes ?? 0) / 1e9).toFixed(1))
+
+// The limits in force for one title, with what each takes off a release's score on the title's profile.
+async function sizeLimits(kind, serviceId) {
+  const formats = (await arrFor(kind)("/customformat")).filter((f) => SIZE_LIMIT_NAME.test(f.name))
+  if (!formats.length) return []
+  const profile = await getProfile(kind, (await getItem(kind, serviceId))?.qualityProfileId)
+  return formats.map((f) => {
+    const [, resolution, maxGb] = SIZE_LIMIT_NAME.exec(f.name)
+    return { resolution: Number(resolution), max_gb: Number(maxGb), score: profile?.formatItems.find((x) => x.format === f.id)?.score ?? 0, min: profile?.minFormatScore ?? 0 }
+  })
+}
+const limitFor = (release, limits) => limits.find((l) => l.resolution === release.quality?.quality?.resolution)
+
+// Over the limit per film or episode. A pack whose episodes are not known is left to the app's own size check.
+function overLimit(release, limits, episodes = release.mappedEpisodeInfo?.length ?? 0) {
+  const limit = limitFor(release, limits)
+  return Boolean(limit) && !(release.fullSeason && !episodes) && release.size > limit.max_gb * 1e9 * Math.max(1, episodes)
+}
+
+// Whether a rejection is about size and nothing else: other formats the release matches are fine if its score would do without the limit's.
+function isAboutSize(text, limit) {
+  if (/is larger than maximum allowed/i.test(text)) return true
+  const score = Number(/^Custom Formats .*Size limit \d+p: .* have score (-?\d+) below/i.exec(text)?.[1] ?? NaN)
+  return Boolean(limit) && score - limit.score >= limit.min
+}
 
 // Set when no copy is accepted and at least one is turned down for nothing but its size.
 function onlyOverLimit(rows) {
-  const tooBig = rows.filter((r) => r.rejections.length && r.rejections.every(isOverLimit)).sort((x, y) => x.size_bytes - y.size_bytes)
+  const tooBig = rows.filter((r) => r.about_size).sort((x, y) => x.size_bytes - y.size_bytes)
   if (!tooBig.length || rows.some((r) => !r.rejected)) return null
   const [least] = tooBig
   return { copies: tooBig.length, smallest: { title: least.title, size_gb: sizeGb(least.size_bytes), seeders: least.seeders, guid: least.guid, indexer_id: least.indexer_id },
@@ -1400,7 +1422,7 @@ function onlyOverLimit(rows) {
 // Radarr's own search says nothing when it takes nothing, so while a limit is set a film's copies are looked at first.
 async function filmOverLimit(movieId) {
   try {
-    if (!(await radarr("/customformat")).some((f) => SIZE_LIMIT_NAME.test(f.name))) return null
+    if (!(await sizeLimits("movie", movieId)).length) return null
     return (await mediaReleaseSearch({ kind: "movie", service_id: movieId })).only_over_size_limit ?? null
   } catch { return null /* the plain search still runs */ }
 }
@@ -1424,9 +1446,10 @@ export async function mediaReleaseSearch(a) {
   const unique = (Array.isArray(raw) ? raw : []).filter((r) => (seen.has(r.guid) ? false : seen.add(r.guid)))
   // Sonarr's override grab needs the release's own quality and languages objects back.
   const rawByGuid = new Map(unique.map((r) => [r.guid, r]))
-  let rows = unique.map((r) => releaseRow(a.kind, r))
+  const limits = await sizeLimits(a.kind, serviceId).catch(() => [])
+  let rows = unique.map((r) => ({ ...releaseRow(a.kind, r), ...(overLimit(r, limits) ? { over_size_limit: true } : {}) }))
   const total = rows.length
-  const tooBig = onlyOverLimit(rows)
+  const tooBig = onlyOverLimit(rows.map((row) => ({ ...row, about_size: row.rejections.length > 0 && row.rejections.every((x) => isAboutSize(x, limitFor(rawByGuid.get(row.guid), limits))) })))
   if (a.query) {
     const q = String(a.query).toLowerCase()
     rows = rows.filter((r) => (r.title ?? "").toLowerCase().includes(q))
@@ -1475,7 +1498,7 @@ export async function mediaReleaseGrab(a) {
   }
   const res = await arrFor(a.kind)("/release", { method: "POST", body })
   return { result: "grabbed", kind: a.kind, title: cached.title, seeders: cached.seeders, waiting_for_seeders: cached.seeders === 0,
-           ...(cached.over_size_limit ? { over_size_limit: `This copy is ${sizeGb(cached.size_bytes)} GB, more than the size limit lets the apps pick themselves. It was taken because it was picked by hand; the limit still holds for everything else.` } : {}), request: body,
+           ...(cached.over_size_limit ? { over_size_limit: `This copy is ${sizeGb(cached.size_bytes)} GB, over the size limit. It was taken because it was picked by hand; the limit still holds for everything else. If the shelf already has a copy of the same quality within the limit, ${a.kind === "series" ? "Sonarr" : "Radarr"} keeps that one and does not import this.` } : {}), request: body,
            response: { approved: res?.approved ?? null, rejected: res?.rejected ?? null, rejections: res?.rejections ?? [], download_id: res?.downloadId ?? null } }
 }
 
@@ -1870,11 +1893,14 @@ function parseAgrees(release, episode) {
 // hold, so it can be offered to the owner.
 export function matchReleaseToEpisodes(release, ctx) {
   const rejections = rejectionTexts(release)
-  const reject = rejections.some((x) => /blocklist/i.test(x)) ? "blocklisted" : rejections.some(isOverLimit) ? "over_size_limit" : null
-  const m = matchUnblocked(release, ctx, rejections.filter((x) => !/blocklist/i.test(x) && !isOverLimit(x)))
-  // Too big and wrong in another way: the other reason is the one that settles it.
-  if (!reject || m.reject === "other_series" || (reject === "over_size_limit" && m.reject)) return m
-  return { reject, ...(m.episode_ids ? { would_match: { episode_ids: m.episode_ids, basis: m.basis } } : {}) }
+  const limits = ctx.limits ?? []
+  const limit = limitFor(release, limits)
+  const m = matchUnblocked(release, ctx, rejections.filter((x) => !/blocklist/i.test(x) && !(limit && isAboutSize(x, limit))))
+  const inSeason = release.fullSeason ? (ctx.episodes ?? []).filter((e) => e.seasonNumber === release.seasonNumber).length : 0
+  const tooBig = !m.reject && overLimit(release, limits, Math.max(inSeason, release.mappedEpisodeInfo?.length ?? 0, m.episode_ids.length))
+  const reject = rejections.some((x) => /blocklist/i.test(x)) ? "blocklisted" : tooBig ? "over_size_limit" : null
+  if (!reject || m.reject === "other_series") return m
+  return { reject, ...(m.episode_ids ? { would_match: { episode_ids: m.episode_ids, basis: m.basis, ...(tooBig ? { over_size_limit: true } : {}) } } : {}) }
 }
 
 // `episodes` is every episode of the series, whatever its season, file or monitoring.
@@ -2203,15 +2229,16 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const candidates = new Map()
   const rejected = new Map()
   const blockedMatches = new Map()
-  const overLimit = []
+  const oversized = []
+  const limits = await sizeLimits("series", seriesId)
   const inFlightTitles = new Set([...downloads.values()].map((d) => normalizeTitle(d.row?.title ?? d.title)).filter(Boolean))
   const consider = (raw) => {
     for (const r of Array.isArray(raw) ? raw : []) {
       if (!r?.guid || candidates.has(r.guid) || rejected.has(r.guid)) continue
-      const m = matchReleaseToEpisodes(r, { seriesId, seriesTitle, seriesYear, wanted: need, have, episodes })
+      const m = matchReleaseToEpisodes(r, { seriesId, seriesTitle, seriesYear, wanted: need, have, episodes, limits })
       const sameAsInFlight = inFlightTitles.has(normalizeTitle(r.title))
-      if (m.would_match && m.reject === "over_size_limit") overLimit.push({ raw: r, ids: m.would_match.episode_ids })
-      else if (m.would_match && !sameAsInFlight) blockedMatches.set(r.guid, { raw: r, ids: m.would_match.episode_ids, basis: m.would_match.basis })
+      if (m.would_match && m.reject === "over_size_limit") oversized.push({ raw: r, ids: m.would_match.episode_ids })
+      else if (m.would_match && !sameAsInFlight) blockedMatches.set(r.guid, { raw: r, ids: m.would_match.episode_ids, basis: m.would_match.basis, over: m.would_match.over_size_limit })
       if (m.reject || sameAsInFlight) { rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: sameAsInFlight ? "same_release_as_stalled_download" : m.reject }); continue }
       cacheRelease(`series:${r.guid}`, { ...releaseRow("series", r), service_id: seriesId, season_number: null, quality_raw: r.quality ?? null, languages_raw: r.languages ?? null })
       candidates.set(r.guid, { raw: r, ids: m.episode_ids, basis: m.basis })
@@ -2252,7 +2279,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       const ids = entries.filter((x) => normalizeTitle(x.sourceTitle) === normalizeTitle(b.raw.title)).map((x) => x.id)
       blockedLeft.set(b.raw.guid, { b, blocklist_ids: ids })
       if (ownerRetry && ids.length) {
-        cacheRelease(`series:${b.raw.guid}`, { ...releaseRow("series", b.raw), service_id: seriesId, season_number: null, quality_raw: b.raw.quality ?? null, languages_raw: b.raw.languages ?? null })
+        cacheRelease(`series:${b.raw.guid}`, { ...releaseRow("series", b.raw), ...(b.over ? { over_size_limit: true } : {}), service_id: seriesId, season_number: null, quality_raw: b.raw.quality ?? null, languages_raw: b.raw.languages ?? null })
         candidates.set(b.raw.guid, { ...b, blocklistIds: ids })
       }
     }
@@ -2350,7 +2377,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const blockedReport = []
   for (const { b, blocklist_ids } of blockedLeft.values()) {
     if (blockedReport.some((x) => normalizeTitle(x.title) === normalizeTitle(b.raw.title))) continue
-    blockedReport.push({ title: b.raw.title ?? null, seeders: b.raw.seeders ?? null, episodes: b.ids.map((id) => sxe(byId.get(id))), blocklist_ids })
+    blockedReport.push({ title: b.raw.title ?? null, seeders: b.raw.seeders ?? null, ...(b.over ? { over_size_limit: `${sizeGb(b.raw.size)} GB` } : {}), episodes: b.ids.map((id) => sxe(byId.get(id))), blocklist_ids })
   }
   // Seeded copies he may take only with the owner's yes. The next house_sweep reads them and puts each in the digest.
   const openIds = new Set(open.map((e) => e.id))
@@ -2359,8 +2386,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     .map(({ b, blocklist_ids }) => ({ blocklist_ids, seeders: b.raw.seeders, episode_ids: b.ids.filter((id) => openIds.has(id)) }))
   saveChoices(seriesId, choices, scope, nowMs)
   const blockedCodes = new Set(blockedReport.flatMap((x) => x.episodes))
-  // Episodes with no copy left but ones turned down for their size, smallest first.
-  const tooBig = overLimit.map(({ raw, ids }) => ({ title: raw.title ?? null, size_gb: sizeGb(raw.size), seeders: raw.seeders ?? null, why: rejectionTexts(raw).filter(isOverLimit),
+  // Episodes with no copy left but ones over the size limit, smallest first.
+  const tooBig = oversized.map(({ raw, ids }) => ({ title: raw.title ?? null, size_gb: sizeGb(raw.size), seeders: raw.seeders ?? null,
     episodes: notFound.filter((e) => ids.includes(e.episode_id) && !blockedCodes.has(e.code)).map((e) => e.code) }))
     .filter((x) => x.episodes.length).sort((x, y) => x.size_gb - y.size_gb)
   const tooBigCodes = [...new Set(tooBig.flatMap((x) => x.episodes))]
@@ -2376,8 +2403,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     stuck.length ? `${stuck.length} download(s) stalled with no peers and no other usable release (${stuck.map((s) => `${s.title} at ${s.percent}%`).join("; ")}).` : "",
     timing.length ? `${timing.length} download(s) look stalled and a seeded copy exists (${timing.map((s) => `${s.title} at ${s.percent}%`).join("; ")}); the 30-minute measure has started.` : "",
     nowhere.length ? `No usable release found for ${nowhere.map((e) => e.code).join(", ")}.` : "",
-    tooBig.length ? `Every copy found for ${tooBigCodes.join(", ")} was turned down for its size; the smallest is ${tooBig[0].title} at ${tooBig[0].size_gb} GB. Taking one anyway is the asker's choice: media_release_search, then media_release_grab.` : "",
-    blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders) for ${x.episodes.join(", ")}`).join("; ")}.${choices.length ? " Whether to try a seeded one again is the owner's choice; house_sweep now lists it as a finding." : ""}` : "",
+    tooBig.length ? `Every copy that would do for ${tooBigCodes.join(", ")} is over the size limit; the smallest is ${tooBig[0].title} at ${tooBig[0].size_gb} GB. Taking one anyway is the asker's choice: media_release_search, then media_release_grab.` : "",
+    blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders${x.over_size_limit ? `, ${x.over_size_limit}, over the size limit` : ""}) for ${x.episodes.join(", ")}`).join("; ")}.${choices.length ? " Whether to try a seeded one again is the owner's choice; house_sweep now lists it as a finding." : ""}` : "",
     deferred.size || unsearched.length ? `${deferred.size + unsearched.length} episode(s) not handled yet in this pass.` : "",
     errors.length ? `${errors.length} step(s) failed: ${errors.map((x) => x.step).join("; ")}.` : "",
   ].filter(Boolean).join(" ")
@@ -2499,51 +2526,58 @@ const limitScore = (p, formatId) => (p.minFormatScore ?? 0) - 1 - p.formatItems.
 
 async function readSizeLimit(kind, resolution) {
   const client = arrFor(kind)
-  const format = (await client("/customformat")).find((f) => Number(SIZE_LIMIT_NAME.exec(f.name)?.[1]) === resolution) ?? null
+  const formats = (await client("/customformat")).filter((f) => SIZE_LIMIT_NAME.test(f.name))
+  const format = formats.find((f) => Number(SIZE_LIMIT_NAME.exec(f.name)[1]) === resolution) ?? null
   const profiles = await client("/qualityprofile")
   const definitions = kind === "series" ? (await client("/qualitydefinition")).filter((d) => d.quality?.resolution === resolution) : []
   const view = { max_gb: format ? Number(SIZE_LIMIT_NAME.exec(format.name)[2]) : null,
     profiles: profiles.map((p) => ({ id: p.id, name: p.name, score: p.formatItems.find((f) => f.format === format?.id)?.score ?? null, cutoff_format_score: p.cutoffFormatScore ?? 0 })),
     ...(kind === "series" ? { mb_per_minute: definitions.map((d) => ({ id: d.id, quality: d.quality.name, min: d.minSize ?? null, preferred: d.preferredSize ?? null, max: d.maxSize ?? null })) } : {}) }
-  return { format, profiles, definitions, view }
+  return { format, otherLimits: formats.length > (format ? 1 : 0), profiles, definitions, view }
 }
 
-// The per-minute sizes from before the first limit, so taking the limit off puts them back.
-function sizesBeforeLimit(kind, resolution) {
-  try {
-    return readFileSync(process.env.SANCTUARY_MEDIA_AUDIT ?? BUNDLE_PATHS.qualityAudit, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
-      .filter((l) => l.action === "set_size_limit" && l.kind === kind && l.resolution === resolution && l.before.max_gb === null).at(-1)?.before.mb_per_minute ?? []
-  } catch { return [] }
+// How things stood before the first limit, from the audit file, so taking the limit off puts them back.
+function beforeLimit(kind, resolution) {
+  let text = ""
+  try { text = readFileSync(process.env.SANCTUARY_MEDIA_AUDIT ?? BUNDLE_PATHS.qualityAudit, "utf8") } catch { /* no record */ }
+  const lines = text.split("\n").flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } })
+  return lines.filter((l) => l.action === "set_size_limit" && l.kind === kind && l.resolution === resolution && l.before?.max_gb === null).at(-1)?.before
 }
 
 async function setSizeLimit(kind, resolution, maxGb, a) {
   const client = arrFor(kind)
-  const { format, profiles, definitions, view: before } = await readSizeLimit(kind, resolution)
+  const { format, otherLimits, profiles, definitions, view: before } = await readSizeLimit(kind, resolution)
   const entry = { kind }
+  const old = before.max_gb === null ? null : beforeLimit(kind, resolution)
+  const ownSizes = (d) => {
+    if (before.max_gb === null) return d
+    const was = old?.mb_per_minute?.find((o) => o.id === d.id)
+    return was ? { ...d, minSize: was.min, preferredSize: was.preferred, maxSize: was.max } : { ...d, maxSize: null }
+  }
   let perMinute = null
   if (kind === "series" && maxGb) {
     const lengths = (await client("/series")).map((s) => s.runtime).filter((m) => m > 0).sort((x, y) => x - y)
     // Three in four series run this long or less. 45 is the length Sonarr itself assumes when it knows none.
     const typical = lengths[Math.floor(lengths.length * 0.75)] ?? 45
     perMinute = Math.min(SONARR_MAX_PER_MINUTE, Math.round((maxGb * 1e9) / MIB / typical))
-    const at = (minutes) => `${sizeGb(perMinute * MIB * minutes)} GB at ${minutes} minutes`
-    entry.season_packs = `Sonarr checks a pack by running time, not episode by episode: ${perMinute} MB a minute, which is ${at(typical)}. Longer episodes in a pack can average more${lengths.at(-1) > typical ? ` (${at(lengths.at(-1))}, the longest series here)` : ""}. Shorter ones have to be smaller, single episodes too (${at(20)}). Specials are not checked this way.`
+    // A maximum that was already lower stays, so a limit never lets more in.
+    const rate = Math.min(perMinute, Math.max(...definitions.map((d) => ownSizes(d).maxSize ?? perMinute)))
+    const at = (minutes) => `${sizeGb(rate * MIB * minutes)} GB at ${minutes} minutes`
+    entry.season_packs = `Sonarr checks a pack by running time, not episode by episode: ${rate} MB a minute, which is ${at(typical)}. Longer episodes in a pack can average more${lengths.at(-1) > typical ? ` (${at(lengths.at(-1))}, the longest series here)` : ""}. Shorter ones have to be smaller for Sonarr to pick them, single episodes too (${at(20)}); media_fill_missing still takes those within the limit. Packs of specials are not checked.`
   }
-  const old = before.max_gb === null ? [] : sizesBeforeLimit(kind, resolution)
   const nextDefinitions = definitions.map((d) => {
-    const was = old.find((o) => o.id === d.id)
-    const own = was ? { ...d, minSize: was.min, preferredSize: was.preferred, maxSize: was.max } : before.max_gb === null ? d : { ...d, maxSize: null }
+    const own = ownSizes(d)
     if (!maxGb) return own
     const within = (v) => (v === null || v === undefined ? v : Math.min(v, perMinute))
-    return { ...own, minSize: within(own.minSize), preferredSize: within(own.preferredSize), maxSize: perMinute }
+    return { ...own, minSize: within(own.minSize), preferredSize: within(own.preferredSize), maxSize: Math.min(own.maxSize ?? perMinute, perMinute) }
   })
   // A profile that already chases a higher format score keeps doing so, and may then replace a shelf file over the limit.
   const nextProfile = (p) => {
     const score = maxGb ? limitScore(p, format?.id) : 0
     const min = p.minFormatScore ?? 0
     const cutoff = p.cutoffFormatScore ?? 0
-    const lowered = format && cutoff === p.formatItems.find((f) => f.format === format.id)?.score
-    return { score, cutoff: maxGb ? (cutoff <= min ? Math.min(cutoff, score) : cutoff) : lowered ? min : cutoff }
+    const lowered = format && !otherLimits && cutoff === p.formatItems.find((f) => f.format === format.id)?.score
+    return { score, cutoff: maxGb ? (cutoff <= min ? Math.min(cutoff, score) : cutoff) : lowered ? old?.profiles.find((x) => x.id === p.id)?.cutoff_format_score ?? min : cutoff }
   }
   const chasing = maxGb ? profiles.filter((p) => p.upgradeAllowed && nextProfile(p).cutoff > nextProfile(p).score).map((p) => p.name) : []
   if (chasing.length) entry.may_replace_shelf_files = `These profiles upgrade files for a better format score, so a file already here that is over the limit may be replaced: ${chasing.join(", ")}.`
@@ -2553,15 +2587,19 @@ async function setSizeLimit(kind, resolution, maxGb, a) {
   if (a.dry_run !== false) return { ...entry, result: "would_apply", before, after: planned }
 
   const audit = (more) => auditChange({ ...a, kind }, "media_quality_profile", { action: "set_size_limit", resolution, max_gb: maxGb, before, ...more })
+  // Written first: a call cut short must not lose the sizes from before the limit.
+  const logged = audit({ planned })
   try {
     let formatId = format?.id
     if (maxGb) {
-      const spec = (name, implementation, fields) => ({ name, implementation, negate: false, required: true, fields: Object.entries(fields).map(([key, value]) => ({ name: key, value })) })
+      const spec = (name, implementation, fields, required = true) => ({ name, implementation, negate: false, required, fields: Object.entries(fields).map(([key, value]) => ({ name: key, value })) })
       const body = { ...(format ? { id: format.id } : {}), name: `Size limit ${resolution}p: ${maxGb} GB`, includeCustomFormatWhenRenaming: false, specifications: [
         // The apps count a GB as 1024^3 bytes; the limit is in GB of 1000^3. The upper bound only has to be out of reach.
         spec("Bigger than the limit", "SizeSpecification", { min: (maxGb * 1e9) / GIB, max: 1_000_000 }),
         spec(`${resolution}p`, "ResolutionSpecification", { value: resolution }),
-        ...(kind === "series" ? [spec("Single episode", "ReleaseTypeSpecification", { value: 1 })] : []),
+        ...(kind === "series" ? [
+          // Either one. A daily show's episode, named by its date, has no release type (0) in Sonarr.
+          spec("Single episode", "ReleaseTypeSpecification", { value: 1 }, false), spec("Unnumbered episode", "ReleaseTypeSpecification", { value: 0 }, false)] : []),
       ] }
       const saved = await client(format ? `/customformat/${format.id}` : "/customformat", { method: format ? "PUT" : "POST", body })
       formatId = saved.id
@@ -2574,7 +2612,7 @@ async function setSizeLimit(kind, resolution, maxGb, a) {
     for (const d of nextDefinitions) await client(`/qualitydefinition/${d.id}`, { method: "PUT", body: d })
     if (!maxGb && format) await client(`/customformat/${format.id}`, { method: "DELETE" })
     const { view: after } = await readSizeLimit(kind, resolution)
-    return { ...entry, result: "applied", before, after, ...audit({ after }) }
+    return { ...entry, result: "applied", before, after, ...logged }
   } catch (e) {
     return { ...entry, result: "failed", before, error: e.code ?? "failed", message: `${e.message}. Part of it may be set; the same call again finishes it.`, ...audit({ error: e.message }) }
   }
@@ -2590,7 +2628,7 @@ async function mediaSizeLimit(a) {
   }
   const results = [...new Set(apps.map((x) => x.result))]
   return { action: "set_size_limit", dry_run: a.dry_run !== false, resolution, max_gb: a.max_gb, result: results.length === 1 ? results[0] : results.includes("failed") ? "partly_failed" : a.dry_run !== false ? "would_apply" : "applied", apps,
-    applies_to: "What Radarr and Sonarr pick from now on. Files already on the shelf, downloads under way and other resolutions stay as they are, and a copy picked by hand with media_release_grab is still taken." }
+    applies_to: "What Radarr and Sonarr pick from now on. Files already on the shelf and other resolutions stay as they are, downloads under way carry on, and a copy picked by hand with media_release_grab is still taken." }
 }
 
 export async function mediaQualityProfile(a) {
@@ -2757,7 +2795,7 @@ const TOOL_LIST = [
   {
     name: "media_search_now",
     _meta: { [TIMEOUT_META_KEY]: 200_000 },
-    description: "Asks Sonarr or Radarr to search again for a series or movie already in the library (by service_id, tmdb_id or title) and returns what it started and the item's queue. A film not out on digital yet is not searched for (result not_out_yet, with its dates): it stays wanted and Radarr grabs it when it is out.",
+    description: "Asks Sonarr or Radarr to search again for a series or movie already in the library (by service_id, tmdb_id or title) and returns what it started and the item's queue. A film not out on digital yet is not searched for (result not_out_yet, with its dates): it stays wanted and Radarr grabs it when it is out. While a size limit is set, a film's copies are looked at first, which can take a minute or more: when all that would do are too big the result is only_over_size_limit. For a series, media_fill_missing says that.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
       service_id: { type: "number", description: "Sonarr series id or Radarr movie id." },

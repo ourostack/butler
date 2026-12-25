@@ -23,12 +23,18 @@ class App {
       .map(([id, name, resolution, minSize, preferredSize, maxSize]) => ({ id, quality: { id, name, resolution }, minSize, preferredSize, maxSize }))
   }
   matches(format: any, r: any) {
-    return format.specifications.length > 0 && format.specifications.every((s: any) => s.implementation === "SizeSpecification" ? r.size > Math.round(fieldOf(s, "min") * GIB) && r.size <= fieldOf(s, "max") * GIB
-      : s.implementation === "ResolutionSpecification" ? r.resolution === fieldOf(s, "value") : r.type === fieldOf(s, "value"))
+    const hit = (s: any) => s.implementation === "SizeSpecification" ? r.size > Math.round(fieldOf(s, "min") * GIB) && r.size <= fieldOf(s, "max") * GIB
+      : s.implementation === "ResolutionSpecification" ? r.resolution === fieldOf(s, "value") : (r.type ?? 0) === fieldOf(s, "value")
+    // One group per kind of condition: every required one has to match, and at least one of them.
+    const kinds = [...new Set(format.specifications.map((s: any) => s.implementation))]
+    return kinds.length > 0 && kinds.every((kind) => {
+      const group = format.specifications.filter((s: any) => s.implementation === kind)
+      return group.every((s: any) => !s.required || hit(s)) && group.some(hit)
+    })
   }
   score(r: any, profileId = 4) {
     const profile = this.profiles.find((p) => p.id === profileId)
-    const hit = this.formats.filter((f) => this.matches(f, r) || r.formats?.includes(f.name))
+    const hit = this.formats.filter((f) => this.matches(f, r) || r.formats?.includes(f.name)).sort((x, y) => x.name.localeCompare(y.name))
     return { hit, profile, score: hit.reduce((sum, f) => sum + profile.formatItems.find((i: any) => i.format === f.id).score, 0) }
   }
   rejections(r: any) {
@@ -41,7 +47,7 @@ class App {
   }
   offer(r: any) {
     const rejections = this.rejections(r)
-    return { guid: r.title, indexerId: 2, title: r.title, size: r.size, seeders: r.seeders ?? 9, quality: { quality: { id: 15, name: `WEBDL-${r.resolution}p` } }, languages: [{ id: 1 }], rejected: rejections.length > 0, rejections, ...(r.sonarr ?? {}) }
+    return { guid: r.title, indexerId: 2, title: r.title, size: r.size, seeders: r.seeders ?? 9, quality: { quality: { id: 15, name: `WEBDL-${r.resolution}p`, resolution: r.resolution } }, languages: [{ id: 1 }], rejected: rejections.length > 0, rejections, ...(r.sonarr ?? {}) }
   }
   answer(method: string, path: string, body: any): any {
     const id = Number(/\/(\d+)$/.exec(path)?.[1])
@@ -59,6 +65,7 @@ class App {
     }
     if (path === "/qualityprofile") return json(this.profiles)
     if (path.startsWith("/qualityprofile/")) {
+      if (method === "GET") return json(this.profiles.find((p) => p.id === id))
       // "All Custom Formats and no extra ones need to be present inside your Profile!"
       if (this.formats.some((f) => !body.formatItems.some((i: any) => i.format === f.id))) return json({ message: "formats missing" }, 400)
       this.profiles[this.profiles.findIndex((p) => p.id === id)] = body
@@ -76,9 +83,9 @@ class App {
     if (path === "/queue" || path === "/blocklist" || path === "/history") return json({ records: [], totalRecords: 0 })
     if (path === "/history/series") return json([])
     if (path === "/movie") return json([{ id: 7, title: "The Cartographer and Pip", qualityProfileId: 4 }])
-    if (path === "/movie/7") return json({ id: 7, title: "The Cartographer and Pip", year: 2020, hasFile: false, isAvailable: true, monitored: true })
+    if (path === "/movie/7") return json({ id: 7, title: "The Cartographer and Pip", year: 2020, qualityProfileId: 4, hasFile: false, isAvailable: true, monitored: true })
     if (path === "/series") return json([22, 25, 45, 53, 93].map((runtime, i) => ({ id: 20 + i, title: i ? `Show ${i}` : "The Kite Show", year: 2020, runtime })))
-    if (path === "/series/20") return json({ id: 20, title: "The Kite Show", year: 2020, runtime: 22 })
+    if (path === "/series/20") return json({ id: 20, title: "The Kite Show", year: 2020, runtime: 22, qualityProfileId: 4 })
     if (path === "/episode") return json([{ id: 201, seriesId: 20, seasonNumber: 1, episodeNumber: 1, title: "Tangled Lines", airDate: "2020-03-01", airDateUtc: "2020-03-01T00:00:00Z", monitored: true, hasFile: false }])
     throw new Error(`unexpected ${method} ${path}`)
   }
@@ -132,7 +139,23 @@ describe("media MCP: a size limit", () => {
     expect(await set()).toMatchObject({ result: "unchanged" })
     expect(writes).toHaveLength(before)
     const audit = readFileSync(auditPath, "utf8").trim().split("\n").map((l) => JSON.parse(l))
-    expect(audit.map((l) => [l.kind, l.max_gb, l.owner_words, l.before.max_gb, l.after.max_gb])).toEqual([["movie", 5, OWNER, null, 5], ["series", 5, OWNER, null, 5]])
+    expect(audit.map((l) => [l.kind, l.max_gb, l.owner_words, l.before.max_gb, l.planned.max_gb])).toEqual([["movie", 5, OWNER, null, 5], ["series", 5, OWNER, null, 5]])
+  })
+
+  it("never lets in more than before, and holds an episode named by its date", async () => {
+    await set({ max_gb: 10 })
+    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([150, 150, 180, 350])
+    await set()
+    expect(apps.sonarr!.rejections(film("daily", 5.4, { minutes: 60 }))[0]).toContain("Size limit 1080p: 5 GB")
+  })
+
+  it("keeps shelf files safe under a second limit when the first comes off", async () => {
+    await set({ resolution: 2160, max_gb: 60 })
+    await set()
+    await set({ max_gb: 0 })
+    expect(apps.sonarr!.profiles[0].cutoffFormatScore).toBe(-1)
+    await set({ resolution: 2160, max_gb: 0 })
+    expect(apps.sonarr!.formats).toHaveLength(1)
   })
 
   it("turns down films and single episodes over the limit, and leaves the limit itself, 4K and normal packs alone", async () => {
@@ -232,7 +255,7 @@ describe("media MCP: a size limit", () => {
     expect(now).toMatchObject({ result: "only_over_size_limit", summary: expect.stringContaining("Nothing was taken for The Cartographer and Pip. Every copy that would do was turned down for its size.") })
     expect(apps.radarr!.commands).toEqual([])
     const grab = await mod.mediaReleaseGrab({ kind: "movie", guid: "Cartographer 6GB", indexer_id: 2 })
-    expect(grab).toMatchObject({ result: "grabbed", over_size_limit: expect.stringContaining("6.2 GB, more than the size limit") })
+    expect(grab).toMatchObject({ result: "grabbed", over_size_limit: expect.stringContaining("6.2 GB, over the size limit") })
     expect(apps.radarr!.grabbed).toHaveLength(1)
   })
 
@@ -252,15 +275,51 @@ describe("media MCP: a size limit", () => {
   it("does not fill an episode with a copy over the limit, and says that is all there is", async () => {
     await set()
     const episode = (title: string, gb: number, over: any = {}) => film(title, gb, { type: 1, minutes: 22, sonarr: { mappedSeriesId: 20, seasonNumber: 1, episodeNumbers: [1], mappedEpisodeInfo: [{ id: 201, seasonNumber: 1, episodeNumber: 1 }] }, ...over })
-    apps.sonarr!.releases = [episode("The Kite Show S01E01 1080p BIG", 7), episode("The Kite Show S01E01 1080p LESS BIG", 3), episode("The Kite Show S01E01 1080p foreign BIG", 6, { formats: ["Not English"] })]
+    apps.sonarr!.releases = [episode("The Kite Show S01E01 1080p BIG", 7), episode("The Kite Show S01E01 1080p LESS BIG", 5.5), episode("The Kite Show S01E01 1080p foreign BIG", 6, { formats: ["Not English"] })]
     const out = await mod.mediaFillMissing({ service_id: 20 })
     expect(apps.sonarr!.grabbed).toEqual([])
-    expect(out.only_over_size_limit).toEqual([{ title: "The Kite Show S01E01 1080p LESS BIG", size_gb: 3, seeders: 9, why: ["2.8 GB is larger than maximum allowed 1.9 GB (for 22min)"], episodes: ["S01E01"] }, { title: "The Kite Show S01E01 1080p BIG", size_gb: 7, seeders: 9, why: [expect.stringContaining("Size limit 1080p: 5 GB"), expect.stringContaining("larger than")], episodes: ["S01E01"] }])
-    expect(out.summary).toContain("Every copy found for S01E01 was turned down for its size; the smallest is The Kite Show S01E01 1080p LESS BIG at 3 GB.")
+    expect(out.only_over_size_limit).toEqual([{ title: "The Kite Show S01E01 1080p LESS BIG", size_gb: 5.5, seeders: 9, episodes: ["S01E01"] }, { title: "The Kite Show S01E01 1080p BIG", size_gb: 7, seeders: 9, episodes: ["S01E01"] }])
+    expect(out.summary).toContain("Every copy that would do for S01E01 is over the size limit; the smallest is The Kite Show S01E01 1080p LESS BIG at 5.5 GB.")
     expect(out.summary).not.toContain("No usable release")
     expect(out.rejected_releases.map((r: any) => r.reason)).toEqual(["over_size_limit", "over_size_limit", "quality_not_wanted"])
-    apps.sonarr!.releases.push(episode("The Kite Show S01E01 1080p small", 1))
+    apps.sonarr!.releases.push(episode("The Kite Show S01E01 1080p small", 4.5))
     await mod.mediaFillMissing({ service_id: 20 })
     expect(apps.sonarr!.grabbed.map((g) => g.guid)).toEqual(["The Kite Show S01E01 1080p small"])
+  })
+
+  const kite = (title: string, gb: number, over: any = {}) => film(title, gb, { type: 1, minutes: 22, sonarr: { mappedSeriesId: 20, seasonNumber: 1, episodeNumbers: [1], mappedEpisodeInfo: [{ id: 201, seasonNumber: 1, episodeNumber: 1 }] }, ...over })
+
+  it("fills as before when no limit is set, whatever Sonarr's own maximum says, and at resolutions without one", async () => {
+    apps.sonarr!.releases = [kite("The Kite Show S01E01 1080p", 4)]
+    await mod.mediaFillMissing({ service_id: 20 })
+    await set()
+    apps.sonarr!.releases = [kite("The Kite Show S01E01 2160p", 9, { resolution: 2160 })]
+    await mod.mediaFillMissing({ service_id: 20 })
+    expect(apps.sonarr!.grabbed.map((g) => g.guid)).toEqual(["The Kite Show S01E01 1080p", "The Kite Show S01E01 2160p"])
+  })
+
+  it("still says it when the copy matches a harmless format too", async () => {
+    for (const app of Object.values(apps)) {
+      app.formats.push({ id: 2, name: "DD5.1", specifications: [] })
+      for (const p of app.profiles) p.formatItems.push({ format: 2, name: "DD5.1", score: 0 })
+    }
+    await set()
+    apps.radarr!.releases = [film("Cartographer 6GB", 6, { formats: ["DD5.1"] })]
+    expect(await mod.mediaSearchNow({ kind: "movie", service_id: 7 })).toMatchObject({ result: "only_over_size_limit" })
+    apps.sonarr!.releases = [kite("The Kite Show S01E01 1080p", 6, { formats: ["DD5.1"] })]
+    expect((await mod.mediaFillMissing({ service_id: 20 })).only_over_size_limit).toHaveLength(1)
+  })
+
+  it("weighs a pack per episode, and gives the size of a blocklisted copy over the limit", async () => {
+    await set()
+    const pack = (gb: number, episodes: number) => ({ title: "The Kite Show S01 1080p", fullSeason: true, seasonNumber: 1, size: gb * 1e9, quality: { quality: { resolution: 1080 } }, mappedEpisodeInfo: Array.from({ length: episodes }, (_, i) => ({ id: 201 + i })) })
+    const wanted = [{ id: 201, seasonNumber: 1, episodeNumber: 1, title: "Tangled Lines", airDate: "2020-03-01" }]
+    const match = (release: any) => mod.matchReleaseToEpisodes(release, { seriesId: 20, seriesTitle: "The Kite Show", seriesYear: 2019, wanted, have: [], limits: [{ resolution: 1080, max_gb: 5, score: -1, min: 0 }] })
+    expect(match(pack(40, 10)).reject).toBeUndefined()
+    expect(match(pack(60, 10)).reject).toBe("over_size_limit")
+    apps.sonarr!.releases = [kite("The Kite Show S01E01 1080p", 7, { also: ["Release is blocklisted"] })]
+    const out = await mod.mediaFillMissing({ service_id: 20 })
+    expect(out.blocklisted_matches[0]).toMatchObject({ over_size_limit: "7 GB" })
+    expect(out.summary).toContain("9 seeders, 7 GB, over the size limit")
   })
 })
