@@ -1,0 +1,266 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const OWNER = "i never want a >5gb 1080p video"
+const GIB = 1024 ** 3
+const MIB = 1024 ** 2
+const json = (body: unknown, status = 200) => ({ ok: status < 300, status, json: async () => structuredClone(body), text: async () => JSON.stringify(body) })
+const fieldOf = (spec: any, name: string) => spec.fields.find((f: any) => f.name === name)?.value
+
+/** The parts of Radarr and Sonarr a size limit touches, with their own rules (read from v6.0.4 and v4.0.16 source). */
+class App {
+  formats: any[] = [{ id: 1, name: "Not English", specifications: [] }]
+  profiles: any[]
+  definitions: any[]
+  releases: any[] = []
+  commands: any[] = []
+  grabbed: any[] = []
+  constructor(readonly service: "radarr" | "sonarr") {
+    this.profiles = [["HD-1080p", 4], ["Ultra-HD", 5]].map(([name, id]) => ({ id, name, upgradeAllowed: service === "sonarr", cutoff: 7, items: [], minFormatScore: 0, cutoffFormatScore: 0, minUpgradeFormatScore: 1, formatItems: [{ format: 1, name: "Not English", score: -10000 }] }))
+    this.definitions = [[9, "HDTV-1080p", 1080, 4, 50, 150], [15, "WEBDL-1080p", 1080, 4, 50, 150], [17, "Bluray-1080p Remux", 1080, 35, 95, null], [18, "WEBDL-2160p", 2160, 15, 95, 350]]
+      .map(([id, name, resolution, minSize, preferredSize, maxSize]) => ({ id, quality: { id, name, resolution }, minSize, preferredSize, maxSize }))
+  }
+  matches(format: any, r: any) {
+    return format.specifications.length > 0 && format.specifications.every((s: any) => s.implementation === "SizeSpecification" ? r.size > Math.round(fieldOf(s, "min") * GIB) && r.size <= fieldOf(s, "max") * GIB
+      : s.implementation === "ResolutionSpecification" ? r.resolution === fieldOf(s, "value") : r.type === fieldOf(s, "value"))
+  }
+  score(r: any, profileId = 4) {
+    const profile = this.profiles.find((p) => p.id === profileId)
+    const hit = this.formats.filter((f) => this.matches(f, r) || r.formats?.includes(f.name))
+    return { hit, profile, score: hit.reduce((sum, f) => sum + profile.formatItems.find((i: any) => i.format === f.id).score, 0) }
+  }
+  rejections(r: any) {
+    const out: string[] = [...(r.also ?? [])]
+    const { hit, profile, score } = this.score(r)
+    if (score < profile.minFormatScore) out.push(`Custom Formats ${hit.map((f) => f.name).join(", ")} have score ${score} below ${this.service === "radarr" ? "Movie's" : "Series"} profile minimum ${profile.minFormatScore}`)
+    const max = this.service === "sonarr" && this.definitions.find((d) => d.quality.resolution === r.resolution)?.maxSize
+    if (max && r.size > max * MIB * r.minutes) out.push(`${(r.size / GIB).toFixed(1)} GB is larger than maximum allowed ${((max * MIB * r.minutes) / GIB).toFixed(1)} GB (for ${r.minutes}min)`)
+    return out
+  }
+  offer(r: any) {
+    const rejections = this.rejections(r)
+    return { guid: r.title, indexerId: 2, title: r.title, size: r.size, seeders: r.seeders ?? 9, quality: { quality: { id: 15, name: `WEBDL-${r.resolution}p` } }, languages: [{ id: 1 }], rejected: rejections.length > 0, rejections, ...(r.sonarr ?? {}) }
+  }
+  answer(method: string, path: string, body: any): any {
+    const id = Number(/\/(\d+)$/.exec(path)?.[1])
+    if (path === "/customformat" && method === "POST") {
+      const saved = { ...body, id: Math.max(...this.formats.map((f) => f.id)) + 1 }
+      this.formats.push(saved)
+      for (const p of this.profiles) p.formatItems.unshift({ format: saved.id, name: saved.name, score: 0 })
+      return json(saved, 201)
+    }
+    if (path === "/customformat") return json(this.formats)
+    if (path.startsWith("/customformat/")) {
+      if (method === "PUT") Object.assign(this.formats.find((f) => f.id === id), body)
+      if (method === "DELETE") { this.formats = this.formats.filter((f) => f.id !== id); for (const p of this.profiles) p.formatItems = p.formatItems.filter((i: any) => i.format !== id) }
+      return json(this.formats.find((f) => f.id === id) ?? {})
+    }
+    if (path === "/qualityprofile") return json(this.profiles)
+    if (path.startsWith("/qualityprofile/")) {
+      // "All Custom Formats and no extra ones need to be present inside your Profile!"
+      if (this.formats.some((f) => !body.formatItems.some((i: any) => i.format === f.id))) return json({ message: "formats missing" }, 400)
+      this.profiles[this.profiles.findIndex((p) => p.id === id)] = body
+      return json(body, 202)
+    }
+    if (path === "/qualitydefinition") return json(this.definitions)
+    if (path.startsWith("/qualitydefinition/")) {
+      if ((body.maxSize ?? 1000) > 1000 || body.preferredSize > (body.maxSize ?? 1000) || body.minSize > (body.preferredSize ?? 1000)) return json({ message: "LessThanOrEqualTo" }, 400)
+      this.definitions[this.definitions.findIndex((d) => d.id === id)] = body
+      return json(body, 202)
+    }
+    if (path === "/release" && method === "POST") { this.grabbed.push(body); return json({ approved: true }) }
+    if (path === "/release") return json(this.releases.map((r) => this.offer(r)))
+    if (path === "/command") { this.commands.push(body); return json({ id: 1, name: body.name, status: "queued" }) }
+    if (path === "/queue" || path === "/blocklist" || path === "/history") return json({ records: [], totalRecords: 0 })
+    if (path === "/history/series") return json([])
+    if (path === "/movie") return json([{ id: 7, title: "The Cartographer and Pip", qualityProfileId: 4 }])
+    if (path === "/movie/7") return json({ id: 7, title: "The Cartographer and Pip", year: 2020, hasFile: false, isAvailable: true, monitored: true })
+    if (path === "/series") return json([22, 25, 45, 53, 93].map((runtime, i) => ({ id: 20 + i, title: i ? `Show ${i}` : "The Kite Show", year: 2020, runtime })))
+    if (path === "/series/20") return json({ id: 20, title: "The Kite Show", year: 2020, runtime: 22 })
+    if (path === "/episode") return json([{ id: 201, seriesId: 20, seasonNumber: 1, episodeNumber: 1, title: "Tangled Lines", airDate: "2020-03-01", airDateUtc: "2020-03-01T00:00:00Z", monitored: true, hasFile: false }])
+    throw new Error(`unexpected ${method} ${path}`)
+  }
+}
+
+describe("media MCP: a size limit", () => {
+  let mod: any
+  let auditPath: string
+  let apps: Record<string, App>
+  let writes: string[]
+  let fail: (method: string, url: string) => boolean
+  const film = (title: string, gb: number, over: any = {}) => ({ title, size: gb * 1e9, resolution: 1080, ...over })
+  const set = (over: any = {}) => mod.mediaQualityProfile({ action: "set_size_limit", resolution: 1080, max_gb: 5, dry_run: false, owner_words: OWNER, ...over })
+
+  beforeEach(async () => {
+    apps = { radarr: new App("radarr"), sonarr: new App("sonarr") }
+    writes = []
+    fail = () => false
+    const dir = mkdtempSync(join(tmpdir(), "media-size-"))
+    writeFileSync(join(dir, "c.json"), JSON.stringify(Object.fromEntries(["jellyseerr", "sonarr", "radarr", "prowlarr"].map((name) => [name, { url: `http://${name}`, apiKey: "k" }]))))
+    process.env.SANCTUARY_MEDIA_CREDENTIALS = join(dir, "c.json")
+    process.env.SANCTUARY_MEDIA_STATE = join(dir, "progress.json")
+    auditPath = join(dir, "audit.ndjson")
+    process.env.SANCTUARY_MEDIA_AUDIT = auditPath
+    vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+      const method = init.method ?? "GET"
+      const { hostname, pathname } = new URL(url)
+      if (method !== "GET") writes.push(`${method} ${hostname} ${pathname.replace("/api/v3", "")}`)
+      if (fail(method, url)) return json({ message: "no" }, 500)
+      if (hostname === "prowlarr") return json([])
+      return apps[hostname]!.answer(method, pathname.replace("/api/v3", ""), init.body ? JSON.parse(init.body) : undefined)
+    })
+    vi.resetModules()
+    mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    for (const name of ["CREDENTIALS", "STATE", "AUDIT"]) delete process.env[`SANCTUARY_MEDIA_${name}`]
+  })
+
+  it("previews both apps without changing anything, then sets exactly what it previewed", async () => {
+    const preview = await set({ dry_run: undefined })
+    expect(preview).toMatchObject({ result: "would_apply", dry_run: true, max_gb: 5, resolution: 1080, apps: [{ kind: "movie", result: "would_apply" }, { kind: "series", result: "would_apply" }] })
+    expect(writes).toEqual([])
+    const applied = await set()
+    expect(applied).toMatchObject({ result: "applied", dry_run: false })
+    expect(applied.apps.map((x: any) => x.after)).toEqual(preview.apps.map((x: any) => x.after))
+    expect(applied.apps[1].season_packs).toContain("90 MB a minute, which is 5 GB at 53 minutes. Longer episodes in a pack can average more (8.8 GB at 93 minutes, the longest series here)")
+    expect(applied.applies_to).toContain("Files already on the shelf")
+    const before = writes.length
+    expect(await set()).toMatchObject({ result: "unchanged" })
+    expect(writes).toHaveLength(before)
+    const audit = readFileSync(auditPath, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+    expect(audit.map((l) => [l.kind, l.max_gb, l.owner_words, l.before.max_gb, l.after.max_gb])).toEqual([["movie", 5, OWNER, null, 5], ["series", 5, OWNER, null, 5]])
+  })
+
+  it("turns down films and single episodes over the limit, and leaves the limit itself, 4K and normal packs alone", async () => {
+    await set()
+    expect(apps.radarr!.rejections(film("a", 5))).toEqual([])
+    expect(apps.radarr!.rejections(film("b", 5.01))).toEqual(["Custom Formats Size limit 1080p: 5 GB have score -1 below Movie's profile minimum 0"])
+    expect(apps.radarr!.rejections(film("c", 60, { resolution: 2160 }))).toEqual([])
+    const episode = { type: 1, minutes: 60 }
+    expect(apps.sonarr!.rejections(film("d", 4.9, episode))).toEqual([])
+    expect(apps.sonarr!.rejections(film("e", 5.2, episode))).toHaveLength(1)
+    const pack = { type: 3, minutes: 530 }
+    expect(apps.sonarr!.rejections(film("f", 30, pack))).toEqual([])
+    expect(apps.sonarr!.rejections(film("g", 70, pack))[0]).toContain("is larger than maximum allowed")
+    expect(apps.sonarr!.rejections(film("h", 80, { ...pack, resolution: 2160 }))).toEqual([])
+  })
+
+  it("does not give a profile a reason to replace a shelf file over the limit", async () => {
+    await set()
+    const { score, profile } = apps.sonarr!.score(film("on the shelf", 9, { type: 1 }))
+    expect(score).toBe(-1)
+    expect(profile.cutoffFormatScore).toBe(-1)
+    expect(apps.sonarr!.score({ formats: ["Not English"] }).score).toBeLessThan(profile.cutoffFormatScore)
+  })
+
+  it("outweighs formats a profile likes, and names a profile that may still replace files for its score", async () => {
+    apps.radarr!.formats.push({ id: 2, name: "Nice", specifications: [] })
+    for (const p of apps.radarr!.profiles) p.formatItems.push({ format: 2, name: "Nice", score: 40 })
+    Object.assign(apps.radarr!.profiles[0], { upgradeAllowed: true, minFormatScore: 10, cutoffFormatScore: 30 })
+    const { apps: [movies] } = await set({ kind: "movie" })
+    expect(apps.radarr!.score(film("x", 6, { formats: ["Nice"] })).score).toBe(9)
+    expect(apps.radarr!.profiles[0].cutoffFormatScore).toBe(30)
+    expect(movies.may_replace_shelf_files).toContain("HD-1080p")
+    expect(movies.may_replace_shelf_files).not.toContain("Ultra-HD")
+    expect(apps.sonarr!.formats).toHaveLength(1)
+  })
+
+  it("changes and takes off a limit, putting back the sizes from before it", async () => {
+    const original = structuredClone({ profiles: apps.sonarr!.profiles, definitions: apps.sonarr!.definitions })
+    await set()
+    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([90, 90, 90, 350])
+    await set({ max_gb: 8 })
+    expect(apps.sonarr!.formats.map((f) => f.name)).toEqual(["Not English", "Size limit 1080p: 8 GB"])
+    expect(apps.sonarr!.definitions.map((d) => [d.preferredSize, d.maxSize])).toEqual([[50, 144], [50, 144], [95, 144], [95, 350]])
+    expect(await set({ max_gb: 0 })).toMatchObject({ result: "applied" })
+    expect({ profiles: apps.sonarr!.profiles, definitions: apps.sonarr!.definitions }).toEqual(original)
+    expect(apps.sonarr!.formats).toHaveLength(1)
+    expect(await set({ max_gb: 0 })).toMatchObject({ result: "unchanged" })
+  })
+
+  it("takes a limit off without the record of the sizes before it, and copes with a server with no series", async () => {
+    await set()
+    writeFileSync(auditPath, "not json\n")
+    await set({ max_gb: 0, kind: "series" })
+    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([null, null, null, 350])
+    const answer = apps.sonarr!.answer.bind(apps.sonarr!)
+    apps.sonarr!.answer = (method, path, body) => (path === "/series" ? json([]) : answer(method, path, body))
+    expect((await set({ kind: "series", max_gb: 500 })).apps[0].season_packs).toContain("1000 MB a minute, which is 47.2 GB at 45 minutes. Longer episodes in a pack can average more.")
+  })
+
+  it("says which app failed, and the same call again finishes it", async () => {
+    fail = (method, url) => method === "PUT" && url.includes("/qualitydefinition/17")
+    expect(await set()).toMatchObject({ result: "partly_failed", apps: [{ result: "applied" }, { result: "failed", message: expect.stringContaining("the same call again finishes it") }] })
+    fail = () => false
+    expect(await set()).toMatchObject({ result: "applied", apps: [{ result: "unchanged" }, { result: "applied" }] })
+    await set({ max_gb: 0 })
+    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([150, 150, null, 350])
+    fail = (_method, url) => url.includes("sonarr")
+    expect(await set()).toMatchObject({ result: "partly_failed", apps: [{ result: "applied" }, { result: "failed", message: expect.stringContaining("Nothing was changed here") }] })
+  })
+
+  it("asks for what it needs, and for the asker's words before it applies", async () => {
+    expect(await set({ resolution: undefined })).toMatchObject({ result: "resolution_required" })
+    expect(await set({ max_gb: undefined })).toMatchObject({ result: "max_gb_required" })
+    expect(await set({ max_gb: -1 })).toMatchObject({ result: "max_gb_required" })
+    expect(await set({ owner_words: " " })).toMatchObject({ result: "owner_words_required" })
+    expect(await set({ kind: "music" })).toMatchObject({ result: "invalid_kind" })
+    expect(await mod.mediaQualityProfile({ action: "read" })).toMatchObject({ result: "invalid_kind" })
+    expect(writes).toEqual([])
+  })
+
+  it("reads the limit back, and says when a newer profile is outside it", async () => {
+    await set()
+    expect((await mod.mediaQualityProfile({ kind: "movie" })).size_limits).toEqual([{ resolution: 1080, max_gb: 5 }])
+    apps.radarr!.profiles[1].formatItems[0].score = 0
+    expect((await mod.mediaQualityProfile({ kind: "movie" })).size_limits[0]).toMatchObject({ not_in_force_on: ["Ultra-HD"] })
+    expect(await set()).toMatchObject({ apps: [{ result: "applied" }, { result: "unchanged" }] })
+    expect((await mod.mediaQualityProfile({ kind: "movie" })).size_limits).toEqual([{ resolution: 1080, max_gb: 5 }])
+  })
+
+  it("says when every copy of a film is over the limit, and takes one picked by hand", async () => {
+    await set()
+    apps.radarr!.releases = [film("Cartographer 9GB", 9), film("Cartographer 6GB", 6.2), film("Cartographer foreign", 2, { formats: ["Not English"] })]
+    const found = await mod.mediaReleaseSearch({ kind: "movie", service_id: 7 })
+    expect(found.only_over_size_limit).toMatchObject({ copies: 2, smallest: { title: "Cartographer 6GB", size_gb: 6.2 }, message: expect.stringContaining("The smallest is 6.2 GB") })
+    expect(found.releases.map((r: any) => Boolean(r.over_size_limit))).toEqual([true, true, false])
+    const now = await mod.mediaSearchNow({ kind: "movie", service_id: 7 })
+    expect(now).toMatchObject({ result: "only_over_size_limit", summary: expect.stringContaining("Nothing was taken for The Cartographer and Pip. Every copy that would do was turned down for its size.") })
+    expect(apps.radarr!.commands).toEqual([])
+    const grab = await mod.mediaReleaseGrab({ kind: "movie", guid: "Cartographer 6GB", indexer_id: 2 })
+    expect(grab).toMatchObject({ result: "grabbed", over_size_limit: expect.stringContaining("6.2 GB, more than the size limit") })
+    expect(apps.radarr!.grabbed).toHaveLength(1)
+  })
+
+  it("searches as before when a copy fits, when there is no limit, and when the look at the copies fails", async () => {
+    apps.radarr!.releases = [film("Cartographer 9GB", 9)]
+    expect(await mod.mediaSearchNow({ kind: "movie", service_id: 7 })).toMatchObject({ result: "search_started" })
+    await set()
+    apps.radarr!.releases.push(film("Cartographer 3GB", 3))
+    expect(await mod.mediaSearchNow({ kind: "movie", service_id: 7 })).toMatchObject({ result: "search_started" })
+    expect((await mod.mediaReleaseSearch({ kind: "movie", service_id: 7 })).only_over_size_limit).toBeUndefined()
+    expect((await mod.mediaReleaseGrab({ kind: "movie", guid: "Cartographer 3GB", indexer_id: 2 })).over_size_limit).toBeUndefined()
+    fail = (method, url) => method === "GET" && url.includes("/release")
+    expect(await mod.mediaSearchNow({ kind: "movie", service_id: 7 })).toMatchObject({ result: "search_started" })
+    expect(apps.radarr!.commands).toHaveLength(3)
+  })
+
+  it("does not fill an episode with a copy over the limit, and says that is all there is", async () => {
+    await set()
+    const episode = (title: string, gb: number, over: any = {}) => film(title, gb, { type: 1, minutes: 22, sonarr: { mappedSeriesId: 20, seasonNumber: 1, episodeNumbers: [1], mappedEpisodeInfo: [{ id: 201, seasonNumber: 1, episodeNumber: 1 }] }, ...over })
+    apps.sonarr!.releases = [episode("The Kite Show S01E01 1080p BIG", 7), episode("The Kite Show S01E01 1080p LESS BIG", 3), episode("The Kite Show S01E01 1080p foreign BIG", 6, { formats: ["Not English"] })]
+    const out = await mod.mediaFillMissing({ service_id: 20 })
+    expect(apps.sonarr!.grabbed).toEqual([])
+    expect(out.only_over_size_limit).toEqual([{ title: "The Kite Show S01E01 1080p LESS BIG", size_gb: 3, seeders: 9, why: ["2.8 GB is larger than maximum allowed 1.9 GB (for 22min)"], episodes: ["S01E01"] }, { title: "The Kite Show S01E01 1080p BIG", size_gb: 7, seeders: 9, why: [expect.stringContaining("Size limit 1080p: 5 GB"), expect.stringContaining("larger than")], episodes: ["S01E01"] }])
+    expect(out.summary).toContain("Every copy found for S01E01 was turned down for its size; the smallest is The Kite Show S01E01 1080p LESS BIG at 3 GB.")
+    expect(out.summary).not.toContain("No usable release")
+    expect(out.rejected_releases.map((r: any) => r.reason)).toEqual(["over_size_limit", "over_size_limit", "quality_not_wanted"])
+    apps.sonarr!.releases.push(episode("The Kite Show S01E01 1080p small", 1))
+    await mod.mediaFillMissing({ service_id: 20 })
+    expect(apps.sonarr!.grabbed.map((g) => g.guid)).toEqual(["The Kite Show S01E01 1080p small"])
+  })
+})
