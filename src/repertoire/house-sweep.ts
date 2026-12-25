@@ -379,6 +379,33 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
   return { findings, episodes: chosen }
 }
 
+/** Season packs that came in over the owner's size limit. Sonarr can't weigh a pack per episode, so nothing stops one before it is grabbed. */
+async function packsOverLimit(creds: ArrCredentials, grabsPayload: unknown, nowMs: number, fetchImpl: typeof fetch): Promise<Omit<Finding, "alreadyReported">[]> {
+  const packs = new Map<string, Dict[]>()
+  for (const grab of records(grabsPayload)) {
+    if (grab.eventType !== "grabbed" || !lower(grab.downloadId) || isTestPush(grab) || nowMs - Date.parse(text(grab.date)) > FAILED_HISTORY_DAYS * DAY_MS) continue
+    packs.set(lower(grab.downloadId), [...(packs.get(lower(grab.downloadId)) ?? []), grab])
+  }
+  const several = [...packs].map(([download, rows]) => ({ download, grab: rows[0]!, episodes: new Set(rows.map((row) => num(row.episodeId))).size })).filter((pack) => pack.episodes > 1)
+  if (several.length === 0) return []
+  // The media tool names the format it sets "Size limit 1080p: 5 GB", so Sonarr itself says what the limit is.
+  const limits = new Map(records(await arrGet("sonarr", creds, "/customformat", fetchImpl)).flatMap((format) => {
+    const named = /^Size limit (\d+)p: ([\d.]+) GB$/u.exec(text(format.name))
+    return named ? [[Number(named[1]), Number(named[2])] as const] : []
+  }))
+  return several.flatMap(({ download, grab, episodes }) => {
+    const resolution = num(dict(dict(grab.quality).quality).resolution) ?? 0
+    const limit = limits.get(resolution)
+    const each = Number(dict(grab.data).size) / 1e9 / episodes
+    if (limit === undefined || !(each > limit)) return []
+    const id = `downloads:sonarr:pack:${download}`
+    return [{
+      id, area: "downloads", severity: "info", next: "owner", fingerprint: fingerprintOf(id, "over-limit"),
+      summary: `Sonarr took a pack of ${episodes} episodes at about ${each.toFixed(1)} GB each, over your ${limit} GB limit for ${resolution}p: ${clip(text(grab.sourceTitle), 90)}. Want me to look for a smaller copy?`,
+    } satisfies Omit<Finding, "alreadyReported">]
+  })
+}
+
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
 
 function okData(result: unknown): Dict | null {
@@ -588,7 +615,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
       const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, nowMs, progress, nextProgress)
       queue[service] = summary.queue
-      findings.push(...choices.findings, ...summary.findings)
+      findings.push(...choices.findings, ...summary.findings, ...(sonarr ? await packsOverLimit(creds, grabsPayload, nowMs, fetchImpl) : []))
       moving.push(...summary.moving)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)

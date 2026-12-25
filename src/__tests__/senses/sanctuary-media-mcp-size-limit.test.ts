@@ -133,7 +133,7 @@ describe("media MCP: a size limit", () => {
     const applied = await set()
     expect(applied).toMatchObject({ result: "applied", dry_run: false })
     expect(applied.apps.map((x: any) => x.after)).toEqual(preview.apps.map((x: any) => x.after))
-    expect(applied.apps[1].season_packs).toContain("90 MB a minute, which is 5 GB at 53 minutes. Longer episodes in a pack can average more (8.8 GB at 93 minutes, the longest series here)")
+    expect(applied.apps[1].season_packs).toContain("it may take one that averages more. house_sweep names any that did")
     expect(applied.applies_to).toContain("Files already on the shelf")
     const before = writes.length
     expect(await set()).toMatchObject({ result: "unchanged" })
@@ -142,16 +142,10 @@ describe("media MCP: a size limit", () => {
     expect(audit.map((l) => [l.kind, l.max_gb, l.owner_words, l.before.max_gb, l.planned.max_gb])).toEqual([["movie", 5, OWNER, null, 5], ["series", 5, OWNER, null, 5]])
   })
 
-  it("never lets in more than before, and holds an episode named by its date", async () => {
-    apps.sonarr!.definitions[3].maxSize = 0
-    await set({ resolution: 2160, max_gb: 5, kind: "series" })
-    expect(apps.sonarr!.definitions[3].maxSize).toBe(90)
-    await set({ resolution: 2160, max_gb: 0, kind: "series" })
-    apps.sonarr!.definitions[3].maxSize = 350
-    await set({ max_gb: 10 })
-    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([150, 150, 180, 350])
+  it("holds an episode named by its date, and takes a short one under the limit", async () => {
     await set()
-    expect(apps.sonarr!.rejections(film("daily", 5.4, { minutes: 60 }))[0]).toContain("Size limit 1080p: 5 GB")
+    expect(apps.sonarr!.rejections(film("daily", 5.4, { minutes: 60 }))).toEqual([expect.stringContaining("Size limit 1080p: 5 GB")])
+    expect(apps.sonarr!.rejections(film("short", 1.11, { type: 1, minutes: 11 }))).toEqual([])
   })
 
   it.each([[1080, 2160], [2160, 1080]])("keeps shelf files safe while a second limit stands, and puts the cutoff back after both (%i off first)", async (first, second) => {
@@ -174,7 +168,8 @@ describe("media MCP: a size limit", () => {
     expect(apps.sonarr!.rejections(film("e", 5.2, episode))).toHaveLength(1)
     const pack = { type: 3, minutes: 530 }
     expect(apps.sonarr!.rejections(film("f", 30, pack))).toEqual([])
-    expect(apps.sonarr!.rejections(film("g", 70, pack))[0]).toContain("is larger than maximum allowed")
+    // Sonarr can't weigh a pack per episode: only its own maximum, untouched by the limit, holds one back.
+    expect(apps.sonarr!.rejections(film("g", 70, pack))).toEqual([])
     expect(apps.sonarr!.rejections(film("h", 80, { ...pack, resolution: 2160 }))).toEqual([])
   })
 
@@ -198,36 +193,68 @@ describe("media MCP: a size limit", () => {
     expect(apps.sonarr!.formats).toHaveLength(1)
   })
 
-  it("changes and takes off a limit, putting back the sizes from before it", async () => {
+  it("changes and takes off a limit, leaving Sonarr's own sizes alone throughout", async () => {
     const original = structuredClone({ profiles: apps.sonarr!.profiles, definitions: apps.sonarr!.definitions })
     await set()
-    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([90, 90, 90, 350])
     await set({ max_gb: 8 })
     expect(apps.sonarr!.formats.map((f) => f.name)).toEqual(["Not English", "Size limit 1080p: 8 GB"])
-    expect(apps.sonarr!.definitions.map((d) => [d.preferredSize, d.maxSize])).toEqual([[50, 144], [50, 144], [95, 144], [95, 350]])
     expect(await set({ max_gb: 0 })).toMatchObject({ result: "applied" })
     expect({ profiles: apps.sonarr!.profiles, definitions: apps.sonarr!.definitions }).toEqual(original)
     expect(apps.sonarr!.formats).toHaveLength(1)
     expect(await set({ max_gb: 0 })).toMatchObject({ result: "unchanged" })
+    expect(writes.filter((w) => w.includes("qualitydefinition"))).toEqual([])
   })
 
-  it("takes a limit off without the record of the sizes before it, and copes with a server with no series", async () => {
+  it("takes a limit off without the record of what was there before it", async () => {
     await set()
     writeFileSync(auditPath, "not json\n")
     await set({ max_gb: 0, kind: "series" })
-    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([null, null, null, 350])
-    const answer = apps.sonarr!.answer.bind(apps.sonarr!)
-    apps.sonarr!.answer = (method, path, body) => (path === "/series" ? json([]) : answer(method, path, body))
-    expect((await set({ kind: "series", max_gb: 500 })).apps[0].season_packs).toContain("1000 MB a minute, which is 47.2 GB at 45 minutes. Longer episodes in a pack can average more.")
+    expect(apps.sonarr!.profiles[0].cutoffFormatScore).toBe(0)
+  })
+
+  // Through 0.2.0-alpha.64 a limit lowered Sonarr's sizes per minute too, and wrote both down.
+  const lowered = (over: any = {}) => {
+    const sizes = () => apps.sonarr!.definitions.slice(0, 3).map((d) => ({ id: d.id, quality: d.quality.name, min: d.minSize, preferred: d.preferredSize, max: d.maxSize }))
+    const own = sizes()
+    for (const d of apps.sonarr!.definitions.slice(0, 3)) Object.assign(d, { preferredSize: Math.min(d.preferredSize, 90), maxSize: 90 })
+    writeFileSync(auditPath, `${JSON.stringify({ action: "set_size_limit", kind: "series", resolution: 1080, max_gb: 5, before: { max_gb: null, profiles: [{ id: 4, cutoff_format_score: 0 }], mb_per_minute: own }, planned: { max_gb: 5, mb_per_minute: sizes() }, ...over })}\n`, { flag: "a" })
+  }
+
+  it.each([5, 0])("puts back the sizes per minute an earlier version lowered, in one call (max_gb %i)", async (max_gb) => {
+    await set()
+    const original = structuredClone(apps.sonarr!.definitions)
+    lowered()
+    const preview = await set({ max_gb, dry_run: true })
+    expect(preview.apps[1]).toMatchObject({ result: "would_apply", mb_per_minute_put_back: [{ quality: "HDTV-1080p", from: 90, to: 150 }, { quality: "WEBDL-1080p", from: 90, to: 150 }, { quality: "Bluray-1080p Remux", from: 90, to: null }] })
+    expect((await set({ max_gb })).apps[1]).toMatchObject({ result: "applied", mb_per_minute_put_back: preview.apps[1].mb_per_minute_put_back })
+    expect(apps.sonarr!.definitions).toEqual(original)
+    const again = await set({ max_gb })
+    expect(again.apps[1].result).toBe("unchanged")
+    expect(again.apps[1].mb_per_minute_put_back).toBeUndefined()
+  })
+
+  it("leaves a size somebody changed since, and one the record does not cover", async () => {
+    await set()
+    lowered()
+    apps.sonarr!.definitions[0].maxSize = 120
+    apps.sonarr!.definitions[1].preferredSize = 60
+    apps.sonarr!.definitions.push({ id: 99, quality: { id: 99, name: "New-1080p", resolution: 1080 }, minSize: 0 })
+    expect((await set()).apps[1].mb_per_minute_put_back).toEqual([{ quality: "Bluray-1080p Remux", from: 90, to: null }])
+    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([120, 90, null, 350, undefined])
+  })
+
+  it("puts nothing back when the record lost what was there before", async () => {
+    await set()
+    lowered({ before: { max_gb: 8 } })
+    expect((await set()).apps[1].result).toBe("unchanged")
   })
 
   it("says which app failed, and the same call again finishes it", async () => {
-    fail = (method, url) => method === "PUT" && url.includes("/qualitydefinition/17")
+    fail = (method, url) => method === "PUT" && url.includes("sonarr") && url.includes("/qualityprofile/5")
     expect(await set()).toMatchObject({ result: "partly_failed", apps: [{ result: "applied" }, { result: "failed", message: expect.stringContaining("the same call again finishes it") }] })
     fail = () => false
     expect(await set()).toMatchObject({ result: "applied", apps: [{ result: "unchanged" }, { result: "applied" }] })
     await set({ max_gb: 0 })
-    expect(apps.sonarr!.definitions.map((d) => d.maxSize)).toEqual([150, 150, null, 350])
     fail = (_method, url) => url.includes("sonarr")
     expect(await set()).toMatchObject({ result: "partly_failed", apps: [{ result: "applied" }, { result: "failed", message: expect.stringContaining("Nothing was changed here") }] })
   })

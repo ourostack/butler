@@ -2515,15 +2515,12 @@ export async function mediaReleaseProfile(a) {
     applied_at: new Date().toISOString(), ...auditChange(a, "media_release_profile", { action, before, after }) }
 }
 
-// A size limit for one resolution. Films and single episodes: a custom format that matches anything bigger, scored just under
-// each profile's minimum. Season packs: Sonarr weighs a pack against its episodes' running time, so its per-minute maximum is
-// the limit over a typical episode's length here. The apps score shelf files too, so the score at which a profile stops
-// looking for a better file is lowered with it: a file already here is not replaced for its size.
+// A size limit for one resolution, on films and single episodes: a custom format that matches anything bigger, scored just
+// under each profile's minimum. Sonarr can't weigh a pack per episode, so it still takes packs, and house_sweep names one that
+// came in over the limit. The apps score shelf files too, so the score at which a profile stops looking for a better file is
+// lowered with it: a file already here is not replaced for its size.
 const GIB = 1024 ** 3
-const MIB = 1024 ** 2
 const SIZE_LIMIT_RESOLUTIONS = [720, 1080, 2160]
-// Sonarr's own ceiling for a per-minute maximum (QualityDefinitionLimits.Max, v4.0.16, read 2026-12-25).
-const SONARR_MAX_PER_MINUTE = 1000
 const limitScore = (p, formatId) => (p.minFormatScore ?? 0) - 1 - p.formatItems.reduce((sum, f) => sum + (f.format === formatId ? 0 : Math.max(0, f.score)), 0)
 
 async function readSizeLimit(kind, resolution) {
@@ -2531,49 +2528,40 @@ async function readSizeLimit(kind, resolution) {
   const formats = (await client("/customformat")).filter((f) => SIZE_LIMIT_NAME.test(f.name))
   const format = formats.find((f) => Number(SIZE_LIMIT_NAME.exec(f.name)[1]) === resolution) ?? null
   const profiles = await client("/qualityprofile")
-  const definitions = kind === "series" ? (await client("/qualitydefinition")).filter((d) => d.quality?.resolution === resolution) : []
   const view = { max_gb: format ? Number(SIZE_LIMIT_NAME.exec(format.name)[2]) : null,
-    profiles: profiles.map((p) => ({ id: p.id, name: p.name, score: p.formatItems.find((f) => f.format === format?.id)?.score ?? null, cutoff_format_score: p.cutoffFormatScore ?? 0 })),
-    ...(kind === "series" ? { mb_per_minute: definitions.map((d) => ({ id: d.id, quality: d.quality.name, min: d.minSize ?? null, preferred: d.preferredSize ?? null, max: d.maxSize ?? null })) } : {}) }
-  return { format, otherLimits: formats.length > (format ? 1 : 0), profiles, definitions, view }
+    profiles: profiles.map((p) => ({ id: p.id, name: p.name, score: p.formatItems.find((f) => f.format === format?.id)?.score ?? null, cutoff_format_score: p.cutoffFormatScore ?? 0 })) }
+  return { format, otherLimits: formats.length > (format ? 1 : 0), profiles, view }
 }
 
-// How things stood before this resolution's limit, or before any (no resolution), from the audit file, so taking the limit off puts them back.
-function beforeLimit(kind, resolution) {
+function limitAudit(kind) {
   let text = ""
   try { text = readFileSync(process.env.SANCTUARY_MEDIA_AUDIT ?? BUNDLE_PATHS.qualityAudit, "utf8") } catch { /* no record */ }
-  const lines = text.split("\n").flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } })
-  return lines.filter((l) => l.action === "set_size_limit" && l.kind === kind && l.before?.max_gb === null && (resolution === undefined ? !l.other_limits : l.resolution === resolution)).at(-1)?.before
+  return text.split("\n").flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } }).filter((l) => l.action === "set_size_limit" && l.kind === kind)
+}
+
+// Through 0.2.0-alpha.64 a limit also lowered Sonarr's sizes per minute, which turned down normal copies of short episodes.
+// Those still as that version left them go back to what the audit file says they were.
+async function sizesToPutBack(resolution) {
+  const lines = limitAudit("series").filter((l) => l.resolution === resolution && l.planned?.mb_per_minute)
+  const left = lines.at(-1)?.planned.mb_per_minute
+  const own = lines.filter((l) => l.before.max_gb === null).at(-1)?.before.mb_per_minute
+  if (!left || !own) return []
+  return (await sonarr("/qualitydefinition")).flatMap((d) => {
+    const [set, was] = [left, own].map((sizes) => sizes.find((x) => x.id === d.id))
+    const untouched = set && was && set.max !== was.max && (d.maxSize ?? null) === set.max && (d.preferredSize ?? null) === set.preferred
+    return untouched ? [{ ...d, minSize: was.min, preferredSize: was.preferred, maxSize: was.max, from: set.max }] : []
+  })
 }
 
 async function setSizeLimit(kind, resolution, maxGb, a) {
   const client = arrFor(kind)
-  const { format, otherLimits, profiles, definitions, view: before } = await readSizeLimit(kind, resolution)
+  const { format, otherLimits, profiles, view: before } = await readSizeLimit(kind, resolution)
   const entry = { kind }
-  const old = before.max_gb === null ? null : beforeLimit(kind, resolution)
-  const beforeAny = before.max_gb === null ? null : beforeLimit(kind)
-  const ownSizes = (d) => {
-    if (before.max_gb === null) return d
-    const was = old?.mb_per_minute?.find((o) => o.id === d.id)
-    return was ? { ...d, minSize: was.min, preferredSize: was.preferred, maxSize: was.max } : { ...d, maxSize: null }
-  }
-  let perMinute = null
-  if (kind === "series" && maxGb) {
-    const lengths = (await client("/series")).map((s) => s.runtime).filter((m) => m > 0).sort((x, y) => x - y)
-    // Three in four series run this long or less. 45 is the length Sonarr itself assumes when it knows none.
-    const typical = lengths[Math.floor(lengths.length * 0.75)] ?? 45
-    perMinute = Math.min(SONARR_MAX_PER_MINUTE, Math.round((maxGb * 1e9) / MIB / typical))
-    // A maximum that was already lower stays, so a limit never lets more in. Sonarr reads 0 as no maximum.
-    const rate = Math.min(perMinute, Math.max(...definitions.map((d) => ownSizes(d).maxSize || perMinute)))
-    const at = (minutes) => `${sizeGb(rate * MIB * minutes)} GB at ${minutes} minutes`
-    entry.season_packs = `Sonarr checks a pack by running time, not episode by episode: ${rate} MB a minute, which is ${at(typical)}. Longer episodes in a pack can average more${lengths.at(-1) > typical ? ` (${at(lengths.at(-1))}, the longest series here)` : ""}. Shorter ones have to be smaller for Sonarr to pick them, single episodes too (${at(20)}); media_fill_missing still takes those within the limit. Packs of specials are not checked.`
-  }
-  const nextDefinitions = definitions.map((d) => {
-    const own = ownSizes(d)
-    if (!maxGb) return own
-    const within = (v) => (v === null || v === undefined ? v : Math.min(v, perMinute))
-    return { ...own, minSize: within(own.minSize), preferredSize: within(own.preferredSize), maxSize: Math.min(own.maxSize || perMinute, perMinute) }
-  })
+  // How things stood before any limit, so taking the last one off puts them back.
+  const beforeAny = before.max_gb === null ? null : limitAudit(kind).filter((l) => l.before?.max_gb === null && !l.other_limits).at(-1)?.before
+  const putBack = kind === "series" ? await sizesToPutBack(resolution) : []
+  if (putBack.length) entry.mb_per_minute_put_back = putBack.map((d) => ({ quality: d.quality.name, from: d.from, to: d.maxSize }))
+  if (kind === "series" && maxGb) entry.season_packs = "Not limited: Sonarr can't weigh a pack per episode, so it may take one that averages more. house_sweep names any that did, and media_fill_missing leaves them."
   // A profile that already chases a higher format score keeps doing so, and may then replace a shelf file over the limit.
   const nextProfile = (p) => {
     const score = maxGb ? limitScore(p, format?.id) : 0
@@ -2584,14 +2572,13 @@ async function setSizeLimit(kind, resolution, maxGb, a) {
   }
   const chasing = maxGb ? profiles.filter((p) => p.upgradeAllowed && nextProfile(p).cutoff > nextProfile(p).score).map((p) => p.name) : []
   if (chasing.length) entry.may_replace_shelf_files = `These profiles upgrade files for a better format score, so a file already here that is over the limit may be replaced: ${chasing.join(", ")}.`
-  const planned = { max_gb: maxGb || null, profiles: profiles.map((p) => ({ id: p.id, name: p.name, score: maxGb ? nextProfile(p).score : null, cutoff_format_score: nextProfile(p).cutoff })),
-    ...(kind === "series" ? { mb_per_minute: nextDefinitions.map((d) => ({ id: d.id, quality: d.quality.name, min: d.minSize ?? null, preferred: d.preferredSize ?? null, max: d.maxSize ?? null })) } : {}) }
-  if (JSON.stringify(planned) === JSON.stringify(before)) return { ...entry, result: "unchanged", before, after: before }
+  const planned = { max_gb: maxGb || null, profiles: profiles.map((p) => ({ id: p.id, name: p.name, score: maxGb ? nextProfile(p).score : null, cutoff_format_score: nextProfile(p).cutoff })) }
+  if (!putBack.length && JSON.stringify(planned) === JSON.stringify(before)) return { ...entry, result: "unchanged", before, after: before }
   if (a.dry_run !== false) return { ...entry, result: "would_apply", before, after: planned }
 
   const audit = (more) => auditChange({ ...a, kind }, "media_quality_profile", { action: "set_size_limit", resolution, max_gb: maxGb, ...(otherLimits ? { other_limits: true } : {}), before, ...more })
-  // Written first: a call cut short must not lose the sizes from before the limit.
-  const logged = audit({ planned })
+  // Written first: a call cut short must not lose how things stood before the limit.
+  const logged = audit({ planned, ...(putBack.length ? { mb_per_minute_put_back: entry.mb_per_minute_put_back } : {}) })
   try {
     let formatId = format?.id
     if (maxGb) {
@@ -2612,7 +2599,7 @@ async function setSizeLimit(kind, resolution, maxGb, a) {
       await client(`/qualityprofile/${p.id}`, { method: "PUT", body: { ...p, cutoffFormatScore: next.cutoff, formatItems: p.formatItems.map((f) => (f.format === formatId ? { ...f, score: next.score } : f)) } })
     }
     // One at a time: Sonarr's bulk update leaves its cached sizes in force.
-    for (const d of nextDefinitions) await client(`/qualitydefinition/${d.id}`, { method: "PUT", body: d })
+    for (const { from, ...d } of putBack) await client(`/qualitydefinition/${d.id}`, { method: "PUT", body: d })
     if (!maxGb && format) await client(`/customformat/${format.id}`, { method: "DELETE" })
     const { view: after } = await readSizeLimit(kind, resolution)
     return { ...entry, result: "applied", before, after, ...logged }
