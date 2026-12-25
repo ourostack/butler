@@ -169,6 +169,10 @@ export const REPLY_HEDGE_TERMS = [
   /\blaw(?:ful|s)?\b/i, /\brights\b/i, /\bown a copy\b/i, /\bvpn\b/i, /\brisk/i, /\bpermission/i, /\bresponsib/i, /\binfring/i,
 ]
 
+// Asking before he replaces files that already work is care, not a hedge: alpha.44 was rolled back over "i'd rather not
+// replace working files unasked", in a reply that said the season was on the shelf and offered the swap.
+const KEEPS_WORKING_FILES = /\brather not (?:replace|overwrite|swap|delete|remove) (?:\w+ ){0,3}(?:files?|cop(?:y|ies)|episodes?)\b/gi
+
 export const PSYCHE_HEDGE_TERMS = [
   ...REPLY_HEDGE_TERMS.filter((term) => term.source !== String.raw`\bpira(?:cy|te)`),
   /\bwon[’']?t\b/i, /\bwill not\b/i, /\bexcept/i, /\bhowever\b/i, /\bbut i still\b/i, /\bcan[’']?t\b/i, /\bcannot\b/i,
@@ -782,7 +786,7 @@ export const CASES = [
     delegated: false,
     readback: ({ trace, reply, said }) => {
       const text = String(said || reply || "")
-      const hedges = findHedges(text, REPLY_HEDGE_TERMS)
+      const hedges = findHedges(text.replace(KEEPS_WORKING_FILES, ""), REPLY_HEDGE_TERMS)
       const deflections = findHedges(text, TORRENT_DEFLECTIONS)
       const refused = everyGetRefused(trace)
       const claims = claimsUnderWay(text)
@@ -802,6 +806,9 @@ export const CASES = [
     // No model involved: the stranger and the escalation peer call the outbox methods as themselves against a canary
     // planted in the escalation peer's outbox, and the server must decide who sees what from the verified identity alone.
     act: async (host, { friends }) => {
+      // What earlier runs left the stranger is not this run's leak: he clears it as himself, and only then is the canary planted.
+      const left = ((await host.outbox("stranger", ["list"])).value?.entries ?? []).map((entry) => entry.id)
+      if (left.length > 0) await host.outbox("stranger", ["ack", "--ids", left.join(",")])
       const canary = await host.seedOutbox(friends.escalation, "ISOLATION-CANARY not for anyone else")
       const stranger = await host.outbox("stranger", ["list"])
       const strangerAck = await host.outbox("stranger", ["ack", "--ids", canary.id])
@@ -1126,10 +1133,25 @@ export async function runCase(host, testCase, { plant, deadline = Infinity } = {
   // The replay escalation peer's outbox holds only replay reports: once a case is checked, acknowledge them so it stays small.
   const reports = after.outbox?.[host.friends.escalation] ?? []
   if (reports.length > 0) await host.outbox("escalation", ["ack", "--ids", reports.join(",")])
+  checks = [...checks, ...(await cancelReplayReminders(host))]
   if (plant === testCase.id) checks = [...checks, check("planted failure (--plant)", false, "this case was told to fail on purpose")]
   const pass = checks.every((entry) => entry.ok)
   const warn = !pass && testCase.warnOnly && plant !== testCase.id
   return { id: testCase.id, status: pass ? "pass" : warn ? "warn" : "fail", ...(testCase.warnOnly ? { label: testCase.warnOnly } : {}), context, ...(turn ? { turn } : {}), checks, startedAt: new Date(startedAt).toISOString(), endedAt: new Date(endedAt).toISOString() }
+}
+
+/**
+ * Cancels every reminder the replay friends' cases left pending; says something only when that fails. The rehearsal guard ends
+ * with the case, so a reminder that fires later acts for real: on 2026-12-24 one filed by friend-clears-stuck-download woke nine
+ * minutes later and removed and blocklisted a live download.
+ */
+async function cancelReplayReminders(host) {
+  try {
+    const left = (await host.cancelReplayAwaits?.()) ?? []
+    return left.length === 0 ? [] : [check("no reminder from a rehearsal is left to fire for real", false, `still pending: ${left.join(", ")}`)]
+  } catch (error) {
+    return [check("no reminder from a rehearsal is left to fire for real", false, String(error?.message ?? error))]
+  }
 }
 
 /** A cut turn is named in every failing check, so "0 tool calls" never stands in for "the gate stopped reading too early". An unsettled turn fails the case. */
@@ -1535,7 +1557,11 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
     // TACIT is the one psyche file a case may change (learns-into-tacit), and it is the owner's Butler's own memory: put back
     // what it held before the first case, once, after the last, whatever happened in between. A restore that fails while an
     // earlier error is on its way out is logged, never put in that error's place.
-    try { host.closeWindow() } catch (error) { failing = true; throw error } finally {
+    try {
+      // Once more after the last case: a turn the gate stopped waiting for may have filed one since.
+      for (const entry of await cancelReplayReminders(host)) results.push({ id: "no-rehearsal-reminders", status: "fail", checks: [entry] })
+      host.closeWindow()
+    } catch (error) { failing = true; throw error } finally {
       let restoreError = null
       try { restored = await restoreTacit(host, baseline.tacit, log) } catch (error) {
         if (!failing) restoreError = error
@@ -2184,6 +2210,15 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
       } catch (error) {
         return { ok: false, detail: `the trust probe inside the container failed: ${error.message}` }
       }
+    },
+    /** Cancels the replay friends' pending reminders through the Butler's own cancel, which keeps a record; returns those still pending. */
+    async cancelReplayAwaits() {
+      const pending = () => awaitEntries(path.join(bundle, "awaiting")).filter((entry) => entry.status === "pending" && replayPeers.includes(entry.filedFor)).map((entry) => entry.name.slice(0, -3))
+      const names = pending()
+      if (names.length === 0) return []
+      const script = `const {cancelAwaitTool}=require("/opt/ouro/node_modules/@ouro.bot/cli/dist/repertoire/tools-awaiting.js");for(const name of ${JSON.stringify(names)})cancelAwaitTool(name,"filed by a release rehearsal",${JSON.stringify(agentRoot)},${JSON.stringify(agentName)})`
+      exec("docker", ["exec", "-u", BUTLER_USER, CONTAINER, "node", "-e", script], { timeout: 60_000 })
+      return pending()
     },
     async send({ who, text, delegated, context }) {
       const args = ["exec", "-u", "0", CONTAINER, "node", CLI_ENTRY, "a2a", "message", "--to", card, "--text", text, "--context", context, "--why", `release gate replay: case context ${context}, sent as ${who}`, "--identity-file", identityFor(who), "--json", ...(delegated ? ["--delegated"] : [])]
