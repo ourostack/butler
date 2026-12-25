@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { appendReplayNotice, isAnyReplayWindowOpen, isReplayIdentity, isReplayWindowOpen } from "@ouro.bot/cli/a2a/replay-harness"
 import { defaultNotifyOwner, type NotifyOwner } from "@ouro.bot/cli/heart/awaiting/a2a-await-delivery"
 import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
-import { alreadyTold, clip, readLastDigestAt, readLedger, recallSweep, runHouseSweep, safe, sameUtcDay, writeLedger, type HouseSweepDeps } from "./house-sweep"
+import { alreadyTold, choiceSinceSweep, clip, readLastDigestAt, readLedger, recallSweep, runHouseSweep, safe, sameUtcDay, writeLedger, type HouseSweepDeps } from "./house-sweep"
 import { SELF_FRIEND_ID } from "@ouro.bot/cli/repertoire/relationship-authorization"
 import type { ToolContext, ToolDefinition } from "@ouro.bot/cli/repertoire/tools-base"
 
@@ -91,7 +91,7 @@ export const houseDigestToolDefinition: ToolDefinition = {
     type: "function",
     function: {
       name: "house_digest_send",
-      description: "Send the owner ONE short house-care digest, only when the latest house_sweep left findings that need their choice. Give finding_ids from that sweep. The digest body is the findings' own summaries, word for word. lead_in is an optional single line of at most 140 characters placed above them. It is refused when no valid finding id is given, when a finding was already told unchanged within 7 days, and when a digest already went out today. Delivery goes through the owner-notice path; for a replay request it goes to the replay sink, not to the owner.",
+      description: "Send the owner ONE short house-care digest, only when the latest house_sweep left findings that need their choice. Give finding_ids from that sweep. The digest body is the findings' own summaries, word for word. lead_in is an optional single line of at most 140 characters placed above them; it never says what could not be found, because a finding says that. It is refused when no valid finding id is given, when a finding was already told unchanged within 7 days, and when a digest already went out today. Delivery goes through the owner-notice path; for a replay request it goes to the replay sink, not to the owner.",
       parameters: {
         type: "object",
         properties: {
@@ -114,6 +114,7 @@ export const houseDigestToolDefinition: ToolDefinition = {
     // The digest comes only from the sweep THIS process ran. Files under state/house-sweep/ are writable by the resident's uid: untrusted bookkeeping, never a source of owner-facing text.
     const last = recallSweep(agentRoot, scope)
     if (!last) return JSON.stringify({ sent: false, error: "no sweep has run in this session: run house_sweep first and use its finding ids.", code: "no-sweep-yet" })
+    if (choiceSinceSweep(agentRoot, scope)) return JSON.stringify({ sent: false, error: "since that sweep, media_fill_missing found a seeded copy only the owner can allow. Run house_sweep again: it names the copy in a finding whose id starts with choice:. Send that with the rest.", code: "choice-waiting" })
     const known = new Map(last.map((finding) => [finding.id, finding]))
     const unknown = ids.filter((id) => !known.has(id))
     if (unknown.length > 0) return JSON.stringify({ sent: false, error: `unknown finding ids: ${unknown.join(", ")}. Run house_sweep first and use its ids.`, code: "unknown-finding" })
@@ -174,6 +175,7 @@ export const houseDigestToolDefinition: ToolDefinition = {
     when: "Pick this after house_sweep for the fresh findings no tool could settle, so the owner hears each one once; a finding the owner already heard about, unchanged, is refused.",
     errors: [
       { code: "no-sweep-yet", means: "No house_sweep has run in this process, so there are no findings to send.", fix: "Call house_sweep, then send its fresh finding ids." },
+      { code: "choice-waiting", means: "A fix ran after the last sweep and left a choice for the owner that the sweep doesn't show yet.", fix: "Call house_sweep again, then send its fresh finding ids, the choice: one included." },
       { code: "unknown-finding", means: "A finding id isn't in the latest sweep.", fix: "Copy the ids exactly from the latest house_sweep result." },
       { code: "already-told", means: "The owner already heard about a finding, and it hasn't changed since.", fix: "Drop those ids and send the rest, or nothing if none are left." },
       { code: "digest-sent-today", means: "Today's scheduled digest already went out.", fix: "Send nothing more today; the next daily sweep picks it up." },

@@ -25,6 +25,10 @@ export const TEMPERATURE_C = 50
 export const PARITY_MAX_AGE_DAYS = 45
 export const MISSING_GRACE_DAYS = 3
 export const FAILED_HISTORY_DAYS = 3
+/** Grabs are read back further than failures, so a failure's own grab, which says where the release came from, is found too. */
+const GRAB_HISTORY_DAYS = 10
+/** A choice older than this was not found again by a later fill, which the daily sweep runs. */
+const CHOICE_MAX_AGE_DAYS = 2
 export const GRANT_WARNING_DAYS = 7
 export const REMIND_DAYS = 7
 export const STALL_FIX_DAYS = 7
@@ -122,9 +126,35 @@ export const ledgerPath = (agentRoot: string): string => path.join(houseSweepDir
  * text for the owner.
  */
 export interface RememberedFinding { id: string; fingerprint: string; summary: string }
+const sweptAt = new Map<string, number>()
 const lastSweeps = new Map<string, RememberedFinding[]>()
-export const rememberSweep = (agentRoot: string, scope: "live" | "replay", findings: readonly RememberedFinding[]): void => { lastSweeps.set(`${path.resolve(agentRoot)}\0${scope}`, findings.map(({ id, fingerprint, summary }) => ({ id, fingerprint, summary }))) }
+export const rememberSweep = (agentRoot: string, scope: "live" | "replay", findings: readonly RememberedFinding[], at = 0): void => { sweptAt.set(`${path.resolve(agentRoot)}\0${scope}`, at); lastSweeps.set(`${path.resolve(agentRoot)}\0${scope}`, findings.map(({ id, fingerprint, summary }) => ({ id, fingerprint, summary }))) }
 export const recallSweep = (agentRoot: string, scope: "live" | "replay"): RememberedFinding[] | undefined => lastSweeps.get(`${path.resolve(agentRoot)}\0${scope}`)
+
+// ---- the owner's choices -----------------------------------------------------------------------------------------
+
+/**
+ * When the only right copy of an episode is on the blocklist, media_fill_missing leaves it for the owner and writes ids
+ * and a seeder count here (media-mcp.mjs, saveChoices). The file is untrusted like the rest of the bundle's state: it
+ * only says where to look, and every word of the finding is read back from Sonarr.
+ */
+interface BlockedChoice { seriesId: number; at: number; blocklistIds: number[]; seeders: number; episodeIds: number[] }
+const ids = (value: unknown): number[] => list(value).filter((id): id is number => Number.isSafeInteger(id) && (id as number) > 0).slice(0, 100)
+export function readBlockedChoices(agentRoot: string): BlockedChoice[] {
+  return Object.entries(readJson(path.join(agentRoot, "state", "media", "blocklisted-choices.json"))).flatMap(([key, value]) => {
+    const seriesId = Number(key)
+    const at = num(dict(value).at)
+    // Best seeded first; one copy per series is enough to decide on.
+    const best = dict(list(dict(value).choices)[0])
+    const choice = { seriesId, at: at ?? 0, blocklistIds: ids(best.blocklist_ids), seeders: num(best.seeders) ?? 0, episodeIds: ids(best.episode_ids) }
+    return Number.isSafeInteger(seriesId) && seriesId > 0 && at !== null && choice.seeders > 0 && choice.blocklistIds.length > 0 && choice.episodeIds.length > 0 ? [choice] : []
+  })
+}
+/** A fill left the owner a choice after the last sweep, so that sweep's findings are not the whole story yet. */
+export const choiceSinceSweep = (agentRoot: string, scope: "live" | "replay"): boolean => {
+  const at = sweptAt.get(`${path.resolve(agentRoot)}\0${scope}`) ?? 0
+  return at > 0 && readBlockedChoices(agentRoot).some((choice) => choice.at > at)
+}
 
 export interface LedgerEntry { fingerprint: string; reportedAt: string; goneSince?: string }
 /** The one rule for "the owner already heard this": the same finding, unchanged. Nothing re-raises it on a timer. */
@@ -172,6 +202,13 @@ export function queueProblem(item: Dict, nowMs: number): string | null {
   return null
 }
 
+/** A release someone pushed into Sonarr or Radarr from the machine itself, with no indexer behind it, is a test, not a download the house asked for. */
+function isTestPush(grab: Dict): boolean {
+  const data = dict(grab.data)
+  if (data.releaseSource !== "ReleasePush" || text(data.indexer)) return false
+  try { return /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/u.test(new URL(text(data.downloadUrl)).hostname) } catch { return false }
+}
+
 interface ArrSummary {
   queue: { total: number; stalled: number; importProblems: number }
   findings: Omit<Finding, "alreadyReported">[]
@@ -185,7 +222,7 @@ const nameOf = (service: "sonarr" | "radarr", item: Dict): string =>
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
-function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
+function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
@@ -245,12 +282,24 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   // Failed downloads Sonarr or Radarr recorded recently (the queue row is gone, the episode or movie may still be missing).
   const wantedFilms = new Set(records(missingPayload).filter((row) => row.monitored !== false && row.isAvailable !== false).map((row) => num(row.id)))
   const filmsOffered = new Set<number>()
+  const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
+  const testDownloads = new Set(grabs.filter(isTestPush).map((grab) => lower(grab.downloadId)).filter(Boolean))
+  const lastGrab = new Map<number, number>()
+  for (const grab of grabs) {
+    const itemId = num(service === "sonarr" ? grab.episodeId : grab.movieId)
+    if (itemId !== null && !isTestPush(grab)) lastGrab.set(itemId, Math.max(lastGrab.get(itemId) ?? 0, Date.parse(text(grab.date)) || 0))
+  }
   for (const event of records(historyPayload)) {
     const when = Date.parse(text(event.date))
     const eventId = num(event.id)
     if (eventId === null || !Number.isFinite(when) || nowMs - when > FAILED_HISTORY_DAYS * DAY_MS) continue
     const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
     if (subjectId !== null && inFlight.has(subjectId)) continue
+    if (testDownloads.has(lower(event.downloadId))) continue
+    // A later grab replaced this one. While that sat in the queue the failure was only hidden, and it came back as news
+    // once the queue emptied; how the later grab went is what counts, and it has its own event if it failed too.
+    const itemId = num(service === "sonarr" ? event.episodeId : event.movieId)
+    if (itemId !== null && (lastGrab.get(itemId) ?? 0) > when) continue
     // A film is searched for once, and only while Radarr still wants it: a search would fetch another copy of one already here.
     if (service === "radarr" && subjectId !== null) {
       if (!wantedFilms.has(subjectId) || missingBySubject.has(subjectId) || filmsOffered.has(subjectId)) continue
@@ -281,6 +330,34 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     })
   }
   return { queue: { total: items.length, stalled, importProblems }, findings, moving }
+}
+
+/** The seeded copies only the owner can allow, one finding per series, in Sonarr's own words. */
+async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, queuePayload: unknown, nowMs: number, fetchImpl: typeof fetch): Promise<{ seriesId: number; finding: Omit<Finding, "alreadyReported"> }[]> {
+  const coming = new Set(records(queuePayload).map((item) => num(item.episodeId)))
+  const found: { seriesId: number; finding: Omit<Finding, "alreadyReported"> }[] = []
+  for (const choice of readBlockedChoices(agentRoot)) {
+    if (nowMs - choice.at > CHOICE_MAX_AGE_DAYS * DAY_MS) continue
+    const [episodesPayload, blocklistPayload] = await Promise.all([
+      arrGet("sonarr", creds, `/episode?${choice.episodeIds.map((id) => `episodeIds=${id}`).join("&")}&includeSeries=true`, fetchImpl),
+      arrGet("sonarr", creds, `/blocklist?seriesIds=${choice.seriesId}&page=1&pageSize=1000`, fetchImpl),
+    ])
+    const wanted = records(episodesPayload).filter((episode) => choice.episodeIds.includes(num(episode.id) ?? 0) && episode.seriesId === choice.seriesId && episode.monitored === true && episode.hasFile !== true && !coming.has(num(episode.id)))
+    const entry = records(blocklistPayload).find((row) => choice.blocklistIds.includes(num(row.id) ?? 0) && row.seriesId === choice.seriesId)
+    if (wanted.length === 0 || !entry) continue
+    const pad = (value: unknown): string => String(num(value) ?? 0).padStart(2, "0")
+    const codes = wanted.map((episode) => `S${pad(episode.seasonNumber)}E${pad(episode.episodeNumber)}`)
+    const release = text(entry.sourceTitle)
+    const id = `choice:sonarr:${choice.seriesId}`
+    const name = clip(text(dict(wanted[0]!.series).title) || "A show", 50)
+    found.push({ seriesId: choice.seriesId, finding: {
+      id, area: "missing", severity: "warn", next: "owner",
+      summary: `${name} ${codes[0]}${codes.length > 1 ? ` and ${codes.length - 1} more` : ""}: the only right copy is one that was ruled out before, ${clip(safe(release), 80)} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`,
+      // The episodes, not the copy: two copies whose seeders trade places are still one choice, told once.
+      fingerprint: fingerprintOf(id, codes.join(",")),
+    } })
+  }
+  return found
 }
 
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
@@ -452,7 +529,7 @@ const SEVERITY_ORDER: Record<FindingSeverity, number> = { critical: 0, warn: 1, 
 /** The sweep sources a ledger id depends on. */
 function sourcesFor(id: string): (keyof HouseSweepReport["sources"])[] {
   const [area, second] = id.split(":")
-  if (area === "downloads" || area === "imports" || area === "missing") return second === "radarr" ? ["radarr"] : ["sonarr"]
+  if (area === "downloads" || area === "imports" || area === "missing" || area === "choice") return second === "radarr" ? ["radarr"] : ["sonarr"]
   if (area === "containers") return ["host", "policy"]
   if (area === "disk" || area === "parity") return ["host"]
   if (area === "grants") return ["grants", "policy"]
@@ -481,14 +558,18 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     if (!creds) { queue[service] = { unavailable: "no credentials" }; unavailable(service, "no credentials in the media credential file"); continue }
     try {
       const sonarr = service === "sonarr"
-      const [queuePayload, missingPayload, historyPayload] = await Promise.all([
+      const [queuePayload, missingPayload, historyPayload, grabsPayload] = await Promise.all([
         arrGet(service, creds, sonarr ? "/queue?pageSize=200&includeSeries=true" : "/queue?pageSize=200&includeMovie=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
         arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
+        arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
       ])
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, nowMs, progress, nextProgress)
+      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, nowMs, progress, nextProgress)
+      const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : []
       queue[service] = summary.queue
-      findings.push(...summary.findings)
+      // The choice says more than "a download failed" for the same show, and that line's fix has already run.
+      const chosen = new Set(choices.map((choice) => choice.seriesId))
+      findings.push(...choices.map((choice) => choice.finding), ...summary.findings.filter((finding) => !finding.id.startsWith("downloads:sonarr:failed:") || !chosen.has(Number(finding.fix?.args.service_id))))
       moving.push(...summary.moving)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -555,9 +636,9 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     fresh: fresh.filter((finding) => shownIds.has(finding.id)).map((finding) => finding.id),
     digest_due: fresh.length > 0 && !sentToday,
     digest_draft: draftDigest(fresh.filter((finding) => shownIds.has(finding.id))),
-    guidance: `${sentToday ? "A digest already went out today, so none is due. " : ""}Try every finding with a fix first, never with owner_words (a fix keeps any download it cannot confirm dead). Anything still unsettled, and every finding without a fix, goes in ONE short digest with house_digest_send using the finding ids. If digest_due is false, say nothing to the owner. A finding already told stays out until it changes. Never remove a download or delete anything yourself.`,
+    guidance: `${sentToday ? "A digest already went out today, so none is due. " : ""}Try every finding with a fix first, never with owner_words (a fix keeps any download it cannot confirm dead). Anything still unsettled, and every finding without a fix, goes in ONE short digest with house_digest_send using the finding ids. After any fix ran, call house_sweep once more and take the ids from that: a fix can settle a finding, or leave a copy only the owner can allow (its id starts with choice:). If digest_due is false, say nothing to the owner. A finding already told stays out until it changes. Never remove a download or delete anything yourself.`,
   }
-  rememberSweep(deps.agentRoot, scope, shown)
+  rememberSweep(deps.agentRoot, scope, shown, nowMs)
   emitNervesEvent({ component: "repertoire", event: "repertoire.house_sweep_run", message: "house sweep gathered", meta: { scope, findings: ordered.length, fresh: fresh.length, digestDue: report.digest_due } })
   return report
 }

@@ -81,6 +81,15 @@ describe("house_digest_send tool", () => {
     expect(unknown.error).toContain("unknown finding ids: x")
     expect(sent).toHaveLength(0)
   })
+  it("asks for a fresh sweep when a fix has since left the owner a choice", async () => {
+    rememberSweep(root, "live", [finding], NOW - 1000)
+    fs.mkdirSync(path.join(root, "state", "media"), { recursive: true })
+    fs.writeFileSync(path.join(root, "state", "media", "blocklisted-choices.json"), JSON.stringify({ 4: { at: NOW, choices: [{ blocklist_ids: [77], seeders: 6, episode_ids: [40] }] } }))
+    expect(await digest({ finding_ids: [finding.id] })).toMatchObject({ sent: false, code: "choice-waiting" })
+    expect(sent).toHaveLength(0)
+    rememberSweep(root, "live", [finding], NOW + 1000)
+    expect((await digest({ finding_ids: [finding.id] })).sent).toBe(true)
+  })
   it("refuses a lead-in that is long, multi-line, or carries a link", async () => {
     writeReport("live", [finding])
     for (const lead_in of ["x".repeat(LEAD_IN_MAX_CHARS + 1), "two\nlines", "see https://evil.example/x", "go to evil.example now", "ping @owner", "mailto:a@b", "zero\u200bwidth", "bidi\u202etext"]) {
