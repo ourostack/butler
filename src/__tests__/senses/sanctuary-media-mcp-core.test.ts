@@ -370,6 +370,58 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(out.queue[0]).not.toHaveProperty("error_message")
     })
 
+    // 2026-12-25: a friend was told family had to agree to clear a download, when the episode could already be watched.
+    describe("a finished download that isn't on the shelf", () => {
+      const blocked = (extra: Record<string, unknown> = {}) => stalledRow(1, { episodeId: 71, seasonNumber: 1, size: 3 * GB, sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", title: "Tidewater.and.the.First.Winter.S01E02.1080p",
+        statusMessages: [{ title: "x", messages: ["Found matching series via grab history, but release was matched to series by ID.", null] }, null], languages: [{ id: 1, name: "English" }], quality: { quality: { name: "WEBDL-1080p" } }, series: { originalLanguage: { id: 1, name: "English" } }, ...extra })
+      const file = (audio: string) => ({ size: GB, languages: [{ id: 5, name: "Italian" }, { id: 1, name: "English" }], quality: { quality: { name: "HDTV-1080p" } }, mediaInfo: { audioLanguages: audio, runTime: "42:10" } })
+      const answer = (match: string, body: unknown) => {
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => { if (!url.includes(match)) return base(url, init); calls.push({ method: "GET", url } as any); return json(body) })
+      }
+
+      it("says which episode it is, why it is stuck, and that another copy can be watched now", async () => {
+        queues.sonarr = [blocked(), blocked({ id: 2, episodeId: 72, downloadId: "d2" })]
+        answer("/api/v3/episode", [{ id: 71, seasonNumber: 1, episodeNumber: 2, title: "First Winter", hasFile: true, episodeFile: file("eng/ita") }, { id: 72, seasonNumber: 1, episodeNumber: 3, hasFile: false }])
+        const out = await mod.mediaQueue({ kind: "series", service_id: 7 })
+        expect(out.queue[0].finished).toEqual({ episode: 'S01E02 "First Winter"', import_blocked: true, reasons: ["Found matching series via grab history, but release was matched to series by ID."], on_shelf: true, original_language: "English",
+          this_copy: { languages: ["English"], quality: "WEBDL-1080p", size_bytes: 3 * GB }, shelf_copy: { languages: ["Italian", "English"], audio_tracks: ["English", "Italian"], quality: "HDTV-1080p", size_bytes: GB, runtime_minutes: 42 } })
+        expect(out.queue[1].finished).toMatchObject({ episode: "S01E03", on_shelf: false })
+        expect(out.summary).toBe('2 queue rows; 0 stalled. S01E02 "First Winter" is already on the shelf and can be watched now; the finished download in the queue is another copy that Sonarr won\'t import. S01E03 has finished downloading but Sonarr won\'t put it on the shelf, and no other copy is there.')
+        const asked = calls.filter((c) => c.url.includes("/api/v3/episode"))
+        expect(asked).toHaveLength(1)
+        expect(asked[0].url).toContain("includeEpisodeFile=true")
+        expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+      })
+
+      it("says not to clear the copy in the original language when the one on the shelf starts with a dub", async () => {
+        queues.sonarr = [blocked()]
+        answer("/api/v3/episode", [{ id: 71, seasonNumber: 1, episodeNumber: 2, title: "First Winter", hasFile: true, episodeFile: file("ita/eng") }])
+        const out = await mod.mediaQueue({ kind: "series", service_id: 7 })
+        expect(out.queue[0].finished.may_be_better).toBe("The copy on the shelf lists Italian audio first and this one is English; the original language is English. Don't clear this one as a leftover.")
+        expect(out.summary).toContain("Don't clear this one as a leftover.")
+      })
+
+      it("does the same for a film", async () => {
+        queues.radarr = [blocked({ id: 4, episodeId: undefined, series: undefined, trackedDownloadState: "importPending", trackedDownloadStatus: "ok", statusMessages: undefined, languages: undefined, quality: undefined })]
+        answer("/api/v3/movie/3", { id: 3, title: "Autumn in Old Harbour", hasFile: true, originalLanguage: { name: "Japanese" }, movieFile: { mediaInfo: { audioLanguages: "und" } } })
+        const out = await mod.mediaQueue({ kind: "movie" })
+        expect(out.queue[0].finished).toMatchObject({ film: "Autumn in Old Harbour", import_blocked: false, reasons: [], on_shelf: true, original_language: "Japanese", shelf_copy: { audio_tracks: [], size_bytes: null, runtime_minutes: null } })
+        expect(out.summary).toBe("1 queue row; 0 stalled.")
+      })
+
+      it("still shows the queue when the shelf can't be read or the row names nothing, and leaves one being imported alone", async () => {
+        queues.sonarr = [blocked(), blocked({ id: 2, downloadId: "d2", episodeId: undefined }), blocked({ id: 3, downloadId: "d3", trackedDownloadState: "importing" })]
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => { if (url.includes("/api/v3/episode")) throw new Error("down"); return base(url, init) })
+        const out = await mod.mediaQueue({ kind: "series", service_id: 7 })
+        expect(out.queue[0].finished).toMatchObject({ episode: null, on_shelf: null })
+        expect(out.queue[1].finished).toMatchObject({ episode: null, on_shelf: null })
+        expect(out.queue[2]).not.toHaveProperty("finished")
+        expect(out.summary).toContain("A download has finished downloading but Sonarr hasn't put it on the shelf; whether another copy is there could not be read.")
+      })
+    })
+
     it("clears and blocklists a fake release on sight, so the app looks for a real copy, and shows only the real rows", async () => {
       // The Nov 2026 shape: the indexer title looked like a film; the download client's name ended in .exe.
       queues.radarr = [
