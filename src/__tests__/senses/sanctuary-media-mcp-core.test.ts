@@ -22,6 +22,14 @@ function baseResult(over: Record<string, unknown> = {}) {
 }
 const healthyChain = { healthy: true, problems: [] }
 
+// What Sonarr 4 answers on /manualimport: with a seriesId it ignores the download and lists what is on that show's shelf;
+// by the download alone it lists the download's files, each carrying its id.
+const SHELF_FILE = { path: "/media/Kite/Season 02/Kite.S02E01.mkv", name: "Kite.S02E01", seasonNumber: 2, episodes: [], downloadId: null, rejections: [] }
+const manualImportAnswer = (url: string, files: any[]) => {
+  const query = new URL(url).searchParams
+  return query.has("seriesId") ? [SHELF_FILE] : files.map((f) => ({ downloadId: query.get("downloadId"), ...f }))
+}
+
 describe("media MCP — computeDownloadState", () => {
   const now = Date.parse("2026-09-22T00:00:00.000Z")
 
@@ -993,7 +1001,7 @@ describe("media MCP — release numbering tools", () => {
       if (url.includes("/api/v3/release") && method === "POST") return json({ approved: true, rejected: false, rejections: [], downloadId: "DL1" })
       if (url.includes("/api/v3/blocklist/bulk")) { const ids = JSON.parse(init.body).ids; blocklist = blocklist.filter((b) => !ids.includes(b.id)); return json({}) }
       if (url.includes("/api/v3/blocklist")) return json({ records: blocklist, totalRecords: blocklist.length })
-      if (url.includes("/api/v3/manualimport")) return json(manual)
+      if (url.includes("/api/v3/manualimport")) return json(manualImportAnswer(url, manual))
       if (url.includes("/api/v3/command")) return json({ id: 7, name: JSON.parse(init.body).name, status: "queued" })
       if (url.endsWith("/api/v3/customformat")) return json([])
       throw new Error(`unexpected ${method} ${url}`)
@@ -1157,13 +1165,39 @@ describe("media MCP — release numbering tools", () => {
 
   it("previews a download and imports files mapped by title", async () => {
     const preview = await mod.mediaManualImport({ service_id: 191, download_id: "DL1" })
-    expect(calls[0].url).toBe("http://sonarr/api/v3/manualimport?downloadId=DL1&seriesId=191&filterExistingFiles=false")
+    expect(calls[0].url).toBe("http://sonarr/api/v3/manualimport?downloadId=DL1&filterExistingFiles=false")
     expect(preview.files[0]).toMatchObject({ path: "/dl/Kite.S02E01.mkv", parsed_season: 2, mapped_episodes: [], rejections: ["Unknown Series"] })
     const out = await mod.mediaManualImport({ mode: "import", service_id: 191, download_id: "DL1", files: [{ path: "/dl/Kite.S02E01.mkv", episode_ids: [14472] }] })
     expect(calls.find((c) => c.url.endsWith("/command"))!.body).toEqual({ name: "ManualImport", importMode: "auto", files: [{ path: "/dl/Kite.S02E01.mkv", seriesId: 191, episodeIds: [14472],
       quality: manual[0].quality, languages: manual[0].languages, releaseGroup: "Joy", indexerFlags: 0, releaseType: "unknown", downloadId: "DL1" }] })
     expect(out.replacing).toBeUndefined()
     expect(out).toMatchObject({ mode: "import", command: { id: 7, name: "ManualImport" } })
+  })
+
+  it("shows a stuck download's own file, never the copy on the shelf, and imports it over that copy", async () => {
+    // The stand-in answers as Sonarr 4 does (#78): asked with a seriesId, it lists the shelf.
+    expect(manualImportAnswer("http://sonarr/api/v3/manualimport?downloadId=DL1&seriesId=191", manual)).toEqual([SHELF_FILE])
+    manual = [{ ...manual[0], path: "/data/complete/Kite.S02E01.mkv", series: { id: 191, title: "The Kite Show" }, episodes: [{ id: 14472, seasonNumber: 2, episodeNumber: 1, title: "Milk Bar" }], rejections: [{ reason: "Not an upgrade for existing episode file(s)" }] }]
+    const preview = await mod.mediaManualImport({ service_id: 191, download_id: "dl1" })
+    expect(preview.files).toMatchObject([{ path: "/data/complete/Kite.S02E01.mkv", mapped_episodes: [{ episode_id: 14472 }], rejections: ["Not an upgrade for existing episode file(s)"] }])
+    episodes[0].hasFile = true
+    try {
+      expect(await mod.mediaManualImport({ mode: "import", service_id: 191, download_id: "DL1", files: [{ path: "/data/complete/Kite.S02E01.mkv", episode_ids: [14472] }] }))
+        .toMatchObject({ mode: "import", replacing: [{ episode_id: 14472 }] })
+    } finally { episodes[0].hasFile = false }
+  })
+
+  it("keeps another show's files out, and says whose download it is", async () => {
+    const other = { ...manual[0], path: "/dl/Other.mkv", series: { id: 5, title: "Other Show" } }
+    manual.push(other)
+    expect((await mod.mediaManualImport({ service_id: 191, download_id: "DL1" })).files.map((f: any) => f.path)).toEqual(["/dl/Kite.S02E01.mkv"])
+    expect(await mod.mediaManualImport({ mode: "import", service_id: 191, download_id: "DL1", files: [{ path: "/dl/Other.mkv", episode_ids: [14472] }] })).toMatchObject({ result: "path_not_in_preview" })
+    manual = [other, { ...other, path: "/dl/Other2.mkv", series: { id: 5 } }]
+    expect(await mod.mediaManualImport({ service_id: 191, download_id: "DL1" })).toEqual({ result: "download_for_other_series", series_id: 191, download_id: "DL1", belongs_to: [{ service_id: 5, title: null }] })
+    manual = [SHELF_FILE]
+    expect(await mod.mediaManualImport({ service_id: 191, download_id: "DL1" })).toMatchObject({ result: "no_files_in_download" })
+    vi.stubGlobal("fetch", async () => json(null))
+    expect(await mod.mediaManualImport({ service_id: 191, download_id: "DL1" })).toMatchObject({ result: "no_files_in_download" })
   })
 
   it("refuses to import a path outside the preview, a foreign episode, or missing episodes", async () => {
@@ -1259,7 +1293,7 @@ describe("media MCP — media_fill_missing", () => {
         return json(key ? releases[key] : [])
       }
       if (url.startsWith("http://sonarr/api/v3/release") && method === "POST") return json({ approved: true, downloadId: `DL-${body.guid}` })
-      if (url.startsWith("http://sonarr/api/v3/manualimport")) return json(manual)
+      if (url.startsWith("http://sonarr/api/v3/manualimport")) return json(manualImportAnswer(url, manual))
       if (url.startsWith("http://sonarr/api/v3/command") && method === "GET") return json(commands)
       if (url.startsWith("http://sonarr/api/v3/command")) return json({ id: 42, name: body.name, status: "queued" })
       if (url.startsWith("http://prowlarr/api/v1/search")) return json(prowlarrRows)

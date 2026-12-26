@@ -1733,9 +1733,14 @@ async function readBackRejection({ a, base, arr, grabIds, episodeIds, steps, set
   }
 }
 
+// A download's files as Sonarr would import them. Asked by the download alone: given a seriesId too, Sonarr 4 ignores the
+// download and lists the files already on that show's shelf (2026-12-26, v4.0.16.2944, ManualImportController). So whose
+// files they are is checked here: `others` are the ones Sonarr matched to another show. A file it matched to none stays.
 async function previewRows(seriesId, downloadId) {
-  const rows = await sonarr("/manualimport", { query: { downloadId, seriesId, filterExistingFiles: false } })
-  return Array.isArray(rows) ? rows : []
+  const list = await sonarr("/manualimport", { query: { downloadId, filterExistingFiles: false } })
+  const files = (Array.isArray(list) ? list : []).filter((r) => String(r.downloadId ?? "").toUpperCase() === String(downloadId).toUpperCase())
+  const isOther = (r) => Number.isInteger(r.series?.id) && r.series.id !== seriesId
+  return { rows: files.filter((r) => !isOther(r)), others: files.filter(isOther) }
 }
 
 const previewReport = (rows) => rows.map((r) => ({ path: r.path, name: r.name ?? null, parsed_season: r.seasonNumber ?? null,
@@ -1746,7 +1751,15 @@ export async function mediaManualImport(a) {
   if (a.service_id === undefined || a.service_id === null) return { result: "service_id_required" }
   if (!a.download_id) return { result: "download_id_required" }
   const seriesId = Number(a.service_id)
-  const rows = await previewRows(seriesId, a.download_id)
+  const { rows, others } = await previewRows(seriesId, a.download_id)
+  if (!rows.length && others.length) {
+    const shows = [...new Map(others.map((r) => [r.series.id, { service_id: r.series.id, title: r.series.title ?? null }])).values()]
+    return { result: "download_for_other_series", series_id: seriesId, download_id: a.download_id, belongs_to: shows }
+  }
+  if (!rows.length) {
+    return { result: "no_files_in_download", series_id: seriesId, download_id: a.download_id,
+             message: "Sonarr has no files for this download: it isn't in Sonarr's queue any more, or it hasn't finished. media_queue shows what is there." }
+  }
   if (a.mode !== "import") return { mode: "preview", series_id: seriesId, download_id: a.download_id, files: previewReport(rows) }
   if (!Array.isArray(a.files) || !a.files.length || a.files.some((f) => !f || typeof f.path !== "string")) return { result: "files_required" }
   const paths = a.files.map((f) => f.path)
@@ -2067,7 +2080,7 @@ async function runningImportFor(downloadId) {
 // when the name also carries that episode's own number and no other.
 async function importByTitle(seriesId, seriesTitle, downloadId, wantedEps, episodes) {
   if (await runningImportFor(downloadId)) return { action: "import_already_running", download_id: downloadId }
-  const rows = await previewRows(seriesId, downloadId)
+  const { rows } = await previewRows(seriesId, downloadId)
   const base = seriesBaseTitle(seriesTitle)
   const picks = []
   const unmatched = []
