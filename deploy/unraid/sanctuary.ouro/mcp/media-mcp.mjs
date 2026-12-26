@@ -2810,6 +2810,7 @@ Installed and set by the Butler (media_audio_rule). Audio and flags only: every 
 A title made in another language, or whose language isn't certain, is left alone, and so is a file with no English track.
 A track with no language tag always stays.
 """
+import hashlib
 import json
 import os
 import re
@@ -2880,7 +2881,7 @@ def probe(path):
 
 
 class NoAnswer(Exception):
-    """A service that knows the title's language didn't answer, or the rule is being taken off."""
+    """A service that knows the title's language didn't answer, or the rule is off: then there is no address to ask."""
 
 
 def ask(url, key):
@@ -2909,23 +2910,36 @@ def made_in(path, library_id):
         return None
     if names != {"English"}:
         return names.pop()
+    if not all(t.get("tmdbId") for t in found):
+        return "unclear, not on TMDB"
     codes = {ask("{}{}".format(setting("tmdb_url"), t.get("tmdbId")), setting("tmdb_api_key")).get("originalLanguage") for t in found}
     return "English" if codes == {"en"} else "unclear, TMDB says {}".format(", ".join(sorted(str(c) for c in codes)))
 
 
-def failed_checks(library_id):
-    """Files whose fix didn't pass the checks, as they were then, so they aren't tried again and again."""
-    path = os.path.join(Settings(library_id=library_id).get_profile_directory(), "failed-checks.json")
+def mark(kind, path, library_id):
+    """Where this plugin notes something about one file, between Unmanic's steps: "queued" (it asked for the task) or
+    "failed" (its fix didn't pass the checks; holds the file's stamp, so a new file gets a new try)."""
+    folder = os.path.join(Settings(library_id=library_id).get_profile_directory(), kind)
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, hashlib.sha256(path.encode()).hexdigest())
+
+
+def read(path):
     try:
-        with open(path) as kept:
-            return path, json.load(kept)
-    except (OSError, ValueError):
-        return path, {}
+        with open(path) as note:
+            return note.read()
+    except FileNotFoundError:
+        return None
+
+
+def write(path, text):
+    with open(path, "w") as note:
+        note.write(text)
 
 
 def on_library_management_file_test(data, **_kwargs):
     path = data["path"]
-    if os.path.splitext(path)[1].lower() not in MUXERS:
+    if os.path.splitext(path)[1].lower() not in MUXERS or not Settings(library_id=data["library_id"]).get_setting("titles_url"):
         return
     found = plan(probe(path)["streams"])
     if not found:
@@ -2937,10 +2951,11 @@ def on_library_management_file_test(data, **_kwargs):
         made = "not known, a service didn't answer"
     if made != "English":
         says = "left alone, original language {}".format(made or "not known")
-    elif failed_checks(data["library_id"])[1].get(path) == stamp(path):
+    elif read(mark("failed", path, data["library_id"])) == stamp(path):
         says = "left alone, an earlier try didn't pass the checks"
     else:
         data["add_file_to_pending_tasks"] = True
+        write(mark("queued", path, data["library_id"]), "")
         says = "keep {}; remove {}; foreign subtitles to quieten: {}".format(names(found["keep"]), names(found["drop"]), len(found["quiet"]))
     data["issues"].append({"id": "household_audio_rule", "message": "Audio: " + says})
 
@@ -2964,22 +2979,24 @@ def on_worker_process(data, **_kwargs):
     before = stamp(source) # before the look at its tracks: a file swapped in between must not get this file's plan
     streams = probe(source)["streams"]
     found = plan(streams)
-    if not found:
-        return
     try:
-        if made_in(source, data["library_id"]) != "English":
-            return
+        wanted = found and read(mark("failed", source, data["library_id"])) != before and made_in(source, data["library_id"]) == "English"
     except NoAnswer:
-        before = None
+        wanted = False
+    queued = mark("queued", source, data["library_id"])
+    mine = os.path.exists(queued)
+    if mine:
+        os.remove(queued)
+    if not wanted and not mine:
+        return
     data["file_out"] = os.path.splitext(data["file_out"])[0] + extension + SUFFIX
     folder = os.path.dirname(data["file_out"])
     os.makedirs(folder, exist_ok=True) # Unmanic makes it only once a step has run
-    note = os.path.join(folder, "source-stamp")
-    with open(note, "w") as left:
-        left.write(before or "nobody to ask")
-    if not before:
-        # A stand-in the encoder passes by and the move throws away. Stepping aside would have the picture re-encoded.
-        data["exec_command"] = ["cp", note, data["file_out"]]
+    write(os.path.join(folder, "source-stamp"), before if wanted else "nothing to put back")
+    if not wanted:
+        # The file came only for its audio, and that no longer holds. Stepping aside would have its picture re-encoded, so a
+        # copy goes on, which the encoder passes by and the move throws away. A whole one, whatever happens to it.
+        data["exec_command"] = ["cp", source, data["file_out"]]
         return
     matroska = MUXERS[extension] == "matroska"
     command = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", source, "-map", "0:V?" if matroska else "0:v?"]
@@ -3014,7 +3031,7 @@ def seconds(stream):
 
 
 def sound(source, fixed):
-    """The fixed file may replace the source: same picture, covers, subtitles, attachments, chapters and length, exactly the
+    """Whether the fixed file may replace the source: same picture, covers, subtitles, attachments, chapters and length, exactly the
     audio that was meant to stay, and it starts in English."""
     old, new = probe(source), probe(fixed)
     meant = plan(old["streams"])
@@ -3040,17 +3057,17 @@ def on_postprocessor_file_movement(data, **_kwargs):
     fixed = os.path.join(os.path.dirname(cached), "fixed" + os.path.splitext(source)[1])
     os.rename(cached, fixed)
     # Later steps look at the cached name. One byte keeps "larger than the original" from undoing the fix or marking the file.
-    with open(cached, "w") as left:
-        left.write("x")
-    with open(os.path.join(os.path.dirname(cached), "source-stamp")) as note:
-        if note.read() != stamp(source):
-            return
-    if sound(source, fixed):
-        data.update(copy_file=True, file_in=fixed, file_out=source)
+    write(cached, "x")
+    if read(os.path.join(os.path.dirname(cached), "source-stamp")) != stamp(source):
         return
-    path, before = failed_checks(data["library_id"])
-    with open(path, "w") as kept:
-        json.dump({**before, source: stamp(source)}, kept)
+    try:
+        passed = sound(source, fixed)
+    except (subprocess.CalledProcessError, LookupError, ValueError):
+        passed = False # a file that can't even be read or measured
+    if passed:
+        data.update(copy_file=True, file_in=fixed, file_out=source)
+    else:
+        write(mark("failed", source, data["library_id"]), stamp(source))
 `
 const AUDIO_RULE_VERSION = `1.${createHash("sha256").update(AUDIO_RULE_PLUGIN).digest("hex").slice(0, 8)}`
 
@@ -3103,41 +3120,37 @@ const titlesSettings = (kind) => ({ ...(kind === "series" ? { titles_url: `${SON
   tmdb_url: `${SEERR.url}/api/v1/${kind === "series" ? "tv" : "movie"}/`, tmdb_api_key: SEERR.apiKey })
 const audioPluginInfo = (libraryId) => unmanic("/plugins/info", { plugin_id: AUDIO_RULE_ID, library_id: libraryId })
 
-// Unmanic's libraries by what they hold, with each step's plugins in running order. rule: null (off), "on", "stale" (an
-// older release's plugin, or one that can't ask for a title's language) or "stopping" (told to remove nothing more).
+// Unmanic's libraries by what they hold, with each step's plugins in running order. version: the plugin's, once it is in
+// this library. rule: null (off), "on" or "stale" (an older release's plugin, or one that can't ask for a title's language).
 async function unmanicLibraries() {
   const { results: types } = await unmanic("/plugins/flow/types")
   const libraries = []
   for (const { id, name, path } of (await unmanic("/settings/libraries")).libraries) {
     const kind = /tv|show|series/iu.test(name) ? "series" : /movie|film/iu.test(name) ? "movie" : null
     const flow = {}
-    let rule = null
+    let version = null
     for (const type of types) {
       const { results } = await unmanic("/plugins/flow", { library_id: id, plugin_type: type })
       flow[type] = results.map((p) => p.plugin_id)
-      const version = results.find((p) => p.plugin_id === AUDIO_RULE_ID)?.version
-      if (version) rule = version === AUDIO_RULE_VERSION ? "on" : "stale"
+      version = results.find((p) => p.plugin_id === AUDIO_RULE_ID)?.version ?? version
     }
-    if (rule && kind) {
+    let rule = null
+    if (version && kind) {
       const { settings } = await audioPluginInfo(id)
-      if (settings.find((x) => x.key === "titles_url")?.value === "") rule = "stopping"
-      else if (Object.entries(titlesSettings(kind)).some(([key, value]) => settings.find((x) => x.key === key)?.value !== value)) rule = "stale"
+      const has = (key) => settings.find((x) => x.key === key)?.value
+      if (has("titles_url")) rule = version === AUDIO_RULE_VERSION && Object.entries(titlesSettings(kind)).every(([key, value]) => has(key) === value) ? "on" : "stale"
     }
-    libraries.push({ id, name, path, kind, flow, rule })
+    libraries.push({ id, name, path, kind, flow, version, rule })
   }
   return libraries
 }
 
-const RULE_SAYS = { stale: "on, but out of date: set it again", stopping: "off: removes nothing more, and leaves Unmanic's steps once enabled false is set again with nothing waiting" }
-// Everything waiting, running or being put back, whichever step asked for it.
-const unmanicTasks = async () => (await unmanic("/pending/tasks", { start: 0, length: 1 })).recordsTotal
-const libraryView = (l) => ({ library: l.name, holds: l.kind, rule: RULE_SAYS[l.rule] ?? l.rule ?? "off", steps_in_order: l.flow["worker.process"] })
+const libraryView = (l) => ({ library: l.name, holds: l.kind, rule: l.rule === "stale" ? "on, but out of date: set it again" : l.rule ?? "off", steps_in_order: l.flow["worker.process"] })
 
 // The rule decides first whether a file needs work. It runs after the step that puts back an original over a bigger result,
 // and before the encoder, which then passes its file by. Its own move comes first.
-function flowWithRule(flow, on) {
+function flowWithRule(flow) {
   const next = Object.fromEntries(Object.entries(flow).map(([type, ids]) => [type, ids.filter((id) => id !== AUDIO_RULE_ID)]))
-  if (!on) return next
   next["library_management.file_test"].unshift(AUDIO_RULE_ID)
   next["postprocessor.file_move"].unshift(AUDIO_RULE_ID)
   const steps = next["worker.process"]
@@ -3153,31 +3166,34 @@ async function setAudioRule(a) {
   if (!libraries.length) return { action: "set", result: "no_library", message: "Unmanic has no library whose name says it holds films or TV shows, so there is nowhere to set the rule." }
   const before = libraries.map(libraryView)
   if (libraries.every((l) => l.rule === (on ? "on" : null))) return { action: "set", dry_run: dryRun, result: "unchanged", libraries: before }
-  const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, without re-encoding. Titles made in another language or where TMDB disagrees, untagged tracks and files with no English stay as they are. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule. Dubs already removed don't come back."
-  if (dryRun) return { action: "set", dry_run: true, result: "would_apply", does, before, after: libraries.map((l) => libraryView({ ...l, rule: on ? "on" : null, flow: flowWithRule(l.flow, on) })) }
+  const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, without re-encoding. Titles made in another language or where TMDB disagrees, untagged tracks and files with no English stay as they are. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule at once, files already waiting included; only one being rewritten this minute still finishes. The step stays in its list and does nothing. Dubs already removed don't come back."
+  if (dryRun) return { action: "set", dry_run: true, result: "would_apply", does, before, after: libraries.map((l) => libraryView({ ...l, rule: on ? "on" : null, flow: on ? flowWithRule(l.flow) : l.flow })) }
+  const current = libraries.find((l) => l.version)?.version
+  const install = on && current !== AUDIO_RULE_VERSION
+  if (install && current) {
+    // A file on its way through must meet the same plugin at every step, or its result lands on the shelf unchecked.
+    const { recordsTotal: running } = await unmanic("/pending/tasks", { start: 0, length: 1 })
+    if (running) return { action: "set", result: "busy", libraries: before, message: `Unmanic has ${running} files on their way through, and the plugin can't be replaced under them. Call again when it's idle.` }
+  }
   // Written first: a call cut short must not lose how things stood.
   const audit = (entry) => auditChange(a, "media_audio_rule", { action: "set", enabled: on, ...entry })
-  // A file on its way through must meet the same plugin at every step, or its result lands on the shelf unchecked. So the
-  // plugin never leaves or changes under one: turned off, it first stops removing anything, at once.
-  const running = libraries.some((l) => l.rule) ? await unmanicTasks() : 0
-  if (running && on) return { action: "set", result: "busy", libraries: before, message: `Unmanic has ${running} files on their way through, and the rule can't change under them. Call again when it's idle.` }
   const logged = audit({ before })
   try {
-    if (running) {
-      for (const l of libraries.filter((x) => x.rule)) await unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: l.id, settings: (await audioPluginInfo(l.id)).settings.map((x) => (x.key === "titles_url" ? { ...x, value: "" } : x)) })
-      const now = (await unmanicLibraries()).filter((l) => l.kind)
-      if (now.some((l) => l.rule && l.rule !== "stopping")) throw new Error("Unmanic didn't keep the stop")
-      return { action: "set", dry_run: false, result: "stopping", before, after: now.map(libraryView), ...logged, message: `No more dubs are removed from here on, except from a file already being rewritten. Unmanic still has ${running} files on their way through. Call again when it's idle to take the rule out of its steps.` }
-    }
-    if (on) {
+    if (install) {
       await installAudioPlugin()
       await audioPluginInfo(0) // Unmanic can't save a new plugin's settings until it has read them once.
     }
     for (const l of libraries) {
-      const { library_config: config, plugins } = await unmanic("/settings/library/read", { id: l.id })
-      const enabled = plugins.enabled_plugins.filter((p) => p.plugin_id !== AUDIO_RULE_ID).map((p) => ({ plugin_id: p.plugin_id }))
-      if (on) enabled.push({ plugin_id: AUDIO_RULE_ID, has_config: true, settings: titlesSettings(l.kind) })
-      await unmanic("/settings/library/write", { library_config: config, plugins: { enabled_plugins: enabled, plugin_flow: flowWithRule(l.flow, on) } })
+      // Once in a library the plugin never leaves it, for the same reason. Off is a setting it reads itself.
+      if (l.version) {
+        const wanted = on ? titlesSettings(l.kind) : { titles_url: "" }
+        const { settings } = await audioPluginInfo(l.id)
+        await unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: l.id, settings: settings.map((x) => ({ ...x, value: wanted[x.key] ?? x.value })) })
+      } else if (on) {
+        const { library_config: config, plugins } = await unmanic("/settings/library/read", { id: l.id })
+        const enabled = [...plugins.enabled_plugins.map((p) => ({ plugin_id: p.plugin_id })), { plugin_id: AUDIO_RULE_ID, has_config: true, settings: titlesSettings(l.kind) }]
+        await unmanic("/settings/library/write", { library_config: config, plugins: { enabled_plugins: enabled, plugin_flow: flowWithRule(l.flow) } })
+      }
     }
   } catch (e) {
     return { action: "set", result: "failed", before, error: e.code ?? "failed", message: `${e.message}. Part of it may be set; the same call again finishes it.`, ...audit({ error: e.message }) }
@@ -3207,6 +3223,7 @@ async function dubbedFiles(kind, serviceId) {
   const madeIn = new Map(await inTens([...new Set(found.map((f) => f.title))], async (t) => {
     const name = t.originalLanguage?.name ?? null
     if (name !== "English") return [t, name]
+    if (!t.tmdbId) return [t, "unclear, not on TMDB"]
     const tmdb = await seerr(`/${kind === "series" ? "tv" : "movie"}/${t.tmdbId}`).then((x) => x.originalLanguage ?? "nothing", () => "no answer")
     return [t, tmdb === "en" ? "English" : `unclear, TMDB says ${tmdb}`]
   }))
@@ -3525,7 +3542,7 @@ const TOOL_LIST = [
       action: { type: "string", enum: ["read", "set", "fix_shelf"], description: "Default read." },
       kind: { type: "string", enum: ["movie", "series"], description: "read, with service_id: movie = Radarr, series = Sonarr." },
       service_id: { type: "number", description: "read: one title, by its Radarr movie id or Sonarr series id (media_search returns it)." },
-      enabled: { type: "boolean", description: "set: default true. false takes the rule off, and stops it at once even with files waiting." },
+      enabled: { type: "boolean", description: "set: default true. false takes the rule off, and stops it at once, files already waiting included." },
       count: { type: "number", description: "fix_shelf: how many files to queue. Default 5." },
       dry_run: { type: "boolean", description: "set and fix_shelf. Default true: report what would change without changing anything. Pass false to apply." },
       owner_words: { type: "string", description: "Required to apply: the owner's exact words asking for this." },

@@ -145,28 +145,23 @@ describe("media MCP: the owner's audio rule", () => {
     expect((await mod.mediaAudioRule({ action: "read" })).libraries[0]).toMatchObject({ rule: "on, but out of date: set it again" })
   })
 
-  it("takes the rule off and leaves the other steps as they were", async () => {
-    const before = structuredClone(unmanic.flow)
-    await set()
-    expect(await set({ enabled: false })).toMatchObject({ result: "applied", after: [{ rule: "off" }, { rule: "off" }] })
-    expect(unmanic.flow).toEqual(before)
-    expect(await set({ enabled: false })).toMatchObject({ result: "unchanged" })
-  })
-
-  it("never takes the plugin from under a file on its way through: it stops removing at once, and leaves when Unmanic is idle", async () => {
+  it("takes the rule off at once, with files waiting too, and never takes the plugin from under one", async () => {
     unmanic.tasks = 3
     expect(await set()).toMatchObject({ result: "applied" }) // nothing of ours can be on its way the first time
     const flow = structuredClone(unmanic.flow)
-    unmanic.settings[1]!.titles_api_key = "old"
-    expect(await set()).toMatchObject({ result: "busy", message: expect.stringContaining("3 files") })
-    expect(await set({ enabled: false })).toMatchObject({ result: "stopping", after: [{ rule: expect.stringContaining("off: removes nothing more") }, { rule: expect.stringContaining("off: removes nothing more") }] })
+    expect(await mod.mediaAudioRule({ action: "set", enabled: false })).toMatchObject({ result: "would_apply", after: [{ rule: "off", steps_in_order: flow[1]!["worker.process"] }, { rule: "off" }] })
+    expect(await set({ enabled: false })).toMatchObject({ result: "applied", after: [{ rule: "off" }, { rule: "off" }] })
     expect(unmanic.flow).toEqual(flow)
     expect(unmanic.settings[1]).toMatchObject({ titles_url: "", tmdb_url: "http://seerr/api/v1/movie/" })
+    expect(await set({ enabled: false })).toMatchObject({ result: "unchanged" })
+    unmanic.zip = null
+    expect(await set()).toMatchObject({ result: "applied", after: [{ rule: "on" }, { rule: "on" }] })
+    expect(unmanic.zip).toBeNull()
+    unmanic.version = "1.older"
+    expect(await set()).toMatchObject({ result: "busy", message: expect.stringContaining("3 files") })
     unmanic.tasks = 0
-    expect(await set({ enabled: false })).toMatchObject({ result: "applied", after: [{ rule: "off" }, { rule: "off" }] })
-    await set()
-    Object.assign(unmanic, { tasks: 1, ignoreWrite: true })
-    expect(await set({ enabled: false })).toMatchObject({ result: "failed", message: expect.stringContaining("didn't keep the stop") })
+    expect(await set()).toMatchObject({ result: "applied" })
+    expect(unmanic.zip).not.toBeNull()
   })
 
   it("says so when Unmanic refuses, forgets or has nowhere to put it", async () => {
@@ -311,17 +306,20 @@ print(json.dumps([rule.made_in("/library/movies/Film One/a.mkv", 1), rule.made_i
 out = [message(path) for path in ("l/Film One/a.mkv", "l/Film Two/a.mkv", "l/Film One/a.avi")]
 for TMDB in ("tl", None):
     out.append(message("l/Film One/a.mkv"))
+rule.ask = lambda url, key: [{"path": "/x/Film One", "tmdbId": 0, "originalLanguage": {"name": "English"}}]
+out.append(message("l/Film One/a.mkv"))
 print(json.dumps(out))`)).toEqual([[true, ["Audio: keep eng; remove ita; foreign subtitles to quieten: 1"]], [null, ["Audio: left alone, original language Italian"]], [null, []],
       // Sonarr and Radarr say English when they don't know.
-      [null, ["Audio: left alone, original language unclear, TMDB says tl"]], [null, ["Audio: left alone, original language not known, a service didn't answer"]]])
+      [null, ["Audio: left alone, original language unclear, TMDB says tl"]], [null, ["Audio: left alone, original language not known, a service didn't answer"]],
+      [null, ["Audio: left alone, original language unclear, not on TMDB"]]])
   })
 
   // What each way of handing the fixed file back does to the shelf file.
   const move = (between: string, first = "") => run(`${setUp(oneFilm)}
-${first}
 os.makedirs("shelf/Film One", exist_ok=True) # and no cache folder: Unmanic makes it only once a step has run
 source, cache = "shelf/Film One/a.mkv", "cache/a-WORKING.mkv"
 routes(source, "w").write("original")
+${first}
 data = {"original_file_path": source, "file_in": source, "file_out": cache, "library_id": 1}
 rule.on_worker_process(data)
 routes(data["file_out"], "w").write("a longer fixed file")
@@ -346,6 +344,7 @@ print(json.dumps([data["exec_command"], data["file_out"], moved, os.path.getsize
     ["the result lost a track that was meant to stay", "streams.append({**streams[1], 'index': 4, 'tags': {}})"],
     ["the result holds another recording", "fixed[1]['channels'] = 1"],
     ["the result lost its cover", "streams.append({'index': 4, 'codec_type': 'video', 'disposition': {'attached_pic': 1}}); fixed.append({'index': 4, 'codec_type': 'video'})"],
+    ["the result can't be measured", "rule.probe = lambda path: {'streams': fixed if 'fixed' in path else streams, 'format': {} if 'fixed' in path else {'duration': '60'}}"],
     ["the result is shorter", "rule.probe = lambda path: {'streams': fixed if 'fixed' in path else streams, 'format': {'duration': '30' if 'fixed' in path else '60'}}"],
   ])("changes nothing when %s, and tries that same file only once", (why, between) => {
     const [, , moved, , again] = move(between)
@@ -365,9 +364,13 @@ def probe(path):
     return found
 rule.probe = probe`)[2].copy_file).toBe(false)
   })
-  it("hands on a stand-in when nobody can say where a title was made, so the picture isn't re-encoded instead", () => {
-    const [command, out, moved, , again] = move("TMDB = 'en'", "TMDB = None")
-    expect(command).toEqual(["cp", "cache/source-stamp", "cache/a-WORKING.mkv-audio"])
+  it.each([
+    ["nobody can say where it was made", "TMDB = None"],
+    ["the rule was turned off", "rule.Settings.settings['titles_url'] = ''"],
+    ["another file with nothing to fix took its place", "kept = streams; streams = fixed"],
+  ])("hands on a whole copy of a file it queued when %s, so the picture isn't re-encoded instead", (_why, first) => {
+    const [command, out, moved, , again] = move("TMDB = 'en'; rule.Settings.settings['titles_url'] = 'http://radarr'; streams = globals().get('kept', streams)", `message(source)\n${first}`)
+    expect(command).toEqual(["cp", "shelf/Film One/a.mkv", "cache/a-WORKING.mkv-audio"])
     expect(out).toBe("cache/a-WORKING.mkv-audio")
     expect(moved).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
     expect(again[0]).toBe(true)
@@ -385,8 +388,15 @@ for path in ("l/Film Two/a.mkv", "l/Film One/a.avi"):
     data = {"original_file_path": path, "file_in": path, "file_out": "cache/x.mkv", "library_id": 1}
     rule.on_worker_process(data)
     out.append("exec_command" in data)
+# Another step queued these: one failed its checks before, one can't be asked about, one isn't on TMDB, and then the rule is off.
+again = {"original_file_path": "l/Film One/a.mkv", "file_out": "cache/x.mkv", "library_id": 1}
+rule.write(rule.mark("failed", "l/Film One/a.mkv", 1), rule.stamp("l/Film One/a.mkv")); rule.on_worker_process(again)
+rule.write(rule.mark("failed", "l/Film One/a.mkv", 1), "older"); TMDB = None; rule.on_worker_process(again)
+rule.Settings.settings["titles_url"] = ""; rule.on_worker_process(again)
+out.append("exec_command" in again)
+out.append(message("l/Film One/a.mkv") == [None, []])
 moved = {"file_in": "cache/x.mkv", "source_data": {"abspath": "l/Film One/a.mkv"}, "library_id": 1, "run_default_file_copy": True}
 rule.on_postprocessor_file_movement(moved)
-print(json.dumps([out, moved["run_default_file_copy"]]))`)).toEqual([[false, false], true])
+print(json.dumps([out, moved["run_default_file_copy"]]))`)).toEqual([[false, false, false, true], true])
   })
 })
