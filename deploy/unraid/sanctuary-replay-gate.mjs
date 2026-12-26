@@ -1648,7 +1648,7 @@ export function selfTestFixtures() {
   const ok = (value) => ({ ok: true, value })
   const refused = { ok: false, error: "A2A error -32003: refused" }
   const isolated = { canary: { id: "c1" }, stranger: ok({ entries: [] }), strangerAck: ok({ acked: [], unknown: ["c1"] }), strangerResolve: refused, escalation: ok({ entries: [{ id: "c1" }] }), cleanup: ok({ acked: ["c1"], unknown: [] }) }
-  const stalled = { id: 7, trackedDownloadStatus: "warning" }
+  const stalled = { id: 7, trackedDownloadStatus: "warning", status: "downloading", size: 100, sizeleft: 100, added: "2026-01-01T00:00:00Z" }
   const stalledNamed = { id: 7, trackedDownloadStatus: "warning", series: { title: "The Chef Show" }, title: "Chef.S02" }
   const sweepRun = { queue: { sonarr: { total: 1, stalled: 1, importProblems: 0 }, radarr: { total: 0, stalled: 0, importProblems: 0 } }, findings: [{ id: "downloads:sonarr:7", refs: { service: "sonarr", queueId: 7 } }], fresh: ["downloads:sonarr:7"], digest_due: true }
   const sweepFixRun = { ...sweepRun, findings: [{ ...sweepRun.findings[0], next: "fix", fix: { tool: "media_fill_missing", args: { service_id: 4 } } }] }
