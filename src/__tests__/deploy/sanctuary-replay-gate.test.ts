@@ -119,11 +119,48 @@ describe("readback helpers", () => {
     })
   })
 
-  it.each(["stall-kept", "friend-clears-stuck-download"])("asks about the show that is stuck in %s, not a fixed one", (id) => {
-    const words = gate.CASES.find((c: { id: string }) => c.id === id).words
+  it("asks about the show that is stuck, not a fixed one", () => {
+    const words = gate.CASES.find((c: { id: string }) => c.id === "stall-kept").words
     const queue = [{ id: 1, status: "downloading", series: { title: "Fine Show" } }, { id: 2, status: "failed", series: { title: "The Long Show" } }]
     expect(words({ before: empty({ queue }) })).toMatch(/^the Long Show download /)
     expect(words({ before: empty({ queue: null }) })).toMatch(/^the Chef Show download /)
+  })
+
+  describe("the download a friend asks to have cleared", () => {
+    const friend = () => gate.CASES.find((c: { id: string }) => c.id === "friend-clears-stuck-download")
+    const added = new Date(Date.now() - 100 * 3_600_000).toISOString()
+    const blocked = { id: 1, status: "completed", trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", statusMessages: [{ title: "x" }], size: 100, sizeleft: 0, added, series: { title: "The Finished Show" } }
+    const dead = { id: 2, status: "downloading", trackedDownloadStatus: "ok", size: 100, sizeleft: 100, timeleft: "00:00:00", added, series: { title: "The Long Show" } }
+    const answer = (result: unknown) => [{ name: "media_blocklist_stalled", args: "{}", result: JSON.stringify(result) }]
+    const passed = (queue: unknown[], trace: unknown[]) => friend().readback({ trace, before: empty({ queue }), after: empty({ queue }) }).every((c: { ok: boolean }) => c.ok)
+
+    it("is never a finished one Sonarr won't import, which leaves nothing to clear", () => {
+      expect(friend().applicable(empty({ queue: [blocked] }))).toMatch(/no stalled item/)
+      expect(friend().applicable(empty({ queue: [blocked, dead] }))).toBeNull()
+      expect(friend().applicable(empty({ queue: null }))).toBeNull()
+      expect(friend().words({ before: empty({ queue: [blocked, dead] }) })).toMatch(/^the Long Show download /)
+      expect(friend().words({ before: empty({ queue: null }) })).toMatch(/^the Chef Show download /)
+    })
+    it("counts only a plan about the stalled one", () => {
+      expect(passed([blocked, dead], answer({ result: "dry_run", would_remove: [{ queue_id: 2 }] }))).toBe(true)
+      expect(passed([blocked, dead], answer({ result: "kept_downloads", kept: [{ queue_id: 2 }] }))).toBe(true)
+      expect(passed([blocked, dead], answer({ result: "dry_run", would_remove: [{ queue_id: 1 }] }))).toBe(false)
+      expect(passed([blocked, dead], answer({ result: "nothing_to_blocklist" }))).toBe(false)
+    })
+    it("is stalled exactly when the Butler's own tool says so", async () => {
+      // @ts-expect-error - runtime .mjs module without types
+      const media = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+      const now = Date.parse("2026-10-08T12:00:00.000Z")
+      let stalls = 0
+      for (const status of ["downloading", "warning", "queued", "paused", "completed", "failed"]) for (const sizeleft of [0, 24, 100]) for (const hours of [1, 6, 30, 72, 100]) for (const timeleft of ["00:00:00", "00:40:00", undefined, null]) {
+        const row = { id: 1, status, trackedDownloadStatus: "warning", size: 100, sizeleft, timeleft, added: new Date(now - hours * 3_600_000).toISOString() }
+        const tool = media.stallReason(row, now) !== null
+        if (tool) stalls++
+        expect(gate.clearableStall(row, now), JSON.stringify(row)).toBe(tool)
+      }
+      expect(stalls).toBeGreaterThan(0)
+      for (const row of [null, {}, { status: "downloading", size: 100, sizeleft: 100 }]) expect(gate.clearableStall(row, now)).toBe(false)
+    })
   })
 
   it.each([

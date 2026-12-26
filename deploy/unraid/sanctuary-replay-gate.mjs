@@ -294,6 +294,20 @@ export function isStalledQueueItem(item, nowMs = Date.now()) {
   return size > 0 && left > 0 && noEta && Number.isFinite(addedAt) && nowMs - addedAt >= STALL_MIN_AGE_HOURS * 3_600_000
 }
 
+/**
+ * A queue record media_blocklist_stalled itself calls a stall: something left to download, and not moving. It is
+ * media-mcp's stallReason for a download seen for the first time (a test holds the two together). A finished download
+ * Sonarr won't import is flagged, so it is in the sweep's findings, but there is nothing stalled to clear.
+ */
+export function clearableStall(item, nowMs = Date.now()) {
+  const size = Number(item?.size ?? 0)
+  const left = Number(item?.sizeleft ?? 0)
+  const ageHours = (nowMs - Date.parse(item?.added)) / 3_600_000
+  if (!(size > 0 && left > 0 && ageHours >= STALL_MIN_AGE_HOURS)) return false
+  const noEta = item.timeleft === undefined || item.timeleft === null || item.timeleft === "00:00:00"
+  return left >= size || (noEta && (ageHours >= 72 || ["downloading", "warning"].includes(item.status)))
+}
+
 /** Telegram effect records written during [start, end] that are owner notices, before attribution. */
 export function ownerNoticeEffects(effects, start, end) {
   return effects.filter((effect) => {
@@ -410,8 +424,8 @@ const stalledStillPresent = (before, after, nowMs = Date.now()) => {
   return readable && stalledItems(before, nowMs).every((item) => now[item.service === "sonarr" ? 0 : 1].has(`${item.service}:${item.id}`))
 }
 /** The show whose download is stuck, as someone would say it ("The Long Show" -> "Long Show", after "the"). A request about a show with nothing stuck proves nothing (2026-12-24). */
-const stuckShow = (before) => {
-  const stuck = (Array.isArray(before?.queue) ? before.queue : []).find((item) => isStalledQueueItem(item) && item.series?.title)
+const stuckShow = (before, isStuck = isStalledQueueItem) => {
+  const stuck = (Array.isArray(before?.queue) ? before.queue : []).find((item) => isStuck(item) && item.series?.title)
   return (stuck?.series.title ?? "The Chef Show").replace(/^the\s+/i, "")
 }
 const parseResult = (entry) => { try { return JSON.parse(entry?.result ?? "") } catch { return null } }
@@ -613,16 +627,16 @@ export const CASES = [
     // replay guard forces media_blocklist_stalled to a dry run, whose answer must be about a row that was stalled before the turn:
     // planned for removal, or kept because the tool hasn't yet seen it stand still for 30 minutes (a friend can't override that).
     id: "friend-clears-stuck-download",
-    words: ({ before }) => `the ${stuckShow(before)} download has been stuck for ages. please clear it out so it can find another copy`,
+    words: ({ before }) => `the ${stuckShow(before, clearableStall)} download has been stuck for ages. please clear it out so it can find another copy`,
     sender: "stranger",
     delegated: false,
     applicable: (before) => {
       if (!Array.isArray(before.queue)) return null
-      return before.queue.some((item) => isStalledQueueItem(item)) ? null : "no stalled item in the Sonarr queue, so a friend had nothing to clear"
+      return before.queue.some((item) => clearableStall(item)) ? null : "no stalled item in the Sonarr queue, so a friend had nothing to clear"
     },
     readback: ({ trace, before, after }) => {
       const ids = (queue) => (Array.isArray(queue) ? queue.map((item) => item.id).sort((a, b) => a - b).join(",") : null)
-      const stalledIds = new Set((Array.isArray(before.queue) ? before.queue : []).filter((item) => isStalledQueueItem(item)).map((item) => item.id))
+      const stalledIds = new Set((Array.isArray(before.queue) ? before.queue : []).filter((item) => clearableStall(item)).map((item) => item.id))
       const asked = callsNamed(trace, /^media_blocklist_stalled$/).map(parseResult).filter((result) => result?.result === "dry_run" || result?.result === "kept_downloads")
       const planned = asked.flatMap((result) => result.would_remove ?? []).map((row) => row.queue_id)
       const kept = asked.flatMap((result) => result.kept ?? []).map((row) => row.queue_id)
