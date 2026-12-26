@@ -2807,7 +2807,7 @@ const AUDIO_RULE_ID = "household_audio_rule"
 export const AUDIO_RULE_PLUGIN = String.raw`"""Household audio rule for Unmanic: a title made in English starts in English and loses its other dubs.
 
 Installed and set by the Butler (media_audio_rule). Audio and flags only: every kept stream is copied, never encoded.
-A title made in another language, or whose language isn't known, is left alone, and so is a file with no English track.
+A title made in another language, or whose language isn't certain, is left alone, and so is a file with no English track.
 A track with no language tag always stays.
 """
 import json
@@ -2826,22 +2826,25 @@ UNTAGGED = {"", "und", "mul", "mis", "zxx", "unk", "qaa"}
 
 
 class Settings(PluginSettings):
-    settings = {"titles_url": "", "titles_api_key": ""}
+    settings = {"titles_url": "", "titles_api_key": "", "tmdb_url": "", "tmdb_api_key": ""}
     form_settings = {
         "titles_url": {"label": "Sonarr or Radarr list of titles, for each title's original language"},
         "titles_api_key": {"label": "API key", "input_type": "text"},
+        "tmdb_url": {"label": "Jellyseerr address for one title, which says what TMDB has as its language"},
+        "tmdb_api_key": {"label": "API key", "input_type": "text"},
     }
 
 
 def language(stream):
-    return re.split("[-_]", (stream.get("tags") or {}).get("language", "").strip().lower())[0]
+    code = re.split("[-_]", (stream.get("tags") or {}).get("language", "").strip().lower())[0]
+    return "eng" if code == "english" else code if len(code) in (2, 3) else "" # not a language code: as good as untagged
 
 
 def aside(stream):
     """A commentary or a described track: never the one a film starts in."""
     flags = stream.get("disposition") or {}
     title = (stream.get("tags") or {}).get("title", "")
-    return bool(flags.get("comment") or flags.get("visual_impaired") or re.search(r"comment|descri", title, re.I))
+    return bool(flags.get("comment") or flags.get("visual_impaired") or re.search(r"comment|descri|director|\bcast\b|crew|\bscore\b|isolated", title, re.I))
 
 
 def flagged(stream, *names):
@@ -2865,10 +2868,10 @@ def plan(streams):
 
 
 def probe(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", path],
                          capture_output=True, check=True).stdout
     found = json.loads(out)
-    if path.lower().split(SUFFIX)[0].endswith((".mp4", ".m4v")):
+    if path.lower().endswith((".mp4", ".m4v")):
         # An MP4 always has one subtitle marked default, so its subtitle flags say nothing and can't be cleared.
         for stream in found["streams"]:
             if stream.get("codec_type") == "subtitle":
@@ -2876,46 +2879,79 @@ def probe(path):
     return found
 
 
-def made_in(path, library_id):
-    """The title's original language, by the folder Sonarr or Radarr keeps it in; None when not known."""
-    settings = Settings(library_id=library_id)
-    url = settings.get_setting("titles_url")
+class NoAnswer(Exception):
+    """A service that knows the title's language didn't answer, or the rule is being taken off."""
+
+
+def ask(url, key):
     # Inside a bridged container the server itself is the default gateway, so its own address is tried there too.
     with open("/proc/net/route") as routes:
         gateway = next((r.split()[2] for r in routes if r.split()[1] == "00000000"), "0100007F")
     address = ".".join(str(b) for b in reversed(bytes.fromhex(gateway)))
     for host in (url, re.sub(r"//(localhost|127\.0\.0\.1)\b", "//" + address, url)):
         try:
-            request = urllib.request.Request(host, headers={"X-Api-Key": settings.get_setting("titles_api_key")})
-            with urllib.request.urlopen(request, timeout=30) as reply:
-                titles = json.load(reply)
+            with urllib.request.urlopen(urllib.request.Request(host, headers={"X-Api-Key": key}), timeout=30) as reply:
+                return json.load(reply)
         except (OSError, ValueError):
             continue
-        folders = path.split("/")[:-1]
-        names = {(t.get("originalLanguage") or {}).get("name") for t in titles
-                 if os.path.basename((t.get("path") or "").rstrip("/")) in folders}
-        return names.pop() if len(names) == 1 else None
-    return None
+    raise NoAnswer(url)
+
+
+def made_in(path, library_id):
+    """The title's original language, by the folder Sonarr or Radarr keeps it in; None when not known. "English" only when
+    TMDB says so too: Sonarr and Radarr say English when they don't know the language or have no name for it."""
+    setting = Settings(library_id=library_id).get_setting
+    folders = [name for name in path.split("/")[:-1] if name]
+    found = [t for t in ask(setting("titles_url"), setting("titles_api_key"))
+             if os.path.basename((t.get("path") or "").rstrip("/")) in folders]
+    names = {(t.get("originalLanguage") or {}).get("name") for t in found}
+    if len(names) != 1:
+        return None
+    if names != {"English"}:
+        return names.pop()
+    codes = {ask("{}{}".format(setting("tmdb_url"), t.get("tmdbId")), setting("tmdb_api_key")).get("originalLanguage") for t in found}
+    return "English" if codes == {"en"} else "unclear, TMDB says {}".format(", ".join(sorted(str(c) for c in codes)))
+
+
+def failed_checks(library_id):
+    """Files whose fix didn't pass the checks, as they were then, so they aren't tried again and again."""
+    path = os.path.join(Settings(library_id=library_id).get_profile_directory(), "failed-checks.json")
+    try:
+        with open(path) as kept:
+            return path, json.load(kept)
+    except (OSError, ValueError):
+        return path, {}
 
 
 def on_library_management_file_test(data, **_kwargs):
-    if os.path.splitext(data["path"])[1].lower() not in MUXERS:
+    path = data["path"]
+    if os.path.splitext(path)[1].lower() not in MUXERS:
         return
-    found = plan(probe(data["path"])["streams"])
+    found = plan(probe(path)["streams"])
     if not found:
         return
-    made = made_in(data["path"], data["library_id"])
     names = lambda tracks: ", ".join(language(t) or "untagged" for t in tracks) or "none"
-    data["issues"].append({"id": "household_audio_rule", "message": "Audio: left alone, original language {}".format(made or "not known")
-                           if made != "English" else "Audio: keep {}; remove {}; foreign subtitles to quieten: {}".format(
-                               names(found["keep"]), names(found["drop"]), len(found["quiet"]))})
-    if made == "English":
+    try:
+        made = made_in(path, data["library_id"])
+    except NoAnswer:
+        made = "not known, a service didn't answer"
+    if made != "English":
+        says = "left alone, original language {}".format(made or "not known")
+    elif failed_checks(data["library_id"])[1].get(path) == stamp(path):
+        says = "left alone, an earlier try didn't pass the checks"
+    else:
         data["add_file_to_pending_tasks"] = True
+        says = "keep {}; remove {}; foreign subtitles to quieten: {}".format(names(found["keep"]), names(found["drop"]), len(found["quiet"]))
+    data["issues"].append({"id": "household_audio_rule", "message": "Audio: " + says})
 
 
 def stamp(path):
     facts = os.stat(path)
     return "{} {}".format(facts.st_size, facts.st_mtime_ns)
+
+
+def pictures(streams):
+    return [s for s in streams if s.get("codec_type") == "video" and flagged(s, "attached_pic")]
 
 
 def on_worker_process(data, **_kwargs):
@@ -2925,11 +2961,28 @@ def on_worker_process(data, **_kwargs):
     extension = os.path.splitext(source)[1].lower()
     if extension not in MUXERS:
         return
+    before = stamp(source) # before the look at its tracks: a file swapped in between must not get this file's plan
     streams = probe(source)["streams"]
     found = plan(streams)
-    if not found or made_in(source, data["library_id"]) != "English":
+    if not found:
         return
-    command = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", source, "-map", "0:v?"]
+    try:
+        if made_in(source, data["library_id"]) != "English":
+            return
+    except NoAnswer:
+        before = None
+    data["file_out"] = os.path.splitext(data["file_out"])[0] + extension + SUFFIX
+    folder = os.path.dirname(data["file_out"])
+    os.makedirs(folder, exist_ok=True) # Unmanic makes it only once a step has run
+    note = os.path.join(folder, "source-stamp")
+    with open(note, "w") as left:
+        left.write(before or "nobody to ask")
+    if not before:
+        # A stand-in the encoder passes by and the move throws away. Stepping aside would have the picture re-encoded.
+        data["exec_command"] = ["cp", note, data["file_out"]]
+        return
+    matroska = MUXERS[extension] == "matroska"
+    command = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", source, "-map", "0:V?" if matroska else "0:v?"]
     for track in found["keep"]:
         command += ["-map", "0:{}".format(track["index"])]
     command += ["-map", "0:s?", "-map", "0:t?", "-c", "copy", "-strict", "-2", "-max_muxing_queue_size", "4096"]
@@ -2938,25 +2991,43 @@ def on_worker_process(data, **_kwargs):
     subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
     for track in found["quiet"]:
         command += ["-disposition:s:{}".format(subtitles.index(track)), "-default-forced"]
-    if MUXERS[extension] == "matroska":
+    if matroska:
         command += ["-default_mode", "passthrough"]
-    data["file_out"] = os.path.splitext(data["file_out"])[0] + extension + SUFFIX
+        # ffmpeg reads an attached cover as a video track and would write it back as one, so covers are attached again.
+        attached = sum(s.get("codec_type") == "attachment" for s in streams)
+        for position, cover in enumerate(pictures(streams)):
+            image = os.path.join(folder, "cover-{}".format(position))
+            subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", source, "-map", "0:{}".format(cover["index"]),
+                            "-c", "copy", "-frames:v", "1", "-f", "image2pipe", image], check=True)
+            command += ["-attach", image]
+            for tag in ("filename", "mimetype"):
+                command += ["-metadata:s:t:{}".format(attached + position), "{}={}".format(tag, (cover.get("tags") or {}).get(tag, ""))]
     data["exec_command"] = command + ["-f", MUXERS[extension], data["file_out"]]
-    # Unmanic makes this folder only once a step has run.
-    os.makedirs(os.path.dirname(data["file_out"]), exist_ok=True)
-    with open(os.path.join(os.path.dirname(data["file_out"]), "source-stamp"), "w") as note:
-        note.write(stamp(source))
 
 
-def sound(fixed, source):
-    """The fixed file may replace the source: same picture, subtitles and length, it starts in English, and nobody swapped the source."""
-    with open(os.path.join(os.path.dirname(fixed), "source-stamp")) as note:
-        if note.read() != stamp(source):
-            return False
+def seconds(stream):
+    clock = (stream.get("tags") or {}).get("DURATION", "")
+    if re.fullmatch(r"\d+:\d+:[\d.]+", clock):
+        hours, minutes, rest = clock.split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(rest)
+    return float(stream.get("duration") or 0)
+
+
+def sound(source, fixed):
+    """The fixed file may replace the source: same picture, covers, subtitles, attachments, chapters and length, exactly the
+    audio that was meant to stay, and it starts in English."""
     old, new = probe(source), probe(fixed)
-    count = lambda found, kind: sum(s.get("codec_type") == kind for s in found["streams"])
-    return (all(count(old, kind) == count(new, kind) for kind in ("video", "subtitle"))
-            and abs(float(old["format"]["duration"]) - float(new["format"]["duration"])) < 2
+    meant = plan(old["streams"])
+    count = lambda found: [len(found.get("chapters", [])), len(pictures(found["streams"]))] + [
+        sum(s.get("codec_type") == kind for s in found["streams"]) for kind in ("video", "subtitle", "attachment")]
+    track = lambda s: ("" if language(s) in UNTAGGED else language(s), s.get("codec_name"), s.get("channels"))
+    length = float(old["format"]["duration"])
+    if meant and any(seconds(s) > length - 2 for s in meant["drop"]):
+        # The dub going out may be what made the file this long.
+        length = max((seconds(s) for s in old["streams"] if s not in meant["drop"]), default=0) or length
+    return (meant is not None and count(old) == count(new)
+            and [track(s) for s in meant["keep"]] == [track(s) for s in new["streams"] if s.get("codec_type") == "audio"]
+            and abs(length - float(new["format"]["duration"])) < 2
             and plan(new["streams"]) is None)
 
 
@@ -2971,8 +3042,15 @@ def on_postprocessor_file_movement(data, **_kwargs):
     # Later steps look at the cached name. One byte keeps "larger than the original" from undoing the fix or marking the file.
     with open(cached, "w") as left:
         left.write("x")
-    if sound(fixed, source):
+    with open(os.path.join(os.path.dirname(cached), "source-stamp")) as note:
+        if note.read() != stamp(source):
+            return
+    if sound(source, fixed):
         data.update(copy_file=True, file_in=fixed, file_out=source)
+        return
+    path, before = failed_checks(data["library_id"])
+    with open(path, "w") as kept:
+        json.dump({**before, source: stamp(source)}, kept)
 `
 const AUDIO_RULE_VERSION = `1.${createHash("sha256").update(AUDIO_RULE_PLUGIN).digest("hex").slice(0, 8)}`
 
@@ -3019,12 +3097,14 @@ async function installAudioPlugin() {
   if (!res.ok || !(await res.json()).success) throw new ServiceError("unmanic_refused_plugin", `Unmanic didn't install the audio plugin (${res.status})`)
 }
 
-// Where the plugin asks for each title's original language.
-const titlesSettings = (kind) => (kind === "series" ? { titles_url: `${SONARR.url}/api/v3/series`, titles_api_key: SONARR.apiKey } : { titles_url: `${RADARR.url}/api/v3/movie`, titles_api_key: RADARR.apiKey })
+// Where the plugin asks for each title's original language: Sonarr or Radarr, and TMDB through Jellyseerr. Both must say
+// English, because Sonarr and Radarr also say it when they don't know (7 of 1,308 titles on 2026-12-26).
+const titlesSettings = (kind) => ({ ...(kind === "series" ? { titles_url: `${SONARR.url}/api/v3/series`, titles_api_key: SONARR.apiKey } : { titles_url: `${RADARR.url}/api/v3/movie`, titles_api_key: RADARR.apiKey }),
+  tmdb_url: `${SEERR.url}/api/v1/${kind === "series" ? "tv" : "movie"}/`, tmdb_api_key: SEERR.apiKey })
 const audioPluginInfo = (libraryId) => unmanic("/plugins/info", { plugin_id: AUDIO_RULE_ID, library_id: libraryId })
 
-// Unmanic's libraries by what they hold, with each step's plugins in running order. rule: null (off), "on" or "stale" (an
-// older release's plugin, or one that can't ask for a title's language).
+// Unmanic's libraries by what they hold, with each step's plugins in running order. rule: null (off), "on", "stale" (an
+// older release's plugin, or one that can't ask for a title's language) or "stopping" (told to remove nothing more).
 async function unmanicLibraries() {
   const { results: types } = await unmanic("/plugins/flow/types")
   const libraries = []
@@ -3038,16 +3118,20 @@ async function unmanicLibraries() {
       const version = results.find((p) => p.plugin_id === AUDIO_RULE_ID)?.version
       if (version) rule = version === AUDIO_RULE_VERSION ? "on" : "stale"
     }
-    if (rule === "on" && kind) {
+    if (rule && kind) {
       const { settings } = await audioPluginInfo(id)
-      if (Object.entries(titlesSettings(kind)).some(([key, value]) => settings.find((x) => x.key === key)?.value !== value)) rule = "stale"
+      if (settings.find((x) => x.key === "titles_url")?.value === "") rule = "stopping"
+      else if (Object.entries(titlesSettings(kind)).some(([key, value]) => settings.find((x) => x.key === key)?.value !== value)) rule = "stale"
     }
     libraries.push({ id, name, path, kind, flow, rule })
   }
   return libraries
 }
 
-const libraryView = (l) => ({ library: l.name, holds: l.kind, rule: l.rule === "stale" ? "on, but out of date: set it again" : l.rule ?? "off", steps_in_order: l.flow["worker.process"] })
+const RULE_SAYS = { stale: "on, but out of date: set it again", stopping: "off: removes nothing more, and leaves Unmanic's steps once enabled false is set again with nothing waiting" }
+// Everything waiting, running or being put back, whichever step asked for it.
+const unmanicTasks = async () => (await unmanic("/pending/tasks", { start: 0, length: 1 })).recordsTotal
+const libraryView = (l) => ({ library: l.name, holds: l.kind, rule: RULE_SAYS[l.rule] ?? l.rule ?? "off", steps_in_order: l.flow["worker.process"] })
 
 // The rule decides first whether a file needs work. It runs after the step that puts back an original over a bigger result,
 // and before the encoder, which then passes its file by. Its own move comes first.
@@ -3069,12 +3153,22 @@ async function setAudioRule(a) {
   if (!libraries.length) return { action: "set", result: "no_library", message: "Unmanic has no library whose name says it holds films or TV shows, so there is nowhere to set the rule." }
   const before = libraries.map(libraryView)
   if (libraries.every((l) => l.rule === (on ? "on" : null))) return { action: "set", dry_run: dryRun, result: "unchanged", libraries: before }
-  const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, without re-encoding. Titles made in another language, untagged tracks and files with no English stay as they are. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule. Dubs already removed don't come back."
+  const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, without re-encoding. Titles made in another language or where TMDB disagrees, untagged tracks and files with no English stay as they are. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule. Dubs already removed don't come back."
   if (dryRun) return { action: "set", dry_run: true, result: "would_apply", does, before, after: libraries.map((l) => libraryView({ ...l, rule: on ? "on" : null, flow: flowWithRule(l.flow, on) })) }
   // Written first: a call cut short must not lose how things stood.
   const audit = (entry) => auditChange(a, "media_audio_rule", { action: "set", enabled: on, ...entry })
+  // A file on its way through must meet the same plugin at every step, or its result lands on the shelf unchecked. So the
+  // plugin never leaves or changes under one: turned off, it first stops removing anything, at once.
+  const running = libraries.some((l) => l.rule) ? await unmanicTasks() : 0
+  if (running && on) return { action: "set", result: "busy", libraries: before, message: `Unmanic has ${running} files on their way through, and the rule can't change under them. Call again when it's idle.` }
   const logged = audit({ before })
   try {
+    if (running) {
+      for (const l of libraries.filter((x) => x.rule)) await unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: l.id, settings: (await audioPluginInfo(l.id)).settings.map((x) => (x.key === "titles_url" ? { ...x, value: "" } : x)) })
+      const now = (await unmanicLibraries()).filter((l) => l.kind)
+      if (now.some((l) => l.rule && l.rule !== "stopping")) throw new Error("Unmanic didn't keep the stop")
+      return { action: "set", dry_run: false, result: "stopping", before, after: now.map(libraryView), ...logged, message: `No more dubs are removed from here on, except from a file already being rewritten. Unmanic still has ${running} files on their way through. Call again when it's idle to take the rule out of its steps.` }
+    }
     if (on) {
       await installAudioPlugin()
       await audioPluginInfo(0) // Unmanic can't save a new plugin's settings until it has read them once.
@@ -3101,13 +3195,22 @@ async function dubbedFiles(kind, serviceId) {
   const client = arrFor(kind)
   const path = kind === "series" ? "/series" : "/movie"
   const titles = serviceId === undefined ? await client(path) : [await client(`${path}/${serviceId}`)]
-  const found = []
-  for (let i = 0; i < titles.length; i += 10) {
-    const files = await Promise.all(titles.slice(i, i + 10).map(async (t) => (kind === "series" ? await client(`/episodefile?seriesId=${t.id}`) : t.movieFile ? [t.movieFile] : []).map((f) => ({ kind, title: t.title, service_id: t.id, made_in: t.originalLanguage?.name ?? null,
-      file: f.path.slice(dirname(t.path).length + 1), audio: (f.mediaInfo?.audioLanguages ?? "").split("/") }))))
-    found.push(...files.flat())
+  const inTens = async (list, one) => {
+    const out = []
+    for (let i = 0; i < list.length; i += 10) out.push(...await Promise.all(list.slice(i, i + 10).map(one)))
+    return out
   }
-  return serviceId !== undefined ? found : found.filter((f) => f.audio.some((l) => ENGLISH_TAGS.includes(l)) && f.audio.some((l) => !ENGLISH_TAGS.includes(l) && !NO_LANGUAGE.includes(l)))
+  const found = (await inTens(titles, async (t) => (kind === "series" ? await client(`/episodefile?seriesId=${t.id}`) : t.movieFile ? [t.movieFile] : []).map((f) => ({ title: t,
+    file: f.path.slice(dirname(t.path).length + 1), audio: (f.mediaInfo?.audioLanguages ?? "").split("/") })))).flat()
+    .filter((f) => serviceId !== undefined || (f.audio.some((l) => ENGLISH_TAGS.includes(l)) && f.audio.some((l) => !ENGLISH_TAGS.includes(l) && !NO_LANGUAGE.includes(l))))
+  // As the plugin decides it: English only when TMDB agrees.
+  const madeIn = new Map(await inTens([...new Set(found.map((f) => f.title))], async (t) => {
+    const name = t.originalLanguage?.name ?? null
+    if (name !== "English") return [t, name]
+    const tmdb = await seerr(`/${kind === "series" ? "tv" : "movie"}/${t.tmdbId}`).then((x) => x.originalLanguage ?? "nothing", () => "no answer")
+    return [t, tmdb === "en" ? "English" : `unclear, TMDB says ${tmdb}`]
+  }))
+  return found.map(({ title: t, ...f }) => ({ kind, title: t.title, service_id: t.id, made_in: madeIn.get(t), ...f }))
 }
 const startsInAnother = (f) => !ENGLISH_TAGS.includes(f.audio[0])
 const madeInEnglish = (f) => f.made_in === "English"
@@ -3116,7 +3219,9 @@ const madeInEnglish = (f) => f.made_in === "English"
 async function testFile(libraries, f) {
   const library = libraries.find((l) => l.kind === f.kind)
   const answer = await unmanic("/pending/test", { path: join(library.path, f.file), library_id: library.id })
-  return { library, wanted: answer.decision_plugin?.plugin_id === AUDIO_RULE_ID, says: answer.issues?.find((i) => i.id === AUDIO_RULE_ID)?.message ?? "Audio: nothing to change" }
+  const says = answer.issues?.find((i) => i.id === AUDIO_RULE_ID)?.message
+  const failed = answer.issues?.some((i) => i.id === "blacklisted")
+  return { library, failed, leftAlone: says?.startsWith("Audio: left alone"), wanted: answer.decision_plugin?.plugin_id === AUDIO_RULE_ID, says: says ?? (failed ? "Unmanic failed on this file before and won't try it again" : "Audio: nothing to change") }
 }
 
 async function readAudioRule(a) {
@@ -3137,7 +3242,7 @@ async function readAudioRule(a) {
   const count = (list) => ({ films: list.filter((f) => f.kind === "movie").length, episodes: list.filter((f) => f.kind === "series").length })
   const english = files.filter(madeInEnglish)
   out.shelf = { counted_from: "Sonarr's and Radarr's last scan of each file, so a file fixed today may still count", start_in_another_language: count(english.filter(startsInAnother)), have_other_dubs: count(english) }
-  out.left_alone = { why: "Made in another language, or not known, so every track stays as it is.", count: count(files.filter((f) => !madeInEnglish(f))), titles: [...new Set(files.filter((f) => !madeInEnglish(f)).map((f) => `${f.title} (${f.made_in ?? "unknown"})`))] }
+  out.left_alone = { why: "Made in another language, or not certain, so every track stays as it is.", count: count(files.filter((f) => !madeInEnglish(f))), titles: [...new Set(files.filter((f) => !madeInEnglish(f)).map((f) => `${f.title} (${f.made_in ?? "unknown"})`))] }
   return out
 }
 
@@ -3149,7 +3254,7 @@ async function fixShelf(a) {
   if (!["movie", "series"].every((kind) => libraries.some((l) => l.kind === kind && l.rule === "on"))) return { action: "fix_shelf", result: "rule_off", message: "Set the rule first (action set), so every new file follows it too." }
   const files = [...await dubbedFiles("series"), ...await dubbedFiles("movie")].filter(madeInEnglish).sort((x, y) => startsInAnother(y) - startsInAnother(x))
   const playing = new Set((await jellyfin("/Sessions")).flatMap((s) => (s.NowPlayingItem?.Path ? [s.NowPlayingItem.Path.split("/").at(-1)] : [])))
-  const out = { action: "fix_shelf", dry_run: dryRun, result: dryRun ? "would_queue" : "queued", files: [], skipped_playing: [], already_right: 0 }
+  const out = { action: "fix_shelf", dry_run: dryRun, result: dryRun ? "would_queue" : "queued", files: [], skipped_playing: [], left_alone: [], failed_before: [], already_right: 0 }
   const rescan = new Map()
   const deadline = Date.now() + 200_000
   let looked = 0
@@ -3157,7 +3262,9 @@ async function fixShelf(a) {
     if (out.files.length >= wanted || Date.now() > deadline) break
     looked += 1
     if (playing.has(f.file.split("/").at(-1))) { out.skipped_playing.push(f.file); continue }
-    const { library, wanted: needed, says } = await testFile(libraries, f)
+    const { library, wanted: needed, says, failed, leftAlone } = await testFile(libraries, f)
+    if (failed) { out.failed_before.push(f.file); continue }
+    if (leftAlone) { out.left_alone.push({ file: f.file, says }); continue }
     // Fixed since the last scan: Unmanic can't tell Sonarr or Radarr, so ask them to look again and it stops being counted.
     if (!needed) { out.already_right += 1; rescan.set(`${f.kind}:${f.service_id}`, f); continue }
     if (!dryRun) await unmanic("/pending/create", { path: join(library.path, f.file), library_id: library.id })
@@ -3412,13 +3519,13 @@ const TOOL_LIST = [
   },
   {
     name: "media_audio_rule",
-    description: "Make films and shows start in English and lose their other dubs, for an owner who asked for that ('strip the wrong audio', 'why is this in Italian'). Unmanic applies it to every new file by itself, small ones too, copying the tracks without re-encoding. It only touches titles made in English: one made in another language keeps everything, and so does a track with no language tag or a file with no English. action read (default) says whether the rule is on, how many shelf files start in another language, and which foreign titles were left alone; with kind and service_id it says what the rule makes of each of that title's files and what Unmanic did with them. action set turns the rule on, or off with enabled false. action fix_shelf applies it to files already here, a few at a time, skipping anything being played. A removed track can't be put back, only downloaded again. The rule is this owner's choice: never set it unasked.",
+    description: "Make films and shows start in English and lose their other dubs, for an owner who asked for that ('strip the wrong audio', 'why is this in Italian'). Unmanic applies it to every new file by itself, small ones too, copying the tracks without re-encoding. It only touches titles made in English, by Sonarr or Radarr and TMDB alike: one made in another language keeps everything, and so does a track with no language tag or a file with no English. action read (default) says whether the rule is on, how many shelf files start in another language, and which foreign titles were left alone; with kind and service_id it says what the rule makes of each of that title's files and what Unmanic did with them. action set turns the rule on, or off with enabled false. action fix_shelf applies it to files already here, a few at a time, skipping anything being played. A removed track can't be put back, only downloaded again. The rule is this owner's choice: never set it unasked.",
     _meta: { [TIMEOUT_META_KEY]: 240_000 },
     inputSchema: { type: "object", properties: {
       action: { type: "string", enum: ["read", "set", "fix_shelf"], description: "Default read." },
       kind: { type: "string", enum: ["movie", "series"], description: "read, with service_id: movie = Radarr, series = Sonarr." },
       service_id: { type: "number", description: "read: one title, by its Radarr movie id or Sonarr series id (media_search returns it)." },
-      enabled: { type: "boolean", description: "set: default true. false takes the rule off." },
+      enabled: { type: "boolean", description: "set: default true. false takes the rule off, and stops it at once even with files waiting." },
       count: { type: "number", description: "fix_shelf: how many files to queue. Default 5." },
       dry_run: { type: "boolean", description: "set and fix_shelf. Default true: report what would change without changing anything. Pass false to apply." },
       owner_words: { type: "string", description: "Required to apply: the owner's exact words asking for this." },
