@@ -2410,11 +2410,19 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
         const parsed = readJson(path.join(state, "telegram", "routed-owner-notices.json"))
         if (Array.isArray(parsed)) routed = parsed.filter((key) => typeof key === "string")
       } catch { /* none routed yet */ }
+      // The house carries on during a gate: alpha.69 was rolled back because the owner's own message made the Butler file a
+      // report in the same minute. A report counts here unless its record names a person outside the gate as the one who asked.
+      const filedForSomeoneElse = (entryPath) => {
+        try {
+          const report = readJson(path.join(state, "reports", `${path.basename(readJson(entryPath).meta.reportId)}.json`))
+          return report.replay === false && typeof report.origin?.friendId === "string" && !replayPeers.includes(report.origin.friendId)
+        } catch { return false }
+      }
       const outbox = {}
       const outboxBodies = {}
       for (const friendId of list(path.join(state, "outbox"))) {
         const dir = path.join(state, "outbox", friendId)
-        outbox[friendId] = list(dir).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5)).sort()
+        outbox[friendId] = list(dir).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5)).filter((id) => !filedForSomeoneElse(path.join(dir, `${id}.json`))).sort()
         outboxBodies[friendId] = outbox[friendId].map((id) => { try { return readJson(path.join(dir, `${id}.json`)).body } catch { return "" } }).join("\n---\n")
       }
       return {

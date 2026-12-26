@@ -2593,6 +2593,20 @@ describe("escalation, outbox and the act path", () => {
       const observed = await host.observe()
       expect(observed.outbox).toEqual({ e: [seeded.id] })
       expect(observed.outboxBodies.e).toBe("ISOLATION-CANARY")
+
+      // A report the owner's own chat filed during the gate isn't the gate's (alpha.69); one of the gate's own, or one nobody can trace, still counts.
+      fs.mkdirSync(path.join(bundle, "state/outbox/engineers"), { recursive: true })
+      fs.mkdirSync(path.join(bundle, "state/reports"), { recursive: true })
+      const file = (id: string, record?: object) => {
+        fs.writeFileSync(path.join(bundle, `state/outbox/engineers/${id}.json`), JSON.stringify({ id, body: id, meta: { reportId: `r-${id}` } }))
+        if (record) fs.writeFileSync(path.join(bundle, `state/reports/r-${id}.json`), JSON.stringify(record))
+      }
+      file("owners", { replay: false, origin: { friendId: "the-owner" } })
+      file("rehearsal", { replay: true, origin: { friendId: "p" } })
+      file("leaked", { replay: false, origin: { friendId: "p" } })
+      file("nameless", { replay: false })
+      file("untraceable")
+      expect((await host.observe()).outbox).toEqual({ e: [seeded.id], engineers: ["leaked", "nameless", "rehearsal", "untraceable"] })
     } finally { fs.rmSync(bundle, { recursive: true, force: true }) }
   })
 
