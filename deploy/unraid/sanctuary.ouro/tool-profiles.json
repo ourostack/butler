@@ -91,6 +91,7 @@
         "media_manual_import",
         "media_quality_profile",
         "media_release_profile",
+        "media_audio_rule",
         "media_fill_missing",
         "react",
         "set_reply_target",
@@ -146,6 +147,7 @@
         "media_manual_import",
         "media_quality_profile",
         "media_release_profile",
+        "media_audio_rule",
         "media_fill_missing"
       ],
       "effectScopes": [
@@ -261,6 +263,7 @@
         "media_manual_import",
         "media_quality_profile",
         "media_release_profile",
+        "media_audio_rule",
         "media_fill_missing",
         "react",
         "set_reply_target",

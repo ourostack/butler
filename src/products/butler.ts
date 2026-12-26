@@ -158,7 +158,7 @@ const BUTLER_RELATIONSHIP_BASE_TOOLS: ReadonlySet<string> = new Set([
 export const SANCTUARY_MCP_PROVIDED_TOOLS: ReadonlySet<string> = new Set([
   "media_search", "media_request", "media_request_status",
   "media_diagnose_and_fix", "media_chain_health", "media_play_or_resolve",
-  "media_search_now", "media_queue", "media_blocklist_stalled", "media_episodes", "media_monitor", "media_watch_history", "media_indexer_search", "media_release_search", "media_release_grab", "media_blocklist", "media_manual_import", "media_quality_profile", "media_release_profile", "media_fill_missing",
+  "media_search_now", "media_queue", "media_blocklist_stalled", "media_episodes", "media_monitor", "media_watch_history", "media_indexer_search", "media_release_search", "media_release_grab", "media_blocklist", "media_manual_import", "media_quality_profile", "media_release_profile", "media_audio_rule", "media_fill_missing",
 ])
 
 /** Core tools only the owner and the agents trusted as family get. */
@@ -306,7 +306,7 @@ export const product: OuroProduct = {
         // It may clear a dead download.
         "media_search", "media_request", "media_request_status", "media_diagnose_and_fix", "media_chain_health", "media_play_or_resolve", "media_search_now",
         "media_queue", "media_blocklist_stalled", "media_episodes", "media_monitor", "media_watch_history", "media_indexer_search", "media_release_search",
-        "media_release_grab", "media_blocklist", "media_manual_import", "media_quality_profile", "media_release_profile", "media_fill_missing",
+        "media_release_grab", "media_blocklist", "media_manual_import", "media_quality_profile", "media_release_profile", "media_audio_rule", "media_fill_missing",
       ],
     },
     escalation: true,
