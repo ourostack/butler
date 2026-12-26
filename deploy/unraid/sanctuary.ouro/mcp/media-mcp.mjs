@@ -3012,9 +3012,10 @@ function zip(files) {
 async function installAudioPlugin() {
   const info = { id: AUDIO_RULE_ID, name: "Household audio rule", author: "The Butler", version: AUDIO_RULE_VERSION, tags: "audio", icon: "", platform: ["all"], compatibility: [2], priorities: {},
     description: "Starts titles made in English in English and removes their other dubs. Audio only: nothing is re-encoded." }
-  const body = new FormData()
-  body.append("fileName", new Blob([zip({ "plugin.py": AUDIO_RULE_PLUGIN, "info.json": JSON.stringify(info) })]), `${AUDIO_RULE_ID}.zip`)
-  const res = await fetch(`${UNMANIC_URL}/unmanic/api/v2/upload/plugin/file`, { method: "POST", body, signal: AbortSignal.timeout(TIMEOUT_MS) })
+  // Built by hand: Unmanic reads the first part's three header lines by position from one chunk, and can't read Node's FormData.
+  const body = Buffer.concat([Buffer.from(`--ouro\r\nContent-Disposition: form-data; name="fileName"; filename="${AUDIO_RULE_ID}.zip"\r\nContent-Type: application/zip\r\n\r\n`),
+    zip({ "plugin.py": AUDIO_RULE_PLUGIN, "info.json": JSON.stringify(info) }), Buffer.from("\r\n--ouro--\r\n")])
+  const res = await fetch(`${UNMANIC_URL}/unmanic/api/v2/upload/plugin/file`, { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body, signal: AbortSignal.timeout(TIMEOUT_MS) })
   if (!res.ok || !(await res.json()).success) throw new ServiceError("unmanic_refused_plugin", `Unmanic didn't install the audio plugin (${res.status})`)
 }
 

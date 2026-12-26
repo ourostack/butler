@@ -73,8 +73,11 @@ describe("media MCP: the owner's audio rule", () => {
       const [, host, path] = /^http:\/\/([^/]+)(.*)$/u.exec(url)!
       if (path!.endsWith("/upload/plugin/file")) {
         if (unmanic.breakWrite) return { ok: true, status: 200, json: async () => ({ success: false }) }
-        unmanic.zip = Buffer.from(await init.body.get("fileName").arrayBuffer())
-        unmanic.version = /"version":"([^"]+)"/u.exec(unmanic.zip.toString("latin1"))![1]!
+        // As Unmanic 0.4.0 reads it: three header lines by position, then the closing line cut off by length.
+        const [first, disposition, type] = init.body.toString("latin1").split("\r\n")
+        expect(disposition).toMatch(/filename="household_audio_rule\.zip"$/u)
+        unmanic.zip = init.body.subarray(`${first}\r\n${disposition}\r\n${type}\r\n\r\n`.length, init.body.length - `\r\n${first}--\r\n`.length)
+        unmanic.version = /"version":"([^"]+)"/u.exec(unmanic.zip!.toString("latin1"))![1]!
         return json({ success: true })
       }
       const body = init.body ? JSON.parse(init.body) : undefined
