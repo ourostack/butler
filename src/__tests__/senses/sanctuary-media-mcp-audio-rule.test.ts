@@ -73,8 +73,8 @@ describe("media MCP: the owner's audio rule", () => {
       const [, host, path] = /^http:\/\/([^/]+)(.*)$/u.exec(url)!
       if (path!.endsWith("/upload/plugin/file")) {
         if (unmanic.breakWrite) return { ok: true, status: 200, json: async () => ({ success: false }) }
-        unmanic.zip = init.body
-        unmanic.version = /"version":"([^"]+)"/u.exec(init.body.toString("latin1"))![1]!
+        unmanic.zip = Buffer.from(await init.body.get("fileName").arrayBuffer())
+        unmanic.version = /"version":"([^"]+)"/u.exec(unmanic.zip.toString("latin1"))![1]!
         return json({ success: true })
       }
       const body = init.body ? JSON.parse(init.body) : undefined
@@ -111,9 +111,8 @@ describe("media MCP: the owner's audio rule", () => {
 
   it("packs the plugin into a zip Python opens", async () => {
     await set()
-    const body = unmanic.zip!
     const path = join(mkdtempSync(join(tmpdir(), "zip-")), "p.zip")
-    writeFileSync(path, body.subarray(body.indexOf("PK\x03\x04", 0, "latin1"), body.lastIndexOf("\r\n------")))
+    writeFileSync(path, unmanic.zip!)
     const [names, bad, code] = JSON.parse(execFileSync("python3", ["-c", "import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps([z.namelist(), z.testzip(), z.read('plugin.py').decode()]))", path], { encoding: "utf8" }))
     expect([names, bad]).toEqual([["plugin.py", "info.json"], null])
     expect(code).toBe(mod.AUDIO_RULE_PLUGIN)

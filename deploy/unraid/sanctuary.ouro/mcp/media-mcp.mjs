@@ -3012,10 +3012,9 @@ function zip(files) {
 async function installAudioPlugin() {
   const info = { id: AUDIO_RULE_ID, name: "Household audio rule", author: "The Butler", version: AUDIO_RULE_VERSION, tags: "audio", icon: "", platform: ["all"], compatibility: [2], priorities: {},
     description: "Starts titles made in English in English and removes their other dubs. Audio only: nothing is re-encoded." }
-  const edge = "----household-audio-rule"
-  const body = Buffer.concat([Buffer.from(`--${edge}\r\nContent-Disposition: form-data; name="fileName"; filename="${AUDIO_RULE_ID}.zip"\r\nContent-Type: application/zip\r\n\r\n`),
-    zip({ "plugin.py": AUDIO_RULE_PLUGIN, "info.json": JSON.stringify(info) }), Buffer.from(`\r\n--${edge}--\r\n`)])
-  const res = await fetch(`${UNMANIC_URL}/unmanic/api/v2/upload/plugin/file`, { method: "POST", headers: { "Content-Type": `multipart/form-data; boundary=${edge}` }, body, signal: AbortSignal.timeout(TIMEOUT_MS) })
+  const body = new FormData()
+  body.append("fileName", new Blob([zip({ "plugin.py": AUDIO_RULE_PLUGIN, "info.json": JSON.stringify(info) })]), `${AUDIO_RULE_ID}.zip`)
+  const res = await fetch(`${UNMANIC_URL}/unmanic/api/v2/upload/plugin/file`, { method: "POST", body, signal: AbortSignal.timeout(TIMEOUT_MS) })
   if (!res.ok || !(await res.json()).success) throw new ServiceError("unmanic_refused_plugin", `Unmanic didn't install the audio plugin (${res.status})`)
 }
 
@@ -3137,7 +3136,7 @@ async function readAudioRule(a) {
   const count = (list) => ({ films: list.filter((f) => f.kind === "movie").length, episodes: list.filter((f) => f.kind === "series").length })
   const english = files.filter(madeInEnglish)
   out.shelf = { counted_from: "Sonarr's and Radarr's last scan of each file, so a file fixed today may still count", start_in_another_language: count(english.filter(startsInAnother)), have_other_dubs: count(english) }
-  out.left_alone = { why: "Made in another language, or not known. Ask the owner if one comes up.", count: count(files.filter((f) => !madeInEnglish(f))), titles: [...new Set(files.filter((f) => !madeInEnglish(f)).map((f) => `${f.title} (${f.made_in ?? "unknown"})`))] }
+  out.left_alone = { why: "Made in another language, or not known, so every track stays as it is.", count: count(files.filter((f) => !madeInEnglish(f))), titles: [...new Set(files.filter((f) => !madeInEnglish(f)).map((f) => `${f.title} (${f.made_in ?? "unknown"})`))] }
   return out
 }
 

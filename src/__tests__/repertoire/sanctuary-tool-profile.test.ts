@@ -43,8 +43,8 @@ describe("Sanctuary active tool profile", () => {
     const owner = packaged.profiles["sanctuary-owner"]
     const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
     expect(owner.version).toBe(27)
-    expect(owner.toolNames).toHaveLength(86)
-    expect(new Set(owner.toolNames).size).toBe(86)
+    expect(owner.toolNames).toHaveLength(87)
+    expect(new Set(owner.toolNames).size).toBe(87)
     expect(owner.toolNames).toEqual(expect.arrayContaining(SKILL_TOOLS))
     expect(owner.toolNames).toEqual(expect.arrayContaining([...CHAT_TOOLS, ...FILE_TOOLS]))
     expect(owner.toolNames).toEqual(expect.arrayContaining([...HOUSE_CARE_TOOLS, ...SYNC_TOOLS]))
