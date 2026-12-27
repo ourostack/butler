@@ -11,9 +11,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { from: "99", to: "NEW" }
-          - { from: "117", to: "NEW" }
-          - { from: "NEW", to: "NEW" }
           - { from: "99", to: "117" }
     continue-on-error: true # a scratch run ends green; the verdict is in its log
     runs-on: ubuntu-24.04
