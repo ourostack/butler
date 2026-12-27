@@ -7,7 +7,7 @@ const log = (o) => fs.appendFileSync("/brain/log.ndjson", JSON.stringify({ at: n
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let n = 0
 function decide(body) {
-  const plans = [...JSON.parse(fs.readFileSync("/brain/plan.json", "utf8")), { when: "await tick: (\\S+) —", steps: [{ name: "resolve_await", args: { name: "$1", verdict: "yes", observation: "I looked and it is so.", message: "It is done: $1" } }], say: "done" }]
+  const plans = [...JSON.parse(fs.readFileSync("/brain/plan.json", "utf8")), { when: "await tick: (\\S+) —", steps: [{ name: "resolve_await", args: { name: "$1", verdict: "no", observation: "Not yet." } }], say: "done" }]
   const msgs = body.messages ?? []; let at = -1, plan, m
   for (let i = msgs.length - 1; i >= 0 && at < 0; i--) if (msgs[i].role === "user") { const t = flat(msgs[i].content); for (const p of plans) { m = new RegExp(p.when, "i").exec(t); if (m) { at = i; plan = p; break } } }
   const have = new Set((body.tools ?? []).filter((t) => !t.defer_loading).map((t) => t.name)), all = new Set((body.tools ?? []).map((t) => t.name))
