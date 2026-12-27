@@ -93,3 +93,26 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "audio-${{ matrix.v }}-${{ matrix.next }}-${{ matrix.scans }}-${{ matrix.steps }}-${{ matrix.take }}", path: /srv/see/out }
+  left:
+    if: contains(github.event.head_commit.message, '[left]')
+    name: a film left Radarr, released and changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: { CHANGED: "changed:0.2.0-alpha.104" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: slugger-mini-butler-118/film-left-radarr, path: fix }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd fix && npm ci --no-audit --no-fund && npm run build
+      - run: see118/up.sh 104 sonarr radarr qbit
+      - name: The released image, with only the sweep changed
+        run: |
+          printf 'FROM ghcr.io/ourostack/butler:0.2.0-alpha.104\nCOPY dist/repertoire/house-sweep.js /opt/ouro/dist/repertoire/house-sweep.js\n' > fix/D
+          docker build -q -f fix/D -t "$CHANGED" fix
+          (git -C fix log -1 --oneline; docker run --rm --entrypoint sha256sum "$CHANGED" /opt/ouro/dist/repertoire/house-sweep.js) | tee -a /srv/see/out/which-copy.txt
+      - run: sudo -E env "PATH=$PATH" node see118/left.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: left, path: /srv/see/out }

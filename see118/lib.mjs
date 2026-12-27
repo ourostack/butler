@@ -23,6 +23,7 @@ export async function until(what, fn, { tries = 60, every = 3000, soft = false }
 }
 let img = env.IMG, bundle = "bundle"
 export const upgrade = () => { fs.copyFileSync(`${W}/bundle/mcp/media-credentials.json`, `${W}/bundle-next/mcp/media-credentials.json`); img = env.NEXT; bundle = "bundle-next" }
+export const useImage = (x) => { img = x }
 export function ask(calls) {
   const r = spawnSync("docker", ["run", "--rm", "-i", "--network", "see", "--user", "10001:10001", "--mount", `type=bind,src=${W}/${bundle},dst=/home/ouro/AgentBundles/${env.AGENT}.ouro`, "--mount", `type=bind,src=${HERE},dst=/see118,ro`, "--entrypoint", "node", img, "/see118/ask.cjs", env.AGENT], { input: JSON.stringify(calls), encoding: "utf8", maxBuffer: 1 << 28 })
   const line = r.stdout.split("\n").find((l) => l.startsWith("@@RESULT@@"))
