@@ -366,6 +366,8 @@ run_detached() { # run_detached <log> <phase> [arguments]
   tail -n +1 --pid="$pid" -f "$log"
   wait "$pid"
 }
+# The upgrade tool looks in the replay gate for other work under way, so it can't run without that file beside it.
+UPGRADE_FILES=(sanctuary-butler-upgrade.mjs sanctuary-replay-gate.mjs)
 UPGRADE=(node "$STAGE/sanctuary-butler-upgrade.mjs")
 
 if test -n "$UPDATE"; then
@@ -413,7 +415,7 @@ if test -n "$UPDATE"; then
     ok "his vault is up to date"
   fi
   install -d -m 0700 -o 0 -g 0 "$STAGE"
-  stage_from_image sanctuary-butler-upgrade.mjs
+  stage_from_image "${UPGRADE_FILES[@]}"
   # The live checks need test accounts and model calls that only the maintainers' server has.
   LOG=/var/log/ouro-butler-update.log
   run_detached "$LOG" upgrade "$VERSION" --no-gate || die "the update did not finish; what happened is above and in $LOG"
@@ -490,7 +492,7 @@ if test ! -f "$BUNDLE/house/HOUSE.md"; then
 fi
 ok "house description written to $BUNDLE/house"
 
-stage_from_image sanctuary-butler-upgrade.mjs ouro-events/bootstrap-spool.sh
+stage_from_image "${UPGRADE_FILES[@]}" ouro-events/bootstrap-spool.sh
 bash "$STAGE/bootstrap-spool.sh" --install-only
 bash "$EVENTS/bootstrap-spool.sh" --mount
 ok "event spool mounted and registered to mount at boot"
