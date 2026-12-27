@@ -873,6 +873,11 @@ describe("a newer Butler", () => {
     expect(line(nextWeek)).toMatchObject({ alreadyReported: false })
     expect(line(nextWeek)!.summary).toContain("Newer still")
   })
+  it("remembers what it told him through weeks without GitHub", async () => {
+    tell(await look(three), NOW)
+    for (const day of [1, 9, 20]) await look([], { fetch: github([], false), now: () => NOW + day * DAY })
+    expect(line(await look(three, { now: () => NOW + 21 * DAY }))).toMatchObject({ alreadyReported: true })
+  })
   it("counts what it doesn't list", async () => {
     const report = await look(Array.from({ length: 100 }, (_, i) => release(300 - i, 1 + i, `Change ${300 - i}`)))
     expect(line(report)!.summary).toContain("and 99 more")

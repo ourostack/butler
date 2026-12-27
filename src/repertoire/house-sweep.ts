@@ -754,6 +754,9 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     findings.push({ id: `sweep:${source}`, area: "sweep", severity: "warn", next: "owner", summary: `I could not check ${SOURCE_WORDS[source]} this time`, fingerprint: fingerprintOf(`sweep:${source}`, "unavailable") })
   }
 
+  // Read beside the house, so a slow answer holds nothing up. A replay asks about the house while a release is being tried,
+  // so whether an even newer one is out isn't its business.
+  const releasesRead = deps.replay ? null : newerReleases(deps.butlerVersion ?? butlerPackageVersion(), fetchImpl)
   const credentials = readCredentials(deps.credentialsPath ?? path.join(deps.agentRoot, "mcp", "media-credentials.json"))
   const progress = dict(readJson(progressPath(deps.agentRoot)).items)
   const nextProgress: Dict = {}
@@ -810,8 +813,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
 
   // What the owner has already been told. A replay sweep reads and writes none of it.
   const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
-  // A replay asks about the house while a release is being tried, so whether an even newer one is out isn't its business.
-  const releases = deps.replay ? null : await newerReleases(deps.butlerVersion ?? butlerPackageVersion(), fetchImpl)
+  const releases = await releasesRead
   findings.push(...newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs))
   const ordered = findings
     .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
@@ -821,7 +823,8 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     // A brief disappearance (or an unreadable source) keeps the entry, so a flickering finding never returns as "new".
     const present = new Set(ordered.map((finding) => finding.id))
     const kept = Object.fromEntries(Object.entries(ledger).flatMap(([id, told]): [string, LedgerEntry][] => {
-      if (present.has(id)) return [[id, { fingerprint: told.fingerprint, reportedAt: told.reportedAt }]]
+      // What he was told about a release is never forgotten: he would hear it again after a week without GitHub.
+      if (present.has(id) || id === RELEASE_FINDING) return [[id, { fingerprint: told.fingerprint, reportedAt: told.reportedAt }]]
       if (sourcesFor(id).some((source) => sources[source] !== "ok")) return [[id, told]]
       const goneSince = told.goneSince ?? new Date(nowMs).toISOString()
       return nowMs - Date.parse(goneSince) < REMIND_DAYS * DAY_MS ? [[id, { ...told, goneSince }]] : []
