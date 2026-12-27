@@ -5,6 +5,7 @@ import * as path from "node:path"
 
 import { BUTLER_AGENT_NAMES } from "../heart/butler-agent"
 import { getAgentBundlesRoot, getAgentRoot } from "@ouro.bot/cli/heart/identity"
+import { keepAudioRuleCurrent } from "../heart/daemon/audio-rule-timer"
 import { readSanctuaryAcceptanceMarker, runWithSanctuaryAcceptanceApproval, type SanctuaryAcceptanceMarker } from "../heart/daemon/sanctuary-acceptance-marker"
 import { readSanctuaryHealthCursor, recordSanctuarySchedulerLivenessReceipt } from "../heart/daemon/sanctuary-scheduler-liveness"
 import {
@@ -217,7 +218,10 @@ export const product: OuroProduct = {
     const decision = resolveSanctuaryPackageManagementActivation({ ...input, argv: [...input.argv], repoRoot: butlerPackageRoot(), runtimePackageVersion: butlerPackageVersion() })
     return {
       preflight: () => { requireSanctuaryPackageManagementDecision(decision) },
-      prepareManagedBundle: () => { prepareSanctuaryPackageManagedBundle(decision) },
+      prepareManagedBundle: () => {
+        prepareSanctuaryPackageManagedBundle(decision)
+        if (decision.kind === "active") keepAudioRuleCurrent(decision.agentRoot)
+      },
     }
   },
   // J5: events from the house check and the Usenet watch wake the Butler only once its machine credentials are complete.

@@ -4392,10 +4392,10 @@ async function readAudioRule(a) {
 
 // Why a rule that is on isn't up to date yet, in words he can pass on.
 function updateWaitsFor(libraries) {
-  if (settled && libraries.every((l) => l.rule !== "stale" || l.version === AUDIO_RULE_VERSION)) return "Only its keys or addresses for Sonarr, Radarr or Jellyseerr differ from the Butler's. Setting the rule again puts his in."
   const { reason, waiting } = readState(UPDATE_NOTE) ?? {}
   if (reason === "busy") return `It updates by itself once Unmanic has no files on their way through (${waiting} at the last look).`
   if (reason === "failed") return "Unmanic didn't take the last update; it is tried again every ten minutes."
+  if (libraries.every((l) => l.rule !== "stale" || l.version === AUDIO_RULE_VERSION)) return "Only its keys or addresses for Sonarr, Radarr or Jellyseerr differ from the Butler's. Setting the rule again puts his in."
   return "It updates by itself within the hour, or once Unmanic has no files on their way through."
 }
 
@@ -4829,19 +4829,11 @@ function exitWhenIdle() {
   if (stdinClosed && inFlight === 0) process.exit(0)
 }
 
-// Looks soon after a start, every ten minutes until the rule is this release's version or off, and now and then after that:
-// when two releases run side by side for a moment, the one that stays has the last word.
-const UPDATE_FIRST_MS = 60_000
-const UPDATE_AGAIN_MS = 10 * 60_000
-const UPDATE_SETTLED_MS = 60 * 60_000
-function keepAudioRuleCurrent(delay) {
-  setTimeout(async () => {
-    inFlight += 1
-    const result = await tryAudioRuleUpdate()
-    inFlight -= 1
-    if (stdinClosed) return exitWhenIdle()
-    keepAudioRuleCurrent(["off", "current", "updated"].includes(result) ? UPDATE_SETTLED_MS : UPDATE_AGAIN_MS)
-  }, delay).unref()
+// One look at the audio rule, in a process of its own. src/heart/daemon/audio-rule-timer.ts starts it from the moment he
+// starts, because this server only starts with his first turn. --settled: an earlier look since then found the rule up to date or off.
+async function lookOnce() {
+  settled = process.argv.includes("--settled")
+  process.stdout.write(credError ? "no-credentials" : await tryAudioRuleUpdate())
 }
 
 // Only run the stdio server when invoked directly (node media-mcp.mjs, exactly
@@ -4849,7 +4841,9 @@ function keepAudioRuleCurrent(delay) {
 // module for computeDownloadState/diagnose without attaching to stdin or exiting
 // the test process. The launch is a plain node <abs-path>, so argv[1] is the
 // file's own path and this comparison holds.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+if (invoked && process.argv.includes("--update-audio-rule")) await lookOnce()
+else if (invoked) {
   process.stdin.setEncoding("utf8")
   process.stdin.on("data", (chunk) => {
     buf += chunk
@@ -4869,5 +4863,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   })
   process.stdin.on("end", () => { stdinClosed = true; exitWhenIdle() })
-  if (!credError) keepAudioRuleCurrent(UPDATE_FIRST_MS)
 }
