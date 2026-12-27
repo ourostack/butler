@@ -1423,24 +1423,23 @@ function pinTemplate(version) {
 }
 
 /** The installed template, pinned for this version and the Butler name its image runs, without writing it. */
-function templatePin(version) {
+function templatePin(version, from = "package") {
   if (!existsSync(TEMPLATE)) return { absent: true }
   const original = readFileSync(TEMPLATE, "utf8")
   let parse = null
   let parserError = null
   try {
-    // Load the parser fresh each time: preflight reads the predecessor package's copy, and the pin after the switch must
-    // read the new one at the same path, which require's cache would otherwise hand back.
+    // Load the parser fresh each time: the package at this path changes with the switch, and require's cache would hand back the old one.
     const load = createRequire(import.meta.url)
-    const parserPath = `${ROOT}/package/deploy/unraid/docker-man-template-xml.cjs`
+    const parserPath = `${ROOT}/${from}/deploy/unraid/docker-man-template-xml.cjs`
     delete load.cache[load.resolve(parserPath)]
     parse = load(parserPath).parseDockerManTemplateXml
   } catch (error) { parserError = error.message }
   return { original, ...pinTemplateText(original, image(version), imageButlerName(image(version)), parse, parserError, imageIcon(image(version))) }
 }
 
-/** Why the installed template cannot be pinned for this version, or null (also when there is no template). */
-function templatePinProblem(version) { return templatePin(version).problem ?? null }
+/** Why the installed template cannot be pinned for this version, or null (also when there is no template). `from` is the package whose parser reads it. */
+function templatePinProblem(version, from) { return templatePin(version, from).problem ?? null }
 
 /**
  * Whether the template must have its bundle and trust Targets moved to this Butler name: it lacks either one under the name,
@@ -1643,6 +1642,7 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
     // An upgrade that died right after its commit left these undone; doing them again changes nothing.
     pinTemplate(version)
     pruneButlerImages()
+    reportMediaFolders()
     console.log(`\nUPGRADE done — ${version} was already live and healthy. Run verify.`)
     return
   }
@@ -1674,7 +1674,8 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
   const telegram = await telegramApiReachable()
   if (!telegram.ok) fail(`api.telegram.org is not reachable from this host (${telegram.detail}); the new gateway could not pass its Telegram identity check. Nothing was paused or changed; fix the network and re-run.`)
   ok(`api.telegram.org reachable (${telegram.detail})`)
-  const pinProblem = templatePinProblem(version)
+  // Read by the new package, which does the pinning too: the installed one may not know a name it can read.
+  const pinProblem = templatePinProblem(version, "incoming-package")
   if (pinProblem) fail(`${pinProblem}, so the DockerMan template could not follow ${image(version)}; nothing was paused or changed`)
   // The host bundle is found on disk at each use; it never moves, so every check below reads the same psyche.
   const psycheDir = () => `${hostBundle()}/psyche`
@@ -1710,6 +1711,8 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
   unchanged(policyBefore, policyState()) ? ok("steward policy unchanged") : (gated && !failure ? (bad("STEWARD POLICY CHANGED"), preserved.push("steward policy changed")) : fail("STEWARD POLICY CHANGED"))
   const live = docker(["inspect", CONTAINER, "--format", "{{.Config.Image}} {{.State.Status}}/{{.State.Health.Status}}"]).trim()
   ok(`butler: ${live}`)
+  // Before the exits: a rollback makes his container again too.
+  reportMediaFolders()
   if (failure && !planned) fail("upgrade rolled back; the Butler is on its prior version (see above)")
   if (gated && !failure) {
     say(`replay gate${plant ? ` (planted failure: ${plant})` : ""}`)
@@ -1760,6 +1763,23 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
   console.log(rehearse ? "\nREHEARSAL done — the upgrade reached the planned step and the rollback restored the predecessor." : `\nUPGRADE done — ${version} live (NOT gate-verified). Run verify.`)
 }
 
+/**
+ * Names each TV or film folder the owner chose that the running Butler doesn't have, and says why. An update leaves such a folder out so
+ * it can't keep him down, and this also goes in the update's log, for an owner whose terminal closed. The rules come from the copy staged beside this script, or else the installed package's.
+ */
+function reportMediaFolders() {
+  if (!existsSync(TEMPLATE) || !containerExists(CONTAINER)) return
+  const load = createRequire(import.meta.url)
+  const rules = [fileURLToPath(new URL("docker-man-template-xml.cjs", import.meta.url)), `${ROOT}/package/deploy/unraid/docker-man-template-xml.cjs`].find((file) => existsSync(file))
+  // A release from before this check has the file without it.
+  const notices = rules ? load(rules).mediaFolderNotices?.(readFileSync(TEMPLATE, "utf8"),
+    JSON.parse(docker(["inspect", CONTAINER, "--format", "{{json .Mounts}}"])), (path) => path) ?? [] : []
+  if (notices.length === 0) return
+  console.log("")
+  for (const notice of notices) console.log(`  NOT SHARED  ${notice}`)
+  console.log("  To change what is shared: in Unraid, open Docker, click ouro-butler, choose Edit, check the folder and click Apply.")
+}
+
 // ---- verify ---------------------------------------------------------------
 
 async function verify(withGate = false) {
@@ -1789,6 +1809,7 @@ async function verify(withGate = false) {
     psycheIssues.length === 0 ? ok("psyche files are resident-owned and writable") : bad(`psyche files must be owned by the resident (uid 10001), not writable by group or others, and not symlinks: ${psycheIssues.slice(0, 3).join("; ")}`)
   } else bad("psyche folder missing from the bundle")
   ok(containerExists("jellyfin") ? `jellyfin ${docker(["inspect", "jellyfin", "--format", "{{.State.Status}} restarts={{.RestartCount}}"]).trim()}` : "no jellyfin container")
+  reportMediaFolders()
   if (withGate) {
     say("replay gate (live version, no upgrade)")
     const gate = runReplayGate(undefined)

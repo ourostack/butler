@@ -395,7 +395,7 @@ ${block}
 echo "went on to install"`], { encoding: "utf8" })
     const good = run(0, 0)
     expect(good.status, good.stderr).toBe(0)
-    expect(good.stdout).toMatch(/stage sanctuary-butler-upgrade\.mjs sanctuary-replay-gate\.mjs\ndetached \S+ upgrade 0\.2\.0-alpha\.3 --no-gate\ntool verify\nsay done\n/u)
+    expect(good.stdout).toMatch(/stage sanctuary-butler-upgrade\.mjs sanctuary-replay-gate\.mjs docker-man-template-xml\.cjs\ndetached \S+ upgrade 0\.2\.0-alpha\.3 --no-gate\ntool verify\nsay done\n/u)
     expect(good.stdout).not.toContain("went on to install")
     expect(run(1, 0).stdout).toContain("die the update did not finish")
     expect(run(0, 1).stdout).toContain("verify found a problem")

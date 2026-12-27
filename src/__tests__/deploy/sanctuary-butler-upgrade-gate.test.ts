@@ -635,7 +635,8 @@ describe("the installed DockerMan template loses its psyche Config", () => {
   it("is applied by pinTemplate with the installed package's parser", () => {
     const pin = source.slice(source.indexOf("function pinTemplate("), source.indexOf("// Every release pulls"))
     expect(pin).toContain("withoutPsycheConfig(")
-    expect(pin).toContain("${ROOT}/package/deploy/unraid/docker-man-template-xml.cjs")
+    expect(pin).toContain('from = "package"')
+    expect(pin).toContain("${ROOT}/${from}/deploy/unraid/docker-man-template-xml.cjs")
   })
 })
 
@@ -1223,8 +1224,8 @@ describe("the Butler's name follows the image", () => {
     })
     it("is checked before the upgrade changes anything, and fails the pin instead of warning", () => {
       const body = source.slice(source.indexOf("async function upgrade(version, rehearse"), source.indexOf("// ---- verify"))
-      expect(body.indexOf("const pinProblem = templatePinProblem(version)")).toBeGreaterThan(0)
-      expect(body.indexOf("const pinProblem = templatePinProblem(version)")).toBeLessThan(body.indexOf("pauseSupervision()"))
+      expect(body.indexOf('const pinProblem = templatePinProblem(version, "incoming-package")')).toBeGreaterThan(0)
+      expect(body.indexOf('const pinProblem = templatePinProblem(version, "incoming-package")')).toBeLessThan(body.indexOf("pauseSupervision()"))
       const pin = source.slice(source.indexOf("function pinTemplate("), source.indexOf("// Every release pulls"))
       expect(pin).toContain("if (pin.problem) fail(")
       expect(pin).toContain("imageButlerName(image(version))")

@@ -394,7 +394,7 @@ run_detached() { # run_detached <log> <phase> [arguments]
   wait "$pid"
 }
 # The upgrade tool looks in the replay gate for other work under way, so it can't run without that file beside it.
-UPGRADE_FILES=(sanctuary-butler-upgrade.mjs sanctuary-replay-gate.mjs)
+UPGRADE_FILES=(sanctuary-butler-upgrade.mjs sanctuary-replay-gate.mjs docker-man-template-xml.cjs)
 UPGRADE=(node "$STAGE/sanctuary-butler-upgrade.mjs")
 
 if test -n "$UPDATE"; then

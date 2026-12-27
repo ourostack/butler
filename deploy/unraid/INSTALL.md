@@ -67,7 +67,7 @@ He can also read your TV and film files themselves, so he can tell you which aud
 2. Fill in **TV folder** and **Film folder**. Pick only the folders with your shows and films in them, not the whole media share. He can see everything inside.
 3. Click **Apply**. He restarts, which takes a minute or two.
 
-He can only read these folders, and updates keep your choice. To take a folder back, empty its field and click **Apply**. A folder inside `appdata`, `system` or `domains` is never shared by an update, because apps keep their keys there.
+He can only read these folders, and updates keep your choice. To take a folder back, empty its field and click **Apply**. An update leaves out a folder it can't share, such as one that is gone or one inside `appdata`, where apps keep their keys. It ends by naming the folder and saying why.
 
 ## Let someone else talk to him
 
