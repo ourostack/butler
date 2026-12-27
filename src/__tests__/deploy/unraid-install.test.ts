@@ -390,16 +390,32 @@ UPDATE=1 VERSION=0.2.0-alpha.3 IMAGE=img STAGE=/stage VAULT_DATA=/no-vault-here
 say() { echo "say $*"; }; die() { echo "die $*"; exit 1; }
 docker() { echo "docker $*" >&2; }; install() { echo "install $*"; }
 stage_from_image() { echo "stage $*"; }; run_detached() { echo "detached $*"; return ${upgrade}; }
-tool() { echo "tool $*"; return ${verify}; }; UPGRADE=(tool)
+${between("UPGRADE_FILES=(", "UPGRADE=(node")}tool() { echo "tool $*"; return ${verify}; }; UPGRADE=(tool)
 ${block}
 echo "went on to install"`], { encoding: "utf8" })
     const good = run(0, 0)
     expect(good.status, good.stderr).toBe(0)
-    expect(good.stdout).toMatch(/stage sanctuary-butler-upgrade\.mjs\ndetached \S+ upgrade 0\.2\.0-alpha\.3 --no-gate\ntool verify\nsay done\n/u)
+    expect(good.stdout).toMatch(/stage sanctuary-butler-upgrade\.mjs sanctuary-replay-gate\.mjs\ndetached \S+ upgrade 0\.2\.0-alpha\.3 --no-gate\ntool verify\nsay done\n/u)
     expect(good.stdout).not.toContain("went on to install")
     expect(run(1, 0).stdout).toContain("die the update did not finish")
     expect(run(0, 1).stdout).toContain("verify found a problem")
     expect(source).toContain('die "no installed Butler to update; run this without --update to install one"')
+  })
+
+  it("copies every file its programs load from beside themselves, for an install and for an update", () => {
+    const list = between("UPGRADE_FILES=(", "UPGRADE=(node")
+    const calls = source.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("stage_from_image ") && !line.endsWith("{"))
+    expect(calls).toHaveLength(2)
+    for (const call of calls) {
+      const staged = spawnSync("bash", ["-c", `stage_from_image() { printf '%s\\n' "$@"; }\n${list}${call}`], { encoding: "utf8" }).stdout.trim().split("\n")
+      expect(staged).toContain("sanctuary-butler-upgrade.mjs")
+      for (const file of staged.filter((name) => /\.(?:mjs|cjs|js)$/u.test(name))) {
+        const code = fs.readFileSync(path.join(ROOT, "deploy/unraid", file), "utf8")
+        const loads = [...code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)["']\.\/([^"']+)["']/gu)].map((match) => match[1])
+        expect(staged, `${file} loads these from its own folder`).toEqual(expect.arrayContaining(loads))
+        if (file === "sanctuary-butler-upgrade.mjs") expect(loads).toContain("sanctuary-replay-gate.mjs")
+      }
+    }
   })
 
   describe("--uninstall", () => {
