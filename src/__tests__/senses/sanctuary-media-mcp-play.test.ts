@@ -221,6 +221,8 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(both).toMatchObject({ playable: false, reason: "which_title" })
     expect(both.candidates.map((c: any) => [c.title, c.match])).toEqual([["Paper Lantern", "id_only"], ["Glass Orchard", "title_only"]])
     expect(await play({ title: "glass orchard", tmdb_id: 3007 })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3008 }] })
+    requests.push({ id: 10, status: 5, type: "tv", media: { tmdbId: 77, externalServiceId: 1 } })
+    expect(await play({ title: "glass orchard", tmdb_id: 77 })).toMatchObject({ playable: false, reason: "which_title" })
     expect(await play({ title: "lanterne de papier", tmdb_id: 77, kind: "series" })).toMatchObject({ playable: true, title: "Paper Lantern" })
     onJellyfin = [inJellyfin("j", "Movie", "Salt Road")]
     expect(await play({ title: "salt road", tmdb_id: 4 })).toMatchObject({ playable: true, title: "Salt Road" })

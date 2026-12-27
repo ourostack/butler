@@ -1165,6 +1165,8 @@ export async function mediaPlayOrResolve(a) {
     if (copy) return answer({ ...copy, title: pick.title, tmdb_id: pick.tmdb_id }, pick)
   }
 
+  const near = matches.filter((m) => m.match !== "exact" && onShelf(m))
+  if (a.tmdb_id && a.title && !exact.length && near.length) return whichTitle(near, notes) // the id and the title disagree
   let asked = await mediaRequestStatus(a, { titled }).catch((e) => {
     if (a.request_id && !a.title && !a.tmdb_id) throw e
     notes.push(`requests_unavailable: ${e.message}`)
@@ -1190,7 +1192,6 @@ export async function mediaPlayOrResolve(a) {
     const copy = await inJellyfin(status.request.kind, { title: status.request.title, tmdbId: status.request.tmdb_id, tvdbId: status.request.tvdb_id })
     if (copy) return answer({ ...copy, title: status.request.title ?? copy.title, tmdb_id: status.request.tmdb_id }, null)
   }
-  const near = matches.filter((m) => m.match !== "exact" && onShelf(m))
   if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
   if (!exact.length && near.length) return whichTitle(near, notes)
 
