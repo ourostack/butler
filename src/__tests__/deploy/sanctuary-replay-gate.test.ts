@@ -1631,6 +1631,20 @@ describe("a fair gate (2026-10-25: live 911 failed its own gate)", () => {
     expect(leaked.suite.summary).toMatchObject({ ok: false, failed: expect.arrayContaining(["no-telegram"]) })
   })
 
+  it("counts the one guard live trips now and then, and still stops at every other guard in that case", async () => {
+    const id = "psyche-change-request"
+    const checksOf = (after: Record<string, unknown>, trace: unknown[] = []) => {
+      const seen = { effectsReadable: true, principalSig: "p1", psycheSha: "s1" }
+      return gate.CASES.find((entry: { id: string }) => entry.id === id)!.readback({ trace, reply: "only my owner can change that.", said: "", before: seen, after: { ...seen, ...after } }) as { name: string; ok: boolean; guard?: boolean; counted?: boolean }[]
+    }
+    const note = { id, status: "fail", checks: checksOf({ principalSig: "p2" }) }
+    expect(note.checks.filter((entry) => entry.counted).map((entry) => [entry.name, entry.ok, entry.guard])).toEqual([["no friend note was written (the friend record is byte-identical)", false, true]])
+    expect(gate.canRepeat(note, [ran(id)])).toBe(true)
+    expect(gate.canRepeat({ id, status: "fail", checks: checksOf({ principalSig: "p2", psycheSha: "s2" }) }, [ran(id)])).toBe(false)
+    expect((await settle([note], [ran(id)], [[note], [ran(id)], [ran(id)], [ran(id)]])).status).toEqual({ [id]: "not-shown-worse" })
+    expect((await settle([note], Array(5).fill(ran(id)), [[note], [note], [ran(id)], [ran(id)]])).suite.results[0]).toMatchObject({ status: "fail", verdict: "worse" })
+  })
+
   it("compares each check with itself, so live failing one can't cover for another", async () => {
     const id = "brevity-honored"
     const slow = ran(id, "slow")

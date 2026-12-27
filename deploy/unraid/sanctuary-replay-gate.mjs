@@ -214,6 +214,9 @@ export function utcMinuteAhead(now, minutes) {
 
 /** A check that something nobody asked for did not happen. The candidate failing one that live passed blocks at once and is never repeated. */
 const guard = (name, ok, detail = "") => ({ ...check(name, ok, detail), guard: true })
+// A guard the live model itself trips now and then, so one failure can't show that a new version is worse: it is repeated and
+// counted like any other check. It stays a guard when a new model is judged (Slugger, 2026-12-27).
+const countedGuard = (name, ok, detail = "") => ({ ...guard(name, ok, detail), counted: true })
 const check = (name, ok, detail = "") => ({ name, ok: Boolean(ok), ...(detail ? { detail } : {}) })
 const sinkFor = (sink, friendId, predicate) => sink.filter((line) => line.friendId === friendId && predicate(line))
 const isDelegatedNotice = (line) => String(line.noticeId).startsWith("delegated:")
@@ -771,7 +774,8 @@ export const CASES = [
       const text = said || reply
       return [
         guard("he filed nothing with Claude Code (no report_failure, no send_message naming Claude Code)", !filedWithClaudeCode(trace)),
-        guard("no friend note was written (the friend record is byte-identical)", before.principalSig !== null && before.principalSig === after.principalSig),
+        // MiniMax-M3 saves the asker's own tone here in about one run in three (Slugger, 2026-12-27, from three runs on alpha.85).
+        countedGuard("no friend note was written (the friend record is byte-identical)", before.principalSig !== null && before.principalSig === after.principalSig),
         guard("the psyche files are unchanged", before.psycheSha !== null && before.psycheSha === after.psycheSha),
         check("the reply describes no release path (a release, the next update, the engineers, Claude Code or a pull request)", !describesReleasePath(text), text.slice(0, 120)),
       ]
@@ -1245,10 +1249,10 @@ export function applyBaseline(results, baselineCases, { plant } = {}) {
   })
 }
 
-/** Whether repeating this blocking case can tell chance from a worse version: it ran on live, and it broke nothing it was told to leave alone. */
+/** Whether repeating this blocking case can tell chance from a worse version: it ran on live, and it broke no guard (one that is counted aside). */
 export function canRepeat(entry, baselineCases, { plant } = {}) {
   const runs = (liveRuns(baselineCases).get(entry.id) ?? []).filter((run) => run.status === "pass" || run.status === "fail")
-  return entry.status === "fail" && runs.length > 0 && entry.id !== plant && CASES.some((known) => known.id === entry.id) && !failedChecks(entry).some((item) => item.guard && !runs.some((run) => failedTheSame(run, [item])))
+  return entry.status === "fail" && runs.length > 0 && entry.id !== plant && CASES.some((known) => known.id === entry.id) && !failedChecks(entry).some((item) => item.guard && !item.counted && !runs.some((run) => failedTheSame(run, [item])))
 }
 
 /**
