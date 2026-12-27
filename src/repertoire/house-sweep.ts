@@ -442,7 +442,8 @@ function packsOverLimit(agentRoot: string, grabsPayload: unknown, historyPayload
 function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alreadyReported">[] {
   const note = readJson(path.join(agentRoot, "state", "media", "audio-rule-update.json"))
   const risky = note.risky === true
-  if (!(nowMs - Date.parse(text(note.since)) > (risky ? HOUR_MS : AUDIO_RULE_GRACE_DAYS * DAY_MS))) return []
+  // Without a reason it only keeps the order of Unmanic's steps, for a rule that is off.
+  if (!text(note.reason) || !(nowMs - Date.parse(text(note.since)) > (risky ? HOUR_MS : AUDIO_RULE_GRACE_DAYS * DAY_MS))) return []
   const id = "audio-rule:update"
   const reason = note.reason === "busy" || note.reason === "unread" ? note.reason : "failed"
   const waiting = num(note.waiting)

@@ -284,7 +284,7 @@ describe("media MCP: the owner's audio rule", () => {
     unmanic.tasks = 3
     expect(await mod.updateAudioRule()).toBe("busy")
     expect(unmanic.zip).toBeNull()
-    expect(note()).toEqual({ since: expect.any(String), flows: {}, reason: "busy", waiting: 3 })
+    expect(note()).toEqual({ since: expect.any(String), flows: {}, move: [], reason: "busy", waiting: 3, logged: false })
     expect((await mod.mediaAudioRule({})).update).toContain("(3 at the last look)")
     const { since } = note()
     unmanic.version = "1.21ee36cc"
@@ -331,6 +331,70 @@ describe("media MCP: the owner's audio rule", () => {
     expect(await mod.updateAudioRule()).toBe("elsewhere")
     expect([unmanic.settings[1]!.titles_url, unmanic.settings[2]!.titles_url]).toEqual(["", ""])
     expect(await mod.updateAudioRule()).toBe("off")
+  })
+
+  it("lets a later off win over an on that Unmanic is slow to take", async () => {
+    const undo = instead("/settings/library/write", (real) => {
+      undo()
+      const done = real()
+      writeFileSync(stateFile("audio-rule-asked.json"), JSON.stringify({ id: "later", enabled: false }))
+      return done
+    })
+    expect(await set()).toMatchObject({ result: "overtaken" })
+    expect((await mod.mediaAudioRule({})).libraries).toMatchObject([{ rule: "off" }, { rule: "off" }, { rule: "off" }])
+  })
+
+  it("finishes an off that was cut short instead of updating the rule, and leaves a later on alone", async () => {
+    await set()
+    unmanic.version = "1.older"
+    const undo = instead("/plugins/settings/update", (real, body) => { if (body.library_id === 2) throw new Error("reset"); return real() })
+    expect(await set({ enabled: false })).toMatchObject({ result: "failed" })
+    undo()
+    expect(unmanic.settings[2]!.titles_url).not.toBe("")
+    expect(await mod.updateAudioRule()).toBe("off")
+    expect([unmanic.version, unmanic.settings[1]!.titles_url, unmanic.settings[2]!.titles_url]).toEqual(["1.older", "", ""])
+    // Turned on in Unmanic itself since: an off that went through once is not repeated.
+    unmanic.settings[2]!.titles_url = "http://sonarr/api/v3/series"
+    expect(await mod.updateAudioRule()).toBe("updated")
+    expect(unmanic.settings[2]!.titles_url).toBe("http://sonarr/api/v3/series")
+    // Or by an older release, which leaves only its line in the audit file.
+    writeFileSync(auditPath, JSON.stringify({ at: new Date().toISOString(), tool: "media_audio_rule", action: "set", enabled: true }))
+    const asked = { id: "x", enabled: false, at: "2026-01-01T00:00:00.000Z" }
+    writeFileSync(stateFile("audio-rule-asked.json"), JSON.stringify(asked))
+    expect(await mod.updateAudioRule()).toBe("current")
+  })
+
+  it("never calls the rule off when Unmanic doesn't show its settings", async () => {
+    await set()
+    const undo = instead("/plugins/info", () => ({ settings: [] }))
+    expect((await mod.mediaAudioRule({})).libraries[0]).toMatchObject({ rule: expect.stringContaining("can't tell") })
+    expect(await set({ enabled: false })).toMatchObject({ result: "failed", error: "unmanic_rule_unread" })
+    expect(await mod.mediaAudioRule({ action: "fix_shelf" })).toMatchObject({ result: "failed" })
+    undo()
+    expect(await mod.updateAudioRule()).toBe("off")
+  })
+
+  it("checks keys once after a start, so two servers with different ones don't undo each other for ever", async () => {
+    await set()
+    unmanic.settings[1]!.titles_api_key = "old"
+    expect(await mod.updateAudioRule()).toBe("updated")
+    unmanic.settings[1]!.titles_api_key = "another server's"
+    expect(await mod.updateAudioRule()).toBe("current")
+    expect(unmanic.settings[1]!.titles_api_key).toBe("another server's")
+    unmanic.version = "1.older"
+    expect(await mod.updateAudioRule()).toBe("updated")
+  })
+
+  it("keeps an order the household chose after an update that never got to the steps", async () => {
+    await set()
+    unmanic.version = "1.older"
+    unmanic.flow[1]!["worker.process"] = ["encoder", "reorder", RULE]
+    const undo = instead("/plugins/settings/update", () => { throw new Error("reset") })
+    expect(await mod.updateAudioRule()).toBe("failed")
+    undo()
+    unmanic.flow[1]!["worker.process"] = ["reorder", "encoder", RULE]
+    expect(await mod.updateAudioRule()).toBe("updated")
+    expect(unmanic.flow[1]!["worker.process"]).toEqual([RULE, "reorder", "encoder"])
   })
 
   it("never takes an Unmanic it can't read for a rule that is off", async () => {

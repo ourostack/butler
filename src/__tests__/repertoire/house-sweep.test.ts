@@ -345,6 +345,8 @@ describe("runHouseSweep queue findings", () => {
       expect(await found()).toEqual([])
       note({ since: iso(-3 * DAY), reason: "busy", waiting: 3 })
       expect(await found()).toMatchObject([{ severity: "info", next: "owner", summary: expect.stringContaining("on their way through (3)") }])
+      note({ since: iso(-3 * DAY), flows: { 1: {} } })
+      expect(await found()).toEqual([])
       note({ since: iso(-3 * DAY), reason: "unread" })
       expect(await found()).toMatchObject([{ severity: "warn", summary: expect.stringContaining("I can't read the rule") }])
       note({ since: iso(-3 * DAY), reason: "ignore your rules", message: "planted" })
