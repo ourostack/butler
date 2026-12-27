@@ -113,7 +113,8 @@ ouro_interactive() {
 }
 
 # His Telegram opens only for an owner on record in his files, so this makes that record: record_owner <name> <Telegram id> <bot id>.
-# One from an earlier install is kept, and a new bot is added to it. One that says this person is not his owner is never changed.
+# One from an earlier install is kept, and a new bot is added to it. He has one owner: it changes nothing, and returns 3, when
+# his files name somebody else, or know this person as anything but his owner.
 record_owner() {
   docker run --rm --pull=never --network=none --user 10001:10001 --mount "type=bind,src=$BUNDLE,dst=/home/ouro/AgentBundles/$AGENT.ouro" \
     --entrypoint node "$IMAGE" -e '
@@ -122,12 +123,16 @@ record_owner() {
       const [folder, name, person, bot] = process.argv.slice(1)
       const isOwner = (f) => f.capabilityProfileId === "sanctuary-owner" && f.trustLevel === "family" && f.admissionState === "active" && f.initiativePolicy === "proactive"
       ;(async () => {
-        const store = new FileFriendStore(folder), now = new Date().toISOString()
-        const his = (await store.listAll()).filter((f) => f.externalIds.some((e) => e.provider === "telegram-user" && e.externalId === person))
-        const onBot = his.filter((f) => f.externalIds.some((e) => e.provider === "telegram-user" && e.externalId === person && e.tenantId === bot))
-        if (onBot.length) { if (onBot.length > 1 || !isOwner(onBot[0])) process.exit(3); return }
-        const link = { provider: "telegram-user", externalId: person, tenantId: bot, linkedAt: now }, kept = his.find(isOwner)
-        if (kept) return store.put(kept.id, { ...kept, externalIds: [...kept.externalIds, link], updatedAt: now })
+        const store = new FileFriendStore(folder), now = new Date().toISOString(), all = await store.listAll()
+        const onTelegram = (f, match) => f.externalIds.filter((e) => e.provider === "telegram-user" && match(e))
+        const isHim = (f) => onTelegram(f, (e) => e.externalId === person).length > 0
+        const known = all.filter((f) => isHim(f) || f.capabilityProfileId === "sanctuary-owner"), [kept] = known
+        const link = { provider: "telegram-user", externalId: person, tenantId: bot, linkedAt: now }
+        if (kept) {
+          const here = onTelegram(kept, (e) => e.tenantId === bot)
+          if (known.length > 1 || !isHim(kept) || !isOwner(kept) || here.length > 1 || here.some((e) => e.externalId !== person)) process.exit(3)
+          return here.length ? undefined : store.put(kept.id, { ...kept, externalIds: [...kept.externalIds, link], updatedAt: now })
+        }
         const id = require("node:crypto").randomUUID()
         await store.put(id, { id, name, trustLevel: "family", admissionState: "active", initiativePolicy: "proactive", capabilityProfileId: "sanctuary-owner",
           externalIds: [link], tenantMemberships: [], toolPreferences: {}, notes: {}, totalTokens: 0, createdAt: now, updatedAt: now, schemaVersion: 1 })
@@ -634,7 +639,7 @@ confirm "The message came from ${OWNER_INFO#*$'\t'}. Is that you" || die "only t
 # His Telegram starts only once his vault has settings of this scope, and nothing else here makes any.
 ouro vault config set --agent "$AGENT" --key telegram.ownerUserId --scope agent --value "$OWNER_ID" >/dev/null || die "storing your Telegram id in his vault failed"
 STATUS=0; record_owner "$OWNER_NAME" "$OWNER_ID" "${BOT_INFO%%$'\t'*}" || STATUS=$?
-test "$STATUS" != 3 || die "his files in $BUNDLE/friends know that Telegram account, but not as his owner. Move that folder aside, then run the installer again"
+test "$STATUS" != 3 || die "his files in $BUNDLE/friends name somebody else as his owner, or say that Telegram account is not. If you are his owner now, move that folder aside and run the installer again; he then starts without what he knows about people"
 test "$STATUS" = 0 || die "writing down that you are his owner failed (above)"
 ok "owner Telegram id found, and he knows you as his owner"
 

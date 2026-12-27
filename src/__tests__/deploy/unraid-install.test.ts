@@ -4,8 +4,12 @@ import * as http from "node:http"
 import type { AddressInfo } from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
+import { createProductionTelegramRelationshipComposition } from "@harness/senses/telegram"
 import { describe, expect, it } from "vitest"
 import { TEST_HOUSE } from "../fixtures/sanctuary-house"
+import { useRelationshipRoles } from "../test-helpers/relationship-roles"
+
+useRelationshipRoles()
 
 const ROOT = path.resolve(__dirname, "../../..")
 const INSTALLER = path.join(ROOT, "deploy/unraid/install.sh")
@@ -298,26 +302,32 @@ ${part}`], { encoding: "utf8" })
     for (const [ouro, owner, says] of [
       ["return 1", "true", "storing your Telegram id in his vault failed"],
       ["true", "return 1", "writing down that you are his owner failed (above)"],
-      ["true", "return 3", "his files in /his/friends know that Telegram account, but not as his owner. Move that folder aside, then run the installer again"],
+      ["true", "return 3", "his files in /his/friends name somebody else as his owner, or say that Telegram account is not. If you are his owner now, move that folder aside and run the installer again; he then starts without what he knows about people"],
     ]) {
       const refused = run(ouro!, owner!)
       expect([refused.status, refused.stdout]).toEqual([1, `STOPPED ${says}\n`])
     }
   })
 
-  it("writes down who his owner is once, keeps what he knows of them, and never promotes someone else", () => {
+  it("writes down who his owner is once, keeps what he knows of them, and never adds or promotes a second one", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "butler-owner-"))
     const friends = path.join(root, "friends")
     // The container's own work, done here by node with the same friend store: everything up to the image is docker's.
     const script = `set -euo pipefail\nAGENT=butler IMAGE=img BUNDLE="${root}"\ndocker() { while test "$1" != img; do shift; done; shift; local code=$2; shift 3; node -e "$code" "${friends}" "$@"; }\n${between("record_owner() {", "# His folders are his to change")}\nrecord_owner "$@"`
     const record = (...args: string[]) => spawnSync("bash", ["-c", script, "sh", ...args], { cwd: ROOT, encoding: "utf8" }).status
     const known = () => fs.readdirSync(friends).filter((file) => file.endsWith(".json")).map((file) => JSON.parse(fs.readFileSync(path.join(friends, file), "utf8")) as Record<string, unknown> & { externalIds: { externalId: string; tenantId: string }[] })
+    /** His Telegram's own check of the record, which throws when it isn't his owner's. */
+    const opens = (person: string, bot: string) => createProductionTelegramRelationshipComposition("butler", { botToken: `${bot}:secret`, botId: bot, authorizedUserId: person, authorizedChatId: person }, root)
     const change = (fields: object) => {
       const [first] = known()
       fs.writeFileSync(path.join(friends, `${String(first!.id)}.json`), JSON.stringify({ ...first, ...fields }))
     }
     try {
+      fs.copyFileSync(path.join(ROOT, "deploy/unraid/sanctuary.ouro/tool-profiles.json"), path.join(root, "tool-profiles.json"))
+      await expect(opens("42", "7")).rejects.toThrow("Telegram owner Friend must be active")
+      fs.rmSync(friends, { recursive: true }) // looking made it
       expect(record("Sam Lee", "42", "7")).toBe(0)
+      await expect(opens("42", "7")).resolves.toBeDefined()
       expect(known()).toMatchObject([{ name: "Sam Lee", trustLevel: "family", admissionState: "active", initiativePolicy: "proactive", capabilityProfileId: "sanctuary-owner", externalIds: [{ provider: "telegram-user", externalId: "42", tenantId: "7" }] }])
       expect(fs.statSync(friends).mode & 0o077).toBe(0)
       change({ notes: { tea: { value: "green", savedAt: "2026-01-01T00:00:00.000Z" } } })
@@ -328,13 +338,23 @@ ${part}`], { encoding: "utf8" })
       expect(record("Sam Lee", "42", "8")).toBe(0)
       expect(known()).toMatchObject([{ name: "Sam Lee", notes: { tea: { value: "green" } } }])
       expect(known()[0]!.externalIds.map((id) => id.tenantId)).toEqual(["7", "8"])
-      change({ admissionState: "revoked" })
-      const revoked = known()
-      expect(record("Sam Lee", "42", "8")).toBe(3)
-      expect(known()).toEqual(revoked)
-      // A different person is a different record.
-      expect(record("Kim", "43", "8")).toBe(0)
-      expect(known()).toHaveLength(2)
+      await expect(opens("42", "8")).resolves.toBeDefined()
+      const refuses = (person: string, bot: string) => {
+        const kept = known()
+        expect(record("Kim", person, bot)).toBe(3)
+        expect(known()).toEqual(kept)
+      }
+      // He has an owner, so a different person isn't added beside them: his events need exactly one.
+      refuses("43", "8")
+      // Two people on one record is nobody his Telegram would accept.
+      const [owner] = known()
+      change({ externalIds: [...owner!.externalIds, { ...owner!.externalIds[0], externalId: "43" }] })
+      refuses("42", "7")
+      change({ externalIds: owner!.externalIds, admissionState: "revoked" })
+      refuses("42", "8")
+      refuses("42", "9")
+      change({ admissionState: "active", trustLevel: "friend", capabilityProfileId: "sanctuary-household" })
+      refuses("42", "9")
       fs.rmSync(friends, { recursive: true })
       fs.writeFileSync(friends, "")
       expect(record("Sam Lee", "42", "7")).toBe(1)
