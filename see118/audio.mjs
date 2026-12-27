@@ -31,7 +31,7 @@ for (const id of PL) {
   const index = await http(`https://api.github.com/repos/Unmanic/unmanic-plugins/contents/${id}?ref=repo`, { headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } })
   const f = index.find((x) => x.name.endsWith(".zip")); const zip = Buffer.from(await (await fetch(f.download_url)).arrayBuffer())
   const body = Buffer.concat([Buffer.from(`--see\r\nContent-Disposition: form-data; name="fileName"; filename="${f.name}"\r\nContent-Type: application/zip\r\n\r\n`), zip, Buffer.from("\r\n--see--\r\n")])
-  await until(`plugin ${f.name}`, async () => { const r = await fetch("http://unmanic:8888/unmanic/api/v2/upload/plugin/file", { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body }); console.log("plugin", f.name, r.status); return r.ok }, { tries: 10 })
+  await until(`plugin ${f.name}`, async () => { const r = await fetch("http://unmanic:8888/unmanic/api/v2/upload/plugin/file", { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body }); console.log("plugin", f.name, r.status); return r.ok }, { tries: 40 })
 }
 const lib = async (id, name, path) => U("/settings/library/write", { library_config: { id, name, path, enable_scanner: SCANS, enable_inotify: true, priority_score: 0, tags: [], locked: false, enable_remote_only: false }, plugins: { enabled_plugins: PL.map((plugin_id) => ({ library_id: id, plugin_id, name: plugin_id, description: "", icon: "", has_config: false })) } })
 // Unmanic takes a moment to know a plugin it was just given

@@ -51,6 +51,7 @@ const facts = []
 async function look(label) {
   for (const app of [sonarr, radarr]) await command(app, { name: "RefreshMonitoredDownloads" })
   await sleep(4000)
+  const films = await radarr("/movie")
   const q = { sonarr: await queue(sonarr), radarr: await queue(radarr) }
   say(`${label}: what Sonarr and Radarr say`); console.log([...brief(q.sonarr), "--- Radarr", ...brief(q.radarr)].join("\n"))
   const [one, two] = ask([{ tool: "house_sweep (its report only)" }, { tool: "house_sweep (its report only)" }]).map((x) => x.result)
@@ -58,7 +59,7 @@ async function look(label) {
   say(`${label}: his house sweep`); show(one); console.log("asked twice, the same report:", JSON.stringify(one) === JSON.stringify(two))
   for (const app of ["sonarr", "radarr"]) for (const r of q[app]) {
     const f = one.findings.filter((x) => x.id.endsWith(`:${app}:${r.id}`)), text = f.map((x) => x.summary).join(" // ")
-    const reasons = (r.statusMessages ?? []).flatMap((m) => m.messages), shelf = app === "sonarr" ? r.episodeHasFile : r.movie?.hasFile
+    const reasons = (r.statusMessages ?? []).flatMap((m) => m.messages), shelf = app === "sonarr" ? r.episodeHasFile : films.find((x) => x.id === r.movieId)?.hasFile
     const offer = f.map((x) => x.fix).filter(Boolean); let dry
     if (r.sizeleft === 0 && offer.length) dry = ask(offer.map((o) => ({ who: "family", tool: o.tool, args: { ...(o.args ?? {}), dry_run: true } }))).map((x) => x.result)
     facts.push({ look: label[0], app, download: r.title, state: `${r.status}/${r.trackedDownloadState}/${r.trackedDownloadStatus}`, left: r.sizeleft, app_says_on_shelf: shelf, rows: f.length, group: f.map((x) => x.id.split(":")[0]).join(), next: f.map((x) => x.next).join(), called_stuck: /stuck at/.test(text), gives_apps_reason: reasons.length ? reasons.every((m) => text.includes(m.slice(0, 40))) : "app gave none", only_its_name: new RegExp(`\\): ${r.title}$`).test(text), offers: offer.map((o) => o.tool).join(), says: text, dry })
@@ -70,6 +71,8 @@ const tin = await addFilm(770003, "Tin Compass"), kite = await addFilm(770006, "
 // the shelf first, so that a finished copy is refused and not taken
 onShelf("tv/Lantern Road/Season 1/Lantern Road - S01E01 - The Gate WEBDL-1080p.mkv"); onShelf("tv/Lantern Road/Season 1/Lantern Road - S01E02 - The Frost WEBDL-1080p.mkv"); onShelf("tv/Lantern Road/Season 2/Lantern Road - S02E01 - The Return WEBDL-1080p.mkv")
 onShelf("movies/The Paper Harbour (2024)/The Paper Harbour (2024) WEBDL-1080p.mkv"); onShelf("movies/Tin Compass (2024)/Tin Compass (2024) WEBDL-1080p.mkv")
+// Sonarr can put its own size limits back just after it starts, so set them until they hold
+for (const app of [sonarr, radarr]) await until("no size limits", async () => { const d = await app("/qualitydefinition"); if (d.every((x) => !x.minSize)) { await sleep(5000); return (await app("/qualitydefinition")).every((x) => !x.minSize) } await app("/qualitydefinition/update", { method: "PUT", body: d.map((x) => ({ ...x, minSize: 0 })) }); return false }, { tries: 20 })
 // grabbed before Sonarr and Radarr know about those copies, as at home when a second copy is already on its way
 await push(L("S01E01.480p"), { id: {}, age: 10 })
 await push(L("S01E04.1080p"), { id: {}, age: 10, files: notes })
