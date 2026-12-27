@@ -5,7 +5,7 @@ set -euo pipefail
 V=$1; HERE=$(cd "$(dirname "$0")" && pwd)
 export IMAGE=ghcr.io/ourostack/butler:0.2.0-alpha.$V A=/mnt/user/appdata/ouro-butler
 RT=$A/runtime/.ouro-cli; B=$A/agent/sanctuary.ouro
-docker pull -q "$IMAGE" >/dev/null
+bash "$HERE/pull.sh" "$IMAGE" >/dev/null
 mkdir -p /srv/see/out /srv/brain; echo '[]' > /srv/brain/plan.json
 { echo "asked for: $IMAGE"; docker image inspect --format 'digest: {{index .RepoDigests 0}}  built: {{.Created}}' "$IMAGE"
   docker run --rm --entrypoint node "$IMAGE" -p '"package.json in the image: "+require("/opt/ouro/package.json").version+", harness "+require("/opt/ouro/node_modules/@ouro.bot/cli/package.json").version'; } | tee /srv/see/out/which-copy.txt

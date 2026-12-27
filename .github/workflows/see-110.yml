@@ -43,6 +43,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - run: see110/pull.sh node:22-bookworm-slim lscr.io/linuxserver/sonarr:latest lscr.io/linuxserver/radarr:latest josh5/unmanic:0.4.0 vaultwarden/server:1.38.0-alpine
       - run: see87/up.sh ${{ matrix.v }} sonarr radarr unmanic
       - run: sudo -E env "PATH=$PATH" bash see110/house.sh ${{ matrix.v }}
       - name: Look
@@ -72,6 +73,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - run: see110/pull.sh node:22-bookworm-slim lscr.io/linuxserver/sonarr:latest lscr.io/linuxserver/radarr:latest lscr.io/linuxserver/qbittorrent:latest jellyfin/jellyfin:10.11.11
       - run: see87/up.sh ${{ matrix.v }} sonarr radarr qbit jellyfin
       - name: Look
         run: |
@@ -86,3 +88,61 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "media-${{ matrix.v }}", path: /srv/see/out }
+  tacit:
+    if: contains(github.event.head_commit.message, '[tacit]')
+    name: release check, tacit, on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [87, 92]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see110/pull.sh vaultwarden/server:1.38.0-alpine
+      - run: sudo -E env "PATH=$PATH" bash see110/house.sh ${{ matrix.v }}
+      - name: Look
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see110/check.mjs tacit 2>&1 | tee look.txt
+      - name: Logs
+        if: always()
+        run: |
+          { echo "### alpha.${{ matrix.v }}"; echo '```'; cat /srv/see/out/which-copy.txt; grep -A400 '### In short' look.txt; echo '```'; } | cut -c1-1500 >> "$GITHUB_STEP_SUMMARY"
+          sudo tail -n 60 /srv/brain/log.ndjson | cut -c1-400 || true
+          docker logs --tail 50 ouro-butler 2>&1 | cut -c1-300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "tacit-${{ matrix.v }}", path: /srv/see/out }
+  outbox:
+    if: contains(github.event.head_commit.message, '[outbox]')
+    name: release check, outbox, on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [89, 92]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see110/pull.sh vaultwarden/server:1.38.0-alpine
+      - run: sudo -E env "PATH=$PATH" bash see110/house.sh ${{ matrix.v }}
+      - name: Look
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see110/check.mjs outbox 2>&1 | tee look.txt
+      - name: Logs
+        if: always()
+        run: |
+          { echo "### alpha.${{ matrix.v }}"; echo '```'; cat /srv/see/out/which-copy.txt; grep -A400 '### In short' look.txt; echo '```'; } | cut -c1-1500 >> "$GITHUB_STEP_SUMMARY"
+          sudo tail -n 60 /srv/brain/log.ndjson | cut -c1-400 || true
+          docker logs --tail 50 ouro-butler 2>&1 | cut -c1-300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "outbox-${{ matrix.v }}", path: /srv/see/out }
