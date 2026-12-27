@@ -112,6 +112,28 @@ ouro_interactive() {
     --entrypoint node "$IMAGE" /opt/ouro/dist/heart/daemon/ouro-entry.js "$@" < "$TTY"
 }
 
+# His Telegram opens only for an owner on record in his files, so this makes that record: record_owner <name> <Telegram id> <bot id>.
+# One from an earlier install is kept, and a new bot is added to it. One that says this person is not his owner is never changed.
+record_owner() {
+  docker run --rm --pull=never --network=none --user 10001:10001 --mount "type=bind,src=$BUNDLE,dst=/home/ouro/AgentBundles/$AGENT.ouro" \
+    --entrypoint node "$IMAGE" -e '
+      process.umask(0o077)
+      const { FileFriendStore } = require("@ouro.bot/cli/extension/friends")
+      const [folder, name, person, bot] = process.argv.slice(1)
+      const isOwner = (f) => f.capabilityProfileId === "sanctuary-owner" && f.trustLevel === "family" && f.admissionState === "active" && f.initiativePolicy === "proactive"
+      ;(async () => {
+        const store = new FileFriendStore(folder), now = new Date().toISOString()
+        const his = (await store.listAll()).filter((f) => f.externalIds.some((e) => e.provider === "telegram-user" && e.externalId === person))
+        const onBot = his.filter((f) => f.externalIds.some((e) => e.provider === "telegram-user" && e.externalId === person && e.tenantId === bot))
+        if (onBot.length) { if (onBot.length > 1 || !isOwner(onBot[0])) process.exit(3); return }
+        const link = { provider: "telegram-user", externalId: person, tenantId: bot, linkedAt: now }, kept = his.find(isOwner)
+        if (kept) return store.put(kept.id, { ...kept, externalIds: [...kept.externalIds, link], updatedAt: now })
+        const id = require("node:crypto").randomUUID()
+        await store.put(id, { id, name, trustLevel: "family", admissionState: "active", initiativePolicy: "proactive", capabilityProfileId: "sanctuary-owner",
+          externalIds: [link], tenantMemberships: [], toolPreferences: {}, notes: {}, totalTokens: 0, createdAt: now, updatedAt: now, schemaVersion: 1 })
+      })().catch((e) => { console.error(e.message); process.exit(1) })' "/home/ouro/AgentBundles/$AGENT.ouro/friends" "$@" >/dev/null
+}
+
 # His folders are his to change, so root never reads or writes there itself: a link he left could point it anywhere.
 as_butler() { setpriv --reuid 10001 --regid 10001 --clear-groups "$@"; }
 # Write a private file of his from stdin. Nothing on stdin means what made it failed, so the old file stays.
@@ -611,7 +633,10 @@ OWNER_ID=${OWNER_INFO%%$'\t'*}
 confirm "The message came from ${OWNER_INFO#*$'\t'}. Is that you" || die "only the owner should message the bot during install; run the installer again"
 # His Telegram starts only once his vault has settings of this scope, and nothing else here makes any.
 ouro vault config set --agent "$AGENT" --key telegram.ownerUserId --scope agent --value "$OWNER_ID" >/dev/null || die "storing your Telegram id in his vault failed"
-ok "owner Telegram id found, and stored in his vault"
+STATUS=0; record_owner "$OWNER_NAME" "$OWNER_ID" "${BOT_INFO%%$'\t'*}" || STATUS=$?
+test "$STATUS" != 3 || die "his files in $BUNDLE/friends know that Telegram account, but not as his owner. Move that folder aside, then run the installer again"
+test "$STATUS" = 0 || die "writing down that you are his owner failed (above)"
+ok "owner Telegram id found, and he knows you as his owner"
 
 "${UPGRADE[@]}" preflight "$VERSION" --fresh || die "preflight found a problem (above); nothing has been installed yet"
 "${UPGRADE[@]}" prepare "$VERSION" --fresh --owner-id "$OWNER_ID" || die "prepare found a problem (above)"

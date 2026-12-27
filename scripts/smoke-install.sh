@@ -79,6 +79,13 @@ echo "== the installer can store the owner's Telegram id, which this install sto
 his vault config status --agent butler --scope agent | tee "$SHIMS/output"
 wants telegram.ownerUserId
 
+echo "== and can write down who his owner is, once however often it runs"
+for _ in 1 2; do
+  root env AGENT=butler IMAGE="$IMAGE" BUNDLE="$BUNDLE" bash -c "set -euo pipefail; $(sed -n '/^record_owner() {/,/^}/p' "$ROOT/deploy/unraid/install.sh"); record_owner Sam 42 1"
+done
+sudo sh -c "cat $BUNDLE/friends/*.json" | tee "$SHIMS/output"
+test "$(grep -c '"capabilityProfileId": "sanctuary-owner"' "$SHIMS/output")" = 1 || { echo "::error::expected one owner on record" >&2; exit 1; }
+
 echo "== the root service's own way of reading the vault works on it"
 root docker run --rm -i --pull=never --network host --user 0:0 --read-only --cap-drop=ALL --cap-add=DAC_OVERRIDE --security-opt=no-new-privileges --entrypoint /bin/sh \
   --mount "type=bind,src=$RUNTIME,dst=/home/ouro/.ouro-cli,readonly" --mount "type=bind,src=$RUNTIME/bitwarden,dst=/home/ouro/.bw-src,readonly" \
