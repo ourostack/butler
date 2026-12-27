@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [85, 91]
+        v: [85, 92]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     continue-on-error: true
@@ -55,7 +55,34 @@ jobs:
         run: |
           sudo tail -n 40 /srv/brain/log.ndjson | cut -c1-500 || true
           docker logs --tail 60 ouro-butler 2>&1 | cut -c1-400
-          sudo cat /mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/agent.json | head -c 2500
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "turn-${{ matrix.v }}", path: /srv/see/out }
+  media:
+    if: contains(github.event.head_commit.message, '[media]')
+    name: languages, grabs and blocked imports on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [86, 88, 92]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see87/up.sh ${{ matrix.v }} sonarr radarr qbit jellyfin
+      - name: Look
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see110/media.mjs 2>&1 | tee look.txt
+      - name: Logs
+        if: always()
+        run: |
+          { echo "### alpha.${{ matrix.v }}"; echo '```'; cat /srv/see/out/which-copy.txt; grep -A400 '### In short' look.txt; echo '```'; } | cut -c1-900 >> "$GITHUB_STEP_SUMMARY"
+          for c in sonarr radarr; do echo "== $c"; docker logs "$c" 2>&1 | grep -iE 'warn|error' | tail -25 | cut -c1-300; done
+          docker logs extra 2>&1 | tail -40 | cut -c1-300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "media-${{ matrix.v }}", path: /srv/see/out }
