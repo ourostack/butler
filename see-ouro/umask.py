@@ -28,7 +28,7 @@ def body(mask, level):
             r["write_file tool (the daemon's own write)"] = {"tool said": [o[:300] for o in out], "modes": modes(base / "by-tool")}
             old = base / "checkout"; old.mkdir(exist_ok=True)
             for n, m in (("plain.txt", 0o644), ("run.sh", 0o755)): (old / n).write_text("one\ntwo\n"); os.chmod(old / n, m)
-            ed = [("edit_file", {"path": str(old / n), "old_text": "two", "new_text": "three", "old_string": "two", "new_string": "three"}) for n in ("plain.txt", "run.sh")] + [("write_file", {"path": str(old / "plain.txt"), "content": "all new\n"})]
+            ed = [("edit_file", {"path": str(old / n), "old": "two", "new": "three"}) for n in ("plain.txt", "run.sh")] + [("write_file", {"path": str(old / "plain.txt"), "content": "all new\n"})]
             before = modes(old); out, _, _ = ask(w, "Please edit two files", ed)
             r["edit_file and write_file on files that were 644 and 755"] = {"tool said": [o[:300] for o in out], "modes": {"before": before, "after": modes(old)}}
             if level == "family": L.wait_until(lambda: (base / "habit/folder/in.sh").exists(), 60); r["a habit's shell"] = {"tool said": [], "modes": modes(base / "habit")}
