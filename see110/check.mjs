@@ -65,7 +65,7 @@ if (PART === "tacit") {
     const name = "kettle_0"; plan([tick(name, "yes"), { when: "tell me when the kettle is done", steps: [{ name: "await_condition", args: { name, condition: "the kettle is done", cadence: "1m", max_age: "2h" } }], say: "I will." }])
     const c = randomUUID(); console.log("probe:", (await send(fern, "tell me when the kettle is done", c)).text)
     const ok = await until("the kettle", () => fs.existsSync(doneFile(name)), 200); note("an await finishes here", String(Boolean(ok)))
-    for (const l of brainLog().slice(-14)) console.log(JSON.stringify(l).slice(0, 1500)); if (!ok) process.exit(1)
+    for (const l of brainLog().slice(0, 40)) console.log(JSON.stringify(l).slice(0, 1700)); console.log("brain calls:", brainLog().length); if (!ok) process.exit(1)
   }
   const mine = fs.readdirSync("/mnt/user/appdata/ouro-butler/replay-client"); console.log("the check's own files:", mine.join(" "))
   await round("A failure report, one real person's await finishes", "failure-report")

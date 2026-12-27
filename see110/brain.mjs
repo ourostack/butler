@@ -5,7 +5,7 @@ import http from "node:http"; import fs from "node:fs"
 const flat = (c) => typeof c === "string" ? c : (c ?? []).map((b) => b.type === "text" ? b.text : b.type === "tool_result" ? "" : "").join("\n")
 const log = (o) => fs.appendFileSync("/brain/log.ndjson", JSON.stringify({ at: new Date().toISOString(), ...o }) + "\n")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-let n = 0
+let n = 0, refused = 0
 function decide(body) {
   const plans = [...JSON.parse(fs.readFileSync("/brain/plan.json", "utf8")), { when: "await tick: (\\S+) —", steps: [{ name: "resolve_await", args: { name: "$1", verdict: "no", observation: "Not yet." } }], say: "done" }]
   const msgs = body.messages ?? []; let at = -1, plan, m
@@ -15,8 +15,11 @@ function decide(body) {
   if (!plan) return { ...end("Nothing to do."), why: "no plan" }
   const calls = msgs.slice(at).filter((x) => x.role === "assistant").flatMap((x) => Array.isArray(x.content) ? x.content.filter((b) => b.type === "tool_use") : [])
   const done = calls.filter((c) => !["find_tools", "settle", "rest"].includes(c.name)), step = plan.steps?.[done.length]
-  // A refused rest must not be tried for ever: after three, say so in words and stop.
-  if (calls.filter((c) => c.name === "rest").length >= 3) return { say: plan.say ?? "Done.", why: "rest refused three times" }
+  // Work the Butler holds for somebody must be handed back before he may rest: hand back the first item the refusal is about.
+  const all_ = JSON.stringify([body.system, msgs]), frame = all_.lastIndexOf("[internal: current held work items"), held = frame < 0 ? null : /- \[([^\]\s]+)\] ([^"\\]{0,80})/.exec(all_.slice(frame))
+  const last = JSON.stringify(msgs.at(-1)?.content ?? "")
+  if (/held-work-unsurfaced/.test(last) && held && all.has("surface")) return { name: "surface", args: { delegationId: held[1], content: plan.say ?? "Done." }, why: `held for ${held[2]}: ${all_.slice(frame, frame + 900)}` }
+  if (/rejected:|code: [a-z-]+\)/.test(last) && ++refused > 40) return { say: plan.say ?? "Done.", why: "refused too often" }
   if (!step) return { ...end(plan.say ?? "Done."), why: plan.when }
   const fill = (v) => typeof v === "string" ? v.replace(/\$(\d)/g, (_, d) => m[d] ?? "") : Array.isArray(v) ? v.map(fill) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v
   if (!have.has(step.name) && !calls.some((c) => c.name === "find_tools" && JSON.stringify(c.input).includes(step.name))) { if (have.has("find_tools")) return { name: "find_tools", args: { query: `select:${step.name}` }, why: plan.when }; if (!all.has(step.name)) return { ...end(`I have no tool ${step.name}.`), why: "no such tool" } }
