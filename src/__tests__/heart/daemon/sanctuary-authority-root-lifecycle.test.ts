@@ -1626,7 +1626,7 @@ describe("in-place authority upgrade", () => {
       f.write(`${rootPath}/incoming-request.json`, nextRequest)
       upgradeSnapshot = snapshotDirectory(f.rootOptions.prefix)
     }
-    const resident = { image: digest("new-image"), reference: currentReference, running: true, exists: true, healthy: "healthy" }
+    const resident = { image: digest("new-image"), reference: currentReference, running: true, exists: true, healthy: "healthy", restarts: 0 }
     const bundleOps: string[] = []
     let pendingMigration = false
     /** `notHis` is what find prints after a failed chown: a file that isn't the Butler's, nothing, or null when find fails too. */
@@ -1665,7 +1665,7 @@ describe("in-place authority upgrade", () => {
         }
         if (args[0] === "ps") return resident.exists ? `${JSON.stringify({ Names: "ouro-butler" })}\n` : ""
         if (args[0] === "inspect") return JSON.stringify([{
-          Name: "/ouro-butler", Image: resident.image, State: { Running: resident.running, Health: { Status: resident.healthy } },
+          Name: "/ouro-butler", Image: resident.image, State: { Running: resident.running, Health: { Status: resident.healthy } }, RestartCount: resident.restarts,
           Config: { User: "10001:10001", Env: [], Image: resident.reference },
           Mounts: [{ Source: bundle, Destination: "/home/ouro/AgentBundles/sanctuary.ouro", RW: true }, { Source: "/run/ouro-authority", Destination: "/run/ouro-authority", RW: false }],
         }])
@@ -1882,6 +1882,31 @@ describe("in-place authority upgrade", () => {
     await vi.advanceTimersByTimeAsync(100)
     await expect(rollback).resolves.toBe(true)
     expect(f.resident.reference).toBe(currentReference)
+  })
+
+  const crashLog = [
+    "\u001b[36m05:54:36 INFO [daemon] prepared the bundle {}\u001b[0m",
+    `\u001b[31m05:54:36 ERROR [daemon] daemon tombstone written: startupFailurePublic {"errorMessage":"Provider checks need attention"}\u001b[0m`,
+    "\u001b[31m05:54:36 ERROR [daemon] Provider checks need attention",
+    "butler: outward provider example / model-1 failed live check with 12345678:abcdefghijklmnopqrstuvwxyz",
+    `  human-choice: ouro repair --agent butler {"error":"Provider checks need attention\\nbutler: failed"}\u001b[0m`,
+    "\u001b[36m05:54:37 INFO [daemon] stopping {}\u001b[0m",
+  ].join("\n")
+  it.each([
+    ["its error", () => crashLog, "Its last error: Provider checks need attention; butler: outward provider example / model-1 failed live check with [token]; human-choice: ouro repair --agent butler"],
+    ["that its log has none", () => "05:54:36 INFO [daemon] starting {}", "Its last error: none in its log"],
+    ["that its log can't be read", () => { throw new Error("docker logs failed") }, "Its last error: its log could not be read"],
+  ])("stops waiting at the new Butler's first restart and says %s, then puts the old one back", async (_what, log, says) => {
+    const f = await upgradeFixture()
+    const docker = host.exec.getMockImplementation()!
+    host.exec.mockImplementation((file: string, args: string[], options: unknown) => file === "/bin/sh" && args[1]?.includes("docker logs") ? log() : docker(file, args, options))
+    f.resident.healthy = "starting"
+    f.resident.restarts = 1
+    await expect(f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: nextReference })).rejects.toThrow(says)
+    // A predecessor has nothing to fall back to: a restart of its own doesn't end its wait.
+    f.resident.healthy = "healthy"
+    await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
+    expect(f.resident).toMatchObject({ reference: currentReference, running: true })
   })
 
   it("lets only a rollback continue a rollback that stopped partway", async () => {

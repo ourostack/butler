@@ -120,6 +120,8 @@ interface Container {
   Name: string
   Image: string
   State: { Running: boolean; Health?: { Status: string } }
+  /** How often Docker restarted it by itself since it was last started by hand. */
+  RestartCount?: number
   Config: { User: string; Env: string[]; Image?: string }
   Mounts: { Source: string; Destination: string; RW: boolean }[]
 }
@@ -1070,12 +1072,38 @@ export class SanctuaryAuthorityRootLifecycle {
     fs.rmSync(path.join(directory, "window.json"), { force: true, recursive: true })
   }
 
-  /** Start the gateway, then the resident, and prove both. */
+  /**
+   * Start the gateway, then the resident, and prove both. A new resident that exits while starting is over: the wait ends
+   * at Docker's first restart, with the resident's own error, so the rollback begins at once. A predecessor being put back
+   * has nothing to fall back to, so it gets its whole budget.
+   */
   async #startUpgraded(readyTimeoutMs = RESIDENT_READY_TIMEOUT_MS): Promise<void> {
     this.#runtimeDirectories()
     await this.#startGateway()
     this.#docker(["start", "ouro-butler"])
-    await this.#wait(async () => this.#target().State.Running && this.#target().State.Health?.Status === "healthy" && await this.#ready(), readyTimeoutMs)
+    await this.#wait(async () => {
+      if (readyTimeoutMs === RESIDENT_READY_TIMEOUT_MS) this.#refuseCrashedStart()
+      return this.#target().State.Running && this.#target().State.Health?.Status === "healthy" && await this.#ready()
+    }, readyTimeoutMs)
+  }
+
+  #refuseCrashedStart(): void {
+    if (!this.#target().RestartCount) return
+    throw new Error(`The new Butler exited while starting, so the wait for it ended. Its last error: ${this.#residentError()}`)
+  }
+
+  /** The resident's last logged error on one line, with anything token-shaped masked. */
+  #residentError(): string {
+    // `docker logs` splits the container's two streams, and the error may be on either.
+    let log: string
+    try {
+      log = execFileSync("/bin/sh", ["-c", "/usr/bin/docker logs --tail 200 ouro-butler 2>&1"], { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] })
+    } catch { return "its log could not be read" }
+    // An entry runs until the next line that starts with a time; the tombstone's entry only repeats the error as JSON.
+    const entries = log.replace(/\u001b\[[0-9;]*m/gu, "").split(/\n(?=\d{2}:\d{2}:\d{2} )/u)
+    const error = entries.filter((entry) => / ERROR /u.test(entry) && !entry.includes("daemon tombstone written")).at(-1)
+    if (error === undefined) return "none in its log"
+    return error.replace(/^\S+ ERROR \[[^\]]*\] /u, "").replace(/ \{"error":[\s\S]*$/u, "").replace(/[0-9]{5,}:[A-Za-z0-9_-]{20,}/gu, "[token]").split("\n").map((line) => line.trim()).filter(Boolean).join("; ")
   }
 
   #removeTree(absolute: string): void {
