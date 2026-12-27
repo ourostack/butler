@@ -609,10 +609,8 @@ OWNER_INFO=$(node -e '
   })()' "$AUTHORITY/incoming-token") || die "no message reached the bot; run the installer again and message the bot when asked"
 OWNER_ID=${OWNER_INFO%%$'\t'*}
 confirm "The message came from ${OWNER_INFO#*$'\t'}. Is that you" || die "only the owner should message the bot during install; run the installer again"
-# His Telegram starts only once this part of his vault exists, and updates read his owner's id from it.
-for KEY in telegramAuthorizedUserId telegramAuthorizedChatId; do
-  ouro vault config set --agent "$AGENT" --key "$KEY" --scope agent --value "$OWNER_ID" >/dev/null || die "storing your Telegram id in his vault failed"
-done
+# His Telegram starts only once his vault has settings of this scope, and nothing else here makes any.
+ouro vault config set --agent "$AGENT" --key telegram.ownerUserId --scope agent --value "$OWNER_ID" >/dev/null || die "storing your Telegram id in his vault failed"
 ok "owner Telegram id found, and stored in his vault"
 
 "${UPGRADE[@]}" preflight "$VERSION" --fresh || die "preflight found a problem (above); nothing has been installed yet"

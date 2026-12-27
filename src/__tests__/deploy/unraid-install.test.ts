@@ -292,7 +292,8 @@ ${part}`], { encoding: "utf8" })
     const block = between("# His Telegram starts only once", '"${UPGRADE[@]}" preflight "$VERSION" --fresh')
     const script = (ouro: string) => `set -euo pipefail\nAGENT=butler OWNER_ID=42\nok() { echo "ok $*"; }; die() { echo "STOPPED $*"; exit 1; }\nouro() { ${ouro}; }\n${block}`
     const calls = spawnSync("bash", ["-c", script('echo "$@" >&2')], { encoding: "utf8" })
-    expect(calls.stderr.trim().split("\n")).toEqual(["telegramAuthorizedUserId", "telegramAuthorizedChatId"].map((key) => `vault config set --agent butler --key ${key} --scope agent --value 42`))
+    // smoke-install.sh runs this same line against the real command, which refuses names it doesn't know.
+    expect(calls.stderr).toBe("vault config set --agent butler --key telegram.ownerUserId --scope agent --value 42\n")
     expect(calls.stdout).toBe("ok owner Telegram id found, and stored in his vault\n")
     const refused = spawnSync("bash", ["-c", script("return 1")], { encoding: "utf8" })
     expect([refused.status, refused.stdout]).toEqual([1, "STOPPED storing your Telegram id in his vault failed\n"])

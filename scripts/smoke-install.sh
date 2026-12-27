@@ -73,6 +73,12 @@ wants "ok   vault ready"
 his vault config status --agent butler --scope machine | tee "$SHIMS/output"
 wants smoke.test
 
+echo "== the installer can store the owner's Telegram id, which this install stops short of"
+(AGENT=butler OWNER_ID=42; ouro() { his "$@"; }; die() { echo "::error::$*" >&2; exit 1; }
+  source <(grep -- '--key telegram.ownerUserId' "$ROOT/deploy/unraid/install.sh"))
+his vault config status --agent butler --scope agent | tee "$SHIMS/output"
+wants telegram.ownerUserId
+
 echo "== the root service's own way of reading the vault works on it"
 root docker run --rm -i --pull=never --network host --user 0:0 --read-only --cap-drop=ALL --cap-add=DAC_OVERRIDE --security-opt=no-new-privileges --entrypoint /bin/sh \
   --mount "type=bind,src=$RUNTIME,dst=/home/ouro/.ouro-cli,readonly" --mount "type=bind,src=$RUNTIME/bitwarden,dst=/home/ouro/.bw-src,readonly" \
