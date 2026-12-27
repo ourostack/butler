@@ -483,12 +483,12 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         })
       })
 
-      it("says how many finished downloads its summary leaves out", async () => {
+      it("leaves only spare copies out of a long summary, and says how many", async () => {
         queues.sonarr = Array.from({ length: 7 }, (_, i) => blocked({ id: i + 1, downloadId: `d${i}`, episodeId: i === 6 ? 72 : 71 }))
         answer("/api/v3/episode", [{ id: 71, seasonNumber: 1, episodeNumber: 2, hasFile: true, episodeFile: file("eng") }, { id: 72, seasonNumber: 1, episodeNumber: 3, hasFile: false }])
         const { summary } = await mod.mediaQueue({ kind: "series", service_id: 7 })
-        expect(summary).toContain("0 stalled. S01E03 has finished downloading but Sonarr won't put it on the shelf, and no other copy is there.")
-        expect(summary).toMatch(/2 more finished downloads weren't imported either; ask about each by its title before clearing it\.$/u)
+        expect(summary).toContain("S01E03 has finished downloading but Sonarr won't put it on the shelf, and no other copy is there.")
+        expect(summary).toMatch(/ Also finished: 1 more, each another copy of what is already on the shelf\.$/u)
       })
 
       it("says not to clear the copy in the original language when the one on the shelf starts with a dub", async () => {

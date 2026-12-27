@@ -1325,22 +1325,23 @@ function packSummary(f, app) {
     + (here.length ? ` ${listed(here)} ${are(here)} already on the shelf and can be watched now.${better}` : "")
 }
 
-const SUMMARY_DOWNLOADS = 5
+const SUMMARY_SPARES = 5
 
 /** What to say about the downloads that finished and weren't imported, one entry for each download. */
 function finishedSummary(finished) {
+  // Only a plain spare is ever left out, never one that may be the only copy or the better one.
+  const spare = (f) => f.on_shelf === true && !f.may_be_better && !f.episodes?.some((e) => e.may_be_better)
+  let spares = 0
   const blocked = finished.filter((f) => f.import_blocked)
-  // When some must be left out, the ones that may be the only copy come first.
-  const rank = (f) => (f.on_shelf === false ? 0 : f.on_shelf === null ? 1 : 2)
-  if (blocked.length > SUMMARY_DOWNLOADS) blocked.sort((a, b) => rank(a) - rank(b))
-  return blocked.slice(0, SUMMARY_DOWNLOADS).map((f) => {
+  const named = blocked.filter((f) => !spare(f) || ++spares <= SUMMARY_SPARES)
+  return named.map((f) => {
     const what = f.episode ?? f.film ?? "A download"
     const app = "film" in f ? "Radarr" : "Sonarr"
     if (f.episodes) return packSummary(f, app)
     if (f.on_shelf === null) return ` ${what} has finished downloading but ${app} hasn't put it on the shelf; whether another copy is there could not be read.`
     if (!f.on_shelf) return ` ${what} has finished downloading but ${app} won't put it on the shelf, and no other copy is there.`
     return ` ${what} is already on the shelf and can be watched now; the finished download in the queue is another copy that ${app} won't import.${f.may_be_better ? ` ${f.may_be_better}` : ""}`
-  }).join("") + (blocked.length > SUMMARY_DOWNLOADS ? ` ${blocked.length - SUMMARY_DOWNLOADS} more finished downloads weren't imported either; ask about each by its title before clearing it.` : "")
+  }).join("") + (blocked.length > named.length ? ` Also finished: ${blocked.length - named.length} more, each another copy of what is already on the shelf.` : "")
 }
 
 // The finished downloads Sonarr or Radarr won't import, one for each download, with the copy on the shelf beside each.
