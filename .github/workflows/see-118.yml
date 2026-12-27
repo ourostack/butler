@@ -20,6 +20,21 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "queue-${{ matrix.v }}", path: /srv/see/out }
+  pack:
+    if: contains(github.event.head_commit.message, '[pack]')
+    name: packs and a slow Jellyfin on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [96, 97, 98] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see118/up.sh ${{ matrix.v }} sonarr radarr qbit jellyfin
+      - run: sudo -E env "PATH=$PATH" node see118/pack.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "pack-${{ matrix.v }}", path: /srv/see/out }
   fix:
     if: contains(github.event.head_commit.message, '[fix]')
     name: queue on alpha.95 with the changed sweep

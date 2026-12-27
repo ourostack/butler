@@ -12,12 +12,12 @@ const who = { self: {}, family: friend("see-family", "Fern", "family"), friend: 
   const tools = mcpToolsAsDefinitions(view), out = []
   for (const c of JSON.parse(fs.readFileSync(0, "utf8"))) {
     const t = tools.find((x) => x.tool.function.name === c.tool)
-    let result
+    let result; const t0 = Date.now()
     if (c.tool === "house_sweep (its report only)") { const r = await require("/opt/ouro/dist/repertoire/house-sweep.js").runHouseSweep({ agentRoot, replay: true }); result = { queue: r.queue, findings: r.findings.filter((f) => f.refs).map((f) => f), all: r.findings.filter((f) => !f.refs) } }
     else if (!t) result = { no_such_tool: c.tool }
     else try { result = await t.handler(c.args ?? {}, { ...owner, ...who[c.who ?? "self"] }) } catch (e) { result = { refused: `${e.name}: ${e.message}` } }
     if (typeof result === "string") try { result = JSON.parse(result) } catch {}
-    out.push({ ...c, result })
+    out.push({ ...c, ms: Date.now() - t0, result })
   }
   fs.writeSync(1, `\n@@RESULT@@${JSON.stringify(out)}\n`); process.exit(0)
 })().catch((e) => { console.error(e); process.exit(1) })

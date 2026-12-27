@@ -22,3 +22,23 @@ Ways to hit each fault, listed before anything was run:
   a household that already had the rule on the older release, upgrades, and doesn't set it again; then does
 
 121 (a foreign film that is re-encoded opens in its dub): is it still there?
+
+Added for issue 129, listed before anything was run:
+
+124 (a refused season pack is described by its first episode, and a missing one goes unmentioned)
+  as reported: a pack of two, the first on the shelf and the second not
+  the other way round; four episodes with one on the shelf in the middle
+  both on the shelf: a true spare copy, which he may still call one
+  neither on the shelf
+  a pack whose name Sonarr understands, so it takes what it needs and refuses the rest
+  one file that holds two episodes, with one of them on the shelf
+  a season of 110 episodes with only the last one missing, and the downloads after it in the queue
+  asked through each tool: status, diagnose, the queue for the show and the whole queue; by title and by TMDB id
+  the house sweep's own lines for the same packs
+
+123 (a slow Jellyfin leaves him with no answer about a title)
+  as reported: 60 seconds, status by title; the same by TMDB id
+  Jellyfin well; slow but alive (3 s); just over his limit (8 s); refusing connections; answering with an error
+  a reply that starts and never ends
+  the other tools that take a title: search, play, diagnose, the queue, search again, fill missing, watch history
+  a title that isn't in the library, and one that only Jellyfin has: he mustn't say it's missing when he couldn't look

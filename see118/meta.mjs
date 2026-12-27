@@ -1,10 +1,16 @@
 // Stand-in for the title catalogues (Sonarr's and Radarr's, and TMDB as Jellyseerr passes it on), and a file server for torrents.
 import http from "node:http"; import https from "node:https"; import fs from "node:fs"
-const eps = (show, list) => list.map(([s, e, t], i) => ({ tvdbShowId: show, tvdbId: show * 100 + i + 1, seasonNumber: s, episodeNumber: e, title: t, airDate: `2025-01-${String(i + 1).padStart(2, "0")}`, airDateUtc: `2025-01-${String(i + 1).padStart(2, "0")}T02:00:00Z`, runtime: 3, overview: "" }))
+const day = (i) => new Date(Date.UTC(2025, 0, i + 1)).toISOString().slice(0, 10)
+const eps = (show, list) => list.map(([s, e, t], i) => ({ tvdbShowId: show, tvdbId: show * 100 + i + 1, seasonNumber: s, episodeNumber: e, title: t, airDate: day(i), airDateUtc: `${day(i)}T02:00:00Z`, runtime: 3, overview: "" }))
 const show = (id, tmdbId, title, lang, list) => ({ tvdbId: id, tmdbId, title, overview: title, slug: title.toLowerCase().replaceAll(" ", "-"), originalCountry: lang === "ita" ? "ita" : "usa", originalLanguage: lang, language: "eng", firstAired: "2025-01-01", lastAired: "2025-01-20", status: "Ended", runtime: 3, network: "None", genres: ["Drama"], rating: { count: 1, value: "7" }, alternativeTitles: [], actors: [], images: [], malIds: [], aniListIds: [], seasons: [...new Set(list.map((x) => x[0]))].map((seasonNumber) => ({ seasonNumber, images: [] })), episodes: eps(id, list) })
 const shows = [
   show(990001, 880001, "Lantern Road", "eng", [[1, 1, "The Gate"], [1, 2, "The Frost"], [1, 3, "The Well"], [1, 4, "The Orchard Wall"], [1, 5, "The Ferry Bell"], [1, 6, "The Long Table"], [1, 7, "The Blue Door"], [1, 8, "The Last Lamp"], [2, 1, "The Return"], [2, 2, "The Quarry"]]),
   show(990002, 880002, "Copper Lane", "eng", Array.from({ length: 12 }, (_, i) => [1, i + 1, `Chapter ${"ABCDEFGHIJKL"[i]}`])),
+  show(990004, 880004, "Slate Harbor", "eng", [[1, 1, "The Slip"], [1, 2, "The Mooring"], [1, 3, "The Tide Table"]]),
+  show(990005, 880005, "Fern Valley", "eng", [[1, 1, "The Path"], [1, 2, "The Brook"]]),
+  show(990006, 880006, "Long Meadow", "eng", Array.from({ length: 110 }, (_, i) => [1, i + 1, `Day ${i + 1}`])),
+  show(990007, 880007, "Birch Point", "eng", [[1, 1, "The Cabin"], [1, 2, "The Jetty"]]),
+  show(990008, 880008, "Twin Bells", "eng", [[1, 1, "The First Bell"], [1, 2, "The Second Bell"]]),
   show(990003, 880003, "Strada Lontana", "ita", [[1, 1, "Il Ponte"], [1, 2, "La Riva"]]),
 ]
 const film = (id, title, lang, tmdbLang = lang) => ({ tmdbLang, TmdbId: id, ImdbId: null, Title: title, Overview: title, Tagline: "", OriginalTitle: title, OriginalLanguage: lang, TitleSlug: String(id), Runtime: 3, Popularity: 1, Year: 2024, InCinema: "2024-02-01T00:00:00Z", DigitalRelease: "2024-04-01T00:00:00Z", PhysicalRelease: null, Images: [], Ratings: [], MovieRatings: { Tmdb: { Count: 1, Value: 7, Type: "User" } }, Genres: ["Drama"], Keywords: [], Collection: null, Homepage: "", YoutubeTrailerId: "", AlternativeTitles: [], Translations: [], Studio: "None", Certifications: [], Credits: { Cast: [], Crew: [] }, Recommendations: [], Status: "Released" })
