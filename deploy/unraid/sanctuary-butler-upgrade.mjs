@@ -96,7 +96,8 @@ const GATE_SCRIPT = `${ROOT}/package/deploy/unraid/sanctuary-replay-gate.mjs`
 // The replay clients' seeds and provisioning record: a root-owned host folder outside the bundle, which the Butler's user cannot write.
 const GATE_PROVISION = "/mnt/user/appdata/ouro-butler/replay-client/provision.json"
 // The whole gate (every case, including the eight-minute await wait) must finish well inside this; a hung gate is a failed gate.
-export const GATE_TIMEOUT_MS = 95 * 60 * 1000
+// Ours, 2026-12-27: one pass took 76 minutes on MiniMax, and a doubtful case may run four times more.
+export const GATE_TIMEOUT_MS = 4 * 60 * 60 * 1000
 const UPGRADE_STEPS = ["stop", "switch", "resident", "migrate", "start"]
 
 const sh = (file, args, opts = {}) => execFileSync(file, args, { encoding: "utf8", maxBuffer: 64 << 20, ...opts })
