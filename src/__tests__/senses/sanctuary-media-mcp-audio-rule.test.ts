@@ -612,6 +612,7 @@ right = came`)
     const unsure = (tracks: string) => reencode(`${hidden}\nencoded = ${tracks}`, "cache/a.mp4")
     expect(unsure('encoded + [{**eng, "index": 5}]')[3]).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
     expect(unsure("[picture, {**eng, **on}]\ncame = [came[0], came[1], {**ita, 'index': 5, 'tags': {'language': 'fre'}}, talk]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: false })
+    expect(unsure("[picture, {**eng, **on}, ita]\ncame = [came[0], came[1], talk, {**talk, 'index': 5}]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: false })
     expect(unsure("[picture, {**ita, **on}]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: true })
   })
   it("puts a commentary's name back when that is all a change from mp4 to mkv cost", () => {
