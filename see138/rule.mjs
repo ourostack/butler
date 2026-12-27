@@ -49,21 +49,25 @@ const old = stamp(); fact("the rule's files in Unmanic", old); fact("Unmanic lis
 await through("before the update", [["Tin Compass", DUB], ["Cobalt Pier", ONLY]])
 // ---- the update
 if (how === "busy") { for (const w of (await U("/workers/status")).workers_status) await U("/workers/worker/pause", { worker_id: w.id }).catch((e) => console.log(String(e))); await arrive("Night Tram", DUB); await sleep(15000); fact("a film is waiting in Unmanic when the update starts", String(!!(await busy()))) }
-if (how === "down") sh("docker", ["stop", "unmanic"])
-const n0 = (await sent()).length, r = spawnSync("script", ["-qfec", `bash /tmp/ouro-butler-install.sh --update --version 0.2.0-alpha.${to}`, "/dev/null"], { encoding: "utf8", env: { ...process.env, PATH: `/srv/shims:/usr/local/bin:${process.env.PATH}` }, maxBuffer: 1 << 26 }); console.log(r.stdout.slice(-3000)); fact(`the installer's update to ${to}`, r.status === 0 ? "done" : r.stdout.slice(-400)); await healthy()
+if (how === "down") sh("docker", ["stop", "unmanic"]); if (how === "hang") sh("docker", ["pause", "unmanic"])
+const n0 = (await sent()).length, r = spawnSync("script", ["-qfec", `bash ${process.env.UPDATER || "/tmp/ouro-butler-install.sh"} --update ${to === "newest" ? "" : `--version 0.2.0-alpha.${to}`}`, "/dev/null"], { encoding: "utf8", env: { ...process.env, PATH: `/srv/shims:/usr/local/bin:${process.env.PATH}` }, maxBuffer: 1 << 26 }); console.log(r.stdout.slice(-3000)); fact(`the installer's update to ${to}`, r.status === 0 ? "done" : r.stdout.slice(-400)); await healthy()
 fact("the update said about the rule", (r.stdout.match(/.*(audio|unmanic).*/gi) ?? []).join(" / ") || "nothing")
+fact("the copy that runs", sh("docker", ["inspect", "ouro-butler", "--format", "{{.Config.Image}} {{.Image}}"]))
 const t0 = Date.now(), wait = async (mins) => { for (let i = 0; i < mins * 4; i++) { if (stamp() !== old) { await sleep(20000); return `${Math.round((Date.now() - t0) / 60000)} min after the update` } await sleep(15000) } return `not in ${Math.round((Date.now() - t0) / 60000)} min` }
-if (how === "busy" || how === "down") {
-  fact(`the rule changed while ${how === "busy" ? "the film was waiting" : "Unmanic was down"}`, await wait(12))
-  if (how === "down") { sh("docker", ["start", "unmanic"]); await until("Unmanic's workers", async () => (await U("/workers/status")).workers_status.length > 0, { tries: 80 }) } else { for (const w of (await U("/workers/status")).workers_status) await U("/workers/worker/resume", { worker_id: w.id }).catch((e) => console.log(String(e))); await idle(); fact('"Night Tram", which was waiting, has', tracks(shelf("Night Tram"))) }
+if (["busy", "down", "hang"].includes(how)) {
+  fact(`the rule changed while ${how === "busy" ? "the film was waiting" : how === "hang" ? "Unmanic hung" : "Unmanic was down"}`, await wait(12))
+  fact("he is meanwhile", sh("docker", ["inspect", "ouro-butler", "--format", "{{.State.Status}}/{{.State.Health.Status}}, restarts {{.RestartCount}}"]))
+  if (how !== "busy") { sh("docker", [how === "hang" ? "unpause" : "start", "unmanic"]); await until("Unmanic's workers", async () => (await U("/workers/status")).workers_status.length > 0, { tries: 80 }) } else { for (const w of (await U("/workers/status")).workers_status) await U("/workers/worker/resume", { worker_id: w.id }).catch((e) => console.log(String(e))); await idle(); fact('"Night Tram", which was waiting, has', tracks(shelf("Night Tram"))) }
 }
 if (how === "asked" || how === "quiet") {
   // A film that comes soon after the update, before he has done anything.
-  await sleep(180000); fact("3 min after the update the rule's files are", stamp()); await through("3 min after the update", [["Little Beacon", ONLY]])
+  fact("nobody writes to him, and in the first 5 minutes the rule's files changed", await wait(5)); fact("3 min after the update the rule's files are", stamp()); await through("3 min after the update", [["Little Beacon", ONLY]])
   if (how === "asked") { const at = Date.now(); fact("the owner writes about something else, and he says", await owner("hello, how are you today?", null)); fact("the rule's files changed after that message", `${await wait(15)}; the message was ${Math.round((at - t0) / 60000)} min after the update`) }
-  else { fact("nobody writes to him, and the rule's files changed", await wait(75)); await through("after all that time", [["Red Kettle", ONLY]]) }
+  else { fact("nobody writes to him, and the rule's files changed", await wait(20)); await through("after all that time", [["Red Kettle", ONLY]]) }
 }
 fact("the rule's files changed", await wait(how === "asked" || how === "quiet" ? 1 : how === "off" ? 13 : 25)); fact("the rule's files in Unmanic", stamp()); fact("Unmanic lists", await plugins()); fact("on in", await libs())
+fact("programs of his that are running", sh("bash", ["-c", "docker top ouro-butler -eo pid,etimes,args | grep -E 'media-mcp|update-audio' | cut -c1-160; true"]) || "no media tools, no look")
+fact("his looks at the rule", sh("bash", ["-c", `grep -rhoE '.{0,200}butler_audio_rule_looked.{0,200}' /mnt/user/appdata --include='*.ndjson' 2>/dev/null | grep -oE '"ts":"[^"]*"|"result":"[^"]*"' | paste -sd' ' | cut -c1-600; true`]))
 fact("he says, when asked", await owner("is the audio rule on?", { action: "read" }))
 await through("after the update", [["Marble Coast", DUB], ["Grey Heron", ONLY]])
 const once = stamp(); sh("docker", ["restart", "ouro-butler"]); await sleep(5000); await healthy(); await sleep(60000); fact("still the same files after he restarts", String(stamp() === once))
