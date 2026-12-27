@@ -1,0 +1,30 @@
+name: see-87
+on:
+  push:
+    branches: [drift-remote-drain/see-87]
+permissions:
+  contents: read
+jobs:
+  queue:
+    name: queue on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [70, 71, 85]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see87/up.sh ${{ matrix.v }} sonarr radarr qbit
+      - name: Look
+        run: sudo -E env "PATH=$PATH" node see87/queue.mjs
+      - name: What the apps logged
+        if: always()
+        run: |
+          for c in sonarr radarr; do echo "== $c"; docker logs "$c" 2>&1 | grep -iE 'warn|error|matched|reject' | tail -40; done
+          docker logs meta 2>&1 | tail -30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "queue-${{ matrix.v }}", path: /srv/see/out }
