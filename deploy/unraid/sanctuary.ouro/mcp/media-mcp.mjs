@@ -1316,7 +1316,8 @@ function packSummary(f, app) {
   const names = (state) => f.episodes.filter((e) => e.on_shelf === state).map((e) => e.episode).filter(Boolean)
   const here = names(true), missing = names(false), unread = f.episodes.filter((e) => e.on_shelf === null)
   const are = (list) => (list.length === 1 ? "is" : "are")
-  const better = [...new Set(f.episodes.map((e) => e.may_be_better).filter(Boolean))].map((x) => ` ${x}`).join("")
+  const dubbed = Map.groupBy(f.episodes.filter((e) => e.may_be_better), (e) => e.may_be_better)
+  const better = [...dubbed].map(([why, list]) => ` For ${listed(list.map((e) => e.episode))}: ${why}`).join("")
   if (!missing.length && !unread.length) return ` ${listed(here)} are already on the shelf and can be watched now; the finished download in the queue is another copy of them that ${app} won't import.${better}`
   return ` A download of ${f.episodes.length} episodes has finished but ${app} hasn't put it on the shelf.`
     + (missing.length ? ` ${listed(missing)} ${are(missing)} in it with no other copy on the shelf, so don't clear it as a leftover.` : "")
@@ -1329,6 +1330,9 @@ const SUMMARY_DOWNLOADS = 5
 /** What to say about the downloads that finished and weren't imported, one entry for each download. */
 function finishedSummary(finished) {
   const blocked = finished.filter((f) => f.import_blocked)
+  // When some must be left out, the ones that may be the only copy come first.
+  const rank = (f) => (f.on_shelf === false ? 0 : f.on_shelf === null ? 1 : 2)
+  if (blocked.length > SUMMARY_DOWNLOADS) blocked.sort((a, b) => rank(a) - rank(b))
   return blocked.slice(0, SUMMARY_DOWNLOADS).map((f) => {
     const what = f.episode ?? f.film ?? "A download"
     const app = "film" in f ? "Radarr" : "Sonarr"
@@ -1336,7 +1340,7 @@ function finishedSummary(finished) {
     if (f.on_shelf === null) return ` ${what} has finished downloading but ${app} hasn't put it on the shelf; whether another copy is there could not be read.`
     if (!f.on_shelf) return ` ${what} has finished downloading but ${app} won't put it on the shelf, and no other copy is there.`
     return ` ${what} is already on the shelf and can be watched now; the finished download in the queue is another copy that ${app} won't import.${f.may_be_better ? ` ${f.may_be_better}` : ""}`
-  }).join("") + (blocked.length > SUMMARY_DOWNLOADS ? ` ${blocked.length - SUMMARY_DOWNLOADS} more finished downloads weren't imported either; check each one's own entry before clearing it.` : "")
+  }).join("") + (blocked.length > SUMMARY_DOWNLOADS ? ` ${blocked.length - SUMMARY_DOWNLOADS} more finished downloads weren't imported either; ask about each by its title before clearing it.` : "")
 }
 
 // The finished downloads Sonarr or Radarr won't import, one for each download, with the copy on the shelf beside each.
@@ -1352,6 +1356,7 @@ export async function mediaQueue(a) {
   let rows
   let item = null
   let total = null
+  let unread = false
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id || a.title) {
     const found = await resolveLibraryItem(a)
     if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates }
@@ -1361,11 +1366,19 @@ export async function mediaQueue(a) {
     rows = []
     const client = arrFor(a.kind)
     for (let page = 1; page <= QUEUE_MAX_PAGES; page++) {
-      const q = await client("/queue", { query: { page, pageSize: QUEUE_PAGE_SIZE, ...(a.kind === "series" ? { includeSeries: true } : {}) } })
+      let q
+      try {
+        q = await client("/queue", { query: { page, pageSize: QUEUE_PAGE_SIZE, ...(a.kind === "series" ? { includeSeries: true } : {}) } })
+      } catch (error) {
+        if (page === 1) throw error
+        unread = true // the pages already read still answer
+        break
+      }
       const records = q?.records ?? []
       rows.push(...records)
       if (Number.isFinite(Number(q?.totalRecords))) total = Number(q.totalRecords)
       if (!records.length || !(Number(q?.totalRecords) > page * QUEUE_PAGE_SIZE)) break
+      unread = page === QUEUE_MAX_PAGES
     }
   }
   const fakes = await clearFakeReleases(a.kind, rows)
@@ -1374,13 +1387,14 @@ export async function mediaQueue(a) {
   const now = Date.now()
   // Looking records the sighting in the local progress memory (never in Sonarr/Radarr), so this call can confirm a stall too.
   const visible = rows.slice(0, QUEUE_VIEW_MAX_ROWS)
-  // A pack's other rows may be past the last one shown or on another page, and its answer needs all of them.
-  const seen = new Set(visible.map(downloadKey))
-  const finished = await finishedDownloads(a.kind, rows.filter((r) => seen.has(downloadKey(r))))
+  // Every row, not only the ones shown: a pack's other episodes, or a whole blocked download, may be past the last one.
+  const finished = await finishedDownloads(a.kind, rows)
   const downloads = finishedByDownload(finished)
   for (const { rows: own, entry } of downloads) {
     if (!entry.episodes) continue
-    for (const r of own) finished.set(r, { ...finished.get(r), whole_download: { episodes: entry.episodes.length, not_on_shelf: entry.not_on_shelf, on_shelf: entry.on_shelf,
+    // The names go on the first row only: repeated on every row, a long season's answer grows past what the agent is given.
+    for (const r of own) finished.set(r, { ...finished.get(r), whole_download: { episodes: entry.episodes.length, on_shelf: entry.on_shelf,
+      ...(r === own[0] ? { not_on_shelf: entry.not_on_shelf } : { not_on_shelf_count: entry.not_on_shelf.length, named_on_queue_id: own[0].id }),
       note: "This row is one episode of a bigger download. Clearing it clears the whole download." } })
   }
   const shown = visible.map((r) => ({ ...queueRowView(r, now, observeProgress(progressKey(r, a.kind), r, now)), ...(finished.has(r) ? { finished: finished.get(r) } : {}) }))
@@ -1390,7 +1404,7 @@ export async function mediaQueue(a) {
     ...(fakes.cleared.length ? { cleared_fakes: fakes.cleared, cleared_note: "These were fake releases (a program or archive, not a video). Each is removed from the download client and blocklisted, and Sonarr/Radarr will look for a real copy. Tell the person in one line which title and why; no decision is needed." } : {}),
     ...(fakes.failed.length ? { fakes_not_cleared: fakes.failed } : {}),
     summary: !total ? "Nothing for this is in the Sonarr/Radarr queue."
-      : `${total} queue row${total === 1 ? "" : "s"}${total > shown.length ? ` (showing ${shown.length})` : ""}; ${shown.filter((r) => r.stalled).length} stalled${shown.some((r) => r.stall?.state === "suspected") ? `, ${shown.filter((r) => r.stall?.state === "suspected").length} suspected (no ETA, to be confirmed by a check 30 minutes later)` : ""}.${finishedSummary(downloads.map((d) => d.entry))}`,
+      : `${total} queue row${total === 1 ? "" : "s"}${total > shown.length ? ` (showing ${shown.length})` : ""}; ${shown.filter((r) => r.stalled).length} stalled${shown.some((r) => r.stall?.state === "suspected") ? `, ${shown.filter((r) => r.stall?.state === "suspected").length} suspected (no ETA, to be confirmed by a check 30 minutes later)` : ""}.${finishedSummary(downloads.map((d) => d.entry))}${unread ? " The rest of the queue could not be read, so a download may hold more than is named here; don't clear one as a leftover on this answer." : ""}`,
     note: "Sonarr/Radarr don't report seeders or peers. A row stuck at the same percent with no timeleft is the stall signal; for a release's seeder count use media_indexer_search.",
   }
 }
