@@ -1,7 +1,7 @@
 // Issue 80: a real Unmanic 0.4.0 set up as the report describes, with real Sonarr, Radarr and Jellyfin. MODE old: no rule to set.
 import fs from "node:fs"
 import { addFilm, addShow, ask, command, HERE, http, radarr, say, setupArr, sh, show, sleep, sonarr, until, W } from "./lib.mjs"
-const CHANGED = true, AFTER = process.env.COPY === "changed", SCANS = process.env.SCANS === "on", LAST = process.env.STEPS === "encoder-last"
+const CHANGED = true, AFTER = ["changed", "released"].includes(process.env.COPY), SCANS = process.env.SCANS === "on", LAST = process.env.STEPS === "encoder-last"
 console.log({ copy: process.env.COPY, scans: process.env.SCANS, steps: process.env.STEPS })
 const out = {}
 // ---- films and episodes with made-up tracks
@@ -20,7 +20,7 @@ function tracks(file) {
   if (!fs.existsSync(file)) return { missing: file }
   const s = JSON.parse(sh("ffprobe", ["-v", "error", "-show_streams", "-of", "json", file])).streams
   const md5 = sh("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"]).trim()
-  return { size: fs.statSync(file).size, video: s.filter((x) => x.codec_type === "video").map((x) => x.codec_name).join(), video_md5: md5.slice(4, 16), audio: s.filter((x) => x.codec_type === "audio").map((x) => `${x.tags?.language ?? "untagged"}${x.tags?.title ? ` "${x.tags.title}"` : ""}${x.disposition.default ? " (default)" : ""}`), subtitles: s.filter((x) => x.codec_type === "subtitle").map((x) => `${x.tags?.language}${x.disposition.forced ? " forced" : ""}${x.disposition.default ? " default" : ""}`) }
+  return { each_track: s.filter((x) => x.codec_type === "audio").map((x) => `${x.tags?.language} ${x.tags?.title ?? x.tags?.name ?? "(no name shown)"}${x.disposition.comment ? " [commentary flag]" : ""}, sound ${sh("ffmpeg", ["-v", "error", "-i", file, "-map", `0:${x.index}`, "-c", "copy", "-f", "md5", "-"]).trim().slice(4, 12)}`), size: fs.statSync(file).size, video: s.filter((x) => x.codec_type === "video").map((x) => x.codec_name).join(), video_md5: md5.slice(4, 16), audio: s.filter((x) => x.codec_type === "audio").map((x) => `${x.tags?.language ?? "untagged"}${x.tags?.title ? ` "${x.tags.title}"` : ""}${x.disposition.default ? " (default)" : ""}`), subtitles: s.filter((x) => x.codec_type === "subtitle").map((x) => `${x.tags?.language}${x.disposition.forced ? " forced" : ""}${x.disposition.default ? " default" : ""}`) }
 }
 const find = (dir, part) => { for (const e of fs.readdirSync(dir, { recursive: true })) if (e.includes(part) && /\.(mkv|mp4)$/.test(e)) return `${dir}/${e}`; return null }
 // ---- Unmanic, set up as in the report
@@ -66,7 +66,7 @@ const cred = `${W}/bundle/mcp/media-credentials.json`; fs.writeFileSync(cred, JS
 // ---- Sonarr and Radarr
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies")
 const copper = await addShow(990002, "Copper Lane"), strada = await addShow(990003, "Strada Lontana"), lantern = await addShow(990001, "Lantern Road")
-const film = {}; for (const [id, t] of [[770003, "Tin Compass"], [770004, "Il Faro Spento"], [770005, "The Glass Ferry"], [770006, "Blue Kite Hill"], [770001, "The Paper Harbour"], [770002, "Quiet Orchard"], [770007, "Amber Signal"], [770008, "Lago Nero"], [770009, "Harvest Bell"], [770010, "Cobalt Pier"], [770011, "Silver Monsoon"], [770012, "Willow Gate"], [770013, "Marble Coast"], [770014, "Winter Ferryman"]]) film[t] = await addFilm(id, t)
+const film = {}; for (const [id, t] of [[770003, "Tin Compass"], [770004, "Il Faro Spento"], [770005, "The Glass Ferry"], [770006, "Blue Kite Hill"], [770001, "The Paper Harbour"], [770002, "Quiet Orchard"], [770007, "Amber Signal"], [770008, "Lago Nero"], [770009, "Harvest Bell"], [770010, "Cobalt Pier"], [770011, "Silver Monsoon"], [770012, "Willow Gate"], [770013, "Marble Coast"], [770014, "Winter Ferryman"], [770015, "Little Beacon"]]) film[t] = await addFilm(id, t)
 await until("episodes", async () => (await sonarr(`/episode?seriesId=${copper.id}`)).length === 12 && (await sonarr(`/episode?seriesId=${strada.id}`)).length === 2)
 for (const [app] of [[sonarr], [radarr]]) { const c = await app("/config/mediamanagement"); await app(`/config/mediamanagement/${c.id}`, { method: "PUT", body: { ...c, setPermissionsLinux: true, chmodFolder: "777" } }) }
 const before = {}
@@ -101,7 +101,7 @@ const h = await history(); if (h[0]) console.log((await log(h[h.length - 1])).sp
 console.log("Unmanic's marks:\n" + marks())
 
 // ---- a film that came while nobody watched the shelf: still H.264, so Unmanic would re-encode it if it looked
-const FERRY = "Winter.Ferryman.2024.1080p.WEB-DL.H264-SEE", COAST = "Marble.Coast.2024.1080p.WEB-DL.H264-SEE", GATE = "Willow.Gate.2024.1080p.WEB-DL.x265-SEE", MONSOON = "Silver.Monsoon.2024.1080p.WEB-DL.H264-SEE", BELL = "Harvest.Bell.2024.1080p.WEB-DL.H264-SEE", NERO = "Lago.Nero.2024.1080p.WEB-DL.H264-SEE", PIER = "Cobalt.Pier.2024.1080p.WEB-DL.H264-SEE"
+const BEACON = "Little.Beacon.2024.1080p.WEB-DL.x265-SEE", FERRY = "Winter.Ferryman.2024.1080p.WEB-DL.H264-SEE", COAST = "Marble.Coast.2024.1080p.WEB-DL.H264-SEE", GATE = "Willow.Gate.2024.1080p.WEB-DL.x265-SEE", MONSOON = "Silver.Monsoon.2024.1080p.WEB-DL.H264-SEE", BELL = "Harvest.Bell.2024.1080p.WEB-DL.H264-SEE", NERO = "Lago.Nero.2024.1080p.WEB-DL.H264-SEE", PIER = "Cobalt.Pier.2024.1080p.WEB-DL.H264-SEE"
 if (!SCANS) { sh("docker", ["stop", "unmanic"]); await arrive({ [BELL]: { ...big, codec: "libx264" } }); sh("docker", ["start", "unmanic"]); await until("Unmanic again", async () => (await U("/workers/status")).workers_status.length > 0, { tries: 80 }); await sleep(30000); await idle(); compare("A2. a film nobody looked at", [BELL]) }
 
 // ---- the Butler sets the rule
@@ -131,6 +131,7 @@ const news = {
   [GATE]: { audio: [["ita"], ["eng", "Commentary"]], rate: "250k" }, // nothing to fix, and only the reorder step would want it
   [MONSOON]: { codec: "libx264", audio: [["tgl", "Main"], ["eng"], ["tgl", "Commentary by the sound engineer"]], subs: [["tgl"], ["eng"]] }, // Radarr says English, TMDB says Tagalog; due a re-encode
   [NERO]: { ...big, codec: "libx264" }, // made in Italy, and due a re-encode
+  [BEACON]: { ext: "mp4", audio: [["ita", "Main"], ["eng", "Commentary"]], rate: "250k" }, // the same as an mp4, too small for a re-encode
   [FERRY]: { codec: "libx264", audio: [["ita"], ["eng", "Extra", true]] }, // its only English is a commentary by its flag alone, which the reorder step clears
   [COAST]: { ext: "mp4", codec: "libx264", audio: [["ita", "Main"], ["eng", "Commentary"]] }, // its only English is a commentary, and ffmpeg can't see that in an mp4
   [PIER]: { ext: "mp4", codec: "libx264", audio: [["ita"], ["eng"]] }, // another kind of file, due a re-encode
@@ -155,13 +156,13 @@ say("F. what Jellyfin starts with")
 const none = { EnableInternetProviders: false, TypeOptions: [] }
 for (const [n, t, p] of [["TV", "tvshows", "/media/tv"], ["Films", "movies", "/media/movies"]]) await http(`${J}/Library/VirtualFolders?name=${n}&collectionType=${t}&paths=${encodeURIComponent(p)}&refreshLibrary=true`, { method: "POST", body: { LibraryOptions: { ...none, PathInfos: [{ Path: p }] } }, headers: T })
 const items = async () => (await http(`${J}/Items?userId=${login.User.Id}&recursive=true&includeItemTypes=Episode,Movie&fields=Path,MediaStreams`, { headers: T })).Items
-await until("Jellyfin to read the files", async () => { const i = await items(); return i.length >= (SCANS ? 26 : 27) && i.every((x) => x.MediaStreams?.length) }, { tries: 60, soft: true })
+await until("Jellyfin to read the files", async () => { const i = await items(); return i.length >= (SCANS ? 27 : 28) && i.every((x) => x.MediaStreams?.length) }, { tries: 60, soft: true })
 async function starts(label) { const list = []
 for (const i of await items()) { const m = (await http(`${J}/Items/${i.Id}/PlaybackInfo?userId=${login.User.Id}`, { method: "POST", body: {}, headers: T })).MediaSources[0]; const l = (n) => { const s = m.MediaStreams.find((x) => x.Index === n && x.Type !== "Video"); return s ? `${s.Language ?? "untagged"}${s.Title ? ` "${s.Title}"` : ""}${s.IsForced ? " forced" : ""}` : "none" }; list.push({ file: m.Path.split("/").pop(), audio: l(m.DefaultAudioStreamIndex), subtitle: l(m.DefaultSubtitleStreamIndex) }) }
 console.log(label); console.table(list.sort((a, b) => a.file.localeCompare(b.file))); return list }
 out.jellyfin = await starts("as they came through")
 // ---- does Unmanic's next library scan bring back a re-encode that was thrown away?
-const SHOWN = [FERRY, COAST, GATE, NERO, MONSOON, PIER, "Amber.Signal.2024.1080p.WEB-DL.H264-SEE", "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE"]
+const SHOWN = [BEACON, FERRY, COAST, GATE, NERO, MONSOON, PIER, "Amber.Signal.2024.1080p.WEB-DL.H264-SEE", "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE"]
 for (const l of (await U("/settings/libraries")).libraries) { const { library_config } = await U("/settings/library/read", { id: l.id }); await U("/settings/library/write", { library_config: { ...library_config, enable_scanner: true } }) }
 for (const nth of ["first", "second"]) {
   await U("/pending/rescan", {}); await sleep(30000); await idle(); compare(`H. the films after Unmanic's ${nth} library scan`, SHOWN)
@@ -210,10 +211,11 @@ const foreign = {
   "121: so does the one of unclear origin": C[MONSOON].after.video === "hevc" && order(MONSOON) === 'tgl "Main",eng,tgl "Commentary by the sound engineer"' && j("Monsoon") === 'tgl "Main"/none',
   "121: an English mp4 whose only English is a commentary keeps its main track first": C[COAST].after.video === "hevc" && order(COAST).replace(/ "[^"]*"/g, "") === "ita,eng",
   "121: so does one whose commentary is known by its flag": C[FERRY].after.video === "hevc" && order(FERRY) === 'ita,eng "Extra"',
+  "lost track: a small mp4, no re-encode, keeps both tracks": C[BEACON].same_picture && enc("Beacon") === 0 && order(BEACON).replace(/ "[^"]*"/g, "") === "ita,eng",
   "121: and after two library scans": jl("Lago") === j("Faro") && jl("Monsoon") === 'tgl "Main"/none',
   "121: Unmanic worked on them once": enc("Lago") === 1 && runs["Lago.Nero.2024.1080p.WEB-DL.H264-SEE.mkv"] === 1 && runs["Silver.Monsoon.2024.1080p.WEB-DL.H264-SEE.mkv"] === 1 && !runs["Strada.Lontana.S01E01.1080p.WEB-DL.x265-SEE.mkv"],
   "121: a film whose only English is a commentary isn't touched": !runs[GATE + ".mkv"] && C[GATE].same_picture && order(GATE) === 'ita,eng "Commentary"' && j("Willow").startsWith("ita/"),
 }
-console.log("films with only a commentary in English", C[COAST], C[FERRY]); console.log("opens in", { faro: j("Faro"), lago: j("Lago"), monsoon: j("Monsoon"), lagoLater: jl("Lago"), monsoonLater: jl("Monsoon") }, runs)
+for (const [n, what] of [[FERRY, "mkv, re-encoded"], [COAST, "mp4, re-encoded"], [BEACON, "mp4, not re-encoded"]]) console.log(`LOST TRACK? ${n} (${what}; made in English, main track Italian, only English track a commentary; library scan ${SCANS ? "on" : "off"})\n   arrived: ${C[n].before.video} | ${C[n].before.each_track.join(" | ")}\n   shelf:   ${C[n].after.video} | ${C[n].after.each_track.join(" | ")}\n   the encoder ran on it ${enc(n)} times; ${C[n].after.each_track.some((t) => t.startsWith("ita")) ? "main track kept" : "MAIN TRACK LOST"}`); console.log("opens in", { faro: j("Faro"), lago: j("Lago"), monsoon: j("Monsoon"), lagoLater: jl("Lago"), monsoonLater: jl("Monsoon") }, runs)
 show({ ...saw, ...always, ...fixedNow, ...foreign }); const wrong = [...(AFTER ? Object.entries(foreign).filter(([, ok]) => !ok) : foreign["121: the re-encoded Italian film opens as an untouched one does"] && !LAST ? [["already right before the change", foreign]] : []), ...(CHANGED ? Object.entries(fixedNow).filter(([, ok]) => !ok) : SCANS || LAST ? [] : Object.entries(fixedNow).some(([k, ok]) => ok && !k.includes("encoded once")) ? [["the released copy already does part of this", fixedNow]] : []), ...Object.entries(saw).filter(([, ok]) => ok !== works), ...Object.entries(always).filter(([, ok]) => !ok)]
 console.log(wrong.length ? `NOT AS EXPECTED: ${JSON.stringify(wrong)}` : "as expected for this release"); process.exitCode = wrong.length ? 1 : 0
