@@ -47,7 +47,8 @@ const all = (when) => {
   go(when, "plays", { title: "The Paper Harbour" }); go(when, "plays", { tmdb_id: 770001 })
   go(when, "plays", { title: "Old Kiln" }); go(when, "plays", { title: "Hollow Bridge" }); go(when, "plays", { title: "Tin Compass" })
   go(when, "which_title", { title: "The Glass Ferry" }); go(when, "plays", { tmdb_id: 770005 }); go(when, "plays", { tmdb_id: 99770905 })
-  go(when, "plays", { title: "Cobalt Pier" }); go(when, "plays", { title: "Cobalt Pier (1984)" }); go(when, "which_title", { title: "The Paper Harbour", tmdb_id: 880004 }); go(when, "not_on_shelf", { tmdb_id: 770010 }); go(when, "which_title", { title: "Paper Harbour film" }); go(when, "which_title", { title: "harbour" })
+  go(when, "plays", { title: "Cobalt Pier" }); go(when, "plays", { title: "Cobalt Pier (1984)" }); go(when, "which_title", { title: "The Paper Harbour", tmdb_id: 880004 }); go(when, "not_on_shelf", { tmdb_id: 770010 }); const close = when.startsWith("requested") ? "plays" : "which_title" // Jellyseerr's search and the library agree on it
+  go(when, close, { title: "Paper Harbour film" }); go(when, close, { title: "harbour" })
   go(when, "not_on_shelf", { title: "Quiet Orchard" }); go(when, "not_on_shelf", { title: "Fern Valley" }); go(when, "not_on_shelf", { title: "Nowhere At All" })
 }
 all("nothing requested")
