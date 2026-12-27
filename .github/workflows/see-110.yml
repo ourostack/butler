@@ -206,18 +206,21 @@ jobs:
       - run: see110/bench.sh
   try:
     if: contains(github.event.head_commit.message, '[try]')
-    name: try ${{ matrix.c[0] }} on alpha.${{ matrix.c[1] }}
+    name: try ${{ matrix.c[0] }} on alpha.${{ matrix.c[1] }} with ${{ matrix.m.name }}
     strategy:
       fail-fast: false
       matrix:
-        c: [[71, 70], [71, 100], [77, 86], [77, 100]]
+        c: [[71, 106], [77, 106]]
+        m:
+          - { name: 4B, model: "unsloth/Qwen3.5-4B-GGUF e87f176479d0855a907a41277aca2f8ee7a09523 Qwen3.5-4B-Q4_0.gguf 298fcb5fe7a77ccc79745ae24751560c5ac56874caff4bb39b1f2055bd72b8bb", think: "--reasoning-budget 500" }
+          - { name: 9B without thinking, model: "unsloth/Qwen3.5-9B-GGUF 3885219b6810b007914f3a7950a8d1b469d598a5 Qwen3.5-9B-Q4_0.gguf 17670346b4260ddcb0173965145155885024f3c9a4a24389a3370751edbcde24", think: "--reasoning off" }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 80
     continue-on-error: true
     env: &model
-      MODEL: unsloth/Qwen3.5-9B-GGUF 3885219b6810b007914f3a7950a8d1b469d598a5 Qwen3.5-9B-Q4_0.gguf 17670346b4260ddcb0173965145155885024f3c9a4a24389a3370751edbcde24
-      OPTS: --reasoning-budget 500 --cache-ram 1500 --checkpoint-min-step 512 --temp 0.6 --top-p 0.95 --top-k 20
-      CREDS: '{"sonarr":{"url":"http://127.0.0.1:8989","apiKey":"0123456789abcdef0123456789abcdef"},"radarr":{"url":"http://127.0.0.1:7878","apiKey":"0123456789abcdef0123456789abcdef"},"jellyseerr":{"url":"http://127.0.0.1:5070/seerr","apiKey":"x"}}'
+      MODEL: ${{ matrix.m.model }}
+      OPTS: ${{ matrix.m.think }} --cache-ram 1500 --checkpoint-min-step 512 --temp 0.6 --top-p 0.95 --top-k 20
+      CREDS: '{"sonarr":{"url":"http://127.0.0.1:8989","apiKey":"0123456789abcdef0123456789abcdef"},"radarr":{"url":"http://127.0.0.1:7878","apiKey":"0123456789abcdef0123456789abcdef"},"jellyseerr":{"url":"http://127.0.0.1:5070/seerr","apiKey":"x"},"prowlarr":{"url":"http://127.0.0.1:5070/prowlarr","apiKey":"x"}}'
     steps: &steps
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -227,7 +230,7 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          see110/count.sh ${{ matrix.c[0] }} ${{ matrix.c[1] }} 1 2>&1 | tee look.txt
+          see110/count.sh ${{ matrix.c[0] }} ${{ matrix.c[1] }} 2 2>&1 | tee look.txt
       - name: Numbers
         if: always()
         run: |
@@ -236,7 +239,7 @@ jobs:
           { echo "### ${{ matrix.c[0] }} on alpha.${{ matrix.c[1] }}"; echo '```'; cat /srv/see/out/which-*.txt; sed -n '/conversation/,$p' look.txt; echo '```'; } | cut -c1-1500 | head -c 900000 >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "${{ github.job }}-${{ matrix.c[0] }}-${{ matrix.c[1] }}-${{ matrix.n || 0 }}", path: /srv/see/out }
+        with: { name: "${{ github.job }}-${{ matrix.c[0] }}-${{ matrix.c[1] }}-${{ strategy.job-index }}", path: /srv/see/out }
   slow:
     if: contains(github.event.head_commit.message, '[slow]')
     name: slow answers on alpha.106

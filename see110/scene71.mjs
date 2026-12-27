@@ -4,6 +4,10 @@ import { addShow, command, HERE, http, say, setupArr, sh, sleep, sonarr, radarr,
 const clip = (f, src) => sh("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", src, "-f", "lavfi", "-i", "sine=f=300:d=120", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-metadata:s:a:0", "language=eng", f])
 const video = `${W}/files/clip.mkv`, shelf = `${W}/files/shelf.mkv`; clip(video, "testsrc2=s=1280x720:r=24:d=120"); clip(shelf, "color=c=blue:s=1920x1080:r=5:d=120")
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies"); await until("qBittorrent", () => http("http://qbit:8080/api/v2/app/version"))
+// An indexer that answers, so his tools don't report a house where nothing can be downloaded.
+fs.writeFileSync(`${W}/files/indexer.json`, JSON.stringify([{ title: "Amber.Signal.2024.1080p.WEB-DL.H264-SEE", cat: 2040, file: "none.torrent", size: 90000000 }, { title: "Strada.Lontana.S01E02.1080p.WEB-DL.H264-SEE", cat: 5040, file: "none2.torrent", size: 90000000 }]))
+for (const [app, cats] of [[sonarr, [5000, 5040]], [radarr, [2000, 2040]]]) { const t = (await app("/indexer/schema")).find((x) => x.implementation === "Torznab"); for (const f of t.fields) { if (f.name === "baseUrl") f.value = "http://extra:5070/torznab"; if (f.name === "apiPath") f.value = "/api"; if (f.name === "categories") f.value = cats }
+  await until("the indexer", () => app("/indexer", { method: "POST", body: { ...t, name: "See", enableRss: true, enableAutomaticSearch: true, enableInteractiveSearch: true, priority: 25 } }), { tries: 8 }) }
 const s = (await sonarr("/downloadclient/schema")).find((x) => x.implementation === "QBittorrent"); for (const f of s.fields) { if (f.name === "host") f.value = "qbit"; if (f.name === "port") f.value = 8080; if (f.name === "tvCategory") f.value = "tvCategory" }
 await until("the download client", () => sonarr("/downloadclient", { method: "POST", body: { ...s, name: "qBittorrent", enable: true } }), { tries: 10 })
 const show = await addShow(990001, "Lantern Road"); await until("episodes", async () => (await sonarr(`/episode?seriesId=${show.id}`)).length === 10)

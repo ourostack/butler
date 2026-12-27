@@ -10,6 +10,10 @@ function make(file, audio, subs) {
   a.push("-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt", "-disposition:a", "0"); audio.forEach((l, i) => a.push(`-metadata:s:a:${i}`, `language=${l}`)); subs.forEach(([l, f], i) => a.push(`-metadata:s:s:${i}`, `language=${l}`, `-disposition:s:${i}`, f ? "forced" : "0")); sh("ffmpeg", [...a, file])
 }
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies")
+// An indexer that answers, so his tools don't report a house where nothing can be downloaded.
+fs.writeFileSync(`${W}/files/indexer.json`, JSON.stringify([{ title: "Amber.Signal.2024.1080p.WEB-DL.H264-SEE", cat: 2040, file: "none.torrent", size: 90000000 }, { title: "Strada.Lontana.S01E02.1080p.WEB-DL.H264-SEE", cat: 5040, file: "none2.torrent", size: 90000000 }]))
+for (const [app, cats] of [[sonarr, [5000, 5040]], [radarr, [2000, 2040]]]) { const t = (await app("/indexer/schema")).find((x) => x.implementation === "Torznab"); for (const f of t.fields) { if (f.name === "baseUrl") f.value = "http://extra:5070/torznab"; if (f.name === "apiPath") f.value = "/api"; if (f.name === "categories") f.value = cats }
+  await until("the indexer", () => app("/indexer", { method: "POST", body: { ...t, name: "See", enableRss: true, enableAutomaticSearch: true, enableInteractiveSearch: true, priority: 25 } }), { tries: 8 }) }
 const show = await addShow(990002, "Copper Lane"); await until("episodes", async () => (await sonarr(`/episode?seriesId=${show.id}`)).length === 12)
 fs.writeFileSync(`${W}/files/seerr.json`, JSON.stringify({ "tv/880002": { title: "Copper Lane", lang: "en", svc: show.id, tvdb: 990002 } }))
 const dir = `${W}/media/tv/Copper Lane`, f = (e, c) => `${dir}/Season 1/Copper Lane - S01E0${e} - Chapter ${c} WEBDL-1080p.mkv`
@@ -28,4 +32,4 @@ say("What Sonarr says"); for (const e of await sonarr(`/episodefile?seriesId=${s
 say("What Jellyfin itself starts each file with, asked as an app asks on play")
 for (const u of await http(`${J}/Users`, { headers: T })) for (const it of (await http(`${J}/Items?userId=${u.Id}&recursive=true&includeItemTypes=Episode&fields=Path`, { headers: T })).Items) { const m = (await http(`${J}/Items/${it.Id}/PlaybackInfo?userId=${u.Id}`, { headers: T })).MediaSources[0], s = (i) => m.MediaStreams.find((x) => x.Index === i); console.log(u.Name, it.Path, "audio", s(m.DefaultAudioStreamIndex)?.Language, "subtitle", s(m.DefaultSubtitleStreamIndex)?.Language ?? "none") }
 const X = { apiKey: "0123456789abcdef0123456789abcdef" }
-fs.writeFileSync(cred, JSON.stringify({ sonarr: { url: "http://127.0.0.1:8989", ...X }, radarr: { url: "http://127.0.0.1:7878", ...X }, jellyseerr: { url: "http://127.0.0.1:5070/seerr", apiKey: "x" }, jellyfin: { url: "http://127.0.0.1:8096", apiKey: key } }))
+fs.writeFileSync(cred, JSON.stringify({ sonarr: { url: "http://127.0.0.1:8989", ...X }, radarr: { url: "http://127.0.0.1:7878", ...X }, jellyseerr: { url: "http://127.0.0.1:5070/seerr", apiKey: "x" }, prowlarr: { url: "http://127.0.0.1:5070/prowlarr", apiKey: "x" }, jellyfin: { url: "http://127.0.0.1:8096", apiKey: key } }))
