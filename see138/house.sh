@@ -8,7 +8,9 @@ mkdir -p "$OUT" /srv/brain /srv/tls /srv/shims; echo '[]' > /srv/brain/plan.json
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=stand-in -addext subjectAltName=DNS:api.telegram.org -keyout /srv/tls/key.pem -out /srv/tls/cert.pem 2>/dev/null; chmod 755 /srv/tls; chmod 644 /srv/tls/cert.pem
 # /usr/local/bin/node, where Unraid keeps it, trusting the stand-in's certificate.
 N=$(dirname "$(dirname "$(readlink -f "$(command -v node)")")"); rm -rf /usr/local/lib/see-node; cp -a "$N" /usr/local/lib/see-node; chown -R 0:0 /usr/local/lib/see-node; rm -f /usr/local/bin/node
-printf '#!/bin/sh\nexport NODE_EXTRA_CA_CERTS=/srv/tls/cert.pem\nexec /usr/local/lib/see-node/bin/node "$@"\n' > /usr/local/bin/node; chown 0:0 /usr/local/bin/node; chmod 0755 /usr/local/bin/node
+# A compiled program, not a script: the root service checks that its gateway's command line starts with exactly this path.
+cc -O2 -static -o /usr/local/bin/node "$HERE/node.c"; chown 0:0 /usr/local/bin/node; chmod 0755 /usr/local/bin/node; /usr/local/bin/node --version
+ss -ltnp 'sport = :443' || true; systemctl stop apache2 nginx 2>/dev/null || true
 "$HERE/pull.sh" "ghcr.io/ourostack/butler:$V" >/dev/null
 setsid nohup /usr/local/bin/node "$HERE/telegram.mjs" > /srv/telegram.log 2>&1 < /dev/null &
 docker run -d --name brain --network host -v "$HERE:/see138:ro" -v /srv/brain:/brain --entrypoint node --user 0:0 "ghcr.io/ourostack/butler:$V" /see138/brain.mjs >/dev/null
