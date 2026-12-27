@@ -47,8 +47,9 @@ for (const [app, cat, cats, kind] of [[sonarr, "tvCategory", [5000, 5040], "tv"]
   const s = (await app("/downloadclient/schema")).find((x) => x.implementation === "QBittorrent"); for (const f of s.fields) { if (f.name === "host") f.value = "qbit"; if (f.name === "port") f.value = 8080; if (f.name === cat) f.value = cat }
   await until("the download client", () => app("/downloadclient", { method: "POST", body: { ...s, name: "qBittorrent", enable: true } }), { tries: 10 })
   const t = (await app("/indexer/schema")).find((x) => x.implementation === "Torznab"); for (const f of t.fields) { if (f.name === "baseUrl") f.value = "http://extra:5070/torznab"; if (f.name === "apiPath") f.value = "/api"; if (f.name === "categories") f.value = cats }
-  await until("the indexer", () => app("/indexer", { method: "POST", body: { ...t, name: "See", enableRss: false, enableAutomaticSearch: true, enableInteractiveSearch: true, priority: 25 } }), { tries: 8 })
+  await until("the indexer", () => app("/indexer", { method: "POST", body: { ...t, name: "See", enableRss: true, enableAutomaticSearch: true, enableInteractiveSearch: true, priority: 25 } }), { tries: 8 })
 }
+for (const app of [sonarr, radarr]) { const c = await app('/config/indexer'); await app(`/config/indexer/${c.id}`, { method: 'PUT', body: { ...c, rssSyncInterval: 0 } }) }
 const show = {}, film = {}, seerr = {}
 for (const [id, tm, t, l] of [[990001, 880001, "Lantern Road", "en"], [990002, 880002, "Copper Lane", "en"], [990003, 880003, "Strada Lontana", "it"]]) { show[t] = await addShow(id, t); seerr[`tv/${tm}`] = { title: t, lang: l, svc: show[t].id, tvdb: id } }
 for (const [id, t, l] of [[770001, "The Paper Harbour", "en"], [770002, "Quiet Orchard", "en"], [770003, "Tin Compass", "en"], [770004, "Il Faro Spento", "it"], [770005, "The Glass Ferry", "en"], [770006, "Blue Kite Hill", "tl"], [770007, "Amber Signal", "en"]]) { film[t] = await addFilm(id, t); seerr[`movie/${id}`] = { title: t, lang: l, svc: film[t].id } }
@@ -126,29 +127,44 @@ nfos()
 const starts = async (label, args, tool = "media_request_status") => { const r = await ask(label, tool, args); const s = r.file?.starts_in ?? r.starts_in; note(label, s ? { original: s.original_language, starts: s.starts?.map((w) => `${w.files} ${w.audio}/${w.subtitle} original:${w.is_original} for ${w.for}`), not_known: s.not_known, tell_them: s.tell_them } : `says nothing about language; ${r.diagnosis?.summary ?? r.reason ?? r.refused ?? ""}`); note(`${label} (summary)`, r.diagnosis?.summary ?? "none"); return r }
 await starts("77 J before Jellyfin has read it", { title: "Copper Lane" })
 await scan()
+/** Whether Jellyfin lists a show's episodes when asked the way the tool asks, and the way an app does. */
+async function lists(t) { const all = (await http(`${J}/Items?recursive=true&includeItemTypes=Series,Episode&fields=Path,ProviderIds`, { headers: T })).Items, x = all.find((i) => i.Type === "Series" && i.Name === t); if (!x) return "no such show"
+  const a = (await http(`${J}/Items?ParentId=${x.Id}&IncludeItemTypes=Episode&Recursive=true&IsMissing=false&Fields=Path`, { headers: T })).Items.length, c = (await http(`${J}/Shows/${x.Id}/Episodes?userId=${login.User.Id}`, { headers: T })).Items.length, season = (await http(`${J}/Shows/${x.Id}/Seasons?userId=${login.User.Id}`, { headers: T })).Items.length
+  return `in the library ${all.filter((i) => i.Type === "Episode" && i.Path?.includes(`/${t}/`)).length}, under the show as the tool asks ${a}, as an app asks ${c}, seasons ${season}` }
+const probe = async (when) => { for (const t of ["Copper Lane", "Strada Lontana"]) note(`77 P Jellyfin's own count of episodes, ${when}: ${t}`, await lists(t)) }
+await probe("after its first scan")
 for (const [t, id] of [["Copper Lane", 880002], ["Strada Lontana", 880003]]) { await starts(`77 K ${t}`, { title: t }); console.log("Jellyfin itself says it starts with:", (await http(`${J}/Items?userId=${login.User.Id}&recursive=true&includeItemTypes=Series,Episode&fields=Path,ProviderIds`, { headers: T })).Items.map((x) => `${x.Type} ${x.Name} ${x.Path} ${JSON.stringify(x.ProviderIds)}`).join("\n")); await starts(`77 K ${t}, play`, { tmdb_id: id }, "media_play_or_resolve") }
 for (const t of ["Tin Compass", "Il Faro Spento", "Blue Kite Hill", "Quiet Orchard"]) await starts(`77 L ${t}`, { title: t })
 for (const part of ["Copper.Lane.S01E01", "Copper.Lane.S01E02", "Copper.Lane.S01E03", "Copper.Lane.S01E04", "Strada.Lontana.S01E01", "Strada.Lontana.S01E02", "Tin Compass", "Il Faro Spento", "Blue Kite Hill", "Quiet Orchard"]) note(`pressing play in Jellyfin: ${part}`, `Robin ${await pressPlay(part, login.User.Id)}; Fern (prefers English) ${await pressPlay(part, fern.Id)}`)
+await probe("a little later"); await sleep(60000); await probe("a minute later"); await scan(); await probe("after a second scan")
+for (const [t, id] of [["Copper Lane", 880002], ["Strada Lontana", 880003]]) { await starts(`77 Q after a second scan, ${t}`, { title: t }); await starts(`77 Q after a second scan, ${t}, play`, { tmdb_id: id }, "media_play_or_resolve") }
 await step("77 M a new episode Jellyfin hasn't read", async () => { const l = "77 M a new episode Jellyfin hasn't read"; await grab(l, "series", await pick(l, "series", CL, { episode_ids: [eps["Copper Lane"]["1x10"].id] }, "S01E10"), ep("Copper Lane", "1x10")); await until("its import", async () => { await refresh(); return (await sonarr(`/episode/${eps["Copper Lane"]["1x10"].id}`)).hasFile }, { tries: 20, soft: true }); await starts(l, { title: "Copper Lane" }) })
 await step("90 F import right after the grab", async () => { const l = "90 F import right after the grab"; await grab(l, "series", await pick(l, "series", LR, { episode_ids: [eps["Lantern Road"]["1x8"].id] }, "S01E08"), ep("Lantern Road", "1x8")) })
 await step("77 N Jellyfin down", async () => { sh("docker", ["stop", "jellyfin"]); await starts("77 N Jellyfin down", { title: "Copper Lane" }); sh("docker", ["start", "jellyfin"]); await until("Jellyfin again", () => http(`${J}/Users`, { headers: T })) })
-await step("77 O Jellyfin too slow", async () => { b.end(); settings({ jellyfin: { url: "http://extra:5070/slow", apiKey: key } }); b = open(); await b.hello; await starts("77 O Jellyfin too slow", { title: "Copper Lane" }); note("77 O seconds", String(out["77 O Jellyfin too slow"].at(-1).seconds)); b.end(); settings({ jellyfin: { url: J, apiKey: key } }); b = open(); await b.hello })
+await step("77 O Jellyfin too slow", async () => { b.end(); settings({ jellyfin: { url: "http://extra:5070/slow", apiKey: key } }); b = open(); await b.hello; await starts("77 O Jellyfin too slow", { title: "Copper Lane" }); note("77 O seconds", String(out["77 O Jellyfin too slow"].at(-1).seconds)); await starts("77 O2 too slow, asked by TMDB id", { tmdb_id: 880002 }); note("77 O2 seconds", String(out["77 O2 too slow, asked by TMDB id"].at(-1).seconds)); b.end(); settings({ jellyfin: { url: J, apiKey: key } }); b = open(); await b.hello })
 
 // ---- 3. finished, and refused
 const shelfCopy = (rel, spec) => { const f = `${W}/media/${rel}`; fs.mkdirSync(f.replace(/\/[^/]*$/, ""), { recursive: true }); make(f, spec); sh("chmod", ["-R", "777", `${W}/media`]) }
 const BIG = { size: "1920x1080", secs: 60 }
+const refusedAs = async (app, name, r, ids) => { await push(app, name, r, ids) }
+const gone = (dir, part) => { for (const f of fs.readdirSync(`${W}/media/${dir}`, { recursive: true })) if (String(f).includes(part) && /\.mkv$/.test(f)) fs.renameSync(`${W}/media/${dir}/${f}`, `${W}/files/set-aside-${Date.now()}-${part}.mkv`) }
+const blocked = async (n) => until("the refusals", async () => { await refresh(); const q = [...await queue(sonarr), ...await queue(radarr)]; return q.length >= n && q.every((x) => x.trackedDownloadState === "importBlocked") }, { tries: 30, soft: true })
+const N = (e) => `Lantern.Road.and.the.First.Winter.${e}.${X}`
+const place = (e, spec) => shelfCopy(`tv/Lantern Road/Season ${+e.slice(1, 3)}/Lantern Road - ${e} - X WEBDL-1080p.mkv`, spec)
 await step("91 set up", async () => {
-  // Lantern Road S1 is full on the shelf, episode 2 as a dub
-  for (let i = 1; i <= 8; i++) if (!(await sonarr(`/episode/${eps["Lantern Road"][`1x${i}`].id}`)).hasFile) shelfCopy(`tv/Lantern Road/Season 1/Lantern Road - S01E0${i} - X WEBDL-1080p.mkv`, i === 2 ? DUB : ENG)
-  await command(sonarr, { name: "RescanSeries", seriesId: LR }); await scan()
-  const s = await sonarr(`/series/${LR}`); console.log("Lantern Road:", JSON.stringify(s.statistics)); note("Lantern Road on the shelf", `${s.statistics.episodeFileCount} of ${s.statistics.episodeCount}`)
+  // Lantern Road is full on the shelf, episode 2 as a dub that came in while the good copy was refused, as reported
   for (const q of await queue(sonarr)) if (q.sizeleft > 0) await sonarr(`/queue/${q.id}?removeFromClient=true&blocklist=false`, { method: "DELETE", ok: true })
-  await ask("91 A nothing waiting", "media_diagnose_and_fix", { title: "Lantern Road", dry_run: true }); note("91 A full shelf, nothing waiting", out["91 A nothing waiting"][0].result.before?.diagnosis?.summary ?? out["91 A nothing waiting"][0].result)
-  const N = (e) => `Lantern.Road.and.the.First.Winter.${e}.${X}`, r = one(N("S01E02"), 5040, { ...ENG, ...BIG }, { listed: false }); await push(sonarr, N("S01E02"), r, { tvdbId: 990001 })
-  const F = `The.Paper.Harbour.and.the.Winter.Tide.2024.${X}`; const fr = one(F, 2040, ENG, { listed: false }); await push(radarr, F, fr, { tmdbId: 770001 })
-  const G = `Tin.Compass.and.the.Long.Field.2024.${X}`; const gr = one(G, 2040, { ...ENG, ...BIG }, { listed: false }); await push(radarr, G, gr, { tmdbId: 770003 })
-  await until("the refusals", async () => { await refresh(); const q = [...await queue(sonarr), ...await queue(radarr)]; return q.length >= 3 && q.every((x) => x.trackedDownloadState === "importBlocked") }, { tries: 30, soft: true })
+  gone("tv", "S01E02"); gone("tv", "Lantern.Road.S01E02"); for (let i = 1; i <= 8; i++) if (i !== 2 && !(await sonarr(`/episode/${eps["Lantern Road"][`1x${i}`].id}`)).hasFile) place(`S01E0${i}`, ENG)
+  await command(sonarr, { name: "RescanSeries", seriesId: LR }); await importing(false)
+  await push(sonarr, N("S01E02"), one(N("S01E02"), 5040, { ...ENG, ...BIG }, { listed: false }), { tvdbId: 990001 })
+  const F = `The.Paper.Harbour.and.the.Winter.Tide.2024.${X}`, G = `The.Glass.Ferry.and.the.Long.Field.2024.${X}`
+  await push(radarr, F, one(F, 2040, ENG, { listed: false }), { tmdbId: 770001 }); await push(radarr, G, one(G, 2040, { ...ENG, ...BIG }, { listed: false }), { tmdbId: 770005 })
+  await sleep(8000); place("S01E02", DUB); shelfCopy("movies/The Glass Ferry (2024)/The Glass Ferry (2024) WEBDL-1080p.mkv", DUB)
+  await command(sonarr, { name: "RescanSeries", seriesId: LR }); await command(radarr, { name: "RescanMovie", movieId: film["The Glass Ferry"].id }); nfos(); await scan()
+  const s = await sonarr(`/series/${LR}`); note("Lantern Road on the shelf", `${s.statistics.episodeFileCount} of ${s.statistics.episodeCount}`)
+  await importing(true); await blocked(3)
   for (const q of [...await queue(sonarr), ...await queue(radarr)]) note("the app says", `${q.title} ${q.status}/${q.trackedDownloadState} ${JSON.stringify(q.statusMessages?.flatMap((m) => m.messages))} id ${q.downloadId}`)
+  const a = await ask("91 A nothing waiting", "media_diagnose_and_fix", { title: "Strada Lontana", dry_run: true }); note("91 A another full show, nothing waiting", a.before?.diagnosis?.summary ?? a)
 })
 const diag = async (label, tool, args) => { const r = await ask(label, tool, args), d = r.before?.diagnosis ?? r.diagnosis; note(label, { result: r.result, action: r.action, message: r.message, refused: r.refused, stuck: d?.stuck_reason, summary: d?.summary, next: r.next ?? d?.next, compared: d?.detail?.map?.((x) => ({ episode: x.episode ?? x.film, this_copy: x.this_copy, shelf_copy: x.shelf_copy, may_be_better: x.may_be_better })) }); return r }
 await step("91 B", () => diag("91 B full shelf, one refused: status", "media_request_status", { title: "Lantern Road" }))
@@ -158,15 +174,20 @@ await step("91 E", () => diag("91 E force_import_scan", "media_diagnose_and_fix"
 await step("91 E2", () => diag("91 E2 report_only", "media_diagnose_and_fix", { title: "Lantern Road", action: "report_only" }))
 await step("91 E3", () => diag("91 E3 rescan (a fresh search)", "media_diagnose_and_fix", { title: "Lantern Road", action: "rescan", dry_run: false }))
 await step("91 F", () => diag("91 F film, no copy on the shelf", "media_diagnose_and_fix", { title: "The Paper Harbour", dry_run: false }))
-await step("91 G", () => diag("91 G film, the dub on the shelf", "media_diagnose_and_fix", { title: "Tin Compass", dry_run: false }))
+await step("91 G", () => diag("91 G film, the dub on the shelf", "media_diagnose_and_fix", { title: "The Glass Ferry", dry_run: false }))
 await step("91 H", async () => { // does the step it names work?
   const q = (await queue(sonarr)).find((x) => x.title.includes("First.Winter")); const next = out["91 D the same, for real"]?.[0].result.next ?? out["91 B full shelf, one refused: status"]?.[0].result.diagnosis?.next
   const p = await ask("91 H following the named step", next?.tool ?? "media_manual_import", next?.arguments ?? { mode: "preview", service_id: LR, download_id: q?.downloadId }); note("91 H the named step, as given", p)
 })
 await step("91 I a pack", async () => {
-  for (const i of [1, 2]) if (!(await sonarr(`/episode/${eps["Lantern Road"][`2x${i}`].id}`)).hasFile) shelfCopy(`tv/Lantern Road/Season 2/Lantern Road - S02E0${i} - X WEBDL-1080p.mkv`, ENG); await command(sonarr, { name: "RescanSeries", seriesId: LR })
-  const P = `Lantern.Road.and.the.First.Winter.S02.${X}`, f = (e) => `Lantern.Road.and.the.First.Winter.${e}.${X}.mkv`; await push(sonarr, P, release(P, 5040, { [f("S02E01")]: { ...ENG, ...BIG }, [f("S02E02")]: { ...ENG, ...BIG } }, { listed: false }), { tvdbId: 990001 })
-  await until("the pack's refusal", async () => { await refresh(); return (await queue(sonarr)).filter((x) => x.title === P && x.trackedDownloadState === "importBlocked").length === 2 }, { tries: 20, soft: true }); await diag("91 I a pack and an episode refused", "media_diagnose_and_fix", { title: "Lantern Road", dry_run: true })
+  await importing(false); gone("tv", "S02E01"); gone("tv", "S02E02"); await command(sonarr, { name: "RescanSeries", seriesId: LR })
+  await push(sonarr, N("S02"), release(N("S02"), 5040, { [`${N("S02E01")}.mkv`]: { ...ENG, ...BIG }, [`${N("S02E02")}.mkv`]: { ...ENG, ...BIG } }, { listed: false }), { tvdbId: 990001 }); await sleep(8000)
+  place("S02E01", DUB); await command(sonarr, { name: "RescanSeries", seriesId: LR }); await importing(true); await blocked(5)
+  await diag("91 I a pack refused too, one of its two episodes on the shelf", "media_diagnose_and_fix", { title: "Lantern Road", dry_run: true })
+})
+await step("91 J after the import he was pointed to", async () => {
+  const q = (await queue(sonarr)).find((x) => x.title === N("S01E02")); const p = await ask("91 J preview", "media_manual_import", { mode: "preview", service_id: LR, download_id: q.downloadId }); console.log(JSON.stringify(tools.find((t) => t.name === "media_manual_import").parameters))
+  const r = await ask("91 J import", "media_manual_import", { mode: "import", service_id: LR, download_id: q.downloadId, files: p.files.map((f) => ({ path: f.path, episode_ids: [eps["Lantern Road"]["1x2"].id] })) }); note("91 J import", r); await sleep(15000); await refresh(); const f = (await sonarr(`/episode/${eps["Lantern Road"]["1x2"].id}?includeEpisodeFile=true`)); note("91 J the shelf now holds", `${f.episodeFile?.relativePath} ${JSON.stringify(f.episodeFile?.languages?.map((l) => l.name))}`)
 })
 // ---- 4. grabs with the download program in trouble, and the tool that fills gaps
 await step("90 G fill missing", async () => { for (const i of [7, 8, 9]) one(`Copper.Lane.S01E${String(i).padStart(2, "0")}.${X}`, 5040, ENG, { full: false }); const t = tools.find((x) => x.name === "media_fill_missing"); console.log(JSON.stringify(t?.parameters)); const props = t.parameters.properties; const args = { ...(props.service_id ? { service_id: CL } : { title: "Copper Lane" }), ...(props.kind ? { kind: "series" } : {}), ...(props.dry_run ? { dry_run: false } : {}) }; const r = await ask("90 G fill missing", "media_fill_missing", args); note("90 G fill missing", JSON.stringify(r).slice(0, 1500)); const q = await ask("90 G fill missing", "media_queue", { kind: "series", service_id: CL }); note("90 G media_queue shows", q.queue?.map((x) => `${x.queue_id} ${x.title}`)) })
