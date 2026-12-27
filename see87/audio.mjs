@@ -30,10 +30,12 @@ for (const id of PL) {
   const index = await http(`https://api.github.com/repos/Unmanic/unmanic-plugins/contents/${id}?ref=repo`, { headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } })
   const f = index.find((x) => x.name.endsWith(".zip")); const zip = Buffer.from(await (await fetch(f.download_url)).arrayBuffer())
   const body = Buffer.concat([Buffer.from(`--see\r\nContent-Disposition: form-data; name="fileName"; filename="${f.name}"\r\nContent-Type: application/zip\r\n\r\n`), zip, Buffer.from("\r\n--see--\r\n")])
-  const r = await fetch("http://unmanic:8888/unmanic/api/v2/upload/plugin/file", { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body }); console.log("plugin", f.name, r.status)
+  await until(`plugin ${f.name}`, async () => { const r = await fetch("http://unmanic:8888/unmanic/api/v2/upload/plugin/file", { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body }); console.log("plugin", f.name, r.status); return r.ok }, { tries: 10 })
 }
 const lib = async (id, name, path) => U("/settings/library/write", { library_config: { id, name, path, enable_scanner: false, enable_inotify: true, priority_score: 0, tags: [], locked: false, enable_remote_only: false }, plugins: { enabled_plugins: PL.map((plugin_id) => ({ library_id: id, plugin_id, name: plugin_id, description: "", icon: "", has_config: false })) } })
-await lib(1, "TV Shows", "/library/tv"); await lib(0, "Movies", "/library/movies")
+// Unmanic takes a moment to know a plugin it was just given
+const made = async () => (await U("/settings/libraries")).libraries.some((l) => l.name === "Movies")
+await until("the TV library", async () => { await lib(1, "TV Shows", "/library/tv"); return true }, { tries: 10 }); await until("the film library", async () => { if (!(await made())) await lib(0, "Movies", "/library/movies"); return made() }, { tries: 10 })
 const libs = (await U("/settings/libraries")).libraries; console.log("libraries", libs.map((l) => `${l.id} ${l.name} ${l.path}`).join("; "))
 const set = async (plugin_id, library_id, values) => { const { settings } = await U("/plugins/info", { plugin_id, library_id }); for (const s of settings) if (s.key in values) s.value = values[s.key]; await U("/plugins/settings/update", { plugin_id, library_id, settings }) }
 for (const { id } of libs) {
