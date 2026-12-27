@@ -3028,6 +3028,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import urllib.request
 
@@ -3060,8 +3061,7 @@ def language(stream):
 def aside(stream):
     """A commentary or a described track: never the one a film starts in."""
     flags = stream.get("disposition") or {}
-    title = (stream.get("tags") or {}).get("title", "")
-    return bool(flags.get("comment") or flags.get("visual_impaired") or re.search(r"comment|descri|director|\bcast\b|crew|\bscore\b|isolated", title, re.I))
+    return bool(flags.get("comment") or flags.get("visual_impaired") or re.search(r"comment|descri|director|\bcast\b|crew|\bscore\b|isolated", titled(stream), re.I))
 
 
 def flagged(stream, *names):
@@ -3090,32 +3090,71 @@ def begins(streams):
     return next((s for s in audio if flagged(s, "default")), audio[0] if audio else None)
 
 
+def titled(stream):
+    return (stream.get("tags") or {}).get("title", "")
+
+
 def like_english(stream):
     """Whether Unmanic's reorder step, set to "eng", moves this track to the front. It looks in titles too, "engineer" included."""
-    return language(stream) in ENGLISH or "eng" in (stream.get("tags") or {}).get("title", "").lower()
+    return language(stream) in ENGLISH or "eng" in titled(stream).lower()
+
+
+def worse(stream, english):
+    """How wrong it is for a title to start in this track. An English one: 1 for another language, 2 for a commentary."""
+    if not english:
+        return int(like_english(stream))
+    return 2 if aside(stream) else int(language(stream) not in ENGLISH | UNTAGGED)
+
+
+def pairs(came, now):
+    """Each audio track that came, with what it is now. None when that isn't certain."""
+    old, audio = ([s for s in streams if s.get("codec_type") == "audio"] for streams in (came, now))
+    code = lambda s: "" if language(s) in UNTAGGED else language(s)
+    named = lambda s: (code(s), titled(s))
+    # Tracks that share language and title are still in the order they came. Where the titles are lost, so are those that share a
+    # language, unless the reorder step told them apart by title.
+    name = named if sorted(map(named, old)) == sorted(map(named, audio)) else code
+    apart = {(code(s), like_english(s)) for s in old}
+    if sorted(map(name, old)) != sorted(map(name, audio)) or (name is code and len(apart) > len(set(map(code, old)))):
+        return None
+    return [(was, audio.pop(next(n for n, s in enumerate(audio) if name(s) == name(was)))) for was in old]
+
+
+def recall(came, now):
+    """Gives tracks back the titles they came with: ffmpeg never reads an MP4's, and without them a commentary looks like the
+    main track. Fails when there was a commentary and it isn't certain which track it is now."""
+    sound_of = lambda streams: [s for s in streams if s.get("codec_type") == "audio"]
+    if any(map(titled, sound_of(came))) and not any(map(titled, sound_of(now))):
+        found = pairs(came, now)
+        if found is None and any(map(aside, sound_of(came))):
+            raise LookupError("which track is the commentary")
+        for was, track in found or []:
+            track.update(tags={**(track.get("tags") or {}), "title": titled(was)}, recalled=True)
+    return now
+
+
+def renamed(streams):
+    """A plan that changes nothing but the names of a file whose commentary lost its own. The next look would take it for the
+    main track."""
+    if not any(s.get("recalled") and aside(s) for s in streams):
+        return None
+    return {"keep": [s for s in streams if s.get("codec_type") == "audio"], "drop": [], "quiet": [], "first": begins(streams)}
 
 
 def arrived(came, now, english):
-    """For a file the rule itself has nothing to do to: a plan that undoes what Unmanic's work did to where it starts. A foreign
-    title that now starts in English, or an English one that now starts in a commentary, gets the audio order it came with, and
-    a subtitle that didn't come up by itself doesn't now. None when there is nothing to undo."""
+    """For a file the rule itself has nothing to do to: a plan that undoes what Unmanic's work did to where it starts. A title
+    that now starts in a worse track than it did gets the audio order it came with, and a subtitle that didn't come up by itself
+    doesn't now. None when there is nothing to undo."""
     of = lambda streams, kind: [s for s in streams if s.get("codec_type") == kind]
-    code = lambda s: "" if language(s) in UNTAGGED else language(s)
-    named = lambda s: (code(s), (s.get("tags") or {}).get("title", ""))
     old, audio, subtitles, before = of(came, "audio"), of(now, "audio"), of(now, "subtitle"), of(came, "subtitle")
     if not old or not audio:
         return None
-    keep, first, wrong = audio, begins(audio), aside if english else like_english
-    if wrong(first) and not wrong(begins(old)):
-        # Tracks that share language and title are still in the order they came. An mp4 loses the titles: then so are those that
-        # share a language, unless the step told them apart by title.
-        name = named if sorted(map(named, old)) == sorted(map(named, audio)) else code
-        apart = {(code(s), like_english(s)) for s in old}
-        if sorted(map(name, old)) == sorted(map(name, audio)) and (name is named or len(apart) == len(set(map(code, old)))):
-            left, keep = list(audio), []
-            for track in old:
-                keep.append(left.pop(next(n for n, s in enumerate(left) if name(s) == name(track))))
-            first = next(k for k, track in zip(keep, old) if track is begins(old))
+    keep, first = audio, begins(audio)
+    if worse(first, english) > worse(begins(old), english):
+        found = pairs(came, now)
+        if found:
+            keep, first = [track for _, track in found], next(track for was, track in found if was is begins(old))
+    code = lambda s: "" if language(s) in UNTAGGED else language(s)
     marks = []
     if [code(s) for s in subtitles] == [code(s) for s in before]:
         marks = [(s, "".join("-" + flag for flag in ("default", "forced") if flagged(s, flag) and not flagged(was, flag)))
@@ -3126,15 +3165,59 @@ def arrived(came, now, english):
     return {"keep": keep, "drop": [], "quiet": [], "first": first, "marks": marks}
 
 
+def names_in_mp4(path):
+    """An MP4's own track names, by track number. ffmpeg writes them but never reads them."""
+    def boxes(data):
+        at = 0
+        while at + 8 <= len(data):
+            size, kind = struct.unpack(">I4s", data[at:at + 8])
+            head = 8
+            if size == 1:
+                size, head = struct.unpack(">Q", data[at + 8:at + 16])[0], 16
+            size = size or len(data) - at
+            if size < head:
+                return
+            yield kind, data[at + head:at + size]
+            at += size
+    names, end = {}, os.path.getsize(path)
+    with open(path, "rb") as film:
+        at = 0
+        while at + 8 <= end:
+            film.seek(at)
+            size, kind = struct.unpack(">I4s", film.read(8))
+            head = 8
+            if size == 1:
+                size, head = struct.unpack(">Q", film.read(8))[0], 16
+            size = size or end - at
+            if size < head:
+                break
+            if kind == b"moov":
+                for part, track in boxes(film.read(size - head)):
+                    inside = dict(boxes(track)) if part == b"trak" else {}
+                    name = dict(boxes(inside.get(b"udta", b""))).get(b"name", b"").decode("utf-8", "replace").strip("\0 ")
+                    if name:
+                        header = inside[b"tkhd"]
+                        names[struct.unpack(">I", header[20:24] if header[0] else header[12:16])[0]] = name
+            at += size
+    return names
+
+
 def probe(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", path],
                          capture_output=True, check=True).stdout
     found = json.loads(out)
     if path.lower().endswith((".mp4", ".m4v")):
         # An MP4 always has one subtitle marked default, so its subtitle flags say nothing and can't be cleared.
+        try:
+            names = names_in_mp4(path)
+        except (struct.error, LookupError):
+            names = {} # not laid out as an MP4 should be
         for stream in found["streams"]:
             if stream.get("codec_type") == "subtitle":
                 stream["disposition"] = {}
+            name = names.get(int(stream.get("id", "0"), 16))
+            if name:
+                stream["tags"] = {"title": name, **(stream.get("tags") or {})}
     return found
 
 
@@ -3211,12 +3294,17 @@ def due(path, library_id, besides=None):
     return False
 
 
-def reorders(library_id):
-    """Whether Unmanic's own reorder step is used here and set to English, as it comes."""
+def reorders(library_id, streams):
+    """Whether Unmanic's own reorder step is used here and will put English first. It can also look up a title's original
+    language, and then a file with several others may still need it."""
     from unmanic.libs.plugins import PluginsHandler
     from unmanic.libs.unplugins import PluginExecutor
-    return (any(p.get("plugin_id") == REORDER for p in PluginsHandler().get_enabled_plugin_modules_by_type("worker.process", library_id=library_id))
-            and str(PluginExecutor().get_plugin_settings(REORDER, library_id=library_id)[0].get("Search String")).strip().lower() == "eng")
+    if not any(p.get("plugin_id") == REORDER for p in PluginsHandler().get_enabled_plugin_modules_by_type("worker.process", library_id=library_id)):
+        return False
+    chosen = PluginExecutor().get_plugin_settings(REORDER, library_id=library_id)[0]
+    others = {language(s) for s in streams if s.get("codec_type") == "audio" and not like_english(s)}
+    return (str(chosen.get("Search String")).strip().lower() in ENGLISH
+            and (len(others) < 2 or not (chosen.get("use_radarr") or chosen.get("use_sonarr"))))
 
 
 def on_library_management_file_test(data, **_kwargs):
@@ -3227,8 +3315,8 @@ def on_library_management_file_test(data, **_kwargs):
     found = plan(streams)
     # The move undoes what the reorder step does to these, so a file that only that step wants would come by at every scan.
     front, start = next((s for s in streams if s.get("codec_type") == "audio" and like_english(s)), None), begins(streams)
-    undone = lambda english: front is not None and (aside(front) and not aside(start) if english else not like_english(start))
-    pointless = lambda english: undone(english) and reorders(data["library_id"]) and not due(path, data["library_id"], besides=REORDER)
+    undone = lambda english: front is not None and worse(front, english) > worse(start, english)
+    pointless = lambda english: undone(english) and reorders(data["library_id"], streams) and not due(path, data["library_id"], besides=REORDER)
     if not found:
         try:
             if (undone(True) or undone(False)) and pointless(made_in(path, data["library_id"]) == "English"):
@@ -3307,6 +3395,10 @@ def rewrite(source, streams, found, out, extension):
     for position, track in enumerate(found["keep"]):
         command += ["-disposition:a:{}".format(position), "+default" if track is first else "-default"]
     subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
+    for kind, tracks in ("a", found["keep"]), ("s", subtitles):
+        for position, track in enumerate(tracks):
+            if titled(track) and (not matroska or track.get("recalled")): # ffmpeg carries an MKV's own over by itself
+                command += ["-metadata:s:{}:{}".format(kind, position), "title=" + titled(track)]
     for track, off in found.get("marks") or [(s, "-default-forced") for s in found["quiet"]]:
         command += ["-disposition:s:{}".format(subtitles.index(track)), off]
     if matroska:
@@ -3331,10 +3423,12 @@ def seconds(stream):
     return float(stream.get("duration") or 0)
 
 
-def sound(source, fixed, change=plan):
+def sound(source, fixed, change=plan, came=None):
     """Whether the fixed file may replace the source: same picture, covers, subtitles, attachments, chapters and length, exactly the
     audio that was meant to stay, and nothing is left of what "change" would do."""
     old, new = probe(source), probe(fixed)
+    if came:
+        recall(came, old["streams"])
     meant = change(old["streams"])
     count = lambda found: [len(found.get("chapters", [])), len(pictures(found["streams"]))] + [
         sum(s.get("codec_type") == kind for s in found["streams"]) for kind in ("video", "subtitle", "attachment")]
@@ -3373,18 +3467,19 @@ def finish(data, cached, source):
         if extension not in MUXERS:
             return
         fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
-        streams = probe(made)["streams"]
         came = probe(source)["streams"]
-        if not (plan(streams) or arrived(came, streams, True) or arrived(came, streams, False)):
+        streams = recall(came, probe(made)["streams"])
+        if not (plan(streams) or renamed(streams) or arrived(came, streams, True) or arrived(came, streams, False)):
             return
         english = made_in(source, data["library_id"]) == "English"
-        change = plan if english and (plan(streams) or plan(came)) else lambda now: arrived(came, now, english)
+        ours = english and (plan(streams) or plan(came))
+        change = lambda now: (plan(now) if ours else arrived(came, now, english)) or renamed(now)
         found = change(streams)
         if not found:
             return
         command = rewrite(made, streams, found, fixed, extension)
         subprocess.run(command[:1] + ["-v", "error"] + command[1:], check=True)
-        if not sound(made, fixed, change):
+        if not sound(made, fixed, change, came):
             return
     except (NoAnswer, subprocess.CalledProcessError, OSError, LookupError, ValueError):
         return
