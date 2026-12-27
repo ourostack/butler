@@ -1,7 +1,7 @@
 // Issue 128: a real Unmanic 0.4.0 whose audio rule was set by an older release, then the release changes. Made-up films only.
 import fs from "node:fs"
 import { spawn } from "node:child_process"
-import { env, addFilm, ask, command, http, radarr, say, setupArr, sh, show, sleep, until, W } from "../see87/lib.mjs"
+import { env, addFilm, ask, command, http, radarr, say, setupArr, sh, show, sleep, sonarr, until, W } from "../see87/lib.mjs"
 const RULE = "household_audio_rule", words = "strip the wrong audio and make English the default"
 const U = (p, body) => http(`http://unmanic:8888/unmanic/api/v2${p}`, body === undefined ? {} : { method: "POST", body })
 const results = [], check = (what, ok, saw) => { results.push(`${ok ? "ok  " : "FAIL"} ${what}`); console.log(results.at(-1), saw === undefined ? "" : JSON.stringify(saw)) }
@@ -21,6 +21,7 @@ function serve() {
   const p = spawn("docker", ["run", "--rm", "-i", "--name", name, "--network", "see", "--user", "10001:10001", "--mount", `type=bind,src=${BUNDLE},dst=/home/ouro/AgentBundles/${env.AGENT}.ouro`, "--entrypoint", "node", env.IMG, `/home/ouro/AgentBundles/${env.AGENT}.ouro/mcp/media-mcp.mjs`], { stdio: ["pipe", "inherit", "inherit"] })
   return () => p.stdin.end()
 }
+const readRule = () => { const r = ask([{ who: "family", tool: "media_audio_rule", args: { action: "read" } }])[0].result; return r.libraries ? { libraries: r.libraries, update: r.update } : r }
 const set = (enabled = true) => ask([{ who: "family", tool: "media_audio_rule", args: { action: "set", enabled, dry_run: false, owner_words: words } }])[0].result
 
 await until("Unmanic", () => U("/version/read"), { tries: 80 })
@@ -28,7 +29,10 @@ await until("the TV library", async () => { await lib(1, "TV Shows", "/library/t
 await until("the film library", async () => { await lib(0, "Movies", "/library/movies"); return true }, { tries: 10 })
 const libs = (await U("/settings/libraries")).libraries, ids = { tv: libs.find((l) => l.name === "TV Shows").id, films: libs.find((l) => l.name === "Movies").id }
 console.log("Unmanic", (await U("/version/read")).version, ids)
-await setupArr(radarr, "/movies")
+await setupArr(radarr, "/movies"); await setupArr(sonarr, "/tv")
+// He asks Jellyfin only who is watching. Nobody is.
+sh("docker", ["run", "-d", "--name", "jellyfin", "--network", "see", "node:22-bookworm-slim", "node", "-e", "require('http').createServer((q,r)=>{r.setHeader('Content-Type','application/json');r.end('[]')}).listen(8096)"])
+const cred = `${BUNDLE}/mcp/media-credentials.json`; fs.writeFileSync(cred, JSON.stringify({ ...JSON.parse(fs.readFileSync(cred, "utf8")), jellyfin: { url: "http://jellyfin:8096", apiKey: "x" } }))
 const film = await addFilm(770003, "Tin Compass")
 const dir = `${W}/media/movies/${film.path.split("/").at(-1)}`, file = `${dir}/Tin.Compass.2024.1080p.mkv`
 fs.mkdirSync(dir, { recursive: true })
@@ -51,7 +55,7 @@ await sleep(100_000)
 const second = await state(ids)
 check("nothing changes under a waiting file", second.tv.version === first.tv.version && second.films.version === first.films.version, second)
 check("it notes what it waits for", note()?.reason === "busy" && note().waiting === 1, note())
-show(ask([{ who: "family", tool: "media_audio_rule", args: { action: "read" } }])[0].result.libraries)
+show(readRule())
 
 say("3. the file is gone from the list; the next try is within ten minutes")
 const { results: tasks } = await U("/pending/tasks", { start: 0, length: 10 })
@@ -63,8 +67,8 @@ check("both libraries have the new release's rule, still on", third.tv.version !
 check("the note is gone", note() === null, note())
 const updates = audit().filter((l) => l.action === "update" && l.after)
 check("one update, though two servers ran", updates.length === 1 && !audit().some((l) => l.error), updates)
-const read = ask([{ who: "family", tool: "media_audio_rule", args: { action: "read" } }])[0].result.libraries; show(read)
-check("he reads it as on", read.every((l) => l.rule === "on"))
+const read = readRule(); show(read)
+check("he reads it as on", read.libraries?.every((l) => l.rule === "on"))
 check("the steps are in order", (await U("/plugins/flow", { library_id: ids.films, plugin_type: "worker.process" })).results[0]?.plugin_id === RULE)
 
 say("4. a film goes through the updated rule")
