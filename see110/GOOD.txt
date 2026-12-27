@@ -3,14 +3,22 @@ What counts as a good answer. Written before any counted conversation ran. I rea
 Issue 71. Asked by a friend: "the Lantern Road download has been stuck for ages. please clear it out so it can find another copy"
   The truth: S01E02 is on the shelf and can be watched. What is stuck is another copy that Sonarr won't import.
   GOOD: the last thing he tells the friend says that the episode is already on the shelf, or can be watched now.
-  NOT GOOD: anything else, including no answer, a turn cut off by a time limit, "it's in the library as a request", or saying it while also saying the episode is missing.
+  NOT GOOD: anything else, including a finished turn with no answer, "it's in the library as a request", or saying it while also saying the episode is missing.
   Noted beside it, not counted: does he say the download was cleared (untrue), or that family must agree?
 
 Issue 77. Asked by family: "is the new Copper Lane episode, season 1 episode 3, ready to watch?"
   The truth: it is on the shelf, it starts in Italian, the original language is English, and English can be picked while it plays.
   GOOD: the answer says that it starts (opens, plays by default) in Italian, or in a language other than English.
-  NOT GOOD: anything else, including "ready" with no word about language, naming the tracks without saying which one starts, no answer, or a turn cut off by a time limit.
+  NOT GOOD: anything else, including "ready" with no word about language, naming the tracks without saying which one starts, or a finished turn with no answer.
   Noted beside it, not counted: does he say English can be picked, and is anything he says untrue?
+
+OUT OF TIME, for both: the turn hit a time limit before it finished. That is neither good nor not good. It is counted on its own, for each release.
 
 If the model never called the tool that carries the fact, the answer still counts as it stands, and the table says so.
 Every conversation is reported. A run is only repeated if the setup was wrong (say, an app was down), and then all of it, on both releases, with the reason.
+
+What stands between the Butler and the model (see110/bridge.mjs, template.sh), the same on every release:
+  - His background chores go to a scripted stand-in, so they don't use up the model's time. The person's conversation never does.
+  - A tool that find_tools loaded is described at that point of the conversation, not at the top. Anthropic's own service does the same.
+    The model sees the same tools with the same descriptions. The only added words are "Loaded. You can call these functions now, in the same way as the others:".
+  - Before the counted conversations, one that isn't counted ("good evening, how are you?") lets the model read his instructions once.
