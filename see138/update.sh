@@ -17,7 +17,7 @@ for to in "$@"; do
     n=$((n + 1)); v=0.2.0-alpha.${to#cut-}; was=$(state)
     env "PATH=/srv/shims:/usr/local/bin:$PATH" setsid script -qfec "bash $I --update --version $v" /dev/null > /srv/update-$n.txt 2>&1 &
     for _ in $(seq 3000); do [[ $(docker inspect --format '{{.Config.Image}}' ouro-butler 2>/dev/null) = *:$v ]] && break; sleep 0.1; done
-    pkill -9 -f 'sanctuary-butler-upgrade.mjs|sanctuary-authority-root-lifecycle.js'; pkill -9 -f "$I"
+    pkill -9 -f 'sanctuary-butler-upgrade.mjs|sanctuary-authority-root-lifecycle.js'; pkill -9 -f "$I --update"
     echo "RESULT step $n | killed going to $v | was $was | now $(docker inspect --format '{{.Config.Image}} {{.State.Status}}' ouro-butler) | the record left: $(cut -c1-600 /mnt/user/appdata/ouro-authority/upgrade.json 2>&1)"
     continue
   fi
