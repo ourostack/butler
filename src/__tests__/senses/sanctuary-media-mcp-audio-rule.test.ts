@@ -20,7 +20,7 @@ function fakeUnmanic() {
     flow: { 1: structuredClone(base), 2: structuredClone(base), 3: structuredClone(base) } as Record<number, Record<string, string[]>>,
     version: null as string | null, zip: null as Buffer | null, readOnce: false,
     settings: {} as Record<number, Record<string, string>>, noted: [] as string[],
-    wants: new Set<string>(), queued: [] as unknown[], tasks: 0, blacklisted: new Set<string>(), waiting: new Set<string>(), forgets: new Set<string>(), refuses: new Set<string>(), breakWrite: false, ignoreWrite: false,
+    wants: new Set<string>(), queued: [] as unknown[], tasks: 0, blacklisted: new Set<string>(), waiting: new Set<string>(), forgets: new Set<string>(), refuses: new Set<string>(), gone: new Set<string>(), breakWrite: false, ignoreWrite: false,
     answer(path: string, body: any): unknown {
       if (path === "/plugins/flow/types") return { results: Object.keys(base) }
       if (path === "/settings/libraries") return { libraries: u.libraries }
@@ -45,6 +45,7 @@ function fakeUnmanic() {
         if (ours) u.settings[id] = { ...ours.settings, shelf_file: "" }
         return { success: true }
       }
+      if (path === "/pending/test" && u.gone.has(body.path)) throw new Error(`400: Path does not exist: '${body.path}'`)
       if (path === "/pending/test" && u.settings[body.library_id]?.shelf_file) {
         if (u.forgets.has(body.path)) return { decision_plugin: null, issues: [{ id: RULE, message: "Audio: left alone, original language not known, a service didn't answer" }] }
         u.noted.push(u.settings[body.library_id]!.shelf_file!)
@@ -160,6 +161,17 @@ describe("media MCP: the owner's audio rule", () => {
     expect(await mod.mediaAudioRule({ action: "fix_shelf", dry_run: false, owner_words: OWNER })).toMatchObject({ files: [], already_waiting: ["Film One/Film One.mkv"],
       not_queued: [{ file: "Film Eight/Film Eight.mkv", says: expect.stringContaining("A task already exists") }, { file: "Film Two/Film Two.mkv", says: expect.stringContaining("a service didn't answer") }] })
     expect([unmanic.queued, unmanic.settings[1]!.shelf_file]).toEqual([[], ""])
+  })
+
+  it("goes on past a file that isn't where Radarr last saw it, and has Radarr look again", async () => {
+    await set()
+    unmanic.gone.add("/library/movies/Film One/Film One.mkv")
+    unmanic.wants.add("/library/movies/Film Two/Film Two.mkv")
+    expect(await mod.mediaAudioRule({ action: "fix_shelf", dry_run: false, owner_words: OWNER })).toMatchObject({ files: [{ file: "Film Two/Film Two.mkv" }], not_queued: [{ file: "Film One/Film One.mkv", says: expect.stringContaining("last saw it") }] })
+    expect(commands).toContainEqual({ name: "RescanMovie", movieId: 1 })
+    const answer = unmanic.answer
+    unmanic.answer = (path, body) => { if (path === "/pending/test") throw new Error("reset"); return answer(path, body) }
+    await expect(mod.mediaAudioRule({ kind: "movie", service_id: 1 })).rejects.toThrow("reset")
   })
 
   it("packs the plugin into a zip Python opens", async () => {
