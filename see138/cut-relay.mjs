@@ -1,7 +1,7 @@
 // Stands in front of each real app and breaks its replies the way /files/cut.json says for that app.
 import http from "node:http"; import fs from "node:fs"
 for (const [app, port] of [["jellyfin", 8096], ["sonarr", 8989], ["radarr", 7878], ["unmanic", 8888], ["meta", 5055]]) http.createServer((req, res) => {
-  const how = JSON.parse(fs.readFileSync("/files/cut.json", "utf8"))[app] ?? "ok", write = !["GET", "HEAD"].includes(req.method), m = how.startsWith("write-") ? (write ? how.slice(6) : "ok") : how
+  const how = JSON.parse(fs.readFileSync("/files/cut.json", "utf8"))[app] ?? "ok", write = !["GET", "HEAD"].includes(req.method), m = how.startsWith("upload-") ? (req.url.includes("/upload/") ? how.slice(7) : "ok") : how.startsWith("write-") ? (write ? how.slice(6) : "ok") : how
   console.log(app, how, req.method, req.url.split("?")[0])
   if (m === "refuse") return req.socket.destroy(); if (m === "silent") return
   if (m === "headers") { res.writeHead(200, { "Content-Type": "application/json" }); return res.flushHeaders() }
