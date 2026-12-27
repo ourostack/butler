@@ -1,0 +1,215 @@
+// A dub can play first though the file has the original language too (#77): he sees a release's languages when he picks
+// it, and once it's on the shelf he reads what Jellyfin starts it with, so nobody is surprised after pressing play.
+import { mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const json = (body: unknown, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) })
+const audio = (Index: number, Language?: string) => ({ Type: "Audio", Index, Language })
+const subtitle = (Index: number, Language: string, IsForced = false) => ({ Type: "Subtitle", Index, Language, IsForced })
+const nameOf = (n: number) => `Kite - S02E0${n}.mkv`
+const media = (file: string, MediaStreams: unknown[], DefaultAudioStreamIndex: number, DefaultSubtitleStreamIndex = -1) => [{ Path: `/data/tv/Kite/${file}`, MediaStreams, DefaultAudioStreamIndex, DefaultSubtitleStreamIndex }]
+const episodeOf = (n: number, streams: unknown[], starts: number, sub?: number) => ({ Id: `e${n}`, MediaSources: media(nameOf(n), streams, starts, sub) })
+const DUB_FIRST = [audio(1, "ita"), audio(2, "eng"), subtitle(3, "ita", true)]
+
+describe("media MCP: the language a title starts in", () => {
+  let mod: any
+  let calls: string[]
+  let show: any
+  let release: any
+  let tmdb: unknown
+  let users: any[]
+  let jellyfinTitles: any[]
+  let filesFor: (user: string) => unknown[]
+  let jellyfinStatus: number
+  let imported: number[]
+  let listed: number[]
+  let film: any
+
+  beforeEach(async () => {
+    calls = []
+    show = { id: 191, title: "The Kite Show", year: 2019, tmdbId: 83867, tvdbId: 11, monitored: true, originalLanguage: { id: 1, name: "English" }, statistics: { episodeFileCount: 2, episodeCount: 2 } }
+    release = { guid: "g1", indexerId: 5, title: "The Kite Show S02E02 ENG ITA 1080p", seeders: 9, size: 2e9, quality: { quality: { name: "WEBDL-1080p" } }, languages: [{ id: 5, name: "Italian" }, { id: 1, name: "English" }], rejections: [], seasonNumber: 2, episodeNumbers: [2] }
+    tmdb = { originalLanguage: "en" }
+    users = [{ Id: "u1", Name: "Alex", Configuration: {} }, { Id: "u2", Name: "Jordan", Configuration: {} }]
+    jellyfinTitles = [{ Id: "other", Name: "The Kite Show", ProviderIds: { Tmdb: "1" } }, { Id: "j1", Name: "Kite Show, The", ProviderIds: { Tmdb: "83867" } }]
+    filesFor = () => [episodeOf(2, DUB_FIRST, 1, 3), episodeOf(1, [audio(1, "eng")], 1)]
+    imported = [1, 2]
+    listed = [1, 2]
+    film = { id: 7, title: "A Kite Film", year: 2020, tmdbId: 83867, hasFile: true, monitored: true, isAvailable: true, originalLanguage: { name: "French" }, movieFile: { relativePath: "film.mkv" } }
+    jellyfinStatus = 200
+    const path = join(mkdtempSync(join(tmpdir(), "media-starts-")), "c.json")
+    const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
+    writeFileSync(path, JSON.stringify({ jellyseerr: service("seerr"), sonarr: service("sonarr"), radarr: service("radarr"), prowlarr: service("prowlarr"), jellyfin: service("jellyfin") }))
+    process.env.SANCTUARY_MEDIA_CREDENTIALS = path
+    process.env.SANCTUARY_MEDIA_STATE = join(mkdtempSync(join(tmpdir(), "media-starts-state-")), "progress.json")
+    vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+      calls.push(url)
+      const { host, pathname } = new URL(url)
+      const at = pathname.replace(/^\/api\/v\d/u, "")
+      if (host === "jellyfin") {
+        if (jellyfinStatus !== 200) return json({}, jellyfinStatus)
+        const asked = new URL(url).searchParams
+        if (asked.has("ParentId")) return json({ Items: listed.map((n) => ({ Id: `e${n}`, Path: `/data/tv/Kite/${nameOf(n)}` })) })
+        // As Jellyfin does: a search finds only names that hold the words.
+        if (at === "/Items") return json({ Items: jellyfinTitles.filter((t) => t.Name.includes(asked.get("searchTerm") ?? "")) })
+        if (at === "/Library/VirtualFolders") return json([{ ItemId: "tv", Locations: ["/data/tv"] }])
+        if (at === "/Users") return json(users)
+        return json({ Items: filesFor(at.split("/")[2]) })
+      }
+      if (host === "seerr") {
+        if (at.startsWith("/tv/") || at.startsWith("/movie/")) return tmdb ? json(tmdb) : json({}, 500)
+        const movie = at.endsWith("/8")
+        return json({ id: 9, status: 2, type: movie ? "movie" : "tv", createdAt: "2026-12-25T00:00:00Z", media: { tmdbId: 83867, externalServiceId: movie ? 7 : 191 } })
+      }
+      if (at === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
+      if (at === "/applications") return json([{ name: "Sonarr", syncLevel: "fullSync" }])
+      if (at === "/release") return json((init.method ?? "GET") === "GET" ? [release] : { approved: true })
+      if (at === "/queue") return json({ records: [], totalRecords: 0 })
+      if (at === "/series/191") return json(show)
+      if (at === "/episodefile") return json(imported.map((n) => ({ id: 100 + n, relativePath: `Season 02/${nameOf(n)}`, dateAdded: `2026-12-2${n}T00:00:00Z` })))
+      if (at === "/episode") return json([1, 2, 3].map((n) => ({ id: n, seasonNumber: 2, episodeNumber: n, episodeFileId: 100 + n })))
+      if (at === "/movie/7") return json(film)
+      return json([])
+    })
+    vi.resetModules()
+    // @ts-expect-error - untyped hand-written module deployed verbatim
+    mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+  })
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE })
+
+  const search = () => mod.mediaReleaseSearch({ kind: "series", service_id: 191, season_number: 2 })
+  const grab = () => mod.mediaReleaseGrab({ kind: "series", guid: "g1", indexer_id: 5 })
+  const status = (id = 9) => mod.mediaRequestStatus({ request_id: `jellyseerr:${id}` })
+
+  it("a release with a dub first is grabbed, and he is told before anyone presses play", async () => {
+    const found = await search()
+    expect(found).toMatchObject({ original_language: "English", releases: [{ languages: ["Italian", "English"] }] })
+    expect((await grab()).language_note).toMatch(/lists Italian and English, and may start in a dub: the original language is English/u)
+    const now = await status()
+    expect(now.file.starts_in).toMatchObject({ original_language: "English", files_checked: 2, starts: [
+      { audio: "Italian", subtitle: "Italian (forced)", is_original: false, original_in_file: true, files: ["S02E02"], for: "everyone" },
+      { audio: "English", subtitle: null, is_original: true, files: ["S02E01"], for: "everyone" },
+    ] })
+    const said = "Say this before they press play: S02E02 starts in Italian with Italian (forced) subtitles, not English, the original language. They can pick English under Audio while it plays."
+    expect(now.file.starts_in.tell_them).toBe(said)
+    expect(now.diagnosis.summary).toContain(said)
+    expect((await mod.mediaPlayOrResolve({ request_id: "jellyseerr:9" })).starts_in.tell_them).toBe(said)
+  })
+
+  it("says nothing extra when the original language starts", async () => {
+    release.languages = [{ id: 1, name: "English" }]
+    filesFor = () => [1, 2].map((n) => episodeOf(n, [audio(1, "eng"), audio(2, "ita")], 1))
+    await search()
+    expect((await grab()).language_note).toBeUndefined()
+    const { file, diagnosis } = await status()
+    expect(file.starts_in).toEqual({ original_language: "English", files_checked: 2, starts: [{ audio: "English", subtitle: null, is_original: true, original_in_file: true, files: ["S02E02", "S02E01"], for: "everyone" }] })
+    expect(diagnosis.summary).not.toContain("press play")
+  })
+
+  it("a release without the original language says so, and an unlabelled track may be it", async () => {
+    release.languages = [{ id: 5, name: "Italian" }]
+    await search()
+    expect((await grab()).language_note).toMatch(/lists only Italian, not English/u)
+    imported = [2]
+    filesFor = () => [episodeOf(2, [audio(1, "ita")], 1)]
+    expect((await status()).file.starts_in.tell_them).toContain("There is no English audio in the file.")
+    filesFor = () => [episodeOf(2, [audio(1, "ita"), audio(2)], 1)]
+    expect((await status()).file.starts_in.tell_them).toContain("Another audio track has no language label, so it may be the original.")
+  })
+
+  it("asks each person, because Jellyfin remembers the track each of them last played", async () => {
+    // Alex once switched to English. Jordan has the same settings, and still gets the dub.
+    imported = [2]
+    filesFor = (user) => [episodeOf(2, DUB_FIRST, user === "u1" ? 2 : 1)]
+    expect((await status()).file.starts_in.tell_them).toContain("S02E02 starts in Italian for Jordan, not English")
+  })
+
+  it("asks once for people with the same settings and no remembered tracks, and skips those who can't open it", async () => {
+    const forgets = { RememberAudioSelections: false, RememberSubtitleSelections: false }
+    users = [{ Id: "u1", Name: "Alex", Configuration: forgets }, { Id: "u2", Name: "Jordan", Configuration: { ...forgets, AudioLanguagePreference: "eng" } }, { Id: "u3", Name: "Sam", Configuration: forgets },
+      { Id: "u4", Name: "Gone", Policy: { IsDisabled: true } }, { Id: "u5", Name: "Films only", Policy: { EnableAllFolders: false, EnabledFolders: ["films"] } }]
+    imported = [2]
+    filesFor = (user) => [episodeOf(2, DUB_FIRST, user === "u2" ? 2 : 1)]
+    expect((await status()).file.starts_in.starts.map((w: any) => [w.audio, w.for])).toEqual([["Italian", ["Alex", "Sam"]], ["English", ["Jordan"]]])
+    expect(["u3", "u4", "u5"].filter((id) => calls.some((url) => url.includes(`/Users/${id}/`)))).toEqual([])
+  })
+
+  it("never puts one person's files on another", async () => {
+    // The first file starts in Italian for both, the second only for Jordan.
+    filesFor = (user) => [episodeOf(1, DUB_FIRST, 1), episodeOf(2, DUB_FIRST, user === "u2" ? 1 : 2)]
+    const said = (await status()).file.starts_in.tell_them
+    expect(said).toContain("S02E01 starts in Italian, not English")
+    expect(said).toContain("S02E02 starts in Italian for Jordan, not English")
+  })
+
+  it("says when Jellyfin hasn't read the newest import, though it has the older ones", async () => {
+    imported = [1, 2, 3]
+    const now = await status()
+    expect(now.file.starts_in).toMatchObject({ files_checked: 2, not_known: expect.stringContaining("hasn't read S02E03 yet") })
+    expect(now.diagnosis.summary).toContain("Look again before saying it's ready.")
+    // A film whose file was replaced: Jellyfin still has the old one.
+    jellyfinTitles = [{ Id: "m1", Name: "A Kite Film", ProviderIds: { Tmdb: "83867" } }]
+    filesFor = () => [{ Id: "m1", MediaSources: media("old.mkv", [audio(1, "fre")], 1) }]
+    expect((await status(8)).file.starts_in).toMatchObject({ files_checked: 0, not_known: expect.stringContaining("hasn't read the newest file") })
+  })
+
+  it("finds the title by its id when Jellyfin spells it another way", async () => {
+    jellyfinTitles = [{ Id: "other", Name: "The Kite Show", ProviderIds: { Tmdb: "1" } }, { Id: "j1", Name: "Kites", ProviderIds: { Tvdb: "11" } }]
+    expect((await status()).file.starts_in.tell_them).toContain("S02E02 starts in Italian")
+    jellyfinTitles = []
+    expect((await status()).file.starts_in.not_known).toContain("doesn't list this title")
+  })
+
+  it.each([["Norwegian", "nob"], ["Bengali", "ben"], ["Tagalog", "tgl"], ["Chinese", "yue"], ["Flemish", "dut"], ["Portuguese (Brazil)", "por"]])("%s is the original when the track says %s", async (name, code) => {
+    show.originalLanguage = { name }
+    filesFor = () => [1, 2].map((n) => episodeOf(n, [audio(1, code)], 1))
+    const { starts, tell_them: told } = (await status()).file.starts_in
+    expect(starts).toMatchObject([{ is_original: true, original_in_file: true }])
+    expect(told).toBeUndefined()
+  })
+
+  it("claims nothing it can't know: an unsure original language, an unlabelled first track, a Jellyfin that is down", async () => {
+    tmdb = { originalLanguage: "ko" }
+    expect(await search()).toMatchObject({ original_language: "unclear, TMDB says ko" })
+    expect((await grab()).language_note).toBeUndefined()
+    expect((await status()).file.starts_in.tell_them).toBeUndefined()
+    tmdb = { originalLanguage: "en" }
+    imported = [2]
+    filesFor = () => [episodeOf(2, [audio(1, "und"), audio(2, "eng")], 1)]
+    const unlabelled = (await status()).file.starts_in
+    expect(unlabelled.starts[0]).toMatchObject({ audio: null, is_original: null })
+    expect(unlabelled.tell_them).toBeUndefined()
+    jellyfinStatus = 503
+    const down = await status()
+    expect(down.file.starts_in.not_known).toContain("couldn't be read")
+    expect(down.found).toBe(true)
+  })
+
+  it("a Jellyfin that hangs costs the answer 8 seconds, not the whole answer", async () => {
+    const answers = globalThis.fetch
+    vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://jellyfin/") ? new Promise(() => {}) : answers(url, init)))
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const asked = status()
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(await asked).toMatchObject({ found: true, file: { starts_in: { not_known: expect.stringContaining("took too long") } } })
+    } finally { vi.useRealTimers() }
+  })
+
+  it("a film made in French that starts in French is fine, and in English is not", async () => {
+    jellyfinTitles = [{ Id: "m1", Name: "A Kite Film", ProviderIds: { Tmdb: "83867" } }]
+    filesFor = () => [{ Id: "m1", MediaSources: media("film.mkv", [audio(1, "fre"), audio(2, "eng")], 1) }]
+    expect((await status(8)).file.starts_in).toMatchObject({ original_language: "French", starts: [{ audio: "French", is_original: true }] })
+    filesFor = () => [{ Id: "m1", MediaSources: media("film.mkv", [audio(1, "eng"), audio(2, "fre")], 1) }]
+    expect((await status(8)).file.starts_in.tell_them).toContain("It starts in English, not French, the original language. They can pick French under Audio while it plays.")
+  })
+
+  it("asks Jellyfin nothing about a title that isn't on the shelf, or while it fixes a download", async () => {
+    await mod.mediaDiagnoseAndFix({ request_id: "jellyseerr:9", action: "report_only" })
+    show.statistics.episodeFileCount = 0
+    expect((await status()).file.starts_in).toBeUndefined()
+    expect(calls.some((url) => url.startsWith("http://jellyfin/Users"))).toBe(false)
+  })
+})
