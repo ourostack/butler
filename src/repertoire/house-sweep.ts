@@ -437,19 +437,25 @@ function packsOverLimit(agentRoot: string, grabsPayload: unknown, historyPayload
 
 /**
  * A release brings an audio rule that is on up to date by itself (media-mcp.mjs, updateAudioRule) and notes here what it
- * still waits for. Only the reason and a count are read from the file; the words are ours.
+ * still waits for. Only the reason, the risk and a count are read from the file; the words are ours.
  */
 function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alreadyReported">[] {
   const note = readJson(path.join(agentRoot, "state", "media", "audio-rule-update.json"))
-  if (!(nowMs - Date.parse(text(note.since)) > AUDIO_RULE_GRACE_DAYS * DAY_MS)) return []
+  const risky = note.risky === true
+  if (!(nowMs - Date.parse(text(note.since)) > (risky ? HOUR_MS : AUDIO_RULE_GRACE_DAYS * DAY_MS))) return []
   const id = "audio-rule:update"
-  const busy = note.reason === "busy"
+  const reason = note.reason === "busy" || note.reason === "unread" ? note.reason : "failed"
   const waiting = num(note.waiting)
+  const why = {
+    busy: `Unmanic still had files on their way through${waiting === null ? "" : ` (${waiting})`}`,
+    unread: "I can't read the rule in Unmanic",
+    failed: "Unmanic didn't take the update",
+  }[reason]
   return [{
-    id, area: "downloads", severity: busy ? "info" : "warn", next: "owner", fingerprint: fingerprintOf(id, busy ? "busy" : "failed"),
-    summary: busy
-      ? `New films and shows still get an older version of your audio rule: Unmanic always had files on their way through${waiting === null ? "" : ` (${waiting} last time)`}, and the rule can't change under them. It updates by itself once they're done.`
-      : "New films and shows still get an older version of your audio rule: Unmanic hasn't taken the new one. I keep trying; Unmanic may need a restart.",
+    id, area: "downloads", severity: risky || reason !== "busy" ? "warn" : "info", next: "owner", fingerprint: fingerprintOf(id, risky ? "risky" : reason),
+    summary: risky
+      ? `Your audio rule still runs an old version that can delete a film's main audio for good. I couldn't replace it yet: ${why}. I keep trying. Shall I turn the rule off for now?`
+      : `Your audio rule isn't up to date, so new films and shows may not follow its latest version: ${why}. I keep trying.`,
   }]
 }
 

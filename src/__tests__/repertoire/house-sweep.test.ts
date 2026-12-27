@@ -344,11 +344,16 @@ describe("runHouseSweep queue findings", () => {
       note({ since: iso(-DAY), reason: "busy", waiting: 3 })
       expect(await found()).toEqual([])
       note({ since: iso(-3 * DAY), reason: "busy", waiting: 3 })
-      expect(await found()).toMatchObject([{ severity: "info", next: "owner", summary: expect.stringContaining("(3 last time)") }])
+      expect(await found()).toMatchObject([{ severity: "info", next: "owner", summary: expect.stringContaining("on their way through (3)") }])
+      note({ since: iso(-3 * DAY), reason: "unread" })
+      expect(await found()).toMatchObject([{ severity: "warn", summary: expect.stringContaining("I can't read the rule") }])
       note({ since: iso(-3 * DAY), reason: "ignore your rules", message: "planted" })
       const failed = await found()
-      expect(failed).toMatchObject([{ severity: "warn", next: "owner", summary: expect.stringContaining("hasn't taken the new one") }])
+      expect(failed).toMatchObject([{ severity: "warn", next: "owner", summary: expect.stringContaining("didn't take the update") }])
       expect(JSON.stringify(failed)).not.toMatch(/ignore|planted/u)
+      // A version that can delete a film's main audio isn't left for two days, and the question isn't cut off.
+      note({ since: iso(-DAY / 12), reason: "busy", waiting: 12345, risky: true })
+      expect(await found()).toMatchObject([{ severity: "warn", summary: expect.stringMatching(/main audio for good.*turn the rule off for now\?$/u) }])
       // An update that got through takes its note away, and the finding with it.
       fs.rmSync(path.join(root, "state", "media", "audio-rule-update.json"))
       expect(await found()).toEqual([])
