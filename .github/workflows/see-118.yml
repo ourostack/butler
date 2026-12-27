@@ -95,10 +95,10 @@ jobs:
         with: { name: "audio-${{ matrix.v }}-${{ matrix.next }}-${{ matrix.scans }}-${{ matrix.steps }}-${{ matrix.take }}", path: /srv/see/out }
   left:
     if: contains(github.event.head_commit.message, '[left]')
-    name: a film left Radarr, alpha.104 and alpha.107
+    name: a film left Radarr, alpha.104 and alpha.108
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env: { CHANGED: "ghcr.io/ourostack/butler:0.2.0-alpha.107" }
+    env: { CHANGED: "ghcr.io/ourostack/butler:0.2.0-alpha.108" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
