@@ -952,7 +952,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://jellyfin") ? { ok: false, status: 500, text: async () => "boom" } : base(url, init)))
       const r = await mod.resolveTitle("kite")
       expect(r.library_matches).toHaveLength(2)
-      expect(r.notes[0]).toContain("jellyfin_unavailable")
+      expect(r.notes[0]).toContain("jellyfin_unavailable: Jellyfin answered with an error")
     })
 
     // 2026-12-27, ourostack/butler#123: Jellyfin took a minute, the agent stops waiting at 30 seconds, and what Sonarr and
@@ -981,12 +981,13 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       })
       afterEach(() => { seerrEmpty = false; vi.restoreAllMocks() })
 
-      it("media_request_status gives the request and the other matches, waits once for 5 seconds, and says so", async () => {
+      it("media_request_status gives the request and the other matches, waits once for 5 seconds each time, and says so", async () => {
         const out = await mod.mediaRequestStatus({ title: "kite" })
         expect(out).toMatchObject({ found: true, request: { tmdb_id: 211672, title: "Kite" } })
         expect(out.other_library_matches.map((c: any) => c.title)).toEqual(["The Kite Show"])
+        expect(await mod.mediaPlayOrResolve({ title: "kite" })).toMatchObject({ playable: false, title: "Kite", notes: [expect.stringContaining(silent)] })
         expect(out.notes).toEqual([expect.stringContaining(silent)])
-        expect(waits).toEqual([5000])
+        expect(waits).toEqual([5000, 5000])
       })
 
       it("media_request_status with no request still names what Sonarr and Radarr have, waiting once", async () => {
@@ -1003,9 +1004,18 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         const out = await mod.mediaSearch({ query: "nothing known" })
         expect(out.notes).toEqual([expect.stringContaining(silent)])
         expect(out.note).toContain("the part of the library that answered (see notes)")
+        expect(out.lookup_candidates).toEqual([expect.objectContaining({ title: "Nothing Known", not_in_library: null })])
         expect((await mod.resolveTitle("nothing known")).not_in_library).toBeNull()
         expect(await mod.mediaPlayOrResolve({ title: "nothing known" })).toMatchObject({ playable: false, notes: [expect.stringContaining(silent)] })
         expect(waits).toEqual([5000, 5000, 5000])
+      })
+
+      it("media_watch_history, which only Jellyfin can answer, says it didn't respond inside the agent's 30 seconds", async () => {
+        await expect(mod.mediaWatchHistory({ user: "alex", title: "kite" })).rejects.toThrow("jellyfin did not respond: timeout")
+        const silentNow = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => { const answer = silentNow(url, init); return url.endsWith("/Users") ? answer.catch(() => json([{ Id: "u1", Name: "Alex" }])) : answer })
+        await expect(mod.mediaWatchHistory({ user: "alex", title: "kite" })).rejects.toThrow("jellyfin did not respond: timeout")
+        expect(waits).toEqual([10_000, 10_000, 10_000, 10_000])
       })
 
       it("media_queue and media_search_now by title don't ask it at all", async () => {
@@ -1019,7 +1029,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         try {
           const fixing = mod.mediaDiagnoseAndFix({ title: "kite", action: "rescan" })
           await vi.advanceTimersByTimeAsync(12_000)
-          expect(await fixing).toMatchObject({ action: "rescan", result: "queued_for_search" })
+          expect(await fixing).toMatchObject({ action: "rescan", result: "queued_for_search", notes: [expect.stringContaining(silent)] })
         } finally { vi.useRealTimers() }
         expect(waits).toEqual([5000])
       })

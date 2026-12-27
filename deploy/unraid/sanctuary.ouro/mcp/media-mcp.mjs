@@ -283,6 +283,8 @@ function subjectMatches(term, items, titled) {
 // on the shelf and marks items it shares with them.
 // Jellyfin gets a short wait: the agent stops waiting for the whole tool after 30 seconds, and Sonarr and Radarr have answered.
 const JELLYFIN_TITLE_MS = 5000
+// Only Jellyfin knows what was watched. It is asked twice, and the agent must hear of a failure inside its 30 seconds.
+const JELLYFIN_HISTORY_MS = 10_000
 
 export async function findLibraryCandidates(term, kind = "any", library, { askJellyfin = true } = {}) {
   const tracked = library ?? await readLibrary(kind)
@@ -300,7 +302,7 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
           tmdb_id: tmdb, tvdb_id: null, in_library: true, in_jellyfin: true, has_file: true })
       }
     } catch (e) {
-      notes.push(`jellyfin_unavailable: Jellyfin didn't answer the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
+      notes.push(`jellyfin_unavailable: ${/did not respond/u.test(e.message) ? "Jellyfin didn't answer" : "Jellyfin answered with an error to"} the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
     }
   }
   const titled = rankCandidates(term, items)
@@ -327,9 +329,10 @@ export async function resolveTitle(term, kind = "any", tracked) {
 
 async function resolutionOf(library, term, kind = "any") {
   if (library.length) return { library_matches: library, lookup_candidates: [], not_in_library: false, notes: library.notes ?? [] }
-  const lookup = (await lookupCandidates(term, kind)).filter((c) => !c.in_library).map((c) => ({ ...c, not_in_library: true }))
   // With a part of the library unread, nobody can say the title isn't in it.
-  return { library_matches: [], lookup_candidates: lookup, not_in_library: library.notes ? null : true, notes: library.notes ?? [] }
+  const missing = library.notes ? null : true
+  const lookup = (await lookupCandidates(term, kind)).filter((c) => !c.in_library).map((c) => ({ ...c, not_in_library: missing }))
+  return { library_matches: [], lookup_candidates: lookup, not_in_library: missing, notes: library.notes ?? [] }
 }
 
 // ------------------------------------------------------------- tool: search
@@ -949,13 +952,14 @@ export async function mediaDiagnoseAndFix(a) {
   }
 
   await new Promise((r) => setTimeout(r, 12_000))
-  // By id: the title was looked up once already, and the agent's 30 seconds are running out.
+  // By id: the title was looked up once already, and a slow Jellyfin needn't be waited for again.
   const after = await mediaRequestStatus({ request_id: before.request.id }, { language: false })
   return {
     action, dry_run: false, applied_at: new Date().toISOString(),
     command: { id: commanded?.id ?? null, name: commanded?.name ?? null },
     before: { diagnosis: before.diagnosis, grab_attempts: before.search.grab_attempts, active_downloads: before.download.active_downloads },
     after: { diagnosis: after.diagnosis, grab_attempts: after.search.grab_attempts, active_downloads: after.download.active_downloads },
+    ...(before.notes ? { notes: before.notes } : {}),
     result: after.download.active_downloads > before.download.active_downloads ? "grabbed_and_downloading"
           : after.search.grab_attempts > before.search.grab_attempts ? "grabbed"
           : "queued_for_search",
@@ -1118,6 +1122,7 @@ export async function mediaPlayOrResolve(a) {
     ...(status.file.starts_in ? { starts_in: status.file.starts_in } : {}),
     play_url: onShelf && JELLYFIN_WEB ? `${JELLYFIN_WEB}/web/index.html#!/search.html?query=${encodeURIComponent(status.request.title ?? "")}` : null,
     diagnosis: status.diagnosis,
+    ...(status.notes ? { notes: status.notes } : {}),
   }
 }
 
@@ -1562,14 +1567,14 @@ export async function mediaWatchHistory(a) {
   if (!JELLYFIN.url || !JELLYFIN.apiKey) return { result: "jellyfin_not_configured", fix: `Add { "jellyfin": { "url", "apiKey" } } to ${CRED_PATH}, with a Jellyfin API key made for the Butler.` }
   const state = a.state ?? "all"
   if (!WATCH_STATES.includes(state)) return { result: "bad_state", states: WATCH_STATES }
-  const users = (await jellyfin("/Users")) ?? []
+  const users = (await jellyfin("/Users", { timeoutMs: JELLYFIN_HISTORY_MS })) ?? []
   const names = users.map((u) => u.Name)
   if (!a.user) return { result: "user_required", users: names }
   const wanted = String(a.user).toLowerCase()
   const user = users.find((u) => u.Id === a.user || String(u.Name).toLowerCase() === wanted)
   if (!user) return { result: "unknown_user", users: names }
   const filters = state === "all" ? ["IsResumable", "IsPlayed"] : [state === "played" ? "IsPlayed" : "IsResumable"]
-  const pages = await Promise.all(filters.map((Filters) => jellyfin(`/Users/${user.Id}/Items`, { query: {
+  const pages = await Promise.all(filters.map((Filters) => jellyfin(`/Users/${user.Id}/Items`, { timeoutMs: JELLYFIN_HISTORY_MS, query: {
     Filters, Recursive: true, IncludeItemTypes: "Episode,Movie", Fields: "UserData", SortBy: "DatePlayed", SortOrder: "Descending", Limit: 500 } })))
   const title = a.title ? normalizeTitle(String(a.title)) : null
   const items = pages.flatMap((page) => page?.Items ?? [])
