@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: see137/up.sh 104 sonarr radarr jellyfin
+      - run: see137/up.sh 105 sonarr radarr jellyfin
       - uses: actions/checkout@v4
         if: matrix.copy == 'changed'
         with: { ref: slugger-mini-butler-137/books-and-media-tools, path: fix }
