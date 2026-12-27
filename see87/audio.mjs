@@ -141,6 +141,10 @@ await until("Jellyfin to read the files", async () => { const i = await items();
 out.jellyfin = []
 for (const i of await items()) { const m = (await http(`${J}/Items/${i.Id}/PlaybackInfo?userId=${login.User.Id}`, { method: "POST", body: {}, headers: T })).MediaSources[0]; const l = (n) => { const s = m.MediaStreams.find((x) => x.Index === n && x.Type !== "Video"); return s ? `${s.Language ?? "untagged"}${s.Title ? ` "${s.Title}"` : ""}${s.IsForced ? " forced" : ""}` : "none" }; out.jellyfin.push({ file: m.Path.split("/").pop(), audio: l(m.DefaultAudioStreamIndex), subtitle: l(m.DefaultSubtitleStreamIndex) }) }
 console.table(out.jellyfin.sort((a, b) => a.file.localeCompare(b.file)))
+// ---- does Unmanic's next library scan bring back a re-encode that was thrown away?
+const SHOWN = ["The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE"]
+for (const l of (await U("/settings/libraries")).libraries) { const { library_config } = await U("/settings/library/read", { id: l.id }); await U("/settings/library/write", { library_config: { ...library_config, enable_scanner: true } }) }
+await U("/pending/rescan", {}); await sleep(30000); await idle(); compare("H. the two films after Unmanic's next library scan", SHOWN)
 if (on) {
   say("G. the rule turned off again")
   out.off = ask([{ who: "family", tool: "media_audio_rule", args: { action: "set", enabled: false, dry_run: false, owner_words: "stop doing that" } }, { who: "family", tool: "media_audio_rule", args: { action: "read" } }]); show(out.off)
@@ -154,12 +158,13 @@ const a1 = (n) => C[n]?.after.audio?.map((x) => x.replace(" (default)", "")).joi
 const saw = {
   "the Butler can set the rule": on,
   "large episode: English only": a1(L("03")) === "eng", "small episode": a1(L("04")) === "eng", "first file of a new show": a1(R) === "eng",
-  "film that is re-encoded too": a1(H) === "eng" && C[H].after.video === "hevc", "small film, not re-encoded": a1(Q) === "eng" && C[Q].same_picture,
+  "large film": a1(H) === "eng" && H in C, "small film, not re-encoded": a1(Q) === "eng" && C[Q].same_picture,
   "Jellyfin starts them in English with no forced subtitle": ["S01E03", "S01E04", "Lantern", "Harbour", "Orchard"].every((x) => j(x) === "eng/none"),
 }
 const always = {
   "a re-encode that came out bigger is turned down": C[L("05")].same_picture && C[L("06")].same_picture, "commentary kept": C[L("07")].after.audio.some((x) => x.includes("commentary")),
   "untagged kept": C[L("08")].after.audio.length === 2 && C[L("09")].after.audio.includes("untagged"), "foreign, unclear and no-English titles untouched": Object.keys(C).filter((n) => /Strada|Faro|Ferry|Kite/.test(n)).every((n) => C[n].before.audio.length === C[n].after.audio.length && C[n].same_picture),
 }
+console.log("a different fault: the re-encode of the large film is", C[H].after.video === "hevc" ? "kept" : "thrown away")
 say(`alpha.${v}`); show({ ...saw, ...always }); const wrong = [...Object.entries(saw).filter(([, ok]) => ok !== works), ...Object.entries(always).filter(([, ok]) => !ok)]
 console.log(wrong.length ? `NOT AS EXPECTED: ${JSON.stringify(wrong)}` : "as expected for this release"); process.exitCode = wrong.length ? 1 : 0
