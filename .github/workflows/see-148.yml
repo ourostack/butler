@@ -1,0 +1,30 @@
+name: see-148
+on:
+  push:
+    branches: [probe/butler-148]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The list downloads from the newest release
+        run: |
+          curl -fsSL -o /tmp/releases.json https://github.com/ourostack/butler/releases/latest/download/releases.json
+          jq -c 'length, .[0:4][]' /tmp/releases.json
+      - name: The published image, posing as older ones
+        run: |
+          IMAGE=ghcr.io/ourostack/butler:$(cat see148/release.txt)
+          docker pull -q "$IMAGE"
+          docker run --rm --entrypoint cat "$IMAGE" /opt/ouro/package.json > /tmp/own.json
+          jq -r .version /tmp/own.json
+          look() { # <version to pose as> <expected> [docker flags]
+            jq --arg v "$1" '.version=$v' /tmp/own.json > /tmp/pose.json; chmod 644 /tmp/pose.json
+            docker run --rm ${3:-} --entrypoint node -v /tmp/pose.json:/opt/ouro/package.json:ro -v "$PWD/see148/look.cjs:/tmp/look.cjs:ro" "$IMAGE" /tmp/look.cjs "$2"
+          }
+          look 0.2.0-alpha.2 told
+          look "$(jq -r .version /tmp/own.json)" quiet
+          look 0.2.0-alpha.99 quiet
+          look 0.2.0-alpha.2 offline --network=none
