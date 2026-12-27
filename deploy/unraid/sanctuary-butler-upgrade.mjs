@@ -990,7 +990,7 @@ while true; do
   ensure_cg
   reaper_policy
   ensure_sock
-  [ -n "$(gw_pid)" ] || { start_gw; sleep 8; }
+  [ -n "$(gw_pid)" ] || { start_gw; sleep 8; last_res=$(date +%s); } # he waited for it, so give him time to connect
   rd=$(jq -rc .status "$R"/epochs/*/readiness.json 2>/dev/null)
   st=$(docker inspect ouro-butler --format '{{.State.Health.Status}}' 2>/dev/null)
   ss=$(docker inspect ouro-butler --format '{{.State.Status}}' 2>/dev/null)

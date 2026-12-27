@@ -10,6 +10,10 @@ import { inspectSanctuaryPackageManagedBundle } from "./sanctuary-bundle-migrati
 import { resolveSanctuaryPackageManagementActivation } from "./sanctuary-package-management"
 import { failureCodeLine } from "@ouro.bot/cli/heart/daemon/cli-commands/failure-code"
 import { butlerOnDisk, isButlerAgent } from "../butler-agent"
+import { telegramStarted } from "../../products/telegram-started"
+
+/** How long his Telegram must have lasted since it first asked for messages, so one that dies on them isn't running. Those that kept crashing in #158 lasted under one second. */
+const TELEGRAM_STEADY_MS = 10_000
 
 function fail(reason: string): never {
   emitNervesEvent({ level: "error", component: "daemon", event: "daemon.container_healthcheck_error", message: "container healthcheck failed", meta: { reason } })
@@ -49,11 +53,19 @@ export function runContainerHealthcheck(options: { argv?: string[]; now?: () => 
   const agents = health.agents as Record<string, { status?: unknown; pid?: unknown }> | undefined
   const managed = agents?.[agent]
   if (!managed || managed.status !== "running" || typeof managed.pid !== "number" || managed.pid <= 0) fail("managed agent is not running")
-  let processArguments = ""
-  try { processArguments = execFileSync("ps", ["-eo", "args="], { encoding: "utf8", timeout: 2_000 }) }
+  let inventory = ""
+  try { inventory = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8", timeout: 2_000 }) }
   catch { fail("managed process inventory is unavailable") }
+  const processes = [...inventory.matchAll(/^\s*(\d+)\s+(.*)$/gmu)].map(([, pid, args]) => ({ pid, args }))
+  const processArguments = processes.map(({ args }) => args).join("\n")
   if (!hasManagedAgentProcess(processArguments, agent, getRepoRoot())) fail("managed agent is not running exactly once")
   if (!hasManagedTelegramProcess(processArguments, agent, getRepoRoot())) fail("managed Telegram sense is not running exactly once")
+  // A Telegram that keeps crashing is caught alive now and then, so being there isn't enough: this one has to have asked for messages.
+  const telegram = processes.find(({ args }) => hasManagedTelegramProcess(args, agent, getRepoRoot()))!
+  const started = telegramStarted()
+  const steadyFor = started ? checkedAt - started.at : 0
+  // A negative time means the clock was set back since, not that he only just started.
+  if (telegram.pid !== started?.pid || (steadyFor >= 0 && steadyFor < TELEGRAM_STEADY_MS)) fail("managed Telegram sense has not finished starting")
   if (!hasManagedSupercronicProcess(processArguments, agent)) fail("managed Supercronic scheduler is not running exactly once")
   emitNervesEvent({ component: "daemon", event: "daemon.container_healthcheck_end", message: "container healthcheck passed", meta: { agent } })
 }
