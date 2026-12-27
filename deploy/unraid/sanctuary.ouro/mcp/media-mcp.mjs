@@ -639,6 +639,9 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   const statusNow = Date.now()
   result.download = computeDownloadState(queueRecs, statusNow, (r) => observeProgress(progressKey(r, kind), r, statusNow))
 
+  const blocked = await blockedImports(kind, queueRecs, statusNow)
+  if (blocked.length) result.download.import_blocked = blocked
+
   const chain = await chainHealth()
   result.chain = chain
   result.diagnosis = diagnose({ result, chain, entity, kind })
@@ -747,8 +750,32 @@ export function computeDownloadState(queueRecs, nowMs, previousFor = () => undef
   }
 }
 
+/** A finished download that won't import, and the step that can settle it. It counts even when the shelf is full: it may be the better copy. */
+function diagnoseBlocked(blocked, kind, serviceId) {
+  const reasons = [...new Set(blocked.flatMap((b) => b.reasons))].slice(0, 3)
+  const first = blocked[0]
+  const next = kind === "series" && first.download_id ? { tool: "media_manual_import", arguments: { mode: "preview", service_id: serviceId, download_id: first.download_id } } : null
+  const waited = Math.max(...blocked.map((b) => b.hours_since_added ?? -1))
+  return {
+    stuck_stage: "import", stuck_reason: "import_blocked", likely_fix: next?.tool ?? null, human_action_required: false, detail: blocked, ...(next ? { next } : {}),
+    summary: `${finishedSummary(blocked).trim()}${reasons.length ? ` ${kind === "series" ? "Sonarr" : "Radarr"}'s reason: ${reasons.join("; ")}` : ""}${/[.!?]$/.test(reasons.at(-1) ?? ".") ? "" : "."}`
+      + (blocked.some((b) => b.on_shelf) ? " Compare the languages, quality and size of the two copies before choosing one; how long this one runs isn't known until it's imported." : "")
+      + (next ? " media_manual_import puts it on the shelf: preview it first, with the arguments in next." : ` No tool here imports it by hand${kind === "movie" ? "; Radarr does, under Activity, Manual Import" : ""}.`)
+      + `${waited >= 0 ? ` It was added ${waited} hours ago.` : ""} Settle it now: a server that clears out old downloads takes this copy too.`,
+  }
+}
+
 // The deterministic core. The agent must never have to work this out itself.
 export function diagnose({ result, chain, entity, kind }) {
+  const rest = diagnoseRest({ result, chain, entity, kind })
+  const blocked = result.download?.import_blocked ?? []
+  if (blocked.length === 0) return rest
+  const stuck = diagnoseBlocked(blocked, kind, kind === "series" ? result.request?.sonarr_id : result.request?.radarr_id)
+  if (rest.stuck_stage === "download") return { ...rest, import_blocked: stuck, summary: `${rest.summary} ${stuck.summary}` }
+  return stuck
+}
+
+function diagnoseRest({ result, chain, entity, kind }) {
   const file = result.file ?? {}
   const onShelf = kind === "series" ? (file.episodes_on_disk ?? 0) > 0 : Boolean(file.on_shelf)
   const complete = kind === "series" ? (file.episodes_on_disk ?? 0) >= (file.episodes_total ?? Infinity) : onShelf
@@ -822,9 +849,9 @@ export function diagnose({ result, chain, entity, kind }) {
              human_action_required: false,
              summary: `Partly here: ${file.episodes_on_disk} of ${file.episodes_total} episodes. The rest still need grabbing.` }
   }
-  return { stuck_stage: "import", stuck_reason: "grabbed_but_not_imported", likely_fix: "force_import_scan",
+  return { stuck_stage: "import", stuck_reason: "grabbed_but_not_imported", likely_fix: "rescan",
            human_action_required: false,
-           summary: `It was grabbed (${result.search.last_grab_title ?? "unknown release"}) but didn't land on the shelf.` }
+           summary: `It was grabbed (${result.search.last_grab_title ?? "unknown release"}) but didn't land on the shelf, and the queue has nothing for it now. A fresh search gets another copy.` }
 }
 
 // -------------------------------------------------- tool: diagnose_and_fix
@@ -847,6 +874,11 @@ export async function mediaDiagnoseAndFix(a) {
              human_action_required: true,
              human_action_reason: "The acquisition chain itself is down (see before.chain.problems); a search finds nothing until the indexers are back." }
   }
+  // Nothing this tool does imports a finished download, so it hands on the call that can.
+  if (action === "media_manual_import" || (a.action === undefined && before.diagnosis?.stuck_reason === "import_blocked")) {
+    return { action: null, result: "import_blocked", before, after: null, ...(before.diagnosis.next ? { next: before.diagnosis.next } : {}), message: `Nothing was changed. ${before.diagnosis.summary}`,
+             human_action_required: false, human_action_reason: null }
+  }
   if (action === "report_only") return { action, result: "reported", before, after: null, human_action_required: false, human_action_reason: null }
   if (a.dry_run) {
     return { action, dry_run: true, result: "would_apply", before,
@@ -866,18 +898,16 @@ export async function mediaDiagnoseAndFix(a) {
              before: { diagnosis: before.diagnosis }, human_action_required: false, human_action_reason: null }
   }
 
-  const early = action === "force_import_scan" ? null : await notOutYet(kind, svcId)
+  const early = await notOutYet(kind, svcId)
   const tooBig = action === "rescan" && kind === "movie" && !early ? await filmOverLimit(svcId) : null
   if (tooBig) return { action, dry_run: false, result: "only_over_size_limit", only_over_size_limit: tooBig, before: { diagnosis: before.diagnosis }, human_action_required: false, human_action_reason: null }
   let commanded = null
-  if (action === "rescan" || action === "enable_monitoring" || action === "force_import_scan") {
+  if (action === "rescan" || action === "enable_monitoring") {
     if (action === "enable_monitoring") {
       if (kind === "series") await sonarr(`/series/${svcId}`, { method: "PUT", body: { ...(await sonarr(`/series/${svcId}`)), monitored: true } })
       else await radarr(`/movie/${svcId}`, { method: "PUT", body: { ...(await radarr(`/movie/${svcId}`)), monitored: true } })
     }
-    const cmd = kind === "series"
-      ? (action === "force_import_scan" ? { name: "RescanSeries", seriesId: svcId } : { name: "SeriesSearch", seriesId: svcId })
-      : (action === "force_import_scan" ? { name: "RescanMovie", movieIds: [svcId] } : { name: "MoviesSearch", movieIds: [svcId] })
+    const cmd = kind === "series" ? { name: "SeriesSearch", seriesId: svcId } : { name: "MoviesSearch", movieIds: [svcId] }
     if (!early) commanded = kind === "series" ? await sonarr("/command", { method: "POST", body: cmd }) : await radarr("/command", { method: "POST", body: cmd })
   } else if (action === "blocklist_and_research") {
     // Removing with blocklist=true is what stops the same dead release being
@@ -897,7 +927,7 @@ export async function mediaDiagnoseAndFix(a) {
     if (!early) commanded = kind === "series" ? await sonarr("/command", { method: "POST", body: cmd }) : await radarr("/command", { method: "POST", body: cmd })
   } else {
     return { action, result: "unsupported_action", before, after: null, human_action_required: false,
-             human_action_reason: `Action "${action}" is not implemented. Supported: rescan, enable_monitoring, force_import_scan, blocklist_and_research, replace_stalled, report_only.` }
+             human_action_reason: `Action "${action}" is not implemented. Supported: rescan, enable_monitoring, blocklist_and_research, replace_stalled, report_only.` }
   }
 
   if (early) {
@@ -923,7 +953,6 @@ function describeAction(action) {
   return {
     rescan: "Trigger a fresh indexer search and grab the best acceptable release.",
     enable_monitoring: "Mark it monitored, then search.",
-    force_import_scan: "Re-scan the disk so an already-downloaded file gets imported.",
     blocklist_and_research: "Blocklist the stalled release so it cannot be grabbed again, then search for a different one.",
     replace_stalled: "Get another copy of a download stuck part way: the partial goes only once it is measured dead, and a series keeps it until a seeded one is grabbed.",
     report_only: "Report only; change nothing.",
@@ -1261,13 +1290,26 @@ async function finishedDownloads(kind, rows) {
 }
 
 function finishedSummary(finished) {
-  return [...finished.values()].filter((f) => f.import_blocked).slice(0, 5).map((f) => {
+  return finished.filter((f) => f.import_blocked).slice(0, 5).map((f) => {
     const what = f.episode ?? f.film ?? "A download"
     const app = "film" in f ? "Radarr" : "Sonarr"
     if (f.on_shelf === null) return ` ${what} has finished downloading but ${app} hasn't put it on the shelf; whether another copy is there could not be read.`
     if (!f.on_shelf) return ` ${what} has finished downloading but ${app} won't put it on the shelf, and no other copy is there.`
     return ` ${what} is already on the shelf and can be watched now; the finished download in the queue is another copy that ${app} won't import.${f.may_be_better ? ` ${f.may_be_better}` : ""}`
   }).join("")
+}
+
+// The finished downloads Sonarr or Radarr won't import, one for each download, with the copy on the shelf beside each.
+async function blockedImports(kind, rows, nowMs) {
+  const finished = await finishedDownloads(kind, rows)
+  const blocked = new Map()
+  for (const [r, f] of finished) {
+    const key = r.downloadId ?? `row:${r.id}`
+    if (!f.import_blocked || blocked.has(key)) continue
+    blocked.set(key, { queue_id: r.id ?? null, download_id: r.downloadId ?? null, title: r.title ?? null, added_at: r.added ?? null,
+      hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...f })
+  }
+  return [...blocked.values()]
 }
 
 // The Sonarr/Radarr download queue (torrent and usenet alike). Its only write is the standing fake-release rule above.
@@ -1306,7 +1348,7 @@ export async function mediaQueue(a) {
     ...(fakes.cleared.length ? { cleared_fakes: fakes.cleared, cleared_note: "These were fake releases (a program or archive, not a video). Each is removed from the download client and blocklisted, and Sonarr/Radarr will look for a real copy. Tell the person in one line which title and why; no decision is needed." } : {}),
     ...(fakes.failed.length ? { fakes_not_cleared: fakes.failed } : {}),
     summary: !total ? "Nothing for this is in the Sonarr/Radarr queue."
-      : `${total} queue row${total === 1 ? "" : "s"}${total > shown.length ? ` (showing ${shown.length})` : ""}; ${shown.filter((r) => r.stalled).length} stalled${shown.some((r) => r.stall?.state === "suspected") ? `, ${shown.filter((r) => r.stall?.state === "suspected").length} suspected (no ETA, to be confirmed by a check 30 minutes later)` : ""}.${finishedSummary(finished)}`,
+      : `${total} queue row${total === 1 ? "" : "s"}${total > shown.length ? ` (showing ${shown.length})` : ""}; ${shown.filter((r) => r.stalled).length} stalled${shown.some((r) => r.stall?.state === "suspected") ? `, ${shown.filter((r) => r.stall?.state === "suspected").length} suspected (no ETA, to be confirmed by a check 30 minutes later)` : ""}.${finishedSummary([...finished.values()])}`,
     note: "Sonarr/Radarr don't report seeders or peers. A row stuck at the same percent with no timeleft is the stall signal; for a release's seeder count use media_indexer_search.",
   }
 }
@@ -1656,6 +1698,42 @@ export async function mediaReleaseSearch(a) {
   return { kind: a.kind, service_id: serviceId, ...(early ? { not_out_yet: early } : {}), ...(tooBig ? { only_over_size_limit: tooBig } : {}), original_language: original, total_found: total, matched: rows.length, releases: rows.slice(0, limit) }
 }
 
+// Sonarr and Radarr answer a grab with the request they were sent (ReleaseController, `return release`), so the answer says
+// nothing about the download. What they really took is in the history, under the release's guid, before that answer returns;
+// the queue row follows about five seconds later (DownloadMonitoringService). Read in Sonarr 4.0.16.2944, Radarr 6.0.4.10291.
+export const GRAB_LOOK = { forMs: 12_000, everyMs: 1_500 }
+
+async function grabRecords(kind, serviceId) {
+  const rows = await (kind === "series" ? sonarr("/history/series", { query: { seriesId: serviceId } }) : radarr("/history/movie", { query: { movieId: serviceId } }))
+  return (Array.isArray(rows) ? rows : []).filter((h) => h.eventType === "grabbed")
+}
+
+/** The history ids of an item's grabs so far, so a grab that follows can be told from an older one of the same release. Null when unreadable. */
+const grabsSoFar = (kind, serviceId) => grabRecords(kind, serviceId).then((rows) => new Set(rows.map((h) => h.id)), () => null)
+
+/** The download id a grab got, or null while the history doesn't show it. */
+async function grabbedAs(kind, serviceId, guid, before) {
+  if (before === null) return null
+  const rows = await grabRecords(kind, serviceId).catch(() => [])
+  return rows.find((h) => h.data?.guid === guid && !before.has(h.id))?.downloadId ?? null
+}
+
+/** Finds what a grab became: its download id and queue rows. Looks for a few seconds, and leaves out what it didn't see. */
+async function findGrab(kind, serviceId, guid, before) {
+  const until = Date.now() + GRAB_LOOK.forMs
+  let id = null
+  for (;;) {
+    id ??= await grabbedAs(kind, serviceId, guid, before)
+    const rows = id === null ? [] : (await itemQueue(kind, serviceId).catch(() => [])).filter((r) => String(r.downloadId ?? "").toUpperCase() === id.toUpperCase())
+    if (rows.length > 0) return { download_id: id, queue_id: rows[0].id, ...(rows.length > 1 ? { queue_ids: rows.map((r) => r.id) } : {}) }
+    if (before === null || Date.now() + GRAB_LOOK.everyMs > until) break
+    await new Promise((r) => setTimeout(r, GRAB_LOOK.everyMs))
+  }
+  const app = kind === "series" ? "Sonarr" : "Radarr"
+  return id === null ? { not_shown_yet: `${app} accepted it, and it isn't in the history or the queue yet. media_queue for this title shows it once it is there.` }
+    : { download_id: id, not_shown_yet: `${app} took it, and its queue doesn't show it yet. media_queue for this title does within a minute.` }
+}
+
 export async function mediaReleaseGrab(a) {
   if (!kindOk(a)) return invalidKind()
   if (!a.guid || a.indexer_id === undefined || a.indexer_id === null) return { result: "guid_and_indexer_id_required" }
@@ -1688,12 +1766,13 @@ export async function mediaReleaseGrab(a) {
       if (a.download_client_id !== undefined && a.download_client_id !== null) body.downloadClientId = Number(a.download_client_id)
     }
   }
-  const res = await arrFor(a.kind)("/release", { method: "POST", body })
+  const before = await grabsSoFar(a.kind, cached.service_id)
+  await arrFor(a.kind)("/release", { method: "POST", body })
+  const found = await findGrab(a.kind, cached.service_id, a.guid, before)
   const otherLanguage = releaseLanguageNote(cached.languages, cached.original_language)
-  return { result: "grabbed", kind: a.kind, title: cached.title, seeders: cached.seeders, waiting_for_seeders: cached.seeders === 0,
+  return { result: found.download_id ? "grabbed" : "accepted", kind: a.kind, title: cached.title, ...found, seeders: cached.seeders, waiting_for_seeders: cached.seeders === 0,
            ...(otherLanguage ? { language_note: otherLanguage } : {}),
-           ...(cached.over_size_limit ? { over_size_limit: `This copy is ${sizeGb(cached.size_bytes)} GB${cached.mapped_episodes?.length > 1 ? ` for ${cached.mapped_episodes.length} episodes` : ""}, over the size limit. It was taken because it was picked by hand; the limit still holds for everything else.${cached.full_season ? "" : ` If the shelf already has a copy of the same quality within the limit, ${a.kind === "series" ? "Sonarr" : "Radarr"} keeps that one and does not import this.`}` } : {}), request: body,
-           response: { approved: res?.approved ?? null, rejected: res?.rejected ?? null, rejections: res?.rejections ?? [], download_id: res?.downloadId ?? null } }
+           ...(cached.over_size_limit ? { over_size_limit: `This copy is ${sizeGb(cached.size_bytes)} GB${cached.mapped_episodes?.length > 1 ? ` for ${cached.mapped_episodes.length} episodes` : ""}, over the size limit. It was taken because it was picked by hand; the limit still holds for everything else.${cached.full_season ? "" : ` If the shelf already has a copy of the same quality within the limit, ${a.kind === "series" ? "Sonarr" : "Radarr"} keeps that one and does not import this.`}` } : {}), request: body }
 }
 
 const BLOCKLIST_PAGE_SIZE = 100
@@ -2376,6 +2455,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const byId = new Map(wanted.map((e) => [e.id, e]))
   const queue = await itemQueue("series", seriesId)
   const history = await seriesGrabHistory(seriesId)
+  const grabsBefore = new Set(history.map((h) => h.id))
   const grabbedFor = new Map()
   for (const h of history) {
     // A client without download ids (e.g. a blackhole) is tracked by release title instead.
@@ -2536,11 +2616,12 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     }
     if (!res) continue
     grabs += 1
+    const downloadId = await grabbedAs("series", seriesId, c.raw.guid, grabsBefore)
     ids.forEach((id) => remaining.delete(id))
     actions.push({ action: "grabbed", title: c.raw.title ?? null, indexer: c.raw.indexer ?? null, seeders: c.raw.seeders ?? null, matched_by: c.basis,
-                   episodes: ids.map((id) => sxe(byId.get(id))), download_id: res.downloadId ?? null, ...(seeded ? {} : { may_never_finish: true }) })
-    inFlight.push({ title: c.raw.title ?? null, download_id: res.downloadId ?? null, episodes: ids.map((id) => sxe(byId.get(id))), state: "just_grabbed" })
-    passHeld.push({ title: c.raw.title ?? null, download_id: res.downloadId ?? null, ids })
+                   episodes: ids.map((id) => sxe(byId.get(id))), download_id: downloadId, ...(seeded ? {} : { may_never_finish: true }) })
+    inFlight.push({ title: c.raw.title ?? null, download_id: downloadId, episodes: ids.map((id) => sxe(byId.get(id))), state: "just_grabbed" })
+    passHeld.push({ title: c.raw.title ?? null, download_id: downloadId, ids })
     // Only after the replacement is grabbed, and only for a confirmed stall it fully covers with a seeded release.
     if (!seeded) continue
     for (const s of stalled.filter((x) => !x.replaced && x.confirmed && x.ids.every((id) => ids.includes(id)))) {
@@ -3473,10 +3554,10 @@ const TOOL_LIST = [
   {
     name: "media_diagnose_and_fix",
     _meta: { [TIMEOUT_META_KEY]: 240_000 },
-    description: "Act on a stuck request. Omit `action` to apply the fix that media_request_status already identified, including 'blocklist_and_research' for a release that has stalled at zero bytes and 'replace_stalled' for one stuck part way. Returns 'rejected_fix_unsafe' without acting when the acquisition chain itself is down, because re-searching does nothing then. dry_run shows the fix without acting.",
+    description: "Act on a stuck request. Omit `action` to apply the fix that media_request_status already identified, including 'blocklist_and_research' for a release that has stalled at zero bytes and 'replace_stalled' for one stuck part way. For a finished download that Sonarr or Radarr left out of the library it changes nothing: the result is 'import_blocked', with the media_manual_import call to make in next. Returns 'rejected_fix_unsafe' without acting when the acquisition chain itself is down, because re-searching does nothing then. dry_run shows the fix without acting.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
-      action: { type: "string", enum: ["rescan", "enable_monitoring", "force_import_scan", "blocklist_and_research", "replace_stalled", "report_only"] },
+      action: { type: "string", enum: ["rescan", "enable_monitoring", "blocklist_and_research", "replace_stalled", "report_only"] },
       dry_run: { type: "boolean" },
     } },
   },
@@ -3595,7 +3676,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_release_grab",
-    description: "Grab one release from the last media_release_search by guid and indexer_id. For a release Sonarr mis-parsed (streaming numbering vs TVDB), pass series_id plus episode_ids to override the mapping; episode_ids must belong to the series. Without episode_ids, a season pack that Sonarr parsed as a different season than season_number returns 'season_pack_mismatch'. A torrent with zero seeders can be grabbed and starts when someone seeds it (waiting_for_seeders in the result). Returns the exact request sent and Sonarr's answer.",
+    description: "Grab one release from the last media_release_search by guid and indexer_id. For a release Sonarr mis-parsed (streaming numbering vs TVDB), pass series_id plus episode_ids to override the mapping; episode_ids must belong to the series. Without episode_ids, a season pack that Sonarr parsed as a different season than season_number returns 'season_pack_mismatch'. A torrent with zero seeders can be grabbed and starts when someone seeds it (waiting_for_seeders in the result). Returns the download's download_id and queue_id, as media_queue shows them; result 'accepted' with not_shown_yet means it was taken but can't be seen there yet.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
       guid: { type: "string" },

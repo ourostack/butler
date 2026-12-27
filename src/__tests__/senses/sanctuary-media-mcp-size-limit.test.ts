@@ -77,11 +77,12 @@ class App {
       this.definitions[this.definitions.findIndex((d) => d.id === id)] = body
       return json(body, 202)
     }
-    if (path === "/release" && method === "POST") { this.grabbed.push(body); return json({ approved: true }) }
+    if (path === "/release" && method === "POST") { this.grabbed.push(body); return json({ ...body, approved: false }) }
     if (path === "/release") return json(this.releases.map((r) => this.offer(r)))
     if (path === "/command") { this.commands.push(body); return json({ id: 1, name: body.name, status: "queued" }) }
-    if (path === "/queue" || path === "/blocklist" || path === "/history") return json({ records: [], totalRecords: 0 })
-    if (path === "/history/series") return json([])
+    if (path === "/queue") { const records = this.grabbed.map((g, n) => ({ id: 800 + n, downloadId: `DL-${n}`, seriesId: 20, movieId: 7, status: "queued" })); return json({ records, totalRecords: records.length }) }
+    if (path === "/blocklist" || path === "/history") return json({ records: [], totalRecords: 0 })
+    if (path === "/history/series" || path === "/history/movie") return json(this.grabbed.map((g, n) => ({ id: 700 + n, eventType: "grabbed", downloadId: `DL-${n}`, date: new Date().toISOString(), data: { guid: g.guid } })))
     if (path === "/movie") return json([{ id: 7, title: "The Cartographer and Pip", qualityProfileId: 4 }])
     if (path === "/movie/7") return json({ id: 7, title: "The Cartographer and Pip", year: 2020, qualityProfileId: 4, hasFile: false, isAvailable: true, monitored: true })
     if (path === "/series") return json([22, 25, 45, 53, 93].map((runtime, i) => ({ id: 20 + i, title: i ? `Show ${i}` : "The Kite Show", year: 2020, runtime })))
@@ -334,7 +335,7 @@ describe("media MCP: a size limit", () => {
     expect(now).toMatchObject({ result: "only_over_size_limit", summary: expect.stringContaining("Nothing was taken for The Cartographer and Pip. Every copy that would do was turned down for its size.") })
     expect(apps.radarr!.commands).toEqual([])
     const grab = await mod.mediaReleaseGrab({ kind: "movie", guid: "Cartographer 6GB", indexer_id: 2 })
-    expect(grab).toMatchObject({ result: "grabbed", over_size_limit: expect.stringContaining("6.2 GB, over the size limit") })
+    expect(grab).toMatchObject({ result: "grabbed", download_id: "DL-0", queue_id: 800, over_size_limit: expect.stringContaining("6.2 GB, over the size limit") })
     expect(apps.radarr!.grabbed).toHaveLength(1)
   })
 

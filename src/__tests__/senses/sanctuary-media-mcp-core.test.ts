@@ -210,9 +210,28 @@ describe("media MCP — diagnose", () => {
     expect(dx.stuck_reason).toBe("no_search_run_or_no_acceptable_release")
   })
 
+  it("names a blocked download even when the shelf is full, and hands on the call that can import it", () => {
+    const blocked = { queue_id: 4, download_id: "D4", title: "Show.S01E02.1080p", hours_since_added: 7, episode: "S01E02", import_blocked: true, reasons: ["Matched to series by ID."], on_shelf: true }
+    const download = { active_downloads: 1, active_items: 1, errors: [], size_left_bytes: 0, size_total_bytes: GB, stalled: false, stalled_items: [], import_blocked: [blocked] }
+    const full = baseResult({ request: { sonarr_id: 7 }, file: { episodes_on_disk: 10, episodes_total: 10 }, download })
+    const dx = diagnose({ result: full, chain: healthyChain, entity: { monitored: true }, kind: "series" })
+    expect(dx).toMatchObject({ stuck_stage: "import", stuck_reason: "import_blocked", likely_fix: "media_manual_import", detail: [blocked], next: { tool: "media_manual_import", arguments: { mode: "preview", service_id: 7, download_id: "D4" } } })
+    expect(dx.summary).toBe("S01E02 is already on the shelf and can be watched now; the finished download in the queue is another copy that Sonarr won't import. Sonarr's reason: Matched to series by ID. Compare the languages, quality and size of the two copies before choosing one; how long this one runs isn't known until it's imported. media_manual_import puts it on the shelf: preview it first, with the arguments in next. It was added 7 hours ago. Settle it now: a server that clears out old downloads takes this copy too.")
+    // A film has no import tool here, and the age and reason may be missing.
+    const film = diagnose({ result: baseResult({ request: { radarr_id: 3 }, download: { ...download, import_blocked: [{ ...blocked, episode: undefined, film: "Autumn", hours_since_added: null, reasons: [], on_shelf: false }] } }), chain: healthyChain, entity: { monitored: true }, kind: "movie" })
+    expect(film).toMatchObject({ stuck_reason: "import_blocked", likely_fix: null })
+    expect(film).not.toHaveProperty("next")
+    expect(film.summary).toBe("Autumn has finished downloading but Radarr won't put it on the shelf, and no other copy is there. No tool here imports it by hand; Radarr does, under Activity, Manual Import. Settle it now: a server that clears out old downloads takes this copy too.")
+    // Another download of the same show has stalled: both are named, and the stall keeps its own fix.
+    const stalled = { kind: "never_started", confirmed: true, title: "Other", age_hours: 30 }
+    const both = diagnose({ result: baseResult({ request: { sonarr_id: 7 }, file: { episodes_on_disk: 4, episodes_total: 10 }, download: { ...download, stalled: true, stalled_items: [stalled] } }), chain: healthyChain, entity: { monitored: true }, kind: "series" })
+    expect(both).toMatchObject({ stuck_reason: "stalled_no_progress", likely_fix: "blocklist_and_research", import_blocked: { stuck_reason: "import_blocked" } })
+    expect(both.summary).toMatch(/Stalled, not slow.*Sonarr won't import/u)
+  })
+
   it("distinguishes grabbed-but-not-imported from a partial series", () => {
     const grabbed = diagnose({ shelf: {}, result: baseResult({ search: { grab_attempts: 1, last_grab_title: "The Grab", monitored: true } }), chain: healthyChain, entity: { monitored: true }, kind: "movie" })
-    expect(grabbed.stuck_reason).toBe("grabbed_but_not_imported")
+    expect(grabbed).toMatchObject({ stuck_reason: "grabbed_but_not_imported", likely_fix: "rescan" })
 
     const partial = diagnose({ shelf: {}, result: baseResult({ file: { episodes_on_disk: 4, episodes_total: 10 } }), chain: healthyChain, entity: { monitored: true }, kind: "series" })
     expect(partial.stuck_reason).toBe("partially_imported")
@@ -428,6 +447,27 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(out.queue[2]).not.toHaveProperty("finished")
         expect(out.summary).toContain("A download has finished downloading but Sonarr hasn't put it on the shelf; whether another copy is there could not be read.")
       })
+    })
+
+    it("media_diagnose_and_fix names a blocked download of a show with a full shelf, changes nothing, and says the next call", async () => {
+      queues.sonarr = [stalledRow(1, { episodeId: 71, seasonNumber: 1, downloadId: "D1", size: 3 * GB, sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", title: "Tidewater.S01E02",
+        statusMessages: [{ title: "x", messages: ["Release was matched to series by ID"] }] }), stalledRow(2, { episodeId: 71, seasonNumber: 1, downloadId: "D1", size: 3 * GB, sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked" })]
+      const base = (globalThis as any).fetch
+      const show = { id: 7, title: "Tidewater", tmdbId: 95396, monitored: true, statistics: { episodeFileCount: 2, episodeCount: 2 } }
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        if (url.startsWith("http://seerr") && url.includes("/tv/95396")) return json({ name: "Tidewater", mediaInfo: { status: 5, tmdbId: 95396, externalServiceId: 7, requests: [{ id: 9, status: 2 }] } })
+        if (url.startsWith("http://seerr") && url.includes("/request/9")) return json({ id: 9, status: 2, type: "tv", media: { status: 5, tmdbId: 95396, externalServiceId: 7 } })
+        if (url.startsWith("http://seerr")) return json({})
+        if (url.startsWith("http://sonarr/api/v3/series/7")) return json(show)
+        if (url.includes("/api/v3/episode")) return json([{ id: 71, seasonNumber: 1, episodeNumber: 2, title: "Slack Water", hasFile: true, episodeFile: { size: GB, languages: [{ name: "English" }] } }])
+        if (url.includes("/history") || url.includes("/health") || url.startsWith("http://prowlarr")) return json([])
+        return base(url, init)
+      })
+      const out = await mod.mediaDiagnoseAndFix({ tmdb_id: 95396 })
+      expect(out).toMatchObject({ action: null, result: "import_blocked", next: { tool: "media_manual_import", arguments: { mode: "preview", service_id: 7, download_id: "D1" } } })
+      expect(out.message).toMatch(/^Nothing was changed\. S01E02 "Slack Water" is already on the shelf/u)
+      expect(out.before.download.import_blocked).toHaveLength(1)
+      expect(calls.filter((c) => c.method !== "GET")).toEqual([])
     })
 
     it("clears and blocklists a fake release on sight, so the app looks for a real copy, and shows only the real rows", async () => {
@@ -1023,6 +1063,12 @@ describe("media MCP — release numbering tools", () => {
   let mod: any
   let blocklist: any[]
   let manual: any[]
+  // What a grab leaves behind, as Sonarr and Radarr do it: a history row for each episode, then a queue row for each.
+  let grabHistory: any[]
+  let grabQueue: any[]
+  let queueShows: boolean
+  let historyDown: boolean
+  let taken: (guid: string) => void
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) })
   const episodes = [14472, 14473, 14474, 14475, 14476].map((id, i) => ({ id, seasonNumber: 2, episodeNumber: i + 1, title: ["Milk Bar Bake Sale", "Roy's Italian Cuisine", "Jessica Largey", "Tartine", "Late Night Burger"][i], airDate: "2020-09-24", hasFile: false, monitored: true, ...(i < 4 ? { sceneSeasonNumber: 4, sceneEpisodeNumber: i + 1 } : {}) }))
   const pack = { guid: "g-s3", indexerId: 5, indexer: "Idx", title: "The Kite Show Season 3 [1080p x265 10bit S85 Joy]", size: 9e9, seeders: 40, age: 100, quality: { quality: { id: 3, name: "WEBDL-1080p" }, revision: { version: 1 } }, languages: [{ id: 1, name: "English" }],
@@ -1032,6 +1078,15 @@ describe("media MCP — release numbering tools", () => {
 
   beforeEach(async () => {
     calls = []
+    grabHistory = []
+    grabQueue = []
+    queueShows = true
+    historyDown = false
+    taken = (guid) => {
+      grabHistory = [{ id: 500 + grabHistory.length, eventType: "grabbed", downloadId: `DL-${guid}`, data: { guid } }, ...grabHistory]
+      const rows = guid === "g-s3" ? [101, 102] : [101]
+      grabQueue = rows.map((id) => ({ id, seriesId: 191, movieId: 3, downloadId: `dl-${guid}`, title: "x", status: "queued" }))
+    }
     blocklist = [{ id: 11, seriesId: 191, sourceTitle: "Bad.S03", episodeIds: [1], date: "2026-10-01" }, { id: 12, seriesId: 5, sourceTitle: "Other" }]
     manual = [{ path: "/dl/Kite.S02E01.mkv", name: "Kite.S02E01", seasonNumber: 2, episodes: [], quality: { quality: { name: "WEBDL-1080p" } }, languages: [{ id: 1, name: "English" }], releaseGroup: "Joy", rejections: [{ reason: "Unknown Series" }] }]
     const dir = mkdtempSync(join(tmpdir(), "media-cred-"))
@@ -1050,7 +1105,9 @@ describe("media MCP — release numbering tools", () => {
       ])
       if (url.startsWith("http://sonarr/api/v3/release") && method === "GET") return json([pack, blocked, pack])
       if (url.startsWith("http://radarr/api/v3/release") && method === "GET") return json([{ guid: "m1", indexerId: 2, title: "Movie 2020", seeders: 1, rejections: [] }])
-      if (url.includes("/api/v3/release") && method === "POST") return json({ approved: true, rejected: false, rejections: [], downloadId: "DL1" })
+      if (url.includes("/api/v3/release") && method === "POST") { taken(JSON.parse(init.body).guid); return json({ approved: false, rejected: false, rejections: null, downloadId: null, ...JSON.parse(init.body) }) }
+      if (url.includes("/api/v3/history/")) { if (historyDown) throw new Error("history down"); return json(grabHistory) }
+      if (url.includes("/api/v3/queue")) return json({ records: queueShows ? grabQueue : [], totalRecords: queueShows ? grabQueue.length : 0 })
       if (url.includes("/api/v3/blocklist/bulk")) { const ids = JSON.parse(init.body).ids; blocklist = blocklist.filter((b) => !ids.includes(b.id)); return json({}) }
       if (url.includes("/api/v3/blocklist")) return json({ records: blocklist, totalRecords: blocklist.length })
       if (url.includes("/api/v3/manualimport")) return json(manualImportAnswer(url, manual))
@@ -1114,7 +1171,33 @@ describe("media MCP — release numbering tools", () => {
     // Sonarr v4 throws ArgumentNullException (HTTP 500) on an override without quality and languages.
     expect(post.body).toEqual({ guid: "g-s3", indexerId: 5, seriesId: 191, episodeIds: [14472, 14473, 14474, 14475, 14476], shouldOverride: true,
       quality: pack.quality, languages: pack.languages, downloadClientId: 2 })
-    expect(out).toMatchObject({ result: "grabbed", response: { approved: true, download_id: "DL1" } })
+    // Two episodes of the pack, so two rows in the queue for the one download.
+    expect(out).toMatchObject({ result: "grabbed", download_id: "DL-g-s3", queue_id: 101, queue_ids: [101, 102] })
+    expect(out).not.toHaveProperty("response")
+    expect(out).not.toHaveProperty("not_shown_yet")
+  })
+
+  it("says a grab was only accepted, and guesses nothing, while the queue or the history doesn't show it", async () => {
+    const looks = mod.GRAB_LOOK as { forMs: number; everyMs: number }
+    Object.assign(looks, { forMs: 12, everyMs: 5 })
+    const grab = async () => { await mod.mediaReleaseSearch({ kind: "movie", service_id: 3 }); return mod.mediaReleaseGrab({ kind: "movie", guid: "m1", indexer_id: 2 }) }
+    queueShows = false
+    expect(await grab()).toMatchObject({ result: "grabbed", download_id: "DL-m1", not_shown_yet: "Radarr took it, and its queue doesn't show it yet. media_queue for this title does within a minute." })
+    // The same release grabbed before is an older grab, not this one.
+    taken = () => undefined
+    const accepted = await grab()
+    expect(accepted).toMatchObject({ result: "accepted", not_shown_yet: "Radarr accepted it, and it isn't in the history or the queue yet. media_queue for this title shows it once it is there." })
+    expect(accepted).not.toHaveProperty("download_id")
+    historyDown = true
+    expect(await grab()).toMatchObject({ result: "accepted" })
+  })
+
+  it("waits for the queue to catch up", async () => {
+    Object.assign(mod.GRAB_LOOK, { forMs: 2_000, everyMs: 5 })
+    queueShows = false
+    setTimeout(() => { queueShows = true }, 20)
+    await mod.mediaReleaseSearch({ kind: "movie", service_id: 3 })
+    expect(await mod.mediaReleaseGrab({ kind: "movie", guid: "m1", indexer_id: 2 })).toMatchObject({ result: "grabbed", download_id: "DL-m1", queue_id: 101 })
   })
 
   it("refuses an override when the search did not report the release's quality", async () => {
@@ -1125,12 +1208,13 @@ describe("media MCP — release numbering tools", () => {
 
   it("sends an empty language list when the search reported none", async () => {
     const bare = { ...pack, guid: "g-bare", languages: undefined }
+    Object.assign(mod.GRAB_LOOK, { forMs: 0 })
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const method = init.method ?? "GET"
       calls.push({ method, url, body: init.body ? JSON.parse(init.body) : undefined })
       if (url.includes("/api/v3/episode")) return json(episodes)
       if (method === "GET") return json([bare])
-      return json({ approved: true, rejected: false, rejections: [], downloadId: "DL2" })
+      return json({ ...JSON.parse(init.body), approved: false })
     })
     await mod.mediaReleaseSearch({ kind: "series", service_id: 191, season_number: 2 })
     await mod.mediaReleaseGrab({ kind: "series", guid: "g-bare", indexer_id: 5, series_id: 191, episode_ids: [14472] })
@@ -1172,10 +1256,11 @@ describe("media MCP — release numbering tools", () => {
 
   it("keeps at most 500 cached releases, dropping the oldest", async () => {
     const many = Array.from({ length: 501 }, (_, i) => ({ guid: `r${i}`, indexerId: 1, title: `R${i}`, seeders: 501 - i, rejections: [] }))
-    vi.stubGlobal("fetch", async () => json(many))
+    vi.stubGlobal("fetch", async (url: string) => json(url.includes("/history/") ? [] : many))
     await mod.mediaReleaseSearch({ kind: "movie", service_id: 3, limit: 1 })
     expect((await mod.mediaReleaseGrab({ kind: "movie", guid: "r0", indexer_id: 1 })).result).toBe("search_first")
-    expect((await mod.mediaReleaseGrab({ kind: "movie", guid: "r500", indexer_id: 1 })).result).toBe("grabbed")
+    Object.assign(mod.GRAB_LOOK, { forMs: 0 })
+    expect((await mod.mediaReleaseGrab({ kind: "movie", guid: "r500", indexer_id: 1 })).result).toBe("accepted")
   })
 
   it("flags a blocklist listing cut off at the page limit", async () => {
@@ -1344,7 +1429,7 @@ describe("media MCP — media_fill_missing", () => {
         const key = Object.keys(releases).find((k) => query.includes(k))
         return json(key ? releases[key] : [])
       }
-      if (url.startsWith("http://sonarr/api/v3/release") && method === "POST") return json({ approved: true, downloadId: `DL-${body.guid}` })
+      if (url.startsWith("http://sonarr/api/v3/release") && method === "POST") { history = [...history, ...(body.episodeIds ?? []).map((episodeId: number, n: number) => ({ id: 90_000 + history.length + n, eventType: "grabbed", episodeId, date: new Date().toISOString(), sourceTitle: "", downloadId: `DL-${body.guid}`, data: { guid: body.guid } }))]; return json({ approved: false, downloadId: null, ...body }) }
       if (url.startsWith("http://sonarr/api/v3/manualimport")) return json(manualImportAnswer(url, manual))
       if (url.startsWith("http://sonarr/api/v3/command") && method === "GET") return json(commands)
       if (url.startsWith("http://sonarr/api/v3/command")) return json({ id: 42, name: body.name, status: "queued" })
@@ -1354,6 +1439,8 @@ describe("media MCP — media_fill_missing", () => {
     })
     vi.resetModules()
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+    // Its queue never shows a grab, so a grab looks once instead of waiting.
+    Object.assign(mod.GRAB_LOOK, { forMs: 0 })
   })
   afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE })
 
@@ -1819,12 +1906,15 @@ describe("media MCP — media_fill_missing", () => {
     queue = [packRow(1, 14460)]
     history = [14472, 14473, 14474].map((episodeId) => ({ episodeId, downloadId: "743E301E", date: "2026-10-03T02:10:43Z" }))
     releases["seasonNumber=2"] = [rel("g-dead", "The Kite Show Season 2 2020 1080p", 0, { fullSeason: true, seasonNumber: 2 })]
-    await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+    const first = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
     const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now + 31 * 60_000 })
     expect(posts().filter((c) => c.method === "DELETE")).toEqual([])
     const grab = posts().find((c) => c.url.endsWith("/release"))!
     expect(grab.body.episodeIds).toEqual([14475, 14476])
-    expect(out.actions[0]).toMatchObject({ action: "grabbed", may_never_finish: true, episodes: ["S02E04", "S02E05"] })
+    expect(first.actions[0]).toMatchObject({ action: "grabbed", download_id: "DL-g-dead", may_never_finish: true, episodes: ["S02E04", "S02E05"] })
+    // The second call sees the first one's grab in the history, so it takes nothing twice.
+    expect(out.actions).toEqual([])
+    expect(posts().filter((c) => c.url.endsWith("/release"))).toHaveLength(1)
   })
 
   it("survives a failed search and evidence lookup, reporting the step", async () => {
