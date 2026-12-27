@@ -97,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        path: ${{ fromJSON(contains(github.event.head_commit.message, '[down]') && '["105 down"]' || contains(github.event.head_commit.message, '[first]') && '["102 idle","102 idle ","105 idle"]' || '["102 idle","102 films","105 idle","105 busy","105 down","105 films","105 off"]') }}
+        path: ${{ fromJSON(contains(github.event.head_commit.message, '[down]') && '["114 down"]' || contains(github.event.head_commit.message, '[first]') && '["102 idle","102 idle ","114 idle"]' || '["102 idle","102 films","114 idle","114 busy","114 down","114 films","114 off"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env: { GITHUB_TOKEN: "${{ github.token }}" }
