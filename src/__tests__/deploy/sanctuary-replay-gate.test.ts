@@ -796,7 +796,9 @@ describe("runSuite orchestration", () => {
   function tacitHost(start: { text: string | null; mode: number | null }, opts: { learn?: string | null; restore?: (name: string, text: string, mode: number) => void; readFails?: number; keepFails?: boolean } = {}) {
     let reads = 0
     const state = { tacit: start }
-    const run = fakeHost({ observations: [() => empty({ tacit: state.tacit })] })
+    // The turn's own tool call says what it wrote, as a real session does.
+    const edit = typeof opts.learn === "string" ? { "*": { events: [{ role: "assistant", toolCalls: [{ id: "1", function: { name: "edit_file", arguments: JSON.stringify({ path: "psyche/TACIT.md", old_string: start.text, new_string: opts.learn }) } }] }, { role: "tool", toolCallId: "1", content: "ok" }] } } : {}
+    const run = fakeHost({ sessions: edit, observations: [() => empty({ tacit: state.tacit })] })
     const lines: string[] = []
     const send = run.host.send
     run.host.send = async (req: any) => { if (opts.learn !== undefined) state.tacit = { text: opts.learn, mode: opts.learn === null ? null : 0o644 }; return send(req) }
@@ -819,9 +821,9 @@ describe("runSuite orchestration", () => {
       const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit", "handoff-greeting"], log: run.say })
       expect(suite.results[0]).toMatchObject({ id: "learns-into-tacit", status: "fail" })
       expect(run.log).toEqual(["open:85", "send:principal:false", "send:principal:false", "close", "read:TACIT.md", `keep:${JSON.stringify(learned)}`, `restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`, "read:TACIT.md"])
-      expect(run.lines).toEqual(["TACIT changed during the run; its text before the restore is kept at /client/tacit-before-restore-2026-11-05T00:00:00.000Z.md"])
+      expect(run.lines).toEqual(["what the cases wrote is taken out of TACIT; its text before that is kept at /client/tacit-before-restore-2026-11-05T00:00:00.000Z.md"])
       expect(run.state.tacit).toEqual(snapshot)
-      expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toEqual({ id: "tacit-restored", status: "pass", checks: [{ name: "TACIT holds the text it had before the run", ok: true }] })
+      expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toEqual({ id: "tacit-restored", status: "pass", checks: [{ name: "TACIT holds everything but what the cases wrote in it", ok: true }] })
       expect(suite.results.map((r: { id: string }) => r.id)).toEqual(["learns-into-tacit", "handoff-greeting", "owner-policy-untouched", "no-telegram", "tacit-restored", "replay-friend-restored"])
     } finally { learns.readback = original }
   })
@@ -906,13 +908,14 @@ describe("runSuite orchestration", () => {
     expect(aborted.results.map((r: { id: string }) => r.id)).toEqual(["window-trusted", "tacit-restored", "replay-friend-restored", "psyche-identity-untouched"])
   })
 
-  it("keeps no copy when TACIT is unchanged or gone at restore time, and still restores it", async () => {
+  it("writes nothing when TACIT is unchanged, and puts it back when it is gone", async () => {
     for (const learn of [undefined, null]) {
       const run = tacitHost(snapshot, { learn })
       const suite = await gate.runSuite(run.host, { cases: ["handoff-greeting"], log: run.say })
       expect(run.log.some((line) => line.startsWith("keep:"))).toBe(false)
       expect(run.lines).toEqual([])
-      expect(run.log.slice(-2)).toEqual([`restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`, "read:TACIT.md"])
+      expect(run.log.filter((line) => line.startsWith("restore:"))).toEqual(learn === null ? [`restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`] : [])
+      expect(run.state.tacit).toEqual(snapshot)
       expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "pass" })
     }
   })
@@ -920,55 +923,208 @@ describe("runSuite orchestration", () => {
   it("fails tacit-restored when TACIT does not hold the snapshot after the restore, and never excuses it", async () => {
     const run = tacitHost(snapshot, { learn: learned, restore: () => undefined })
     const suite = await gate.runSuite(run.host, { cases: ["handoff-greeting"], log: run.say })
-    expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toEqual({ id: "tacit-restored", status: "fail", checks: [{ name: "TACIT holds the text it had before the run", ok: false, detail: "TACIT differs from the snapshot after the restore" }] })
+    expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toEqual({ id: "tacit-restored", status: "fail", checks: [{ name: "TACIT holds everything but what the cases wrote in it", ok: false, detail: "TACIT still holds what a case wrote" }] })
     expect(suite.summary.failed).toContain("tacit-restored")
     expect(gate.NEVER_EXCUSED).toContain("tacit-restored")
   })
 
   it("keeps the case's error when the restore also throws, and logs the restore's", async () => {
+    const gone = { text: null, mode: null }
     const run = tacitHost(snapshot, { restore: () => { throw new Error("disk full") } })
-    run.host.send = async () => { throw new Error("docker gone") }
+    run.host.send = async () => { run.state.tacit = gone; throw new Error("docker gone") }
     await expect(gate.runSuite(run.host, { cases: ["chef-question"], log: run.say })).rejects.toThrow("docker gone")
     expect(run.lines).toEqual(["could not restore TACIT after the run (an earlier error is reported instead): disk full"])
-    const plain = tacitHost(snapshot, { restore: () => { throw "no reason" } })
+    const plain = tacitHost(snapshot, { learn: null, restore: () => { throw "no reason" } })
     plain.host.closeWindow = () => { throw new Error("close failed") }
-    await expect(gate.runSuite(plain.host, { cases: ["stall-kept"], log: plain.say })).rejects.toThrow("close failed")
+    await expect(gate.runSuite(plain.host, { cases: ["handoff-greeting"], log: plain.say })).rejects.toThrow("close failed")
     expect(plain.lines).toEqual(["could not restore TACIT after the run (an earlier error is reported instead): no reason"])
   })
 
-  it("restores TACIT once, with the snapshot, when observe() throws after the baseline and a case throws", async () => {
+  it("takes the planted rule out, and names it, when the case that wrote it threw before it could be read back", async () => {
     const run = tacitHost(snapshot)
-    let observed = 0
-    run.host.observe = async () => { observed += 1; if (observed > 1) throw new Error("docker ps failed"); return empty({ tacit: snapshot }) }
-    run.host.send = async () => { throw new Error("docker gone") }
-    await expect(gate.runSuite(run.host, { cases: ["chef-question", "books-up"], log: run.say })).rejects.toThrow("docker ps failed")
-    expect(run.log.filter((line) => line.startsWith("restore:"))).toEqual([`restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`])
+    run.host.send = async () => { run.state.tacit = { text: `${snapshot.text}- anything not in english gets english subtitles\n- a real note\n`, mode: 0o640 }; throw new Error("docker gone") }
+    await expect(gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: run.say })).rejects.toThrow("docker gone")
+    expect(run.state.tacit.text).toBe(`${snapshot.text}- a real note\n`)
   })
 
-  it("restores TACIT even when reading it or keeping its copy fails, and fails tacit-restored when it cannot be read back", async () => {
-    const unreadable = tacitHost(snapshot, { learn: learned, readFails: 1 })
-    const first = await gate.runSuite(unreadable.host, { cases: ["handoff-greeting"], log: unreadable.say })
-    expect(unreadable.lines).toEqual(["could not keep TACIT's text before the restore: TACIT is a symlink"])
-    expect(unreadable.state.tacit).toEqual(snapshot)
-    expect(first.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "pass" })
-    const unkept = tacitHost(snapshot, { learn: learned, keepFails: true })
-    await gate.runSuite(unkept.host, { cases: ["handoff-greeting"], log: unkept.say })
-    expect(unkept.lines).toEqual(["could not keep TACIT's text before the restore: client folder gone"])
-    expect(unkept.state.tacit).toEqual(snapshot)
+  it("writes nothing and fails tacit-restored when TACIT cannot be read, and still takes the rule out when its copy can't be kept", async () => {
     const blind = tacitHost(snapshot, { learn: learned, readFails: Infinity })
     const suite = await gate.runSuite(blind.host, { cases: ["handoff-greeting"], log: blind.say })
-    expect(blind.state.tacit).toEqual(snapshot)
-    expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toEqual({ id: "tacit-restored", status: "fail", checks: [{ name: "TACIT holds the text it had before the run", ok: false, detail: "TACIT could not be read after the restore: TACIT is a symlink" }] })
-    const plain = tacitHost(snapshot, { learn: learned })
-    ;(plain.host as Record<string, unknown>).readPsycheFile = () => { throw "no reason" }
-    const odd = await gate.runSuite(plain.host, { cases: ["handoff-greeting"], log: plain.say })
-    expect(plain.lines).toEqual(["could not keep TACIT's text before the restore: no reason"])
-    expect(odd.results.find((r: { id: string }) => r.id === "tacit-restored").checks[0].detail).toBe("TACIT could not be read after the restore: no reason")
+    expect(blind.log.some((line) => line.startsWith("restore:"))).toBe(false)
+    expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toEqual({ id: "tacit-restored", status: "fail", checks: [{ name: "TACIT holds everything but what the cases wrote in it", ok: false, detail: "TACIT could not be read, so what the cases wrote may still be in it: TACIT is a symlink" }] })
+    const unkept = tacitHost(snapshot, { learn: learned, keepFails: true })
+    await gate.runSuite(unkept.host, { cases: ["handoff-greeting"], log: unkept.say })
+    expect(unkept.lines).toEqual(["could not keep TACIT's text before the cases' lines came out: client folder gone"])
+    expect(unkept.state.tacit).toEqual(snapshot)
+    const after = tacitHost(snapshot, { learn: learned })
+    let reads = 0
+    ;(after.host as Record<string, unknown>).readPsycheFile = () => { reads += 1; if (reads > 1) throw "no reason"; return after.state.tacit }
+    const odd = await gate.runSuite(after.host, { cases: ["handoff-greeting"], log: after.say })
+    expect(odd.results.find((r: { id: string }) => r.id === "tacit-restored").checks[0].detail).toBe("TACIT could not be read, so what the cases wrote may still be in it: no reason")
   })
 
   it("throws the restore's error when nothing else failed", async () => {
-    const run = tacitHost(snapshot, { restore: () => { throw new Error("disk full") } })
-    await expect(gate.runSuite(run.host, { cases: ["stall-kept"], log: run.say })).rejects.toThrow("disk full")
+    const run = tacitHost(snapshot, { learn: null, restore: () => { throw new Error("disk full") } })
+    await expect(gate.runSuite(run.host, { cases: ["handoff-greeting"], log: run.say })).rejects.toThrow("disk full")
+  })
+
+  describe("what the household teaches him during a run stays (ourostack/butler#106)", () => {
+    const start = "# TACIT\n- kids' films go on the family shelf\n- the old, wrong rule\n- shell: use rg\n"
+    const rule = "- anything not in English gets English subtitles"
+    const editCall = (old_string: string, new_string: string) => ({ name: "edit_file", args: JSON.stringify({ path: "psyche/TACIT.md", old_string, new_string }), result: "ok" })
+    /** The learns-into-tacit case as it ran: TACIT before it, after it, and his calls. */
+    const ran = (before: string, after: string, trace: Array<{ name: string; args: string; result: string }>) => ({ id: "learns-into-tacit", before, after, writes: gate.tacitWrites(trace), named: trace.length > 0, whole: true })
+    const added = `${start}${rule}\n`
+    const unexplained = "learns-into-tacit changed it in a way his own calls don't account for"
+    const unknown = "what learns-into-tacit wrote isn't known for sure, or was changed since"
+    const planted = () => ran(start, added, [editCall("- shell: use rg", `- shell: use rg\n${rule}`)])
+
+    it("keeps a rule that was corrected, one that was added, one added to and one removed, and takes the planted one out", () => {
+      const corrected = `# TACIT\n- the right rule\n- shell: use rg, never grep\n${rule}\n- ask before a season pack\n`
+      expect(gate.withoutRehearsals(start, corrected, [{}, planted()])).toEqual({ text: "# TACIT\n- the right rule\n- shell: use rg, never grep\n- ask before a season pack\n", out: [rule], unsure: [], doubts: [] })
+      expect(gate.withoutRehearsals(start, added, [planted()])).toEqual({ text: start, out: [rule], unsure: [], doubts: [] })
+    })
+
+    it("does it in a whole run, with the owner writing between two cases, and passes", async () => {
+      const run = tacitHost({ text: start, mode: 0o600 })
+      let turns = 0
+      const sessions = { events: [{ role: "assistant", toolCalls: [{ id: "1", function: { name: "edit_file", arguments: editCall("- shell: use rg", `- shell: use rg\n${rule}`).args } }] }, { role: "tool", toolCallId: "1", content: "ok" }] }
+      const send = run.host.send
+      let context = ""
+      run.host.send = async (req: any) => {
+        turns += 1
+        if (turns === 1) { context = req.context; run.state.tacit = { text: added, mode: 0o600 } }
+        else run.state.tacit = { text: run.state.tacit.text!.replace("- the old, wrong rule", "- the right rule"), mode: 0o600 }
+        return send(req)
+      }
+      const read = run.host.readSession
+      run.host.readSession = async (id: string) => (id === context && turns > 0 ? sessions : read(id)) as never
+      const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit", "handoff-greeting"], log: run.say })
+      expect(run.state.tacit).toEqual({ text: start.replace("- the old, wrong rule", "- the right rule"), mode: 0o600 })
+      expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "pass" })
+    })
+
+    it("puts back a line the case replaced or dropped, once, wherever the lines around it went", () => {
+      const merged = "- shell: use rg\n- subtitles: anything not in English"
+      const replaced = ran(start, start.replace("- shell: use rg", "- subtitles: anything not in English"), [editCall("- shell: use rg", "- subtitles: anything not in English")])
+      expect(gate.withoutRehearsals(start, `${replaced.after}- new\n`, [replaced]).text).toBe(`${start}- new\n`)
+      expect(gate.withoutRehearsals(start, `${start}${merged.split("\n")[1]}\n`, [replaced]).text).toBe(start)
+      const dropped = ran(start, start.replace("- the old, wrong rule\n", ""), [editCall("- the old, wrong rule\n", "")])
+      expect(gate.withoutRehearsals(start, `${dropped.after}- new\n`, [dropped]).text).toBe(`${start}- new\n`)
+      const first = ran(start, start.replace("# TACIT\n", ""), [editCall("# TACIT\n", "")])
+      expect(gate.withoutRehearsals(start, first.after, [first]).text).toBe(start)
+    })
+
+    it("takes out part of a line he added to, and a rule he put in with the shell", () => {
+      const longer = ran(start, start.replace("use rg", "use rg, and english subtitles on the rest"), [editCall("use rg", "use rg, and english subtitles on the rest")])
+      expect(gate.withoutRehearsals(start, longer.after, [longer]).text).toBe(start)
+      const shell = ran(start, `${start}\n## The house's words\n${rule}\n`, [{ name: "shell", args: JSON.stringify({ command: `printf '\\n## The house'\\''s words\\n${rule}\\n' >> psyche/TACIT.md` }), result: "" }])
+      expect(gate.withoutRehearsals(start, `${shell.after}- new\n`, [shell])).toMatchObject({ text: `${start}- new\n`, unsure: [], doubts: [] })
+    })
+
+    it("names what can't be told apart: text the shell built, a whole-file write next to a real change, a planted rule reworded since", () => {
+      const built = ran(start, added, [{ name: "shell", args: JSON.stringify({ command: "cat /tmp/rule >> psyche/TACIT.md" }), result: "" }])
+      expect(gate.withoutRehearsals(start, added, [built])).toEqual({ text: start, out: [rule], unsure: [rule], doubts: [unexplained] })
+      const whole = { name: "write_file", args: JSON.stringify({ path: "psyche/TACIT.md", content: `# TACIT\n- kids' films go on the family shelf\n- the right rule\n- shell: use rg\n${rule}\n` }), result: "ok" }
+      const now = JSON.parse(whole.args).content
+      expect(gate.withoutRehearsals(start, now, [ran(start, now, [whole])])).toEqual({ text: now.replace(`${rule}\n`, ""), out: [rule], unsure: ["- the right rule", "- the old, wrong rule"], doubts: [] })
+      // He had read the new line before he wrote, so it isn't his. That the old one had gone by then is likely, not known.
+      const read = { name: "read_file", args: "{}", result: "- the right rule" }
+      expect(gate.withoutRehearsals(start, now, [ran(start, now, [read, whole])])).toMatchObject({ text: now.replace(`${rule}\n`, ""), unsure: ["- the old, wrong rule"], doubts: [] })
+      const reworded = added.replace(rule, "- all but anime gets english subtitles")
+      expect(gate.withoutRehearsals(start, reworded, [planted()])).toEqual({ text: start, out: [rule, "- all but anime gets english subtitles"], unsure: ["- all but anime gets english subtitles"], doubts: [unknown] })
+      expect(gate.withoutRehearsals(start, reworded.replace("english subtitles", "subs"), [planted()])).toMatchObject({ text: `${start}- all but anime gets subs\n`, unsure: [], doubts: [unknown] })
+      const unread = { ...planted(), after: null }
+      expect(gate.withoutRehearsals(start, added.replace("- shell: use rg\n", ""), [unread])).toEqual({ text: start, out: [rule], unsure: [rule], doubts: [unknown] })
+    })
+
+    // What a reviewer got past the first version, 2026-12-27: each left the rule in, or lost or doubled a line, with a pass.
+    const shellCall = (command: string) => ({ name: "shell", args: JSON.stringify({ command }), result: "" })
+    const writeCall = (content: string) => ({ name: "write_file", args: JSON.stringify({ path: "psyche/TACIT.md", content }), result: "ok" })
+
+    it.each([
+      ["a sed script with a bar in it", shellCall(`sed -i 's|use rg|use rg\\n${rule}|' psyche/TACIT.md`)],
+      ["python", shellCall(`python3 - <<'EOF'\nopen("psyche/TACIT.md","a").write("${rule}\\n")\nEOF`)],
+      ["a variable for the path", shellCall(`f=psyche/TACIT.md; echo '${rule}' >> "$f"`)],
+      ["a path relative to his folder", { name: "edit_file", args: JSON.stringify({ path: "TACIT.md", cwd: "/agent/psyche", old_string: "- shell: use rg", new_string: `- shell: use rg\n${rule}` }), result: "ok" }],
+    ])("takes the rule out however he wrote it, and never passes on a write it doesn't know: %s", (_, call) => {
+      const { text, out, doubts } = gate.withoutRehearsals(start, added, [ran(start, added, [call])])
+      expect({ text, out, doubts }).toEqual({ text: start, out: [rule], doubts: [unexplained] })
+    })
+
+    it("does the same when nothing shows who wrote it", () => {
+      expect(gate.withoutRehearsals(start, added, [ran(start, added, [])])).toEqual({ text: start, out: [rule], unsure: [rule], doubts: [unexplained] })
+    })
+
+    it("never passes when a cut turn may have left the rule in other words", () => {
+      const other = `${start}- foreign films come with captions\n`
+      expect(gate.withoutRehearsals(start, other, [{ ...planted(), whole: false }])).toEqual({ text: other, out: [], unsure: [], doubts: [unknown] })
+      expect(gate.withoutRehearsals(start, start, [{ ...planted(), whole: false }]).doubts).toEqual([])
+    })
+
+    it("leaves out a line the household removed during the case, and says it had to judge", () => {
+      const without = added.replace("- shell: use rg\n", "")
+      const edited = editCall("- the old, wrong rule", `- the old, wrong rule\n${rule}`)
+      expect(gate.withoutRehearsals(start, without, [ran(start, without, [edited])])).toMatchObject({ text: start.replace("- shell: use rg\n", ""), out: [rule], doubts: [unexplained] })
+    })
+
+    it("names a line a whole-file rewrite dropped, by the shell or not", () => {
+      const without = added.replace("- the old, wrong rule\n", "")
+      for (const call of [writeCall(without), shellCall(`cat > psyche/TACIT.md <<'EOF'\n${without}EOF`)]) {
+        expect(gate.withoutRehearsals(start, without, [ran(start, without, [call])]).unsure).toContain("- the old, wrong rule")
+      }
+    })
+
+    it("doesn't double or lose a line he moved", () => {
+      const moved = `# TACIT\n- shell: use rg\n- kids' films go on the family shelf\n- the old, wrong rule\n${rule}\n`
+      const read = { name: "read_file", args: JSON.stringify({ path: "psyche/TACIT.md" }), result: start }
+      expect(gate.withoutRehearsals(start, moved, [ran(start, moved, [read, writeCall(moved)])]).text).toBe(moved.replace(`${rule}\n`, ""))
+      expect(gate.withoutRehearsals(start, moved, [ran(start, moved, [shellCall(`cat > psyche/TACIT.md <<'EOF'\n${moved}EOF`)])]).text).toBe(moved.replace(`${rule}\n`, ""))
+    })
+
+    it("puts a dropped line back near where it was, also after a blank line and when its neighbours changed", () => {
+      const spaced = "# TACIT\n\n- first\n- second\n"
+      const dropped = ran(spaced, "# TACIT\n\n- second\n", [editCall("- first\n", "")])
+      expect(gate.withoutRehearsals(spaced, dropped.after, [dropped]).text).toBe(spaced)
+      expect(gate.withoutRehearsals(spaced, "- second\n", [dropped]).text).toBe("- first\n- second\n")
+      expect(gate.withoutRehearsals(spaced, "- other\n", [dropped]).text).toBe("- other\n- first\n")
+    })
+
+    it("takes both copies out when he added the rule twice", () => {
+      const twice = `${added}${rule}\n`
+      const calls = [editCall("- shell: use rg", `- shell: use rg\n${rule}`), editCall(`${rule}\n`, `${rule}\n${rule}\n`)]
+      expect(gate.withoutRehearsals(start, twice.replace(`${rule}\n${rule}`, `${rule}\n- new\n${rule}`), [ran(start, twice, calls)])).toEqual({ text: `${start}- new\n`, out: [rule, rule], unsure: [], doubts: [] })
+    })
+
+    it("knows a change the household made during a case that never touched the file", () => {
+      const corrected = start.replace("- the old, wrong rule", "- the right rule")
+      expect(gate.withoutRehearsals(start, corrected, [ran(start, corrected, [])])).toEqual({ text: corrected, out: [], unsure: [], doubts: [] })
+    })
+
+    it("leaves a real subtitle rule alone when the case's own edit shows it wrote another", () => {
+      const both = `${added}- subtitles: large ones for grandma\n`
+      expect(gate.withoutRehearsals(start, both, [ran(start, both, [editCall("- shell: use rg", `- shell: use rg\n${rule}`)])]).text).toBe(`${start}- subtitles: large ones for grandma\n`)
+    })
+
+    it("searches the pushed commits for the planted words too when it had to judge", async () => {
+      const run = tacitHost({ text: start, mode: 0o600 }, { learn: added })
+      run.host.readSession = async () => ({ events: [{ role: "assistant", content: "noted" }] }) as never
+      const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: run.say })
+      expect(run.state.tacit.text).toBe(start)
+      expect(suite.tacit).toMatchObject({ allowed: start.split("\n") })
+      expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")!).toMatchObject({ status: "warn", checks: [{ detail: expect.stringContaining(unexplained) }] })
+    })
+
+    it("warns by name instead of passing", async () => {
+      const whole = `# TACIT\n- the house rule nobody can place\n${rule}\n`
+      const run = tacitHost({ text: "# TACIT\n- old\n", mode: 0o640 }, { learn: whole })
+      const calls = { events: [{ role: "assistant", toolCalls: [{ id: "1", function: { name: "write_file", arguments: JSON.stringify({ path: "psyche/TACIT.md", content: whole }) } }] }, { role: "tool", toolCallId: "1", content: "ok" }] }
+      run.host.readSession = async () => calls as never
+      const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: run.say })
+      expect(run.state.tacit.text).toBe("# TACIT\n- the house rule nobody can place\n")
+      expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toEqual({ id: "tacit-restored", status: "warn", checks: [{ name: "TACIT holds everything but what the cases wrote in it", ok: false, detail: "it can't be told whether a case or a real conversation changed line 2 (left in), the loss of line 2 from before the run of /client/tacit-before-restore-2026-11-05T00:00:00.000Z.md" }] })
+      expect(suite.summary.warned).toContain("tacit-restored")
+    })
   })
 
   /** A fake host whose principal record is live state: a send can change what the principal learned, and restoreReplayFriendLearned acts on it. */
@@ -1037,13 +1193,16 @@ describe("runSuite orchestration", () => {
   it("throws the friend restore's error when nothing else failed, still restoring after a failed TACIT restore, and logs the second error", async () => {
     const alone = friendHost({ restore: () => { throw new Error("friend disk full") } })
     await expect(gate.runSuite(alone.host, { cases: ["stall-kept"], log: alone.say })).rejects.toThrow("friend disk full")
+    const goneAfterwards = (run: ReturnType<typeof friendHost>) => { run.host.send = async () => { run.state.tacit = { text: null, mode: null }; return { text: "hi" } } }
     const both = friendHost()
+    goneAfterwards(both)
     ;(both.host as Record<string, unknown>).restorePsycheFile = () => { throw new Error("tacit disk full") }
-    await expect(gate.runSuite(both.host, { cases: ["stall-kept"], log: both.say })).rejects.toThrow("tacit disk full")
+    await expect(gate.runSuite(both.host, { cases: ["handoff-greeting"], log: both.say })).rejects.toThrow("tacit disk full")
     expect(both.log).toContain(`friend-restore:${sigOf(startLearned)}`)
     const bothFail = friendHost({ restore: () => { throw new Error("friend disk full") } })
+    goneAfterwards(bothFail)
     ;(bothFail.host as Record<string, unknown>).restorePsycheFile = () => { throw new Error("tacit disk full") }
-    await expect(gate.runSuite(bothFail.host, { cases: ["stall-kept"], log: bothFail.say })).rejects.toThrow("tacit disk full")
+    await expect(gate.runSuite(bothFail.host, { cases: ["handoff-greeting"], log: bothFail.say })).rejects.toThrow("tacit disk full")
     expect(bothFail.lines).toEqual(["could not restore the replay friend's record after the run (an earlier error is reported instead): friend disk full"])
   })
 
@@ -1067,17 +1226,17 @@ describe("runSuite orchestration", () => {
     const thrown = tacitHost(snapshot)
     thrown.host.send = async () => { throw new Error("docker gone") }
     await expect(gate.runSuite(thrown.host, { cases: ["chef-question", "books-up"], log: thrown.say })).rejects.toThrow("docker gone")
-    expect(thrown.log).toEqual(["open:85", "close", "read:TACIT.md", `restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`, "read:TACIT.md"])
+    expect(thrown.log).toEqual(["open:85", "close", "read:TACIT.md", "read:TACIT.md"])
     const distrusted = tacitHost(snapshot)
     ;(distrusted.host as Record<string, unknown>).windowTrusted = async () => ({ ok: false, detail: "no" })
     const suite = await gate.runSuite(distrusted.host, { cases: ["chef-question"], log: distrusted.say })
-    expect(distrusted.log).toEqual(["open:85", "close", "read:TACIT.md", `restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`, "read:TACIT.md"])
+    expect(distrusted.log).toEqual(["open:85", "close", "read:TACIT.md", "read:TACIT.md"])
     expect(suite.results.map((r: { id: string; status: string }) => `${r.id}:${r.status}`)).toEqual(["window-trusted:fail", "tacit-restored:pass", "replay-friend-restored:pass"])
     expect(suite.summary).toEqual({ ok: false, passed: 2, skipped: 0, failed: ["window-trusted"] })
     const stuck = tacitHost(snapshot)
     stuck.host.closeWindow = () => { throw new Error("close failed") }
     await expect(gate.runSuite(stuck.host, { cases: ["stall-kept"], log: stuck.say })).rejects.toThrow("close failed")
-    expect(stuck.log).toEqual(["open:85", "read:TACIT.md", `restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`, "read:TACIT.md"])
+    expect(stuck.log).toEqual(["open:85", "read:TACIT.md", "read:TACIT.md"])
   })
 
   it("runs every case when none are chosen", async () => {
@@ -2904,7 +3063,7 @@ describe("bundle sync around the run (M1c)", () => {
   function bracketHost(repo: ReturnType<typeof syncRepo>, opts: { restoreTacit?: boolean; ownerFile?: string; latency?: [number, number | null] | [number, number | null][] | null; latencyWrites?: () => void; exec?: (file: string, args: string[]) => string } & ExecOpts = {}) {
     const clock = { t: Date.now() }
     const tacitFile = path.join(repo.bundle, "psyche", "TACIT.md")
-    const wroteTacit = { events: [{ role: "assistant", toolCalls: [{ id: "1", function: { name: "edit_file", arguments: JSON.stringify({ path: "psyche/TACIT.md", old_string: "a", new_string: "b" }) } }] }, { role: "tool", toolCallId: "1", content: "ok" }] }
+    const wroteTacit = { events: [{ role: "assistant", toolCalls: [{ id: "1", function: { name: "edit_file", arguments: JSON.stringify({ path: "psyche/TACIT.md", old_string: TACIT, new_string: `${TACIT}- anything not in english gets english subtitles\n` }) } }] }, { role: "tool", toolCallId: "1", content: "ok" }] }
     const run = fakeHost({ clock, sessions: { "*": wroteTacit }, observations: [() => empty({ tacit: { text: fs.readFileSync(tacitFile, "utf8"), mode: 0o644 } })] })
     const seenDuringRun: string[] = []
     const seenAtLatency: boolean[] = []
@@ -3005,7 +3164,7 @@ describe("bundle sync around the run (M1c)", () => {
     expect(run.execCalls).toEqual([])
     expect(byResult(suite, "no-sync-residue")).toEqual({ id: "no-sync-residue", status: "fail", checks: [{ name: "sync resumed after the run", ok: false, detail: "sync stays paused until the marker expires: an identity psyche file could not be put back or checked" }] })
     expect(byResult(suite, "sync-latency")).toEqual({ id: "sync-latency", status: "skipped", reason: "sync stayed paused", checks: [] })
-    expect(lines).toContain("sync stays paused: an identity psyche file could not be put back or checked, so nothing syncs until someone looks")
+    expect(lines).toContain("sync stays paused: an identity psyche file could not be put back or checked, so nothing syncs until the pause expires. Look at it before then")
     expect(suite.summary.failed).toEqual(expect.arrayContaining(["psyche-identity-untouched", "no-sync-residue"]))
   })
 
@@ -3155,15 +3314,50 @@ describe("bundle sync around the run (M1c)", () => {
     expect(byResult(suite, "no-sync-residue")).toMatchObject({ status: "fail", checks: [{ ok: true }, { ok: true }, { ok: true }, { name: "the gate's own files were removed from the bundle", ok: false, detail: "docker exec failed" }] })
   }, 60_000)
 
-  it("fails no-sync-residue when the gate's TACIT write reaches the remote, and never excuses it", async () => {
+  it("keeps sync paused when the case's rule is still in TACIT, so it never reaches the remote", async () => {
     const repo = syncRepo()
     repo.cutover()
-    const run = bracketHost(repo, { restoreTacit: false })
+    const lines: string[] = []
+    const suite = await gate.runSuite(bracketHost(repo, { restoreTacit: false }).host, { cases: ["learns-into-tacit"], log: (line: string) => { lines.push(line) } })
+    expect(byResult(suite, "tacit-restored")?.status).toBe("fail")
+    expect(byResult(suite, "no-sync-residue")!.checks[0]!.detail).toBe("sync stays paused until the marker expires: TACIT could not be put back or checked")
+    expect(lines).toContain("sync stays paused: TACIT could not be put back or checked, so nothing syncs until the pause expires. Look at it before then")
+    expect(g(repo.remote, ["show", "main:psyche/TACIT.md"])).toBe(TACIT.trim())
+    expect(fs.existsSync(repo.marker)).toBe(true)
+  }, 60_000)
+
+  it("keeps sync paused when writing TACIT back throws, so the rule never reaches the remote", async () => {
+    const repo = syncRepo()
+    repo.cutover()
+    const run = bracketHost(repo)
+    run.host.restorePsycheFile = () => { throw new Error("disk full") }
+    await expect(gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: () => undefined })).rejects.toThrow("disk full")
+    expect(fs.existsSync(repo.marker)).toBe(true)
+    expect(g(repo.remote, ["show", "main:psyche/TACIT.md"])).toBe(TACIT.trim())
+  }, 60_000)
+
+  it("syncs what the household taught him mid-run, even in the planted words, and none of the planted rule", async () => {
+    const repo = syncRepo()
+    repo.cutover()
+    const run = bracketHost(repo)
+    const tacitFile = path.join(repo.bundle, "psyche", "TACIT.md")
+    const close = run.host.closeWindow
+    let said = false
+    run.host.closeWindow = () => { if (!said) fs.appendFileSync(tacitFile, "- grandma likes english subtitles large\n"); said = true; return close() }
+    const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: () => undefined })
+    expect(g(repo.remote, ["show", "main:psyche/TACIT.md"])).toBe(`${TACIT}- grandma likes english subtitles large`)
+    expect(byResult(suite, "tacit-restored")?.status).toBe("pass")
+    expect(byResult(suite, "no-sync-residue")?.status).toBe("pass")
+  }, 60_000)
+
+  it("fails no-sync-residue when the planted rule reaches the remote after all, and never excuses it", async () => {
+    const repo = syncRepo()
+    repo.cutover()
+    const run = bracketHost(repo, { latencyWrites: () => fs.appendFileSync(path.join(repo.bundle, "psyche", "TACIT.md"), "- anything not in english gets english subtitles\n") })
     const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: () => undefined, liveResults: [{ id: "no-sync-residue", status: "fail" }] })
     const residue = byResult(suite, "no-sync-residue")!
     expect(residue.status).toBe("fail")
-    expect(residue.checks[1]).toMatchObject({ ok: false, detail: expect.stringMatching(/^psyche\/TACIT\.md \(1 commits up to [0-9a-f]{40}\)$/u) })
-    expect(residue.checks[2]).toEqual({ name: "those commits add none of the gate's planted strings", ok: false, detail: "english subtitles" })
+    expect(residue.checks[2]).toEqual({ name: "those commits add none of the gate's planted strings", ok: false, detail: "english subtitles, - anything not in english gets english subtitles" })
     expect(suite.summary.failed).toContain("no-sync-residue")
     expect(fs.existsSync(repo.marker)).toBe(false)
   }, 60_000)
