@@ -3061,7 +3061,8 @@ def language(stream):
 def aside(stream):
     """A commentary or a described track: never the one a film starts in."""
     flags = stream.get("disposition") or {}
-    return bool(flags.get("comment") or flags.get("visual_impaired") or re.search(r"comment|descri|director|\bcast\b|crew|\bscore\b|isolated", titled(stream), re.I))
+    handler = next((v for k, v in (stream.get("tags") or {}).items() if k.lower() == "handler_name"), "") # where some tools name an MP4's tracks
+    return bool(flags.get("comment") or flags.get("visual_impaired") or re.search(r"comment|descri|director|\bcast\b|crew|\bscore\b|isolated", titled(stream) + " " + handler, re.I))
 
 
 def flagged(stream, *names):
@@ -3120,23 +3121,33 @@ def pairs(came, now):
     return [(was, audio.pop(next(n for n, s in enumerate(audio) if name(s) == name(was)))) for was in old]
 
 
+def lost(came, now):
+    """Whether Unmanic's work hid a commentary: its reorder step clears that flag, and ffmpeg drops an MP4's track names."""
+    asides = lambda streams: sum(s.get("codec_type") == "audio" and aside(s) for s in streams)
+    return asides(now) < asides(came)
+
+
 def recall(came, now):
-    """Gives tracks back the titles they came with: ffmpeg never reads an MP4's, and without them a commentary looks like the
-    main track. Fails when there was a commentary and it isn't certain which track it is now."""
-    sound_of = lambda streams: [s for s in streams if s.get("codec_type") == "audio"]
-    if any(map(titled, sound_of(came))) and not any(map(titled, sound_of(now))):
-        found = pairs(came, now)
-        if found is None and any(map(aside, sound_of(came))):
-            raise LookupError("which track is the commentary")
-        for was, track in found or []:
-            track.update(tags={**(track.get("tags") or {}), "title": titled(was)}, recalled=True)
+    """Gives each track back the title and the commentary flag it came with. Without them a commentary looks like the main
+    track. Fails when a commentary was hidden and it isn't certain which track it is now."""
+    found = pairs(came, now)
+    if found is None and lost(came, now):
+        raise LookupError("which track is the commentary")
+    for was, track in found or []:
+        if titled(was) and not titled(track):
+            track.update(tags={**(track.get("tags") or {}), "title": titled(was)}, recalled=[])
+        if aside(was):
+            flags = [f for f in ("comment", "visual_impaired") if flagged(was, f)] or ["comment"]
+            missing = [f for f in flags if not flagged(track, f)]
+            if missing and not (aside(track) and "recalled" not in track):
+                track.update(disposition={**(track.get("disposition") or {}), **{f: 1 for f in missing}}, recalled=missing)
     return now
 
 
 def renamed(streams):
-    """A plan that changes nothing but the names of a file whose commentary lost its own. The next look would take it for the
-    main track."""
-    if not any(s.get("recalled") and aside(s) for s in streams):
+    """A plan that changes nothing but the names and flags of a file whose commentary lost its own. The next look would take it
+    for the main track."""
+    if not any("recalled" in s and aside(s) for s in streams):
         return None
     return {"keep": [s for s in streams if s.get("codec_type") == "audio"], "drop": [], "quiet": [], "first": begins(streams)}
 
@@ -3191,7 +3202,7 @@ def names_in_mp4(path):
             size = size or end - at
             if size < head:
                 break
-            if kind == b"moov":
+            if kind == b"moov" and size < 1 << 28: # a damaged size must not read a whole film into memory
                 for part, track in boxes(film.read(size - head)):
                     inside = dict(boxes(track)) if part == b"trak" else {}
                     name = dict(boxes(inside.get(b"udta", b""))).get(b"name", b"").decode("utf-8", "replace").strip("\0 ")
@@ -3393,11 +3404,11 @@ def rewrite(source, streams, found, out, extension):
     command += ["-map", "0:s?", "-map", "0:t?", "-c", "copy", "-strict", "-2", "-max_muxing_queue_size", "4096"]
     first = found.get("first", found["keep"][0])
     for position, track in enumerate(found["keep"]):
-        command += ["-disposition:a:{}".format(position), "+default" if track is first else "-default"]
+        command += ["-disposition:a:{}".format(position), ("+default" if track is first else "-default") + "".join("+" + flag for flag in track.get("recalled", []))]
     subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
     for kind, tracks in ("a", found["keep"]), ("s", subtitles):
         for position, track in enumerate(tracks):
-            if titled(track) and (not matroska or track.get("recalled")): # ffmpeg carries an MKV's own over by itself
+            if titled(track) and (not matroska or "recalled" in track): # ffmpeg carries an MKV's own over by itself
                 command += ["-metadata:s:{}:{}".format(kind, position), "title=" + titled(track)]
     for track, off in found.get("marks") or [(s, "-default-forced") for s in found["quiet"]]:
         command += ["-disposition:s:{}".format(subtitles.index(track)), off]
@@ -3455,9 +3466,11 @@ def turn_down_bigger(data):
 def finish(data, cached, source):
     """After Unmanic's own work on a file: puts right the audio, and the subtitle an encoder marks to come up by itself, in what
     that work made. A title the rule leaves alone starts as it came.
-    If that can't be done, Unmanic's result goes to the shelf as it is, as without the rule."""
+    If that can't be done, Unmanic's result goes to the shelf as it is, as without the rule, unless that hides which track is
+    a commentary: then the original stays."""
     if not Settings(library_id=data["library_id"]).get_setting("titles_url"):
         return
+    hidden = False
     try:
         turn_down_bigger(data)
         # The original put back under a changed kind of name, an mp4 called .mkv, is fixed as what it is, where it is.
@@ -3467,21 +3480,29 @@ def finish(data, cached, source):
         if extension not in MUXERS:
             return
         fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
-        came = probe(source)["streams"]
-        streams = recall(came, probe(made)["streams"])
+        came, streams = probe(source)["streams"], probe(made)["streams"]
+        tracks = lambda found: sum(s.get("codec_type") == "audio" for s in found)
+        hidden = lost(came, streams) and tracks(streams) >= tracks(came) # with fewer, another step may have taken it out
+        recall(came, streams)
         if not (plan(streams) or renamed(streams) or arrived(came, streams, True) or arrived(came, streams, False)):
             return
-        english = made_in(source, data["library_id"]) == "English"
-        ours = english and (plan(streams) or plan(came))
-        change = lambda now: (plan(now) if ours else arrived(came, now, english)) or renamed(now)
+        try:
+            english = made_in(source, data["library_id"]) == "English"
+            ours = english and (plan(streams) or plan(came))
+            change = lambda now: (plan(now) if ours else arrived(came, now, english)) or renamed(now)
+        except NoAnswer:
+            change = renamed # needs no language
         found = change(streams)
         if not found:
             return
         command = rewrite(made, streams, found, fixed, extension)
         subprocess.run(command[:1] + ["-v", "error"] + command[1:], check=True)
         if not sound(made, fixed, change, came):
-            return
-    except (NoAnswer, subprocess.CalledProcessError, OSError, LookupError, ValueError):
+            raise ValueError("the fix didn't pass its checks")
+    except (subprocess.CalledProcessError, OSError, LookupError, ValueError):
+        if hidden:
+            # On the shelf the commentary would pass for the main track, and a later look would drop the real one.
+            data["remove_source_file"] = data["run_default_file_copy"] = data["copy_file"] = False
         return
     # Nothing may move or go until the last step that can fail is done: with another kind of file, Unmanic removes the original.
     remove = data["remove_source_file"]
