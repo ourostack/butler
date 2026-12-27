@@ -9,6 +9,7 @@
 //
 // Protocol: JSON-RPC 2.0 over stdio, newline framed, MCP 2024-11-05.
 
+import { AsyncLocalStorage } from "node:async_hooks"
 import { execFile } from "node:child_process"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
@@ -70,7 +71,33 @@ const SEARCH_TIMEOUT_MS = 180_000
 
 // ---------------------------------------------------------------- http helpers
 
-async function req(base, path, { key, header = "X-Api-Key", method = "GET", body, query, timeoutMs = TIMEOUT_MS } = {}) {
+// What one tool call has asked the apps so far: which it waits for, and how many changes an app may have made.
+const calls = new AsyncLocalStorage()
+const newCall = () => ({ over: false, writes: 0, asked: [] })
+// The app this call spent its time on: one it is still waiting for, if that wait is a fair part of the call, else the slowest answer.
+function slowestApp(call, ms, now = Date.now()) {
+  const long = call.asked.map(({ service, from, to }) => ({ service, waiting: !to, ms: (to ?? now) - from })).filter((x) => x.ms >= Math.min(ms / 3, 10_000)).sort((x, y) => y.ms - x.ms)
+  return long.find((x) => x.waiting) ?? long[0]
+}
+
+// Whether a request only asks: a GET, or one that says so, since Unmanic takes its questions as POSTs.
+const onlyAsks = (opts) => opts.question ?? (opts.method ?? "GET") === "GET"
+const req = (base, path, opts = {}) => counted(base, !onlyAsks(opts), (notDone) => ask(base, path, opts, notDone))
+
+async function counted(base, write, asking) {
+  const call = calls.getStore()
+  if (!call) return asking(() => {})
+  // The Butler has been told this call failed and nothing was changed, so it stays that way. A change under way is finished or put back.
+  if (write && call.over && !call.writes) throw new ServiceError("call_over", "The call ran out of time before anything was changed.")
+  const asked = { service: serviceOf(base), from: Date.now() }
+  call.asked.push(asked)
+  if (write) call.writes += 1
+  try { return await asking(() => { if (write) call.writes -= 1 }) } finally { asked.to = Date.now() }
+}
+
+// `notDone` is called when the app certainly didn't do what was asked.
+async function ask(base, path, opts, notDone) {
+  const { key, header = "X-Api-Key", method = "GET", body, type = "application/json", query, timeoutMs = TIMEOUT_MS } = opts
   let url = `${base}${path}`
   if (query) {
     const parts = Object.entries(query)
@@ -81,25 +108,36 @@ async function req(base, path, { key, header = "X-Api-Key", method = "GET", body
     if (parts.length) url += `?${parts.join("&")}`
   }
   const headers = { [header]: key, Accept: "application/json" }
-  if (body !== undefined) headers["Content-Type"] = "application/json"
+  if (body !== undefined) headers["Content-Type"] = type
   const reasonOf = (e) => (e.name === "TimeoutError" ? "timeout" : e.message)
+  // The app may have made a change already, so only a question is offered again.
+  const cutShort = (reason) => new ServiceError(`${serviceOf(base)}_${onlyAsks(opts) ? "unreachable" : "reply_cut_short"}`, `${serviceOf(base)} started to answer and didn't finish: ${reason}`)
   let res
   try {
-    res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
+    res = await fetch(url, { method, headers, body: body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
   } catch (e) {
-    throw new ServiceError(`${serviceOf(base)}_unreachable`, `${serviceOf(base)} did not respond: ${reasonOf(e)}`)
+    const neverSent = /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/u.test(e.cause?.code ?? "")
+    if (neverSent) notDone()
+    throw new ServiceError(`${serviceOf(base)}_${onlyAsks(opts) || neverSent ? "unreachable" : "no_reply"}`, `${serviceOf(base)} did not respond: ${reasonOf(e)}`)
   }
   if (!res.ok) {
+    if (res.status < 500) notDone()
     const text = await res.text().catch(() => "")
     throw new ServiceError(`${serviceOf(base)}_http_${res.status}`, `${serviceOf(base)} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`)
   }
   if (res.status === 204) return null
   // Sonarr/Radarr answer some DELETEs with 200 and an empty body; that is success, not a parse failure.
-  const raw = await res.text().catch((e) => {
-    // The app may have made the change already, so only a GET is offered again. Unmanic's questions are POSTs, and count as changes here.
-    throw new ServiceError(`${serviceOf(base)}_${method === "GET" ? "unreachable" : "reply_cut_short"}`, `${serviceOf(base)} started to answer and didn't finish: ${reasonOf(e)}`)
-  })
-  return raw.trim() ? JSON.parse(raw) : null
+  const raw = await res.text().catch((e) => { throw cutShort(reasonOf(e)) })
+  if (!raw.trim()) {
+    if (method === "GET") throw cutShort("the reply is empty")
+    return null
+  }
+  try {
+    return JSON.parse(raw)
+  } catch {
+    if (/^\s*</u.test(raw)) throw new ServiceError(`${serviceOf(base)}_bad_reply`, `${serviceOf(base)} answered with a web page, not data. Its address may be wrong, or something in front of it answered.`)
+    throw cutShort(`the reply ends after ${raw.length} characters`)
+  }
 }
 
 function serviceOf(base) {
@@ -440,7 +478,7 @@ async function findExistingRequest(tmdbId, kind) {
       detail = await seerr(`/${k === "series" ? "tv" : "movie"}/${tmdbId}`)
     } catch (e) {
       // It says 500, not 404, for an id TMDB doesn't have, such as a film's id asked for as a show.
-      if (/_unreachable$|_http_50[234]$/u.test(e.code ?? "")) silent = e
+      if (/_unreachable$|_bad_reply$|_http_50[234]$/u.test(e.code ?? "")) silent = e
       continue
     }
     const info = detail?.mediaInfo
@@ -3919,7 +3957,7 @@ def on_postprocessor_file_movement(data, **_kwargs):
 `
 const AUDIO_RULE_VERSION = `1.${createHash("sha256").update(AUDIO_RULE_PLUGIN).digest("hex").slice(0, 8)}`
 
-const unmanic = (path, body) => req(UNMANIC_URL, `/unmanic/api/v2${path}`, body === undefined ? {} : { method: "POST", body, timeoutMs: 90_000 })
+const unmanic = (path, body) => req(UNMANIC_URL, `/unmanic/api/v2${path}`, body === undefined ? {} : { method: "POST", body, timeoutMs: 90_000, question: !/\/(?:update|save|write|create)$/u.test(path) })
 
 // Unmanic installs a plugin from a zip. Stored, not compressed: two small files need no library.
 function zip(files) {
@@ -3958,8 +3996,10 @@ async function installAudioPlugin() {
   // Built by hand: Unmanic reads the first part's three header lines by position from one chunk, and can't read Node's FormData.
   const body = Buffer.concat([Buffer.from(`--ouro\r\nContent-Disposition: form-data; name="fileName"; filename="${AUDIO_RULE_ID}.zip"\r\nContent-Type: application/zip\r\n\r\n`),
     zip({ "plugin.py": AUDIO_RULE_PLUGIN, "info.json": JSON.stringify(info) }), Buffer.from("\r\n--ouro--\r\n")])
-  const res = await fetch(`${UNMANIC_URL}/unmanic/api/v2/upload/plugin/file`, { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body, signal: AbortSignal.timeout(TIMEOUT_MS) })
-  if (!res.ok || !(await res.json()).success) throw new ServiceError("unmanic_refused_plugin", `Unmanic didn't install the audio plugin (${res.status})`)
+  const refused = (why) => new ServiceError("unmanic_refused_plugin", `Unmanic didn't install the audio plugin (${why})`)
+  const saved = await req(UNMANIC_URL, "/unmanic/api/v2/upload/plugin/file", { method: "POST", type: "multipart/form-data", body })
+    .catch((e) => { throw /^unmanic_http_/u.test(e.code ?? "") ? refused(e.code.slice("unmanic_http_".length)) : e })
+  if (!saved?.success) throw refused("it said no")
 }
 
 // Where the plugin asks for each title's original language: Sonarr or Radarr, and TMDB through Jellyseerr. Both must say
@@ -4426,6 +4466,17 @@ export async function mediaAudioRule(a) {
 
 // The harness waits 30 s for a tool call unless the tool declares longer; indexer searches can take minutes.
 const TIMEOUT_META_KEY = "ouro.bot/timeoutMs"
+const TIMEOUT_DEFAULT_MS = 30_000
+// The answer goes this long before the harness stops waiting, because after that nobody hears which app was the trouble.
+const ANSWER_EARLY_MS = 1_500
+export const answerBy = (name) => (TOOL_LIST.find((t) => t.name === name)?._meta?.[TIMEOUT_META_KEY] ?? TIMEOUT_DEFAULT_MS) - ANSWER_EARLY_MS
+
+function outOfTime(call, ms) {
+  const app = slowestApp(call, ms), seconds = (n) => `${Math.round(n / 1000)} s`
+  if (!app) return new ServiceError("took_too_long", `The call ran out of time after ${seconds(ms)}.`)
+  return app.waiting ? new ServiceError(`${app.service}_unreachable`, `${app.service} did not respond: it was asked ${seconds(app.ms)} ago, and the call ran out of time.`)
+    : new ServiceError(`${app.service}_slow`, `${app.service} took ${seconds(app.ms)} to answer, and the call ran out of time.`)
+}
 
 const TOOL_LIST = [
   {
@@ -4731,6 +4782,17 @@ const HANDLERS = {
 
 function send(msg) { process.stdout.write(JSON.stringify(msg) + "\n") }
 
+// Runs one tool and answers once: with its result, its error, or, after `ms`, the app it was waiting for.
+// It returns when the tool has ended, which can be later, so that a change under way isn't cut off.
+export async function answerCall(fn, args, ms, reply) {
+  const call = newCall()
+  const answer = (body, isError) => { if (!call.over) reply({ ...(isError ? { isError } : {}), content: [{ type: "text", text: JSON.stringify(body, null, 1) }] }) }
+  const fail = (e) => answer({ error: e.code ?? "tool_failed", retryable: !call.writes && /_(?:unreachable|slow|http_(?:429|5\d\d))$/u.test(e.code ?? ""),
+    message: call.writes ? `${e.message.replace(/\.$/u, "")}. A change may have been made already, so look before asking for it again.` : e.message }, true)
+  const timer = setTimeout(() => { fail(outOfTime(call, ms)); call.over = true }, ms)
+  try { answer(await calls.run(call, () => fn(args))) } catch (e) { fail(e) } finally { clearTimeout(timer) }
+}
+
 async function handle(msg) {
   const { id, method, params } = msg
   if (method === "initialize") {
@@ -4752,13 +4814,7 @@ async function handle(msg) {
     }
     const unknown = unknownArguments(params.name, params.arguments)
     if (unknown) return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: JSON.stringify(unknown, null, 1) }] } })
-    try {
-      const out = await fn(params.arguments ?? {})
-      return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 1) }] } })
-    } catch (e) {
-      const payload = { error: e.code ?? "tool_failed", message: e.message, retryable: /_(?:unreachable|http_(?:429|5\d\d))$/u.test(e.code ?? "") }
-      return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: JSON.stringify(payload, null, 1) }] } })
-    }
+    return answerCall(fn, params.arguments ?? {}, answerBy(params.name), (result) => send({ jsonrpc: "2.0", id, result }))
   }
   if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } })
 }

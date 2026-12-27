@@ -89,7 +89,7 @@ describe("media MCP: the owner's audio rule", () => {
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const [, host, path] = /^http:\/\/([^/]+)(.*)$/u.exec(url)!
       if (path!.endsWith("/upload/plugin/file")) {
-        if (unmanic.breakWrite) return { ok: true, status: 200, json: async () => ({ success: false }) }
+        if (unmanic.breakWrite) return json({ success: false })
         // As Unmanic 0.4.0 reads it: three header lines by position, then the closing line cut off by length.
         const [first, disposition, type] = init.body.toString("latin1").split("\r\n")
         expect(disposition).toMatch(/filename="household_audio_rule\.zip"$/u)
