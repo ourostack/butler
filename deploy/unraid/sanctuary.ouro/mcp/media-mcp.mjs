@@ -401,23 +401,56 @@ const yearInBrackets = (title) => Number(/\(((?:19|20)\d\d)\)\s*$/u.exec(title)?
 function shorterTitles(query) {
   const out = []
   const words = /\s/u.test(query.trim()) ? query : query.replace(/[._]+/gu, " ") // "Copper.Lane.S01E03"
-  let title = words.trim().replace(/[\s?!]+$/u, ""), year = null, episode = false
+  let title = words.trim().replace(/[\s?!]+$/u, ""), year = null, episode = false, cut = ""
   for (;;) {
     let next = title.replace(EPISODE_AFTER, "")
     if (next === title && !year) {
       const dated = YEAR_AFTER.exec(title) ?? YEAR_BEFORE.exec(title)
       if (dated) { year = Number(dated[1]); next = title.replace(dated[0], "") }
       if (dated && !next) return out
-    } else if (next !== title) episode = true
+    } else if (next !== title) { episode = true; cut = `${title.slice(next.length)} ${cut}` }
     if (next === title) {
       next = title.replace(EPISODE_BEFORE, "")
       if (next === title) return out
       episode = true
+      cut += ` ${title.slice(0, title.length - next.length)}`
     }
     if (!normalizeTitle(next)) return out
     title = next.trim()
-    out.push({ title, year: year ?? yearInBrackets(title), episode })
+    out.push({ title, year: year ?? yearInBrackets(title), episode, cut })
   }
+}
+
+// The season and episode in the words that came off, as numbers. A range or a lone "episode 3" is left as it is.
+const COUNTED = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+function episodeIn(cut) {
+  const number = (x) => (x === undefined ? null : /^\d+$/u.test(x) ? Number(x) : COUNTED.indexOf(x.toLowerCase()))
+  if (/e\d{1,3}(?:-e?|e)\d|x\d{1,3}-\d/iu.test(cut)) return null
+  const [, s1, e1, s2, e2] = /(?:\bs(\d{1,2})[\s.]*e(\d{1,3})\b|\b(\d{1,2})x(\d{1,3})\b)/iu.exec(cut) ?? []
+  if (s1 ?? s2) return { season: Number(s1 ?? s2), episode: Number(e1 ?? e2) }
+  const season = number(new RegExp(`\\b(?:season|series)\\.?\\s*(${NUMBER})\\b`, "iu").exec(cut)?.[1] ?? /\bs(\d{1,2})\b/iu.exec(cut)?.[1])
+  return season === null ? null : { season, episode: number(new RegExp(`\\b(?:episode|ep)\\.?\\s*(${NUMBER})\\b`, "iu").exec(cut)?.[1] ?? /\be(\d{1,3})\b/iu.exec(cut)?.[1]) }
+}
+
+/** A show on the shelf needn't have the episode they named, so this says whether Sonarr has that one. */
+async function episodeAsked(cut, title, seriesId) {
+  const asked = episodeIn(cut)
+  const aboutTheShow = title ? `This is about ${title} as a whole. It doesn't say whether the episode they named is on the shelf.` : "Whether the episode they named is on the shelf isn't known yet."
+  if (!asked || !seriesId) return { on_shelf: null, say: aboutTheShow }
+  const episodes = await sonarr("/episode", { query: { seriesId }, timeoutMs: SHORTER_SEARCH_MS }).catch(() => null)
+  if (!Array.isArray(episodes)) return { on_shelf: null, say: `Sonarr didn't answer. ${aboutTheShow}` }
+  const season = episodes.filter((e) => e.seasonNumber === asked.season)
+  if (asked.episode === null) {
+    const out = season.filter((e) => e.hasFile || (e.airDateUtc && Date.parse(e.airDateUtc) <= Date.now()))
+    const have = season.filter((e) => e.hasFile).length
+    return season.length ? { on_shelf: have > 0, can_search: out.length > have, say: `Season ${asked.season} of ${title}: ${have} of ${out.length} aired episodes are on the shelf.` } : { on_shelf: false, say: `Sonarr lists no season ${asked.season} of ${title}.` }
+  }
+  const name = sxe({ seasonNumber: asked.season, episodeNumber: asked.episode })
+  const one = season.find((e) => e.episodeNumber === asked.episode)
+  if (!one) return { on_shelf: false, say: `Sonarr lists no ${name} of ${title}.` }
+  const later = Boolean(one.airDateUtc) && Date.parse(one.airDateUtc) > Date.now()
+  return one.hasFile ? { on_shelf: true, say: `${name} of ${title} is on the shelf.` }
+    : { on_shelf: false, can_search: !later, say: `${name} of ${title} isn't on the shelf${later ? `: it airs on ${one.airDateUtc.slice(0, 10)}` : ""}.` }
 }
 
 // A year with a show can be its first or a later season's.
@@ -433,7 +466,7 @@ async function resolveAsked(query, kind, tracked, raw) {
   if (!shorter.length || known(raw, query)) return { ...asIs, resolution: await resolveTitle(query, kind, tracked) }
   const library = tracked ?? await readLibrary(kind)
   const found = await findLibraryCandidates(query, kind, library)
-  const byTitle = (list) => list.some((c) => c.match !== "subject")
+  const byTitle = (list, episode) => list.some((c) => c.match !== "subject" && (!episode || c.kind === "series"))
   if (byTitle(found)) return { ...asIs, resolution: await resolutionOf(found, query, kind) }
 
   const notes = new Set(found.notes ?? [])
@@ -444,7 +477,7 @@ async function resolveAsked(query, kind, tracked, raw) {
       unsure ? [] : seerr("/search", { query: { query: asked.title, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).then((b) => b?.results ?? [], () => { unsure = true; return [] })])
     for (const n of again.notes ?? []) notes.add(n)
     const step = { asked, again, more }
-    if (byTitle(again) || known(more, asked.title, asked.episode)) { second = step; break }
+    if (byTitle(again, asked.episode) || known(more, asked.title, asked.episode)) { second = step; break }
     if (!second && (again.length || more.length)) second = step
   }
   const { asked, again, more } = second ?? { asked: shorter[0], again: [], more: [] }
@@ -525,11 +558,15 @@ export async function mediaSearch(a) {
   }
   // Before the shelf filter, which would hide that the title they named isn't there.
   const language = resolution && onShelf !== false ? await languageOfFound(a, { ...asked, unsure }, resolution, items, library ?? []) : null
+  const shows = asked?.episode ? resolution.library_matches.filter((c) => c.kind === "series" && c.service_id && MATCH_RANK[c.match] !== undefined) : []
+  const theShow = shows.filter((c) => c.match === "exact").length === 1 ? shows.find((c) => c.match === "exact") : shows.length === 1 ? shows[0] : null
+  const episode = asked?.episode && resolution.library_matches.length ? await episodeAsked(asked.cut, theShow?.title, theShow?.service_id) : null
   if (onShelf !== undefined) items = items.filter((i) => i.on_shelf === onShelf)
   if (a.sort === "release_year") items.sort((x, y) => (y.year ?? 0) - (x.year ?? 0))
 
   return {
     source,
+    ...(episode ? { episode_asked: episode.say } : {}),
     ...(language ? { before_saying_ready: language } : {}),
     matched: items.length,
     items: items.slice(0, limit),
@@ -566,7 +603,7 @@ async function languageOfFound(a, asked, resolution, items, library) {
   const otherNames = library.filter((c) => !titled.some((m) => candidateKey(m) === candidateKey(c)) && items.some((i) => i.on_shelf && isSame(i, c)))
   const near = [...titled, ...otherNames].filter((c) => onShelf(c) && !isExact(c))
   // The title they named may be one the library doesn't have at all.
-  const elsewhere = !exact.some(ofThatYear) && ((asked.unsure && asked.year) || items.some((i) => !i.on_shelf && named(i) && ofThatYear(i)))
+  const elsewhere = !exact.some(ofThatYear) && ((asked.unsure && (asked.year || asked.episode)) || items.some((i) => !i.on_shelf && named(i) && ofThatYear(i)))
   // With an episode named, a film that fits the words too may be the one: "Star Wars Episode 1" isn't The Clone Wars.
   const orAFilm = asked.episode && !exact.length && (matches.some((m) => m.match === "other_kind") || items.some((i) => i.kind === "movie" && matchKind(asked.title, i.title)))
   const meant = elsewhere || orAFilm ? [] : exact.length ? exact.filter(onShelf) : near.filter((c) => ofThatKind(c) && ofThatYear(c))
@@ -859,6 +896,18 @@ async function resolveTarget(a, titled) {
   return null
 }
 
+// The same question without the episode in the title, for when the words as they are found nothing. Only an answer about a show
+// of that very name, or a typo of it, is taken: "Star Wars Episode 1" isn't The Clone Wars.
+async function withoutTheEpisode(a, ask, titlesIn) {
+  if (!a.title || a.tmdb_id || a.request_id || a.kind === "movie") return null
+  for (const { title, year, episode, cut } of shorterTitles(a.title)) {
+    if (!episode) continue
+    const found = await ask({ ...a, kind: "series", title: year && !yearInBrackets(title) ? `${title} (${year})` : title })
+    if (titlesIn(found).some((t) => t && (bareTitle(t) === bareTitle(title) || matchKind(title, t) === "fuzzy"))) return { found, cut }
+  }
+  return null
+}
+
 const once = (fn) => { let made; return () => (made ??= fn()) }
 
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
@@ -880,6 +929,14 @@ export async function mediaRequestStatus(a, { language = true, titled = once(() 
     if (!request && tracked.length === 1 && !notes.length) request = { ...asRequest(tracked[0]), unknown: Boolean(silent) }
   }
   if (!request && silent) throw silent
+  if (!request && !requestedOnly) {
+    const again = await withoutTheEpisode(a, (b) => mediaRequestStatus(b, { language }), (x) => (x.found ? [x.request.title] : (x.library_matches ?? []).map((m) => m.title)))
+    if (again) {
+      const { found, cut } = again
+      const { say } = await episodeAsked(cut, found.request?.title, found.request?.sonarr_id)
+      return { ...found, episode_asked: say, ...(found.diagnosis?.summary ? { diagnosis: { ...found.diagnosis, summary: `${say} ${found.diagnosis.summary}` } } : {}) }
+    }
+  }
   if (!request) {
     const resolution = a.title ? await titled().then((library) => resolutionOf(library, a.title)).catch(() => null) : null
     const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, unread = notes.length > 0
@@ -1517,6 +1574,15 @@ export async function mediaPlayOrResolve(a) {
   if (status && !pick) {
     const copy = await inJellyfin(status.request.kind, { title: status.request.title, tmdbId: status.request.tmdb_id, tvdbId: status.request.tvdb_id })
     if (copy) return answer({ ...copy, title: status.request.title ?? copy.title, tmdb_id: status.request.tmdb_id }, null)
+  }
+  if (!exact.length && !asked.found && !near.some((m) => m.match !== "subject")) {
+    const again = await withoutTheEpisode(a, mediaPlayOrResolve, (x) => (x.reason === "which_title" ? x.candidates.map((c) => c.title) : [x.title]))
+    if (again) {
+      const { found, cut } = again
+      const show = found.tmdb_id && (await library()).find((c) => c.kind === "series" && c.tmdb_id === found.tmdb_id)
+      const { on_shelf: there, can_search, say } = await episodeAsked(cut, found.title, show?.service_id)
+      return { ...found, episode_asked: say, ...(found.playable && there === false ? { playable: false, play_url: null, reason: "episode_not_on_shelf", human_action_required: false, next: can_search ? "media_search_now" : null } : {}) }
+    }
   }
   if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
   if (!exact.length && near.length) return whichTitle(near, notes)
@@ -4631,7 +4697,7 @@ const TOOL_LIST = [
     name: "media_search",
     _meta: { [TIMEOUT_META_KEY]: 180_000 },
     annotations: { readOnlyHint: true },
-    description: "For a book, pass kind 'book' with its title as query: in_library says whether the household's book library has it (null when nobody can say, and note says why), and when it doesn't, lookup_candidates are copies that can be added. For films and series: search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles, or a title with an episode or year, are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. before_saying_ready, when a title was searched by name, is what to tell them about the language it starts in. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
+    description: "For a book, pass kind 'book' with its title as query: in_library says whether the household's book library has it (null when nobody can say, and note says why), and when it doesn't, lookup_candidates are copies that can be added. For films and series: search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles, or a title with an episode or year, are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. episode_asked, when the query names an episode or season, says whether that one is on the shelf. before_saying_ready, when a title was searched by name, is what to tell them about the language it starts in. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
     inputSchema: { type: "object", properties: {
       query: { type: "string", description: "Title or free text. Omit to browse by filters." },
       kind: { type: "string", enum: ["movie", "series", "any", "book"], description: "Default any, which is films and series. Books only with book." },
@@ -4663,7 +4729,7 @@ const TOOL_LIST = [
   {
     name: "media_request_status",
     annotations: { readOnlyHint: true },
-    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it (request.id is null then). One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check.",
+    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it (request.id is null then). One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. When the title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string", description: "e.g. jellyseerr:42" },
       tmdb_id: { type: "number" },
@@ -4691,7 +4757,7 @@ const TOOL_LIST = [
   {
     name: "media_play_or_resolve",
     _meta: { [TIMEOUT_META_KEY]: 240_000 }, // a Sonarr that hangs is waited for more than once
-    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. reason which_title lists candidates: ask which, then call again with that one's id.",
+    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. When a title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show, and reason episode_not_on_shelf means the show is here without it. reason which_title lists candidates: ask which, then call again with that one's id.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
       kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },

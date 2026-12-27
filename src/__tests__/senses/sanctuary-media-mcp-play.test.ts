@@ -15,18 +15,21 @@ describe("media MCP: playing what is on the shelf", () => {
   let requests: any[] // Jellyseerr's, with the title each one is for
   let alsoFound: any[] // what else its search turns up, requested or not
   let down: string[]
+  let episodes: any[]
+  let changed: string[]
   const show = (id: number, title: string, files: number, over = {}) => ({ id, title, tmdbId: 1000 + id, tvdbId: 2000 + id, path: `/media/tv/${title}`, monitored: true, statistics: { episodeFileCount: files, episodeCount: 3, sizeOnDisk: files * 100 }, ...over })
   const film = (id: number, title: string, hasFile: boolean, over = {}) => ({ id, title, tmdbId: 3000 + id, path: `/media/movies/${title}`, monitored: true, isAvailable: true, hasFile, sizeOnDisk: hasFile ? 700 : 0, ...over })
   const inJellyfin = (Id: string, Type: string, Name: string, Tmdb?: number, files = 1, ProductionYear?: number) => ({ Id, Type, Name, files, ProductionYear, ProviderIds: Tmdb ? { Tmdb: String(Tmdb) } : {}, Path: `/media/${Name}`, MediaSources: [{ Size: 500 }] })
 
   beforeEach(async () => {
-    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []
+    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []; episodes = []; changed = []
     const path = join(mkdtempSync(join(tmpdir(), "media-play-")), "c.json")
     const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
     writeFileSync(path, JSON.stringify({ jellyseerr: service("seerr"), sonarr: service("sonarr"), radarr: service("radarr"), prowlarr: service("prowlarr"), jellyfin: service("jellyfin"), jellyfinWebUrl: "https://watch.example" }))
     process.env.SANCTUARY_MEDIA_CREDENTIALS = path
     process.env.SANCTUARY_MEDIA_STATE = join(mkdtempSync(join(tmpdir(), "media-play-state-")), "progress.json")
-    vi.stubGlobal("fetch", async (url: string) => {
+    vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+      if ((init.method ?? "GET") !== "GET") changed.push(`${init.method} ${url}`)
       const { host, pathname, searchParams: asked } = new URL(url)
       if (down.includes(host)) return json({}, 503)
       const at = pathname.replace(/^\/api\/v\d/u, "")
@@ -48,6 +51,7 @@ describe("media MCP: playing what is on the shelf", () => {
       }
       if (at === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
       if (at === "/queue") return json({ records: [], totalRecords: 0 })
+      if (at === "/episode") return json(episodes)
       if (at === "/series") return json(shows)
       if (at === "/movie") return json(films)
       if (at.startsWith("/series/")) return json(shows.find((s) => at === `/series/${s.id}`))
@@ -278,5 +282,78 @@ describe("media MCP: playing what is on the shelf", () => {
     down = ["sonarr"]
     expect(await mod.mediaDiagnoseAndFix({ title: "glass orchard" })).toMatchObject({ result: "no_such_request", before: { library_matches: [{ tmdb_id: 3007 }] } })
     expect(await mod.mediaDiagnoseAndFix({ title: "glass orchard", kind: "movie", action: "report_only" })).toMatchObject({ result: "reported" })
+  })
+
+  describe("a title given with an episode or season (#188)", () => {
+    const status = (title: string, more = {}) => mod.mediaRequestStatus({ title, ...more })
+    const soon = new Date(Date.now() + 5 * 864e5).toISOString()
+    beforeEach(() => {
+      shows = [show(1, "Paper Lantern", 2)]
+      episodes = [[1, 1, true], [1, 2, true], [1, 3, false], [1, 4, false, soon]].map(([seasonNumber, episodeNumber, hasFile, airDateUtc = "2020-01-01T00:00:00Z"]) => ({ seasonNumber, episodeNumber, hasFile, airDateUtc }))
+    })
+
+    it.each(["Paper Lantern S01E02", "paper lantern s1e2", "Paper Lantern 1x02", "Paper Lantern season 1 episode 2", "season one episode two of Paper Lantern"])("%s is found by both tools, and is there", async (title) => {
+      expect(await play({ title })).toMatchObject({ playable: true, title: "Paper Lantern", tmdb_id: 1001, episode_asked: "S01E02 of Paper Lantern is on the shelf." })
+      const answer = await status(title)
+      expect(answer).toMatchObject({ found: true, episode_asked: "S01E02 of Paper Lantern is on the shelf." })
+      expect(answer.diagnosis.summary).toMatch(/^S01E02 of Paper Lantern is on the shelf\. /u)
+    })
+
+    it.each([
+      ["Paper Lantern S01E03", "S01E03 of Paper Lantern isn't on the shelf.", "media_search_now"],
+      ["Paper Lantern S01E04", `S01E04 of Paper Lantern isn't on the shelf: it airs on ${soon.slice(0, 10)}.`, null],
+      ["Paper Lantern S01E09", "Sonarr lists no S01E09 of Paper Lantern.", null],
+      ["Paper Lantern season 7", "Sonarr lists no season 7 of Paper Lantern.", null],
+    ])("having the show doesn't make %s playable", async (title, said, next) => {
+      expect(await play({ title })).toMatchObject({ playable: false, play_url: null, reason: "episode_not_on_shelf", next, episode_asked: said })
+      expect((await status(title)).episode_asked).toBe(said)
+    })
+
+    it("counts a season, and doesn't guess at a range or an episode with no season", async () => {
+      expect(await play({ title: "Paper Lantern season 1" })).toMatchObject({ playable: true, episode_asked: "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf." })
+      for (const title of ["Paper Lantern episode 3", "Paper Lantern S01E02-E03", "Paper Lantern S01E02-03"]) {
+        expect((await play({ title })).episode_asked, title).toBe("This is about Paper Lantern as a whole. It doesn't say whether the episode they named is on the shelf.")
+      }
+    })
+
+    it("reads the episode, not a number in the name", async () => {
+      shows = [show(1, "3x3 Eyes", 2)]
+      expect((await play({ title: "3x3 Eyes S01E02" })).episode_asked).toBe("S01E02 of 3x3 Eyes is on the shelf.")
+    })
+
+    it("only a show of that name is taken", async () => {
+      shows = [show(1, "Star Wars: The Clone Wars", 2)]
+      films = [film(1, "Star Wars", true)]
+      expect(await play({ title: "Star Wars Episode 1" })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+      expect(await status("Star Wars Episode 1")).toMatchObject({ found: false })
+      expect(await play({ title: "Star Wars Episode 1" })).not.toHaveProperty("episode_asked")
+    })
+
+    it("two shows of that name: asks which one", async () => {
+      shows.push(show(2, "Paper Lantern", 1, { year: 1990 }))
+      expect(await play({ title: "Paper Lantern S01E02" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Paper Lantern" }, { title: "Paper Lantern" }] })
+      const answer = await status("Paper Lantern S01E02")
+      expect(answer).toMatchObject({ found: false, library_matches: [{ title: "Paper Lantern" }, { title: "Paper Lantern" }] })
+      expect(answer.episode_asked).toBe("Whether the episode they named is on the shelf isn't known yet.")
+    })
+
+    it("a misspelled name: asks, as it does without the episode", async () => {
+      expect(await play({ title: "Paper Lantren S01E02" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Paper Lantern", tmdb_id: 1001 }] })
+    })
+
+    it("a show nobody has is still not there", async () => {
+      expect(await play({ title: "Glass Orchard S01E02" })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
+      expect(await status("Glass Orchard S01E02")).toMatchObject({ found: false, library_matches: [] })
+    })
+
+    it("a fix changes nothing on a title that had an episode in it, and asks", async () => {
+      expect(await mod.mediaDiagnoseAndFix({ title: "Paper Lantern S01E03", action: "search" })).toMatchObject({ result: "which_title", title: "Paper Lantern" })
+      expect(changed).toEqual([])
+    })
+
+    it("media_search says it too", async () => {
+      expect(await mod.mediaSearch({ query: "Paper Lantern S01E03" })).toMatchObject({ episode_asked: "S01E03 of Paper Lantern isn't on the shelf.", library_matches: [{ title: "Paper Lantern" }] })
+      expect(await mod.mediaSearch({ query: "Paper Lantern" })).not.toHaveProperty("episode_asked")
+    })
   })
 })
