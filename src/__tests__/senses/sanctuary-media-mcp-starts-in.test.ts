@@ -26,6 +26,9 @@ describe("media MCP: the language a title starts in", () => {
   let imported: number[]
   let listed: number[]
   let film: any
+  let shows: any[]
+  let films: any[]
+  let found: any[]
 
   beforeEach(async () => {
     calls = []
@@ -38,6 +41,9 @@ describe("media MCP: the language a title starts in", () => {
     imported = [1, 2]
     listed = [1, 2]
     film = { id: 7, title: "A Kite Film", year: 2020, tmdbId: 83867, hasFile: true, monitored: true, isAvailable: true, originalLanguage: { name: "French" }, movieFile: { relativePath: "film.mkv" } }
+    shows = [show]
+    films = []
+    found = [{ id: 83867, mediaType: "tv", name: "The Kite Show", mediaInfo: { tvdbId: 11 } }]
     jellyfinStatus = 200
     const path = join(mkdtempSync(join(tmpdir(), "media-starts-")), "c.json")
     const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
@@ -59,6 +65,7 @@ describe("media MCP: the language a title starts in", () => {
         return json({ Items: filesFor(at.split("/")[2]) })
       }
       if (host === "seerr") {
+        if (at === "/search" || at.startsWith("/discover")) return json({ results: found, totalPages: 1 })
         if (at.startsWith("/tv/") || at.startsWith("/movie/")) return tmdb ? json(tmdb) : json({}, 500)
         const movie = at.endsWith("/8")
         return json({ id: 9, status: 2, type: movie ? "movie" : "tv", createdAt: "2026-12-25T00:00:00Z", media: { tmdbId: 83867, externalServiceId: movie ? 7 : 191 } })
@@ -67,7 +74,10 @@ describe("media MCP: the language a title starts in", () => {
       if (at === "/applications") return json([{ name: "Sonarr", syncLevel: "fullSync" }])
       if (at === "/release") return json((init.method ?? "GET") === "GET" ? [release] : { approved: true })
       if (at === "/queue") return json({ records: [], totalRecords: 0 })
+      if (at === "/series") return json(shows)
+      if (at === "/movie") return json(films)
       if (at === "/series/191") return json(show)
+      if (/^\/series\/\d+$/u.test(at)) return json(shows.find((x) => x.id === Number(at.split("/")[2])))
       if (at === "/episodefile") return json(imported.map((n) => ({ id: 100 + n, relativePath: `Season 02/${nameOf(n)}`, dateAdded: `2026-12-2${n}T00:00:00Z` })))
       if (at === "/episode") return json([1, 2, 3].map((n) => ({ id: n, seasonNumber: 2, episodeNumber: n, episodeFileId: 100 + n })))
       if (at === "/movie/7") return json(film)
@@ -213,5 +223,139 @@ describe("media MCP: the language a title starts in", () => {
     show.statistics.episodeFileCount = 0
     expect((await status()).file.starts_in).toBeUndefined()
     expect(calls.some((url) => url.startsWith("http://jellyfin/Users"))).toBe(false)
+  })
+
+  describe("searching for a title by name (#182)", () => {
+    const find = (a: Record<string, unknown> = {}) => mod.mediaSearch({ query: "the kite show", ...a })
+    const SAID = "Say this before they press play: S02E02 starts in Italian with Italian (forced) subtitles, not English, the original language. They can pick English under Audio while it plays."
+
+    it("says it starts in a dub, and not only that it's on the shelf", async () => {
+      const answer = await find()
+      expect(answer.items[0]).toMatchObject({ title: "The Kite Show", on_shelf: true })
+      expect(answer.before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
+    })
+
+    it("says it for a title found by another of its names", async () => {
+      const answer = await find({ query: "Drachenserie" })
+      expect(answer.library_matches).toEqual([])
+      expect(answer.before_saying_ready).toContain(SAID)
+    })
+
+    it("says it for a film", async () => {
+      jellyfinTitles = [{ Id: "f1", Name: "A Kite Film", ProviderIds: { Tmdb: "83867" } }]
+      films = [film]
+      shows = []
+      found = []
+      filesFor = () => [{ Id: "f1", MediaSources: [{ Path: "/data/films/film.mkv", MediaStreams: [audio(1, "eng"), audio(2, "fre")], DefaultAudioStreamIndex: 1, DefaultSubtitleStreamIndex: -1 }] }]
+      expect((await find({ query: "a kite film" })).before_saying_ready).toBe("A Kite Film (2020): Say this before they press play: It starts in English, not French, the original language. They can pick French under Audio while it plays.")
+    })
+
+    it("adds nothing when it starts in the original language", async () => {
+      filesFor = () => [1, 2].map((n) => episodeOf(n, [audio(1, "eng"), audio(2, "ita")], 1))
+      expect(await find()).not.toHaveProperty("before_saying_ready")
+    })
+
+    it("with several titles they could mean, says where to look and reads none of them", async () => {
+      shows = [1, 2, 3].map((n) => ({ ...show, id: 190 + n, tmdbId: 83866 + n, title: `Kite Story ${n}` }))
+      const answer = await find({ query: "kite" })
+      expect(answer.library_matches).toHaveLength(3)
+      expect(answer.before_saying_ready).toMatch(/Once you know which one they mean, media_request_status does/u)
+      expect(calls.some((url) => url.includes("/Users"))).toBe(false)
+    })
+
+    it("browsing, a title that isn't on the shelf, and a search for missing ones ask Jellyfin nothing about languages", async () => {
+      expect(await mod.mediaSearch({ genres: ["Drama"] })).not.toHaveProperty("before_saying_ready")
+      expect(await find({ on_shelf: false })).not.toHaveProperty("before_saying_ready")
+      show.statistics = { episodeFileCount: 0, episodeCount: 2 }
+      jellyfinTitles = []
+      expect(await find()).not.toHaveProperty("before_saying_ready")
+      expect(calls.some((url) => url.includes("/Users"))).toBe(false)
+    })
+
+    it("still answers when Jellyfin is down, and says the language wasn't read", async () => {
+      jellyfinStatus = 500
+      const answer = await find()
+      expect(answer.items[0].on_shelf).toBe(true)
+      expect(answer.before_saying_ready).toMatch(/What it starts with couldn't be read/u)
+    })
+
+    const HINT = /Once you know which one they mean, media_request_status does/u
+
+    it("checks both shows when a remake has the same name", async () => {
+      shows = [{ ...show, id: 190, year: 1978, tmdbId: 5, tvdbId: 5 }, { ...show, title: "The Kite Show (2019)" }]
+      jellyfinTitles = [{ Id: "j0", Name: "The Kite Show", ProductionYear: 1978, ProviderIds: { Tmdb: "5" } }, jellyfinTitles[1]]
+      const { before_saying_ready: said } = await find()
+      expect(said).toContain("The Kite Show (1978): ")
+      expect(said).toContain(`The Kite Show (2019): ${SAID}`)
+      expect(said).not.toContain("(2019) (2019)")
+    })
+
+    it("doesn't warn about another show when the one they named isn't on the shelf", async () => {
+      shows = [{ ...show, id: 190, title: "Kite", tmdbId: 5, tvdbId: 5, statistics: { episodeFileCount: 0 } }, show]
+      jellyfinTitles = []
+      expect((await find({ query: "kite" })).before_saying_ready).toMatch(HINT)
+    })
+
+    it("says a title only Jellyfin has wasn't checked", async () => {
+      jellyfinTitles = [{ Id: "j9", Type: "Series", Name: "Kite", ProviderIds: { Tmdb: "5" } }]
+      found = []
+      expect((await find({ query: "Kite" })).before_saying_ready).toBe("Kite: It was found only in Jellyfin, so the language it starts in wasn't checked.")
+    })
+
+    it("a similar name doesn't hide the show they know by another name", async () => {
+      shows = [show, { ...show, id: 190, title: "Drachenserie Extra", tmdbId: 5, tvdbId: 5 }]
+      expect((await find({ query: "Drachenserie" })).before_saying_ready).toContain(`The Kite Show (2019): ${SAID}`)
+    })
+
+    it("says so when the original language isn't certain, or the first track has no label", async () => {
+      tmdb = null
+      expect((await find()).before_saying_ready).toContain("S02E02 starts in Italian, and the original language isn't certain (unclear, TMDB says no answer).")
+      tmdb = { originalLanguage: "en" }
+      filesFor = () => [1, 2].map((n) => episodeOf(n, [audio(1), audio(2, "eng")], 1))
+      expect((await find()).before_saying_ready).toBe("The Kite Show (2019): Jellyfin doesn't say which language S02E02, S02E01 start in.")
+    })
+
+    it("keeps to the years they asked for", async () => {
+      shows = [1, 2, 3].map((n) => ({ ...show, id: 188 + n, year: 1999 + 10 * (n - 1), tmdbId: n === 3 ? 83867 : n, tvdbId: n === 3 ? 11 : n + 100 }))
+      expect((await find({ year_range: [2015, 2024] })).before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
+      expect(await find({ year_range: [1950, 1960] })).not.toHaveProperty("before_saying_ready")
+    })
+
+    it("doesn't warn about another show when the library has never had the one they named", async () => {
+      jellyfinTitles = []
+      found = [{ id: 5, mediaType: "movie", title: "Kite", releaseDate: "2001-01-01" }]
+      expect((await find({ query: "kite" })).before_saying_ready).toMatch(HINT)
+      const onlyOnShelf = await find({ query: "kite", on_shelf: true })
+      expect(onlyOnShelf.items).toEqual([])
+      expect(onlyOnShelf.before_saying_ready).toMatch(HINT)
+    })
+
+    it("a year they gave has to fit", async () => {
+      shows = [{ ...show, id: 190, year: 1978, tmdbId: 5, tvdbId: 5, statistics: { episodeFileCount: 0 } }, show]
+      expect((await find({ query: "The Kite Show (1978)" })).before_saying_ready).toMatch(HINT)
+      shows = [show] // and when nobody has the 1978 one
+      expect((await find({ query: "The Kite Show (1978)" })).before_saying_ready).toMatch(HINT)
+      expect((await find({ query: "The Kite Show (2019)" })).before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
+    })
+
+    it("a show found only by its description is a guess, and one Jellyseerr finds too is warned about once", async () => {
+      show.overview = "A dragonfly learns to fly."
+      jellyfinTitles = [{ Id: "j1", Name: "Kite Show, The", ProviderIds: { Tmdb: "83867" } }]
+      expect((await find({ query: "dragonfly documentary" })).before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
+      found = [{ id: 5, mediaType: "movie", title: "Dragonfly", releaseDate: "2002-01-01" }]
+      expect((await find({ query: "dragonfly" })).before_saying_ready).toMatch(HINT)
+    })
+
+    it("still answers when Jellyfin hangs", async () => {
+      const answers = globalThis.fetch
+      const within = AbortSignal.timeout.bind(AbortSignal)
+      vi.spyOn(AbortSignal, "timeout").mockImplementation(() => within(20))
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://jellyfin/") ? new Promise((_, no) => init.signal.addEventListener("abort", () => no(init.signal.reason))) : answers(url, init)))
+      try {
+        const answer = await find()
+        expect(answer.items[0].on_shelf).toBe(true)
+        expect(answer.before_saying_ready).toMatch(/^The Kite Show \(2019\): What it starts with couldn't be read/u)
+      } finally { vi.restoreAllMocks() }
+    })
   })
 })

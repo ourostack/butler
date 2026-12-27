@@ -448,11 +448,14 @@ export async function mediaSearch(a) {
     const [lo, hi] = a.year_range
     items = items.filter((i) => i.year && (!lo || i.year >= lo) && (!hi || i.year <= hi))
   }
+  // Before the shelf filter, which would hide that the title they named isn't there.
+  const language = resolution && onShelf !== false ? await languageOfFound(a, resolution, items, library ?? []) : null
   if (onShelf !== undefined) items = items.filter((i) => i.on_shelf === onShelf)
   if (a.sort === "release_year") items.sort((x, y) => (y.year ?? 0) - (x.year ?? 0))
 
   return {
     source,
+    ...(language ? { before_saying_ready: language } : {}),
     matched: items.length,
     items: items.slice(0, limit),
     ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates, notes: resolution.notes } : {}),
@@ -462,6 +465,48 @@ export async function mediaSearch(a) {
       : items.length === 0 && resolution?.lookup_candidates.length ? `Nothing in ${resolution.notes.length ? "the part of the library that answered (see notes)" : "the library"} matches; lookup_candidates are TVDB/TMDB titles that ${resolution.notes.length ? "may not be" : "are not"} in the library.`
       : items.length === 0 ? "No matches for these filters; looser year_range, genres or keywords may find more." : null,
   }
+}
+
+// "On the shelf" sounds ready to watch, though the file can start in a dub (#182). So a title searched by name says which
+// language it starts in when that isn't the original, or isn't certain. When it isn't clear which title they mean, it says
+// where to look instead.
+async function languageOfFound(a, resolution, items, library) {
+  if (!JELLYFIN.url || !JELLYFIN.apiKey) return null
+  const [lo, hi] = a.year_range ?? []
+  const inYears = (c) => !c.year || ((!lo || c.year >= lo) && (!hi || c.year <= hi))
+  const onShelf = (c) => c.has_file || c.in_jellyfin
+  // Sonarr names a remake with its year, "The Kite Show (2019)", and that is the same title. A year they gave has to fit.
+  const year = Number(/\(((?:19|20)\d{2})\)\s*$/u.exec(a.query)?.[1]) || null
+  const named = (c) => bareTitle(c.title) === bareTitle(a.query) && sameYear(c.year, year)
+  const matches = resolution.library_matches.filter(inYears)
+  const titled = matches.filter((m) => m.match !== "subject")
+  // From the whole library: a name typed with its year isn't a match for the same title without one.
+  const exact = [...library.filter(inYears), ...titled.filter((m) => !m.service_id)].filter(named)
+  const isExact = (c) => exact.some((e) => candidateKey(e) === candidateKey(c))
+  // Jellyseerr also finds a title by its other names, which the library doesn't know.
+  const isSame = (i, c) => i.kind === c.kind && ((i.tmdb_id && i.tmdb_id === c.tmdb_id) || (i.tvdb_id && i.tvdb_id === c.tvdb_id))
+  const otherNames = library.filter((c) => !titled.some((m) => candidateKey(m) === candidateKey(c)) && items.some((i) => i.on_shelf && isSame(i, c)))
+  const near = [...titled, ...otherNames].filter((c) => onShelf(c) && !isExact(c))
+  // The title they named may be one the library doesn't have at all.
+  const elsewhere = !exact.length && items.some((i) => !i.on_shelf && named(i))
+  const meant = exact.length ? exact.filter(onShelf) : elsewhere ? [] : near.filter((c) => sameYear(c.year, year))
+  // A title found only by its description is a guess, so it's never answered for.
+  if (!meant.length && !near.length && !matches.some(onShelf)) return null
+  // The very title they named isn't on the shelf, and another one is: a warning about that one would sound like an answer.
+  if (!meant.length || meant.length > 2) return "On the shelf doesn't say which language a title starts in. Once you know which one they mean, media_request_status does."
+  const said = await Promise.all(meant.map(async (m) => {
+    const say = await languageOf(m)
+    return say && `${m.title}${m.year && !m.title.includes(String(m.year)) ? ` (${m.year})` : ""}: ${say}`
+  }))
+  return said.filter(Boolean).join(" ") || null
+}
+
+async function languageOf(m) {
+  if (!m.service_id) return "It was found only in Jellyfin, so the language it starts in wasn't checked."
+  const entity = await arrFor(m.kind)(`/${m.kind === "series" ? "series" : "movie"}/${m.service_id}`, { timeoutMs: STARTS_IN_MS }).catch(() => null)
+  if (!entity) return "Which language it starts in couldn't be read."
+  const { not_known, tell_them, not_certain } = await startsIn(m.kind, entity) ?? {}
+  return [not_known, tell_them, not_certain].filter(Boolean).join(" ")
 }
 
 // ------------------------------------------------------------ tool: request
@@ -847,7 +892,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   if (language && result.file?.on_shelf) {
     const starts = await startsIn(kind, entity)
     if (starts) result.file.starts_in = starts
-    const say = [starts?.not_known, starts?.tell_them].filter(Boolean).join(" ")
+    const say = [starts?.not_known, starts?.tell_them, starts?.not_certain].filter(Boolean).join(" ")
     if (say && result.diagnosis?.summary) result.diagnosis.summary += ` ${say}`
   }
   // A title can match more than one tracked item: on 2026-11-19 "holmes" found the old Sherlock Holmes request while the
@@ -1282,9 +1327,18 @@ async function readStartsIn(kind, title, notKnown) {
       : w.original_in_file === null ? "Another audio track has no language label, so it may be the original." : `There is no ${original} audio in ${many ? "those files" : "the file"}.`
     return `${kind === "series" ? names(w.files) : "It"} ${many ? "start" : "starts"} in ${w.audio}${w.subtitle ? ` with ${w.subtitle} subtitles` : ""}${w.for === "everyone" ? "" : ` for ${w.for.join(", ")}`}, not ${original}, the original language. ${other}`
   })
+  // Nobody can call these right or wrong, and silence would sound like right.
+  const unsure = starts.filter((w) => w.is_original === null).map((w) => {
+    const many = w.files.length > 1
+    const which = kind === "series" ? names(w.files) : "It"
+    const whom = w.for === "everyone" ? "" : ` for ${w.for.join(", ")}`
+    return w.audio ? `${which} ${many ? "start" : "starts"} in ${w.audio}${whom}, and the original language isn't certain${original ? ` (${original})` : ""}.`
+      : `Jellyfin doesn't say which language ${kind === "series" ? names(w.files) : "it"} ${many ? "start" : "starts"} in${whom}.`
+  })
   return { original_language: original, files_checked: wanted.length - unread.length, ...(imported.length > wanted.length ? { newest_of: imported.length } : {}), starts,
     ...(unread.length ? { not_known: `Jellyfin hasn't read ${kind === "series" ? names(unread) : "the newest file"} yet, so it can't be played or checked there. Look again before saying it's ready.` } : {}),
-    ...(told.length ? { tell_them: `Say this before they press play: ${told.join(" ")}` } : {}) }
+    ...(told.length ? { tell_them: `Say this before they press play: ${told.join(" ")}` } : {}),
+    ...(unsure.length ? { not_certain: unsure.join(" ") } : {}) }
 }
 
 function howItStarts(source, original) {
@@ -4483,7 +4537,7 @@ const TOOL_LIST = [
     name: "media_search",
     _meta: { [TIMEOUT_META_KEY]: 180_000 },
     annotations: { readOnlyHint: true },
-    description: "For a book, pass kind 'book' with its title as query: in_library says whether the household's book library has it (null when nobody can say, and note says why), and when it doesn't, lookup_candidates are copies that can be added. For films and series: search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
+    description: "For a book, pass kind 'book' with its title as query: in_library says whether the household's book library has it (null when nobody can say, and note says why), and when it doesn't, lookup_candidates are copies that can be added. For films and series: search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. before_saying_ready, when a title was searched by name, is what to tell them about the language it starts in. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
     inputSchema: { type: "object", properties: {
       query: { type: "string", description: "Title or free text. Omit to browse by filters." },
       kind: { type: "string", enum: ["movie", "series", "any", "book"], description: "Default any, which is films and series. Books only with book." },
@@ -4543,7 +4597,7 @@ const TOOL_LIST = [
   {
     name: "media_play_or_resolve",
     _meta: { [TIMEOUT_META_KEY]: 240_000 }, // a Sonarr that hangs is waited for more than once
-    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. reason which_title lists candidates: ask which, then call again with that one's id.",
+    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. reason which_title lists candidates: ask which, then call again with that one's id.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
       kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
