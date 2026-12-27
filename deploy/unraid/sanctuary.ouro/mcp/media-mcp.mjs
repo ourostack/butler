@@ -759,7 +759,7 @@ function diagnoseBlocked(blocked, kind, serviceId) {
   return {
     stuck_stage: "import", stuck_reason: "import_blocked", likely_fix: next?.tool ?? null, human_action_required: false, detail: blocked, ...(next ? { next } : {}),
     summary: `${finishedSummary(blocked).trim()}${reasons.length ? ` ${kind === "series" ? "Sonarr" : "Radarr"}'s reason: ${reasons.join("; ")}` : ""}${/[.!?]$/.test(reasons.at(-1) ?? ".") ? "" : "."}`
-      + (blocked.some((b) => b.on_shelf) ? " Compare the languages, quality and size of the two copies before choosing one; how long this one runs isn't known until it's imported." : "")
+      + (blocked.some((b) => b.on_shelf || b.episodes?.some((e) => e.on_shelf)) ? " Compare the languages, quality and size of the two copies before choosing one; how long this one runs isn't known until it's imported." : "")
       + (next ? " media_manual_import puts it on the shelf: preview it first, with the arguments in next." : ` No tool here imports it by hand${kind === "movie" ? "; Radarr does, under Activity, Manual Import" : ""}.`)
       + `${waited >= 0 ? ` It was added ${waited} hours ago.` : ""} Settle it now: a server that clears out old downloads takes this copy too.`,
   }
@@ -1289,27 +1289,66 @@ async function finishedDownloads(kind, rows) {
   return out
 }
 
+const listed = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`)
+const downloadKey = (r) => r.downloadId ?? `row:${r.id}`
+
+// Sonarr has one queue row for each episode of a pack, and clearing any of them clears the whole download. So a pack is one
+// entry that names each of its episodes, and it counts as on the shelf only when all of them are.
+function finishedByDownload(finished) {
+  const downloads = new Map()
+  for (const [r, f] of finished) downloads.set(downloadKey(r), [...(downloads.get(downloadKey(r)) ?? []), { r, f }])
+  return [...downloads.values()].map((rows) => {
+    const { r, f } = rows[0]
+    const parts = [...new Map(rows.map((x) => [x.r.episodeId ?? `row:${x.r.id}`, x.f])).values()]
+    if (parts.length === 1) return { row: r, rows: rows.map((x) => x.r), entry: f }
+    const inState = (state) => parts.filter((p) => p.on_shelf === state)
+    const missing = inState(false).map((p) => p.episode)
+    return { row: r, rows: rows.map((x) => x.r), entry: {
+      episodes: parts.map((p) => ({ episode: p.episode, on_shelf: p.on_shelf, ...(p.shelf_copy ? { shelf_copy: p.shelf_copy } : {}), ...(p.may_be_better ? { may_be_better: p.may_be_better } : {}) })),
+      import_blocked: parts.some((p) => p.import_blocked), reasons: [...new Set(parts.flatMap((p) => p.reasons))].slice(0, 5),
+      on_shelf: missing.length ? false : inState(null).length ? null : true, not_on_shelf: missing, original_language: f.original_language,
+      this_copy: f.this_copy, this_copy_is: `the whole download, ${parts.length} episodes`,
+    } }
+  })
+}
+
+function packSummary(f, app) {
+  const names = (state) => f.episodes.filter((e) => e.on_shelf === state).map((e) => e.episode).filter(Boolean)
+  const here = names(true), missing = names(false), unread = f.episodes.filter((e) => e.on_shelf === null)
+  const are = (list) => (list.length === 1 ? "is" : "are")
+  const dubbed = Map.groupBy(f.episodes.filter((e) => e.may_be_better), (e) => e.may_be_better)
+  const better = [...dubbed].map(([why, list]) => ` For ${listed(list.map((e) => e.episode))}: ${why}`).join("")
+  if (!missing.length && !unread.length) return ` ${listed(here)} are already on the shelf and can be watched now; the finished download in the queue is another copy of them that ${app} won't import.${better}`
+  return ` A download of ${f.episodes.length} episodes has finished but ${app} hasn't put it on the shelf.`
+    + (missing.length ? ` ${listed(missing)} ${are(missing)} in it with no other copy on the shelf, so don't clear it as a leftover.` : "")
+    + (unread.length ? ` Whether ${unread.length === f.episodes.length ? "its episodes are" : `${unread.length} of its episodes ${are(unread)}`} on the shelf could not be read.` : "")
+    + (here.length ? ` ${listed(here)} ${are(here)} already on the shelf and can be watched now.${better}` : "")
+}
+
+const SUMMARY_SPARES = 5
+
+/** What to say about the downloads that finished and weren't imported, one entry for each download. */
 function finishedSummary(finished) {
-  return finished.filter((f) => f.import_blocked).slice(0, 5).map((f) => {
+  // Only a plain spare is ever left out, never one that may be the only copy or the better one.
+  const spare = (f) => f.on_shelf === true && !f.may_be_better && !f.episodes?.some((e) => e.may_be_better)
+  let spares = 0
+  const blocked = finished.filter((f) => f.import_blocked)
+  const named = blocked.filter((f) => !spare(f) || ++spares <= SUMMARY_SPARES)
+  return named.map((f) => {
     const what = f.episode ?? f.film ?? "A download"
     const app = "film" in f ? "Radarr" : "Sonarr"
+    if (f.episodes) return packSummary(f, app)
     if (f.on_shelf === null) return ` ${what} has finished downloading but ${app} hasn't put it on the shelf; whether another copy is there could not be read.`
     if (!f.on_shelf) return ` ${what} has finished downloading but ${app} won't put it on the shelf, and no other copy is there.`
     return ` ${what} is already on the shelf and can be watched now; the finished download in the queue is another copy that ${app} won't import.${f.may_be_better ? ` ${f.may_be_better}` : ""}`
-  }).join("")
+  }).join("") + (blocked.length > named.length ? ` Also finished: ${blocked.length - named.length} more, each another copy of what is already on the shelf.` : "")
 }
 
 // The finished downloads Sonarr or Radarr won't import, one for each download, with the copy on the shelf beside each.
 async function blockedImports(kind, rows, nowMs) {
-  const finished = await finishedDownloads(kind, rows)
-  const blocked = new Map()
-  for (const [r, f] of finished) {
-    const key = r.downloadId ?? `row:${r.id}`
-    if (!f.import_blocked || blocked.has(key)) continue
-    blocked.set(key, { queue_id: r.id ?? null, download_id: r.downloadId ?? null, title: r.title ?? null, added_at: r.added ?? null,
-      hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...f })
-  }
-  return [...blocked.values()]
+  return finishedByDownload(await finishedDownloads(kind, rows)).filter(({ entry }) => entry.import_blocked).map(({ row: r, entry }) => (
+    { queue_id: r.id ?? null, download_id: r.downloadId ?? null, title: r.title ?? null, added_at: r.added ?? null,
+      hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...entry }))
 }
 
 // The Sonarr/Radarr download queue (torrent and usenet alike). Its only write is the standing fake-release rule above.
@@ -1318,6 +1357,7 @@ export async function mediaQueue(a) {
   let rows
   let item = null
   let total = null
+  let unread = false
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id || a.title) {
     const found = await resolveLibraryItem(a)
     if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates }
@@ -1327,11 +1367,19 @@ export async function mediaQueue(a) {
     rows = []
     const client = arrFor(a.kind)
     for (let page = 1; page <= QUEUE_MAX_PAGES; page++) {
-      const q = await client("/queue", { query: { page, pageSize: QUEUE_PAGE_SIZE, ...(a.kind === "series" ? { includeSeries: true } : {}) } })
+      let q
+      try {
+        q = await client("/queue", { query: { page, pageSize: QUEUE_PAGE_SIZE, ...(a.kind === "series" ? { includeSeries: true } : {}) } })
+      } catch (error) {
+        if (page === 1) throw error
+        unread = true // the pages already read still answer
+        break
+      }
       const records = q?.records ?? []
       rows.push(...records)
       if (Number.isFinite(Number(q?.totalRecords))) total = Number(q.totalRecords)
-      if (!records.length || !(Number(q?.totalRecords) > page * QUEUE_PAGE_SIZE) || rows.length >= QUEUE_VIEW_MAX_ROWS) break
+      if (!records.length || !(Number(q?.totalRecords) > page * QUEUE_PAGE_SIZE)) break
+      unread = page === QUEUE_MAX_PAGES
     }
   }
   const fakes = await clearFakeReleases(a.kind, rows)
@@ -1340,7 +1388,16 @@ export async function mediaQueue(a) {
   const now = Date.now()
   // Looking records the sighting in the local progress memory (never in Sonarr/Radarr), so this call can confirm a stall too.
   const visible = rows.slice(0, QUEUE_VIEW_MAX_ROWS)
-  const finished = await finishedDownloads(a.kind, visible)
+  // Every row, not only the ones shown: a pack's other episodes, or a whole blocked download, may be past the last one.
+  const finished = await finishedDownloads(a.kind, rows)
+  const downloads = finishedByDownload(finished)
+  for (const { rows: own, entry } of downloads) {
+    if (!entry.episodes) continue
+    // The names go on the first row only: repeated on every row, a long season's answer grows past what the agent is given.
+    for (const r of own) finished.set(r, { ...finished.get(r), whole_download: { episodes: entry.episodes.length, on_shelf: entry.on_shelf,
+      ...(r === own[0] ? { not_on_shelf: entry.not_on_shelf } : { not_on_shelf_count: entry.not_on_shelf.length, named_on_queue_id: own[0].id }),
+      note: "This row is one episode of a bigger download. Clearing it clears the whole download." } })
+  }
   const shown = visible.map((r) => ({ ...queueRowView(r, now, observeProgress(progressKey(r, a.kind), r, now)), ...(finished.has(r) ? { finished: finished.get(r) } : {}) }))
   return {
     kind: a.kind, ...(item ? { service_id: item.id, title: item.title } : {}),
@@ -1348,7 +1405,7 @@ export async function mediaQueue(a) {
     ...(fakes.cleared.length ? { cleared_fakes: fakes.cleared, cleared_note: "These were fake releases (a program or archive, not a video). Each is removed from the download client and blocklisted, and Sonarr/Radarr will look for a real copy. Tell the person in one line which title and why; no decision is needed." } : {}),
     ...(fakes.failed.length ? { fakes_not_cleared: fakes.failed } : {}),
     summary: !total ? "Nothing for this is in the Sonarr/Radarr queue."
-      : `${total} queue row${total === 1 ? "" : "s"}${total > shown.length ? ` (showing ${shown.length})` : ""}; ${shown.filter((r) => r.stalled).length} stalled${shown.some((r) => r.stall?.state === "suspected") ? `, ${shown.filter((r) => r.stall?.state === "suspected").length} suspected (no ETA, to be confirmed by a check 30 minutes later)` : ""}.${finishedSummary([...finished.values()])}`,
+      : `${total} queue row${total === 1 ? "" : "s"}${total > shown.length ? ` (showing ${shown.length})` : ""}; ${shown.filter((r) => r.stalled).length} stalled${shown.some((r) => r.stall?.state === "suspected") ? `, ${shown.filter((r) => r.stall?.state === "suspected").length} suspected (no ETA, to be confirmed by a check 30 minutes later)` : ""}.${finishedSummary(downloads.map((d) => d.entry))}${unread ? " The rest of the queue could not be read, so a download may hold more than is named here; don't clear one as a leftover on this answer." : ""}`,
     note: "Sonarr/Radarr don't report seeders or peers. A row stuck at the same percent with no timeleft is the stall signal; for a release's seeder count use media_indexer_search.",
   }
 }
@@ -3869,7 +3926,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_queue",
-    description: "View of the Sonarr/Radarr download queue, torrent and usenet alike: for each row the title, status, trackedDownloadState, percent, timeleft, size left, download client and whether it is stalled. A finished download that isn't on the shelf yet also has `finished`: which episode or film it is, Sonarr/Radarr's reason, whether another copy is already on the shelf to watch now, and how the two copies compare. Use this to see whether a series or movie download is progressing (this is the tool for torrent downloads; sanctuary_get_download_queue only sees the usenet/SABnzbd queue). Give service_id, tmdb_id or title for one item, or omit them for the whole queue of that kind. It grabs nothing. Its one write is the household's standing rule: a download that is a program rather than a video (.exe, .scr, .bat, .msi, .cmd, .com, .vbs, .ps1, .lnk, .zip, or flagged by Sonarr/Radarr as an executable) is a fake release, so it is removed, blocklisted and listed in cleared_fakes; that needs no one's decision. Seeders and peers are not reported by Sonarr/Radarr; use media_indexer_search for a release's seeders. A download still in the queue has not landed, so a watch on it is a resolve_await 'no' until media_fill_missing reports goal_met.",
+    description: "View of the Sonarr/Radarr download queue, torrent and usenet alike: for each row the title, status, trackedDownloadState, percent, timeleft, size left, download client and whether it is stalled. A finished download that isn't on the shelf yet also has `finished`: which episode or film it is, Sonarr/Radarr's reason, whether another copy is already on the shelf to watch now, and how the two copies compare. When the row is one episode of a bigger download, `whole_download` names the episodes in it that aren't on the shelf: clearing one row clears them all. Use this to see whether a series or movie download is progressing (this is the tool for torrent downloads; sanctuary_get_download_queue only sees the usenet/SABnzbd queue). Give service_id, tmdb_id or title for one item, or omit them for the whole queue of that kind. It grabs nothing. Its one write is the household's standing rule: a download that is a program rather than a video (.exe, .scr, .bat, .msi, .cmd, .com, .vbs, .ps1, .lnk, .zip, or flagged by Sonarr/Radarr as an executable) is a fake release, so it is removed, blocklisted and listed in cleared_fakes; that needs no one's decision. Seeders and peers are not reported by Sonarr/Radarr; use media_indexer_search for a release's seeders. A download still in the queue has not landed, so a watch on it is a resolve_await 'no' until media_fill_missing reports goal_met.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
       service_id: { type: "number", description: "Sonarr series id or Radarr movie id." },
