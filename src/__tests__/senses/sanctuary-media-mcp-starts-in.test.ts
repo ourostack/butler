@@ -427,6 +427,7 @@ describe("media MCP: the language a title starts in", () => {
   })
 
   it("when Sonarr is down, doesn't say it lacks what Jellyfin has (#186)", async () => {
+    jellyfinTitles = [{ ...jellyfinTitles[1], Name: "The Kite Show", Type: "Series" }]
     const answers = globalThis.fetch
     vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "sonarr" ? Promise.resolve(json({}, 500)) : answers(url, init)))
     expect((await mod.mediaSearch({ query: "The Kite Show" })).before_saying_ready).toContain("It was read from Jellyfin and not Sonarr")
