@@ -1074,6 +1074,15 @@ describe("fixed root installation effects", () => {
         await expect(f.lifecycle.effect("verify-install").apply()).rejects.toThrow(/readback/u)
       } else await expect(f.lifecycle.effect("start-resident").apply()).rejects.toThrow(/rollback/u)
     })
+    it("configures the resident on a server where no container starts by itself, so Unraid keeps no list", async () => {
+      const f = await preparedFixture()
+      f.publish()
+      f.createTarget()
+      fs.rmSync(f.p("/var/lib/docker/unraid-autostart"))
+      await f.lifecycle.effect("configure-resident").apply()
+      expect(await f.lifecycle.effect("configure-resident").readback()).toMatch(/^sha256:/u)
+      expect(fs.existsSync(f.p("/var/lib/docker/unraid-autostart"))).toBe(false)
+    })
     it("refuses boot during a pending transaction and a rollback epoch without touching Docker", async () => {
       const f = await preparedFixture()
       f.write(`${rootPath}/activation.json`, { ...f.transaction, state: "active", epochId: f.request.epochId })
@@ -1696,6 +1705,25 @@ describe("in-place authority upgrade", () => {
     await expect(f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: "ghcr.io/ourostack/not-butler:0.2.0-alpha.1" })).rejects.toThrow()
     await f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: ownReference })
     expect(JSON.parse(fs.readFileSync(f.p(`${rootPath}/activation.json`), "utf8"))).toMatchObject({ targetImageId: digest("next-image"), rollbackImageId: digest("new-image"), state: "active" })
+  })
+
+  it("goes back to the release he came from, and can still undo that", async () => {
+    const cameFrom = async () => {
+      const f = await upgradeFixture()
+      f.write(`${rootPath}/activation.json`, { ...JSON.parse(fs.readFileSync(f.p(`${rootPath}/activation.json`), "utf8")), rollbackImageId: digest("next-image") })
+      return f
+    }
+    const back = { targetImageId: digest("next-image"), imageReference: nextReference }
+    const f = await cameFrom()
+    await f.lifecycleFor().upgrade(back)
+    expect(JSON.parse(fs.readFileSync(f.p(`${rootPath}/activation.json`), "utf8"))).toMatchObject({ targetImageId: digest("next-image"), rollbackImageId: digest("new-image"), state: "active" })
+    expect(f.resident).toMatchObject({ image: digest("next-image"), running: true })
+    const g = await cameFrom()
+    const before = g.snapshot()
+    await expect(g.lifecycleFor().upgrade({ ...back, failAfter: "start" })).rejects.toThrow(/start/u)
+    await expect(g.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
+    expect(g.snapshot()).toEqual(before)
+    expect(g.resident).toMatchObject({ image: digest("new-image"), running: true })
   })
 
   it("moves the installed authority to the new package and image, keeping its epoch, token and cursor", async () => {

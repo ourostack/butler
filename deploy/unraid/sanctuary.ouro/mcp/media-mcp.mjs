@@ -9,10 +9,12 @@
 //
 // Protocol: JSON-RPC 2.0 over stdio, newline framed, MCP 2024-11-05.
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { AsyncLocalStorage } from "node:async_hooks"
+import { execFile } from "node:child_process"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { crc32 } from "node:zlib"
 
 // Where this server's files live inside the bundle it ships in (this file is <bundle>/mcp/media-mcp.mjs).
@@ -69,7 +71,33 @@ const SEARCH_TIMEOUT_MS = 180_000
 
 // ---------------------------------------------------------------- http helpers
 
-async function req(base, path, { key, header = "X-Api-Key", method = "GET", body, query, timeoutMs = TIMEOUT_MS } = {}) {
+// What one tool call has asked the apps so far: which it waits for, and how many changes an app may have made.
+const calls = new AsyncLocalStorage()
+const newCall = () => ({ over: false, writes: 0, asked: [] })
+// The app this call spent its time on: one it is still waiting for, if that wait is a fair part of the call, else the slowest answer.
+function slowestApp(call, ms, now = Date.now()) {
+  const long = call.asked.map(({ service, from, to }) => ({ service, waiting: !to, ms: (to ?? now) - from })).filter((x) => x.ms >= Math.min(ms / 3, 10_000)).sort((x, y) => y.ms - x.ms)
+  return long.find((x) => x.waiting) ?? long[0]
+}
+
+// Whether a request only asks: a GET, or one that says so, since Unmanic takes its questions as POSTs.
+const onlyAsks = (opts) => opts.question ?? (opts.method ?? "GET") === "GET"
+const req = (base, path, opts = {}) => counted(base, !onlyAsks(opts), (notDone) => ask(base, path, opts, notDone))
+
+async function counted(base, write, asking) {
+  const call = calls.getStore()
+  if (!call) return asking(() => {})
+  // The Butler has been told this call failed and nothing was changed, so it stays that way. A change under way is finished or put back.
+  if (write && call.over && !call.writes) throw new ServiceError("call_over", "The call ran out of time before anything was changed.")
+  const asked = { service: serviceOf(base), from: Date.now() }
+  call.asked.push(asked)
+  if (write) call.writes += 1
+  try { return await asking(() => { if (write) call.writes -= 1 }) } finally { asked.to = Date.now() }
+}
+
+// `notDone` is called when the app certainly didn't do what was asked.
+async function ask(base, path, opts, notDone) {
+  const { key, header = "X-Api-Key", method = "GET", body, type = "application/json", query, timeoutMs = TIMEOUT_MS } = opts
   let url = `${base}${path}`
   if (query) {
     const parts = Object.entries(query)
@@ -80,21 +108,36 @@ async function req(base, path, { key, header = "X-Api-Key", method = "GET", body
     if (parts.length) url += `?${parts.join("&")}`
   }
   const headers = { [header]: key, Accept: "application/json" }
-  if (body !== undefined) headers["Content-Type"] = "application/json"
+  if (body !== undefined) headers["Content-Type"] = type
+  const reasonOf = (e) => (e.name === "TimeoutError" ? "timeout" : e.message)
+  // The app may have made a change already, so only a question is offered again.
+  const cutShort = (reason) => new ServiceError(`${serviceOf(base)}_${onlyAsks(opts) ? "unreachable" : "reply_cut_short"}`, `${serviceOf(base)} started to answer and didn't finish: ${reason}`)
   let res
   try {
-    res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
+    res = await fetch(url, { method, headers, body: body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
   } catch (e) {
-    throw new ServiceError(`${serviceOf(base)}_unreachable`, `${serviceOf(base)} did not respond: ${e.name === "TimeoutError" ? "timeout" : e.message}`)
+    const neverSent = /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/u.test(e.cause?.code ?? "")
+    if (neverSent) notDone()
+    throw new ServiceError(`${serviceOf(base)}_${onlyAsks(opts) || neverSent ? "unreachable" : "no_reply"}`, `${serviceOf(base)} did not respond: ${reasonOf(e)}`)
   }
   if (!res.ok) {
+    if (res.status < 500) notDone()
     const text = await res.text().catch(() => "")
     throw new ServiceError(`${serviceOf(base)}_http_${res.status}`, `${serviceOf(base)} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`)
   }
   if (res.status === 204) return null
   // Sonarr/Radarr answer some DELETEs with 200 and an empty body; that is success, not a parse failure.
-  const raw = await res.text()
-  return raw.trim() ? JSON.parse(raw) : null
+  const raw = await res.text().catch((e) => { throw cutShort(reasonOf(e)) })
+  if (!raw.trim()) {
+    if (method === "GET") throw cutShort("the reply is empty")
+    return null
+  }
+  try {
+    return JSON.parse(raw)
+  } catch {
+    if (/^\s*</u.test(raw)) throw new ServiceError(`${serviceOf(base)}_bad_reply`, `${serviceOf(base)} answered with a web page, not data. Its address may be wrong, or something in front of it answered.`)
+    throw cutShort(`the reply ends after ${raw.length} characters`)
+  }
 }
 
 function serviceOf(base) {
@@ -183,11 +226,16 @@ export function shelfItem(item, library) {
 // lookup only runs when the library has nothing.
 
 export function normalizeTitle(s) {
-  return String(s ?? "")
+  const latin = String(s ?? "")
     .normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/&/g, " and ").replace(/['\u2019]/g, "")
     .replace(/[^a-z0-9]+/g, " ").trim().replace(/^the /, "")
+  return latin || String(s ?? "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() // a title with no Latin letters
 }
+
+// Jellyfin names a film it couldn't identify after its folder, year and all: "Glass Orchard (2024)", or with [tmdbid-7] after that.
+const bareTitle = (title) => seriesBaseTitle(String(title ?? "").replace(/\s*\[\w+id-[^\]]*\]\s*$/, ""))
+const sameYear = (a, b) => !a || !b || Math.abs(a - b) <= 1
 
 // Optimal-string-alignment distance: an adjacent swap ("shwo") costs one edit.
 function editDistance(a, b) {
@@ -292,14 +340,18 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
   if (askJellyfin && JELLYFIN.url && JELLYFIN.apiKey) {
     try {
       const body = await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS,
-        query: { searchTerm: term, IncludeItemTypes: kind === "series" ? "Series" : kind === "movie" ? "Movie" : "Series,Movie", Recursive: true, Limit: 25 } })
+        query: { searchTerm: term, IncludeItemTypes: kind === "series" ? "Series" : kind === "movie" ? "Movie" : "Series,Movie", Recursive: true, Limit: 25, Fields: "ProviderIds" } })
       for (const j of body?.Items ?? []) {
         const k = j.Type === "Series" ? "series" : "movie"
         const tmdb = Number(j.ProviderIds?.Tmdb ?? j.ProviderIds?.tmdb) || null
-        const twin = items.find((i) => i.kind === k && ((tmdb && i.tmdb_id === tmdb) || normalizeTitle(i.title) === normalizeTitle(j.Name)))
-        if (twin) twin.in_jellyfin = true
+        // One name can be two titles: ids that differ, or years when an id is missing, say so.
+        const tvdb = Number(j.ProviderIds?.Tvdb) || null
+        const sameId = (i) => (tmdb && i.tmdb_id === tmdb) || (tvdb && i.tvdb_id === tvdb)
+        const named = (i) => bareTitle(i.title) === bareTitle(j.Name) && !(tmdb && i.tmdb_id) && !(tvdb && i.tvdb_id) && sameYear(i.year, j.ProductionYear)
+        const twin = items.find((i) => i.kind === k && sameId(i)) ?? items.find((i) => i.kind === k && named(i))
+        if (twin) Object.assign(twin, { in_jellyfin: true, jellyfin_id: j.Id ?? null })
         else items.push({ kind: k, source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
-          tmdb_id: tmdb, tvdb_id: null, in_library: true, in_jellyfin: true, has_file: true })
+          tmdb_id: tmdb, tvdb_id: tvdb, in_library: true, in_jellyfin: true, has_file: true })
       }
     } catch (e) {
       notes.push(`jellyfin_unavailable: ${/ returned \d/u.test(e.message) ? "Jellyfin answered with an error to" : "Jellyfin didn't answer"} the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
@@ -338,6 +390,8 @@ async function resolutionOf(library, term, kind = "any") {
 // ------------------------------------------------------------- tool: search
 
 export async function mediaSearch(a) {
+  if (a.kind === "book") return bookSearch(a)
+  if (a.author) throw new ServiceError("bad_arguments", "author is for books. Pass kind: \"book\" with it.")
   const kind = a.kind ?? "any"
   const limit = Math.min(Math.max(a.limit ?? 12, 1), 20)
   const onShelf = a.on_shelf // true | false | undefined(any)
@@ -417,11 +471,14 @@ export async function mediaSearch(a) {
 // silently misses older ones and would file a duplicate.
 async function findExistingRequest(tmdbId, kind) {
   const kinds = kind ? [kind] : ["movie", "series"]
+  let silent = null
   for (const k of kinds) {
     let detail
     try {
       detail = await seerr(`/${k === "series" ? "tv" : "movie"}/${tmdbId}`)
-    } catch {
+    } catch (e) {
+      // It says 500, not 404, for an id TMDB doesn't have, such as a film's id asked for as a show.
+      if (/_unreachable$|_bad_reply$|_http_50[234]$/u.test(e.code ?? "")) silent = e
       continue
     }
     const info = detail?.mediaInfo
@@ -437,12 +494,16 @@ async function findExistingRequest(tmdbId, kind) {
       hasRequest: requests.length > 0,
     }
   }
+  if (silent) throw silent // no answer is not "no request"
   return null
 }
 
 const shelfOfTitle = async (kind, media) => shelfOf(await readLibrary(kind).catch(() => null), kind, media?.tmdbId, media?.tvdbId)
 
 export async function mediaRequest(a) {
+  if (a.kind === "book") return bookAdd(a)
+  const forBooks = ["author", "series", "series_index", "md5"].filter((k) => a[k] !== undefined)
+  if (forBooks.length) throw new ServiceError("bad_arguments", `${forBooks.join(" and ")} is for books. Pass kind: "book" with it. A film or series is requested without it. Nothing was requested.`)
   let tmdbId = a.tmdb_id
   let kind = a.kind ?? "movie"
   let resolvedTitle = a.title ?? null
@@ -497,6 +558,95 @@ export async function mediaRequest(a) {
     seasons_requested: seasons,
     note: "Submitted. The indexer hunt runs next; media_request_status will show whether a release was grabbed.",
   }
+}
+
+// ------------------------------------------------------------------- books
+// A house can bring a books command of its own, books/books in its bundle: `library find`, `search`, `get` and
+// `library add`, each printing one JSON object. It is run with an argument list, never through a shell.
+const BOOKS = join(BUNDLE_PATHS.bundleRoot, "books", "books")
+const BOOK_SEARCH_MS = 170_000
+const BOOK_ADD_MS = 570_000 // fetching one book can take minutes; the agent waits ten
+
+function booksUntil(deadline) {
+  if (!existsSync(BOOKS)) throw new ServiceError("no_books_command", "This house has no books command, so books can't be looked up or added here. Nothing was changed.")
+  return (...args) => new Promise((resolve, reject) => {
+    execFile(BOOKS, args, { timeout: Math.max(1, deadline - Date.now()), maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+      let said = null
+      try { said = JSON.parse(stdout) } catch { /* said nothing that can be read */ }
+      if (said?.ok === true) return resolve(said)
+      const why = said?.error ?? said?.results?.find((r) => r.ok === false)?.error ?? (error?.killed ? "it took too long and was stopped" : "it gave no answer that can be read")
+      reject(Object.assign(new ServiceError(error?.killed ? "books_too_slow" : "books_failed", `books ${args.slice(0, args[0] === "library" ? 2 : 1).join(" ")}: ${why}`), { answered: said !== null }))
+    })
+  })
+}
+
+// A title without the article, its number in a series or "A Novel". Any other subtitle can make another book: "Dune: House Atreides" isn't "Dune".
+const bookTitle = (title) => normalizeTitle(String(title ?? "").replace(/(?<=\S)\s*\([^)]*(?:#|\bbook )\s*[\d.]+[^)]*\)\s*$/iu, "").replace(/(?<=\S)\s*:\s*an? (?:\w+ )?(?:novel|memoir|novella|thriller|mystery)\s*$/iu, "")).replace(/^an? /, "")
+const beforeSubtitle = (title) => bookTitle(String(title ?? "").split(/(?<=\S)\s*[:(,;]/u)[0])
+const people = (author) => (/^[^,&]+,[^,&]+$/u.test(author ?? "") && !/\sand\s/iu.test(author) ? [author.split(",").reverse().join(" ")] : String(author ?? "").split(/\s+(?:and|with)\s+|[&;,]/iu))
+  .map((name) => normalizeTitle(name).split(" ").filter((w) => w && !/^(?:jr|sr|ii|iii|iv|phd|md)$/u.test(w))).filter((name) => name.length)
+// The same surname, and a first name that can be the same: "J. Quill" is "Jo Quill", "Bo Quill" isn't.
+const sameAuthor = (asked, has) => people(asked).some((one) => people(has).some((other) => one.at(-1) === other.at(-1) && (one.length === 1 || other.length === 1 || one[0][0] === other[0][0] && (one[0].length === 1 || other[0].length === 1 || one[0] === other[0]))))
+// "exact" is the book asked for. "close" may be it: a subtitle or an author that differs, for somebody to judge.
+function bookMatch(b, title, author) {
+  if (bookTitle(b.title) === bookTitle(title)) return !author || sameAuthor(author, b.authors) ? "exact" : "close"
+  return beforeSubtitle(title) === bookTitle(b.title) || beforeSubtitle(b.title) === bookTitle(title) ? "close" : "related"
+}
+// The library finds a run of letters as it is typed, so an accent, a hyphen or a subtitle hides a book: look by less of the title too, and by author.
+async function booksNamed(books, title, author) {
+  const words = title.split(/[^A-Za-z0-9]+/u).filter((w) => w.length > 2 && !/^(?:the|and)$/iu.test(w)).sort((x, y) => y.length - x.length)
+  const surname = String(author ?? "").includes(",") ? author.split(",")[0].trim() : people(author)[0]?.at(-1)
+  const rank = ["exact", "close", "related"], found = new Map()
+  for (const look of new Set([title, title.split(/[:(,;]/u)[0].trim(), ...words.slice(0, 2), surname].filter(Boolean))) {
+    for (const b of (await books("library", "find", "--", look)).results ?? []) found.set(b.id, { ...b, match: bookMatch(b, title, author) })
+    if ([...found.values()].some((b) => b.match === "exact")) break
+  }
+  const named = normalizeTitle(title).split(" ")
+  return [...found.values()].filter((b) => b.match !== "related" || named.some((w) => w.length > 2 && normalizeTitle(b.title).includes(w))).sort((x, y) => rank.indexOf(x.match) - rank.indexOf(y.match))
+}
+
+async function bookSearch(a) {
+  const other = ["genres", "keywords", "year_range", "on_shelf", "sort"].filter((k) => a[k] !== undefined)
+  if (!a.query || other.length) throw new ServiceError("bad_arguments", `A book is looked up by query, its title, with author when known.${other.length ? ` ${other.join(" and ")} can't be used with it.` : ""}`)
+  const books = booksUntil(Date.now() + BOOK_SEARCH_MS), limit = Math.min(Math.max(a.limit ?? 12, 1), 20), notes = []
+  const library = (await booksNamed(books, a.query, a.author).catch((e) => { notes.push(`book_library_unavailable: ${e.message}`); return [] }))
+    .map((b) => ({ kind: "book", ...b, in_library: true, has_file: true })).slice(0, limit)
+  const unread = notes.length > 0, best = library[0]?.match
+  const there = best === "exact" ? true : unread || best === "close" ? null : false
+  const editions = there ? [] : await books("search", "--", [a.query, a.author].filter(Boolean).join(" ")).then((r) => r.results ?? [], (e) => { notes.push(`book_search_unavailable: ${e.message}`); return [] })
+  return { source: "books", in_library: there, matched: library.length, items: unread ? [{ title: a.query, on_shelf: null }] : library.map(({ title }) => ({ title, on_shelf: true })),
+           library_matches: library, lookup_candidates: editions.slice(0, limit).map((e) => ({ kind: "book", ...e, not_in_library: there === false ? true : null })), notes,
+           note: there ? `It is in the book library, by ${library[0].authors || "an author it doesn't name"}.` : unread ? "The book library didn't answer, so say you couldn't check whether it is there."
+             : `${there === null ? "The book library has something close, with another subtitle or author: say which, and don't call it missing." : "It isn't in the book library."}${editions.length ? " lookup_candidates are copies that media_request with kind book can add; pass md5 to choose one." : ""}` }
+}
+
+async function bookAdd(a) {
+  if (!a.title || a.tmdb_id || a.season_number) throw new ServiceError("bad_arguments", "A book is added by title, with author when known, and has no tmdb_id or season_number. Nothing was changed.")
+  if (a.series && a.series_index === undefined) throw new ServiceError("bad_arguments", "series needs series_index, the book's number in it. Nothing was changed.")
+  if (a.md5 !== undefined && !/^[a-f0-9]{32}$/u.test(a.md5)) throw new ServiceError("bad_arguments", "md5 is 32 lowercase hex characters, from media_search with kind book. Nothing was changed.")
+  const books = booksUntil(Date.now() + BOOK_ADD_MS)
+  const there = (book) => ({ resolved: true, kind: "book", title: book.title ?? a.title, approval_state: "already_available", shelf_state: "available", book, changed: [], note: `It was in the book library already, by ${book.authors || "an author it doesn't name"}. Nothing was changed. If they meant another author's book of this name, call again with author.` })
+  const unchanged = (e) => { throw new ServiceError(e.code, `${e.message}. Nothing was added to the book library.`) }
+  const known = await booksNamed(books, a.title, a.author).catch(unchanged)
+  if (known[0]?.match === "exact") return there(known[0])
+  const close = known.filter((b) => b.match === "close")
+  if (close.length && !a.md5) {
+    return { resolved: false, kind: "book", reason: "which_book", candidates: close, changed: [], human_action_required: false,
+             note: "Nothing was added: the book library has these, with another subtitle or author, and one may be the book asked for. If none is, call again with the md5 of the copy to add, from media_search with kind book." }
+  }
+  // --name=value, so a title that starts with a dash is still a title.
+  const got = await books("get", `--title=${a.title}`, ...[["author", a.author], ["series", a.series], ["index", a.series && a.series_index], ["md5", a.md5]].filter(([, v]) => v !== undefined).map(([k, v]) => `--${k}=${v}`)).catch(unchanged)
+  const added = (await books("library", "add", "--", got.file).catch((e) => {
+    if (e.answered) unchanged(e)
+    throw new ServiceError(e.code, `${e.message}. The book may or may not have reached the book library: look with media_search, kind book, before trying again.`)
+  })).results[0]
+  if (added.already_in_library) return there(added.book)
+  // What the library itself says now, not what the command said it did.
+  const title = added.book.title ?? a.title
+  const seen = await booksNamed(books, title).then((list) => list.some((b) => b.id === added.book.id), () => false)
+  return { resolved: true, kind: "book", title, approval_state: "added", shelf_state: seen ? "available" : "unknown_library_unreadable", book: added.book, source: got.source ?? null,
+           changed: [`Added "${title}" to the book library.`],
+           note: `${seen ? "It is in the book library now." : "The library took it, but a look afterwards didn't show it. Look again with media_search, kind book."} It wasn't sent to anybody's reader.` }
 }
 
 // -------------------------------------------------- acquisition chain health
@@ -556,19 +706,20 @@ async function chainHealth() {
 
 async function resolveTarget(a, titled) {
   if (a.tmdb_id) {
-    const r = await findExistingRequest(a.tmdb_id, a.kind)
+    const r = await findExistingRequest(a.tmdb_id, a.kind).catch((e) => { if (!a.request_id && !a.title) throw e })
     if (r?.hasRequest) return r
   }
   if (a.request_id) {
     const id = Number(String(a.request_id).replace(/^jellyseerr:/, ""))
     if (Number.isFinite(id)) {
-      try { return await seerr(`/request/${id}`) } catch { /* fall through to title */ }
+      // With no title to fall through to, "Jellyseerr didn't answer" must not read as "no such request".
+      try { return await seerr(`/request/${id}`) } catch (e) { if (!a.title && !a.tmdb_id && e.code !== "jellyseerr_http_404") throw e }
     }
   }
   if (a.title) {
     const body = await seerr("/search", { query: { query: a.title, page: 1 } })
     // Only titles Jellyseerr already knows about can have a request behind them.
-    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo)) {
+    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")))) {
       const found = await findExistingRequest(pick.id, pick.mediaType === "tv" ? "series" : "movie")
       if (found?.hasRequest) return found
     }
@@ -583,22 +734,55 @@ async function resolveTarget(a, titled) {
   return null
 }
 
-export async function mediaRequestStatus(a, { language = true } = {}) {
-  // One title search for the whole answer: a slow Jellyfin is waited for once.
-  let search
-  const titled = () => (search ??= findLibraryCandidates(a.title))
-  const request = await resolveTarget(a, titled)
+const once = (fn) => { let made; return () => (made ??= fn()) }
+
+// `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
+export async function mediaRequestStatus(a, { language = true, titled = once(() => findLibraryCandidates(a.title, a.kind)), requestedOnly = false } = {}) {
+  let silent = null
+  let request = await resolveTarget(a, titled).catch((e) => {
+    if (requestedOnly || (!a.title && !a.tmdb_id)) throw e
+    silent = e
+    return null
+  })
+  const notes = []
+  if (!requestedOnly && (a.title || a.tmdb_id) && !(a.request_id && request)) {
+    const tracked = await trackedAs(a, titled, notes)
+    // Jellyseerr's search also finds other titles, and a fix acts on what is found, so a request for one of those doesn't count.
+    const other = request && (a.tmdb_id ? request.media?.tmdbId !== a.tmdb_id : tracked.length && !tracked.some((c) => c.kind === (request.type === "tv" ? "series" : "movie")
+      && ((c.tmdb_id && c.tmdb_id === request.media?.tmdbId) || c.service_id === request.media?.externalServiceId)))
+    if (other) request = null
+    // With one of the two libraries silent, there may be a second title of this name.
+    if (!request && tracked.length === 1 && !notes.length) request = { ...asRequest(tracked[0]), unknown: Boolean(silent) }
+  }
+  if (!request && silent) throw silent
   if (!request) {
     const resolution = a.title ? await titled().then((library) => resolutionOf(library, a.title)).catch(() => null) : null
+    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, unread = notes.length > 0
     return { found: false, reason: "no_matching_request",
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
-             ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates,
-                                note: resolution.library_matches.length ? "Not requested through Jellyseerr, but these titles are already in the library. Use media_search_now with the service_id to act on one." : undefined,
-                                ...(resolution.notes.length ? { notes: resolution.notes } : {}) } : {}),
-             diagnosis: { stuck_stage: "request", stuck_reason: "never_requested",
-                          likely_fix: "Submit it with media_request.", human_action_required: false } }
+             ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates } : {}),
+             ...(some ? { note: "None of these is surely the one asked for. Call again with only the kind and tmdb_id of the one they mean, or use media_search_now with its service_id." } : {}),
+             ...(said.length ? { notes: said } : {}),
+             diagnosis: { stuck_stage: "request", stuck_reason: unread ? "library_unreadable" : "never_requested",
+                          likely_fix: some ? "Pick the one they mean from library_matches; if it is none of them, submit it with media_request." : unread ? "Try again when the library answers (see notes): it may be there already." : "Submit it with media_request.", human_action_required: false } }
   }
+  return statusOf(request, { language, byTitle: a.title && !a.tmdb_id && !a.request_id ? titled : null })
+}
 
+// What Sonarr and Radarr have under the very title or id asked for, requested or not. `notes` gets whatever didn't answer.
+async function trackedAs(a, titled, notes) {
+  const library = once(() => readLibrary(a.kind).catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
+  const heard = []
+  const named = a.tmdb_id ? (await library()).filter((c) => c.tmdb_id === a.tmdb_id)
+    : (await libraryMatches({ title: a.title, kind: a.kind }, { library, titled, notes: heard }).catch((e) => { heard.push(`library_unavailable: ${e.message}`); return [] })).filter((c) => c.match === "exact")
+  notes.push(...(a.tmdb_id ? (await library()).notes : heard).filter((n) => n.startsWith("library_unavailable")))
+  return named.filter((c) => c.service_id)
+}
+// The shape of a request, for a title that has none.
+const asRequest = (c) => ({ type: c.kind === "series" ? "tv" : "movie", media: { tmdbId: c.tmdb_id, tvdbId: c.tvdb_id, externalServiceId: c.service_id } })
+
+// Every stage of one title. `request` is Jellyseerr's, or the same shape with no id for a title Sonarr or Radarr has that nobody requested.
+async function statusOf(request, { language = true, byTitle = null } = {}) {
   const kind = request.type === "tv" ? "series" : "movie"
   const media = request.media ?? {}
   const svcId = media.externalServiceId ?? null
@@ -606,11 +790,11 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   const result = {
     found: true,
     request: {
-      id: `jellyseerr:${request.id}`,
+      id: request.id ? `jellyseerr:${request.id}` : null,
       kind,
       tmdb_id: media.tmdbId ?? null,
       tvdb_id: media.tvdbId ?? null,
-      jellyseerr_status: REQUEST_STATUS[request.status] ?? "unknown",
+      jellyseerr_status: request.id ? REQUEST_STATUS[request.status] ?? "unknown" : request.unknown ? "unknown" : "never_requested",
       shelf_state: svcId ? "unknown_library_unreadable" : "not_on_shelf",
       submitted_at: request.createdAt,
       sonarr_id: kind === "series" ? svcId : null,
@@ -659,7 +843,7 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   const chain = await chainHealth()
   result.chain = chain
   result.diagnosis = diagnose({ result, chain, entity, kind })
-  const byTitle = a.title && !a.tmdb_id && !a.request_id ? titled().catch(() => []) : null
+  const titleMatches = byTitle?.().catch(() => [])
   if (language && result.file?.on_shelf) {
     const starts = await startsIn(kind, entity)
     if (starts) result.file.starts_in = starts
@@ -668,8 +852,8 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   }
   // A title can match more than one tracked item: on 2026-11-19 "holmes" found the old Sherlock Holmes request while the
   // person meant the Elizabeth Holmes documentary Radarr was waiting on. Name the other matches so the answer can too.
-  if (byTitle) {
-    const library = await byTitle
+  if (titleMatches) {
+    const library = await titleMatches
     if (library.notes) result.notes = library.notes
     const others = library
       .filter((c) => !(c.kind === kind && ((c.tmdb_id && c.tmdb_id === result.request.tmdb_id) || (svcId && c.service_id === svcId))))
@@ -881,9 +1065,20 @@ function fillResult(outcome) {
 
 export async function mediaDiagnoseAndFix(a) {
   const startedAt = Date.now()
-  const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title }, { language: false })
+  const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false })
   if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
-                              human_action_reason: null, next: before.library_matches?.length ? "media_search_now" : "media_request" }
+                              human_action_reason: null, next: before.library_matches?.length ? "media_diagnose_and_fix" : before.diagnosis.stuck_reason === "library_unreadable" ? null : "media_request" }
+  const { title, kind: k } = before.request
+  // Reading about a title that only comes close does no harm. Changing it would.
+  const sure = a.tmdb_id || a.request_id || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title)))
+  if (!sure && a.action !== "report_only" && !a.dry_run) {
+    return { result: "which_title", title, kind: k, before, after: null, message: `Nothing was changed. "${a.title}" may mean "${title ?? "this request"}" or another title. Call again with only the kind and tmdb_id of the one they mean.`,
+             candidates: [{ title, kind: k, tmdb_id: before.request.tmdb_id }, ...(before.other_library_matches ?? [])], human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
+  }
+  return { title, kind: k, ...await fixTitle(a, before, startedAt) }
+}
+
+async function fixTitle(a, before, startedAt) {
   const unread = before.notes ? { notes: before.notes } : {} // the part of the library that didn't answer
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
@@ -954,7 +1149,8 @@ export async function mediaDiagnoseAndFix(a) {
 
   await new Promise((r) => setTimeout(r, 12_000))
   // By id: the title was looked up once already, and a slow Jellyfin needn't be waited for again.
-  const after = await mediaRequestStatus({ request_id: before.request.id }, { language: false })
+  const after = before.request.id ? await mediaRequestStatus({ request_id: before.request.id }, { language: false })
+    : await statusOf(asRequest({ kind, tmdb_id: before.request.tmdb_id, tvdb_id: before.request.tvdb_id, service_id: svcId }), { language: false })
   return {
     action, dry_run: false, applied_at: new Date().toISOString(),
     command: { id: commanded?.id ?? null, name: commanded?.name ?? null },
@@ -1024,17 +1220,18 @@ async function importedFiles(kind, title) {
     .map((f) => ({ file: basename(f.relativePath ?? f.path ?? ""), name: episodes.filter((e) => e.episodeFileId === f.id).map(sxe).join("+") || basename(f.relativePath ?? f.path ?? "") }))
 }
 
+async function findInJellyfin(kind, title, timeoutMs) {
+  const all = { IncludeItemTypes: kind === "series" ? "Series" : "Movie", Recursive: true, Fields: "ProviderIds" }
+  const byId = (j) => [["Tmdb", title.tmdbId], ["Tvdb", title.tvdbId]].some(([name, id]) => Boolean(id) && String(j.ProviderIds?.[name] ?? "") === String(id))
+  const look = async (more) => ((await jellyfin("/Items", { query: { ...all, ...more }, timeoutMs }))?.Items ?? []).find(byId)
+  // Jellyfin's search only finds the name as it spells it itself, so when that misses, look through every title for the id.
+  return (title.title ? await look({ searchTerm: title.title, Limit: 25 }) : undefined) ?? await look()
+}
+
 async function readStartsIn(kind, title, notKnown) {
   const ask = (path, query) => jellyfin(path, { query, timeoutMs: STARTS_IN_MS })
   const itemsOf = async (path, query) => (await ask(path, query))?.Items ?? []
-  const type = kind === "series" ? "Series" : "Movie"
-  const byId = (j) => [["Tmdb", title.tmdbId], ["Tvdb", title.tvdbId]].some(([name, id]) => Boolean(id) && String(j.ProviderIds?.[name] ?? "") === String(id))
-  const find = async () => {
-    const all = { IncludeItemTypes: type, Recursive: true, Fields: "ProviderIds" }
-    // Jellyfin's search only finds the name as it spells it itself, so when that misses, look through every title for the id.
-    return (await itemsOf("/Items", { ...all, searchTerm: title.title, Limit: 25 })).find(byId) ?? (await itemsOf("/Items", all)).find(byId)
-  }
-  const [original, item, users, imported] = await Promise.all([originalLanguage(kind, title), find(), ask("/Users"), importedFiles(kind, title)])
+  const [original, item, users, imported] = await Promise.all([originalLanguage(kind, title), findInJellyfin(kind, title, STARTS_IN_MS), ask("/Users"), importedFiles(kind, title)])
   if (!item) return { original_language: original, ...notKnown("Jellyfin doesn't list this title, so what it starts with can't be read.") }
   if (!imported.length) return { original_language: original, ...notKnown(`${kind === "series" ? "Sonarr" : "Radarr"} names no file for it.`) }
   const wanted = imported.slice(0, STARTS_IN_FILES)
@@ -1104,27 +1301,157 @@ function howItStarts(source, original) {
 
 // ------------------------------------------------------- tool: play/resolve
 
+// A title can be on the shelf without a request: added straight in Sonarr or Radarr, or put in the folder by hand, which
+// only Jellyfin knows. So the libraries are asked first, and Jellyseerr only when they don't have that very title: its
+// search also knows a title's other names, and a request says why something hasn't come.
 export async function mediaPlayOrResolve(a) {
-  const status = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title })
-  if (!status.found || !status.file) {
-    return { playable: false, reason: "not_on_shelf", diagnosis: status.diagnosis ?? null, ...(status.notes ? { notes: status.notes } : {}),
-             human_action_required: false, next: status.found ? "media_diagnose_and_fix" : status.library_matches?.length ? "media_search_now" : "media_request" }
+  const notes = []
+  const library = once(() => readLibrary(a.kind).catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
+  const titled = once(async () => findLibraryCandidates(a.title, a.kind, await library()))
+  const matches = a.request_id ? [] : await libraryMatches(a, { library, titled, notes })
+  const exact = matches.filter((m) => m.match === "exact")
+  const onShelf = (m) => m.has_file || m.in_jellyfin
+  const there = exact.filter(onShelf)
+  if (there.length > 1) return whichTitle(there, notes)
+
+  const answer = (found, chosen) => {
+    const { kind, tmdb_id, title } = found.request ?? found
+    const others = found.other_library_matches ?? matches.filter((m) => m !== chosen).slice(0, 5)
+    const { file } = found
+    return { playable: Boolean(file?.on_shelf), title: title ?? null, kind, tmdb_id: tmdb_id ?? null,
+             ...(file ? { episodes_on_disk: file.episodes_on_disk ?? null, episodes_total: file.episodes_total ?? null, path: file.path, size_bytes: file.size_bytes } : {}),
+             ...(file?.starts_in ? { starts_in: file.starts_in } : {}),
+             play_url: file?.on_shelf && JELLYFIN_WEB ? `${JELLYFIN_WEB}/web/index.html#!/search.html?query=${encodeURIComponent(title ?? "")}` : null,
+             diagnosis: found.diagnosis ?? null, ...(others.length ? { other_library_matches: others } : {}), ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
   }
-  const onShelf = status.request.kind === "series" ? (status.file.episodes_on_disk ?? 0) > 0 : status.file.on_shelf
-  return {
-    playable: Boolean(onShelf),
-    title: status.request.title ?? null,
-    kind: status.request.kind,
-    tmdb_id: status.request.tmdb_id,
-    episodes_on_disk: status.file.episodes_on_disk ?? null,
-    episodes_total: status.file.episodes_total ?? null,
-    path: status.file.path,
-    size_bytes: status.file.size_bytes,
-    ...(status.file.starts_in ? { starts_in: status.file.starts_in } : {}),
-    play_url: onShelf && JELLYFIN_WEB ? `${JELLYFIN_WEB}/web/index.html#!/search.html?query=${encodeURIComponent(status.request.title ?? "")}` : null,
-    diagnosis: status.diagnosis,
-    ...(status.notes ? { notes: status.notes } : {}),
+  const statusOfMatch = async (m) => {
+    const status = await statusOf(asRequest(m))
+    if (status.chain_error) notes.push(`library_unavailable: ${status.chain_error}`)
+    return status
   }
+  const inJellyfin = async (kind, title, id) => {
+    if (!JELLYFIN.url || !JELLYFIN.apiKey || notes.some((n) => n.startsWith("jellyfin_unavailable"))) return null
+    try { return await withinTime(jellyfinCopy(kind, title, id)) } catch (e) { notes.push(jellyfinSilent(e)); return null }
+  }
+
+  const [pick] = there
+  if (pick?.has_file && pick.service_id) {
+    const status = await statusOfMatch(pick)
+    if (status.file?.on_shelf) return answer(status, pick)
+  } else if (pick) {
+    const copy = await inJellyfin(pick.kind, null, pick.jellyfin_id)
+    if (copy) return answer({ ...copy, title: pick.title, tmdb_id: pick.tmdb_id }, pick)
+  }
+
+  const near = matches.filter((m) => m.match !== "exact" && onShelf(m))
+  if (a.tmdb_id && a.title && !exact.length && near.length) return whichTitle(near, notes) // the id and the title disagree
+  let asked = await mediaRequestStatus(a, { titled, requestedOnly: true }).catch((e) => {
+    if (a.request_id && !a.title && !a.tmdb_id) throw e
+    notes.push(`requests_unavailable: ${e.message}`)
+    return { found: false }
+  })
+  if (!asked.found && a.request_id && (a.title || a.tmdb_id)) return mediaPlayOrResolve({ ...a, request_id: undefined })
+  if (asked.found && a.tmdb_id && !a.request_id && asked.request.tmdb_id !== a.tmdb_id) asked = { found: false } // found by its name, and it is another title
+  notes.push(...(asked.notes ?? []))
+  const sameTitle = (m) => m.kind === asked.request.kind && ((m.tmdb_id && m.tmdb_id === asked.request.tmdb_id) || (m.service_id && m.service_id === (asked.request.sonarr_id ?? asked.request.radarr_id)))
+  // A request for something with a similar name doesn't hide the title that was asked for.
+  let status = asked.found && (!exact.length || exact.some(sameTitle)) ? asked : null
+  if (status?.chain_error) notes.push(`library_unavailable: ${status.chain_error}`)
+  if (status && !status.file) {
+    // Requested, but Jellyseerr doesn't know where it went: Sonarr or Radarr may have it all the same.
+    const tracked = (await library()).find(sameTitle)
+    notes.push(...(await library()).notes)
+    if (tracked) status = { ...await statusOfMatch(tracked), request: { ...asked.request, title: tracked.title } }
+  }
+  const tracked = exact.find((m) => m.service_id)
+  if (!status && tracked) status = await statusOfMatch(tracked)
+  if (status?.file?.on_shelf) return answer(status, matches.find((m) => asked.found && sameTitle(m)))
+  if (status && !pick) {
+    const copy = await inJellyfin(status.request.kind, { title: status.request.title, tmdbId: status.request.tmdb_id, tvdbId: status.request.tvdb_id })
+    if (copy) return answer({ ...copy, title: status.request.title ?? copy.title, tmdb_id: status.request.tmdb_id }, null)
+  }
+  if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
+  if (!exact.length && near.length) return whichTitle(near, notes)
+
+  const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
+  return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
+           diagnosis: status?.diagnosis ?? (couldNotCheck ? null : asked.diagnosis ?? null), human_action_required: false,
+           next: couldNotCheck ? null : status?.request.id ? "media_diagnose_and_fix" : status || matches.length ? "media_search_now" : "media_request" }
+}
+
+const withNotes = (list, notes) => Object.defineProperty(list, "notes", { value: notes, enumerable: false })
+const jellyfinSilent = (e) => `jellyfin_unavailable: ${e.message}, so anything only Jellyfin has is missing here.`
+
+function whichTitle(candidates, notes) {
+  return { playable: false, reason: "which_title", candidates: candidates.slice(0, 10), human_action_required: false, next: "media_play_or_resolve",
+           note: `${candidates[0].match === "exact" ? "More than one title on the shelf has this name" : "Nothing on the shelf is exactly that, and these come close"}. Call again with the kind and tmdb_id of the one they mean, or its jellyfin_id when it has no tmdb_id.`,
+           ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
+}
+
+// What the libraries have under this title or id. "exact" is the very title asked for; anything else is only close.
+async function libraryMatches(a, { library, titled, notes }) {
+  const viaJellyfin = async (read) => {
+    if (!JELLYFIN.url || !JELLYFIN.apiKey) return []
+    try { return await withinTime(read()) } catch (e) { notes.push(jellyfinSilent(e)); return [] }
+  }
+  const fromJellyfin = (j) => ({ kind: j.Type === "Series" ? "series" : "movie", source: "jellyfin", service_id: null, jellyfin_id: j.Id, title: j.Name, year: j.ProductionYear ?? null,
+    tmdb_id: Number(j.ProviderIds?.Tmdb) || null, in_library: true, in_jellyfin: true, has_file: true, match: "exact" })
+  if (a.jellyfin_id) return viaJellyfin(async () => ((await jellyfin("/Items", { query: { Ids: a.jellyfin_id, Fields: "ProviderIds" }, timeoutMs: JELLYFIN_TITLE_MS }))?.Items ?? []).map(fromJellyfin))
+  if (a.tmdb_id) {
+    const all = await library()
+    notes.push(...all.notes)
+    const ids = all.filter((c) => c.tmdb_id === a.tmdb_id).map(({ overview, ...c }) => ({ ...c, match: "exact" }))
+    if (!ids.some((c) => c.has_file)) {
+      const items = await viaJellyfin(() => Promise.all((a.kind ? [a.kind] : ["movie", "series"]).map((kind) => findInJellyfin(kind, { tmdbId: a.tmdb_id }, JELLYFIN_TITLE_MS))))
+      for (const item of items.filter(Boolean).map(fromJellyfin)) {
+        const twin = ids.find((c) => c.kind === item.kind)
+        if (twin) Object.assign(twin, { in_jellyfin: true, jellyfin_id: item.jellyfin_id })
+        else ids.push(item)
+      }
+    }
+    // TMDB numbers films and shows apart, so one id can be both: without a kind, a title given too has to fit.
+    const named = a.title && !a.kind ? ids.filter((c) => matchKind(a.title, c.title)) : ids
+    if (named.length || !a.title) return named
+    return [...ids.map((c) => ({ ...c, match: "id_only" })), ...(await byTitle()).filter((c) => !ids.some((i) => candidateKey(i) === candidateKey(c)))]
+      .map((c) => (c.match === "exact" && c.tmdb_id && c.tmdb_id !== a.tmdb_id ? { ...c, match: "title_only" } : c))
+  }
+  return a.title ? byTitle() : []
+
+  // People write the year after a title, with or without brackets. Some titles end in one of their own, so that is tried first.
+  async function byTitle() {
+    const [, base, year] = String(a.title).match(/^(.*\S)\s*\(?((?:19|20)\d\d)\)?\s*$/u) ?? []
+    const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
+    const found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
+    if (!base || found.some((c) => c.match === "exact")) return found
+    return judged(await findLibraryCandidates(base, a.kind, await library()), (c) => bareTitle(c.title) === normalizeTitle(base) && c.year && sameYear(c.year, Number(year)))
+  }
+}
+
+// What Jellyseerr's search says a title is best known as, when the libraries have that. Only a suggestion: its first hit can be another title.
+async function knownAs(a, library) {
+  const [hit] = a.title ? (await seerr("/search", { query: { query: a.title, page: 1 } }).then((b) => b?.results ?? [], () => [])).filter((r) => r.mediaType !== "person") : []
+  const kind = hit?.mediaType === "tv" ? "series" : "movie"
+  return hit ? (await library()).filter((c) => c.has_file && c.tmdb_id === hit.id && c.kind === kind).map(({ overview, ...c }) => ({ ...c, match: "other_name" })) : []
+}
+
+// The files Jellyfin has for a title, or null. A show whose files are gone can still be listed, so its episodes are counted.
+async function jellyfinCopy(kind, title, knownId) {
+  const itemsOf = async (query) => (await jellyfin("/Items", { query: { Fields: "Path,MediaSources", ...query }, timeoutMs: JELLYFIN_TITLE_MS }))?.Items ?? []
+  const id = knownId ?? (await findInJellyfin(kind, title, JELLYFIN_TITLE_MS))?.Id
+  const item = id ? (await itemsOf({ Ids: id }))[0] : null
+  if (!item) return null
+  const files = (kind === "series" ? await itemsOf({ ParentId: id, IncludeItemTypes: "Episode", Recursive: true, IsMissing: false }) : [item]).filter((f) => f.Path)
+  if (!files.length) return null
+  return { kind, title: item.Name, file: { on_shelf: true, ...(kind === "series" ? { episodes_on_disk: files.length } : {}), path: item.Path ?? null,
+    size_bytes: files.reduce((sum, f) => sum + (f.MediaSources?.[0]?.Size ?? 0), 0),
+    starts_in: { not_known: `${kind === "series" ? "Sonarr" : "Radarr"} doesn't have these files, only Jellyfin does, so the language it starts in wasn't checked.` } } }
+}
+
+// Several questions to a slow Jellyfin, answered or given up on together.
+async function withinTime(work) {
+  let timer
+  const late = new Promise((_, fail) => { timer = setTimeout(() => fail(new Error("Jellyfin took too long to answer")), STARTS_IN_MS) })
+  try { return await Promise.race([work, late]) } finally { clearTimeout(timer) }
 }
 
 // --------------------------------------------------------- tool: chain health
@@ -2828,9 +3155,10 @@ async function getItem(kind, serviceId) {
 }
 
 // One line per applied change: what changed, the owner's words that asked for it, who called, and when. Returns what the reply says of it.
+const auditPath = () => process.env.SANCTUARY_MEDIA_AUDIT ?? BUNDLE_PATHS.qualityAudit
 const ownerWordsOf = (a) => (typeof a.owner_words === "string" ? a.owner_words.trim() : "")
 function auditChange(a, tool, entry) {
-  const path = process.env.SANCTUARY_MEDIA_AUDIT ?? BUNDLE_PATHS.qualityAudit
+  const path = auditPath()
   const words = ownerWordsOf(a)
   const line = { at: new Date().toISOString(), tool, kind: a.kind, ...(words ? { owner_words: words, owner_words_note: "claimed by the caller; not verified" } : {}), caller: typeof a.caller === "string" ? a.caller : "unknown", ...entry }
   const note = words ? { owner_words_note: "owner_words is logged as the caller's claim in the audit file; the tool cannot verify the owner said it." } : {}
@@ -3629,7 +3957,7 @@ def on_postprocessor_file_movement(data, **_kwargs):
 `
 const AUDIO_RULE_VERSION = `1.${createHash("sha256").update(AUDIO_RULE_PLUGIN).digest("hex").slice(0, 8)}`
 
-const unmanic = (path, body) => req(UNMANIC_URL, `/unmanic/api/v2${path}`, body === undefined ? {} : { method: "POST", body, timeoutMs: 90_000 })
+const unmanic = (path, body) => req(UNMANIC_URL, `/unmanic/api/v2${path}`, body === undefined ? {} : { method: "POST", body, timeoutMs: 90_000, question: !/\/(?:update|save|write|create)$/u.test(path) })
 
 // Unmanic installs a plugin from a zip. Stored, not compressed: two small files need no library.
 function zip(files) {
@@ -3668,8 +3996,10 @@ async function installAudioPlugin() {
   // Built by hand: Unmanic reads the first part's three header lines by position from one chunk, and can't read Node's FormData.
   const body = Buffer.concat([Buffer.from(`--ouro\r\nContent-Disposition: form-data; name="fileName"; filename="${AUDIO_RULE_ID}.zip"\r\nContent-Type: application/zip\r\n\r\n`),
     zip({ "plugin.py": AUDIO_RULE_PLUGIN, "info.json": JSON.stringify(info) }), Buffer.from("\r\n--ouro--\r\n")])
-  const res = await fetch(`${UNMANIC_URL}/unmanic/api/v2/upload/plugin/file`, { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body, signal: AbortSignal.timeout(TIMEOUT_MS) })
-  if (!res.ok || !(await res.json()).success) throw new ServiceError("unmanic_refused_plugin", `Unmanic didn't install the audio plugin (${res.status})`)
+  const refused = (why) => new ServiceError("unmanic_refused_plugin", `Unmanic didn't install the audio plugin (${why})`)
+  const saved = await req(UNMANIC_URL, "/unmanic/api/v2/upload/plugin/file", { method: "POST", type: "multipart/form-data", body })
+    .catch((e) => { throw /^unmanic_http_/u.test(e.code ?? "") ? refused(e.code.slice("unmanic_http_".length)) : e })
+  if (!saved?.success) throw refused("it said no")
 }
 
 // Where the plugin asks for each title's original language: Sonarr or Radarr, and TMDB through Jellyseerr. Both must say
@@ -3693,17 +4023,20 @@ async function unmanicLibraries() {
       version = results.find((p) => p.plugin_id === AUDIO_RULE_ID)?.version ?? version
     }
     let rule = null
+    // A plugin Unmanic can't load is missing from the steps, though the library still has it, or is listed without settings.
+    let unread = Boolean(kind && !version) && (await unmanic("/settings/library/read", { id })).plugins.enabled_plugins.some((p) => p.plugin_id === AUDIO_RULE_ID)
     if (version && kind) {
       const { settings } = await audioPluginInfo(id)
       const has = (key) => settings.find((x) => x.key === key)?.value
+      unread = has("titles_url") === undefined
       if (has("titles_url")) rule = version === AUDIO_RULE_VERSION && Object.entries(titlesSettings(kind)).every(([key, value]) => has(key) === value) ? "on" : "stale"
     }
-    libraries.push({ id, name, path, kind, flow, version, rule })
+    libraries.push({ id, name, path, kind, flow, version, rule, unread })
   }
   return libraries
 }
 
-const libraryView = (l) => ({ library: l.name, holds: l.kind, rule: l.rule === "stale" ? "on, but out of date: set it again" : l.rule ?? "off", steps_in_order: l.flow["worker.process"] })
+const libraryView = (l) => ({ library: l.name, holds: l.kind, rule: l.unread ? "can't tell: Unmanic has the rule but doesn't show its settings" : l.rule === "stale" ? "on, but not up to date" : l.rule ?? "off", steps_in_order: l.flow["worker.process"] })
 
 // The rule decides first whether a file needs work, and its own move comes first. Among the steps it goes before the encoder,
 // which then passes by a file that came only for its audio. The step that puts back an original over a bigger result is
@@ -3718,15 +4051,243 @@ function flowWithRule(flow) {
   return next
 }
 
-const inPlace = (l) => JSON.stringify(flowWithRule(l.flow)) === JSON.stringify(l.flow)
+// now: the steps as Unmanic has them, where flow is the order the household had before a save was cut short.
+const inPlace = (l) => JSON.stringify(flowWithRule(l.flow)) === JSON.stringify(l.now ?? l.flow)
 
+// What an update of the rule still waits for, next to the audit file. The house sweep (src/repertoire/house-sweep.ts) reads it.
+// move: the libraries where the rule's step still has to move. flows: a library's steps as they were before its move began,
+// because Unmanic drops the old order before it saves the new one.
+const besideAudit = (name) => join(dirname(auditPath()), name)
+const readState = (name) => { try { return JSON.parse(readFileSync(besideAudit(name), "utf8")) } catch { return null } }
+function writeState(name, value) {
+  mkdirSync(dirname(auditPath()), { recursive: true })
+  const tmp = `${besideAudit(name)}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify(value))
+  renameSync(tmp, besideAudit(name))
+}
+const UPDATE_NOTE = "audio-rule-update.json"
+const noteUpdate = (entry) => writeState(UPDATE_NOTE, { since: readState(UPDATE_NOTE)?.since ?? new Date().toISOString(), ...entry })
+const clearUpdateNote = () => { try { rmSync(besideAudit(UPDATE_NOTE), { force: true }) } catch { /* only a note */ } }
+const withNotedFlows = (libraries) => {
+  const { flows = {}, move = [] } = readState(UPDATE_NOTE) ?? {}
+  return libraries.map((l) => (!l.version || !(flows[l.id] || move.includes(l.id)) ? l : !flows[l.id] ? { ...l, noted: true } : { ...l, noted: true, now: l.flow, flow: Object.fromEntries(Object.entries(l.flow).map(([type, ids]) => {
+    const before = (flows[l.id][type] ?? []).filter((id) => ids.includes(id))
+    return [type, [...before, ...ids.filter((id) => !before.includes(id))]]
+  })) }))
+}
+
+// What the owner last asked for. Written before anything waits, so whatever is already running sees an "off" and gives way.
+// done: it went through. An "off" that didn't is finished by the next look, never forgotten.
+const ASKED = "audio-rule-asked.json"
+const lastAsked = () => readState(ASKED) ?? {}
+const markAsked = (more) => { try { writeState(ASKED, { ...lastAsked(), ...more }) } catch { /* it can be asked again */ } }
+const RULE_OFF = { titles_url: "" }
+// An older release keeps no such record, so its later "on" shows only in the audit file.
+function offUnfinished() {
+  const asked = lastAsked()
+  if (asked.enabled !== false || asked.done) return false
+  const set = lastSetInAudit((l) => !l.asked)
+  return !(set?.enabled && set.at > asked.at)
+}
+// One write that turns the rule on in a library. An "off" that came while Unmanic was slow to take it has the last word.
+async function unlessTurnedOff(l, overtaken, write) {
+  try { return await write() } finally {
+    if (overtaken() && lastAsked().enabled === false) {
+      const { id, done = false } = lastAsked()
+      markAsked({ done: false }) // this library's write went past an "off" that may already have gone through
+      await saveRuleSettings(l, RULE_OFF)
+      if (lastAsked().id === id) markAsked({ done })
+    }
+  }
+}
+
+// Several Butler processes each run this server, and Unmanic only takes a plugin's settings all at once.
+const LOCK_STALE_MS = 10 * 60_000
+function lockAudioRule() {
+  const path = besideAudit("audio-rule.lock")
+  const mine = randomUUID()
+  const holder = () => { try { return readFileSync(path, "utf8") } catch { return null } }
+  mkdirSync(dirname(path), { recursive: true })
+  try {
+    const held = holder()
+    if (held !== null && Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS && holder() === held) rmSync(path, { force: true })
+    writeFileSync(path, mine, { flag: "wx" })
+  } catch (e) { if (["EEXIST", "ENOENT"].includes(e.code)) return null; throw e }
+  return () => { try { if (holder() === mine) rmSync(path, { force: true }) } catch { /* goes stale */ } }
+}
+// For what somebody asked for: waits its turn, but a holder that hangs or died doesn't stop it.
+async function withAudioRuleLock(work, { waitMs = 60_000, must = false } = {}) {
+  const lock = () => { try { return lockAudioRule() } catch (e) { if (must) throw e; return () => {} } }
+  let unlock = lock()
+  for (const until = Date.now() + waitMs; !unlock && Date.now() < until; unlock = lock()) await new Promise((r) => setTimeout(r, 250))
+  if (!unlock && must) throw new Error("The audio rule is being changed right now, so try this file again in a few minutes")
+  try { return await work() } finally { unlock?.() }
+}
+
+const RULE_UNREAD = "Unmanic has the audio rule but doesn't show its settings, so nobody can tell whether it is on. Unmanic may need a restart."
+const filesOnTheirWay = async () => (await unmanic("/pending/tasks", { start: 0, length: 1 })).recordsTotal
+
+async function installRule() {
+  await installAudioPlugin()
+  await audioPluginInfo(0) // Unmanic can't save a new plugin's settings until it has read them once.
+}
+async function saveRuleSettings(l, wanted, { onlyIfOn = false } = {}) {
+  const { settings } = await audioPluginInfo(l.id)
+  if (onlyIfOn && !settings.find((x) => x.key === "titles_url")?.value) return false
+  await unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: l.id, settings: settings.map((x) => ({ ...x, value: wanted[x.key] ?? x.value })) })
+  return true
+}
+// Moves steps with Unmanic's order call, which leaves the plugins themselves in the library whatever happens. Says whether they moved.
+async function saveRuleOrder(l) {
+  const wanted = flowWithRule(l.flow)
+  let moved = true
+  for (const [type, ids] of Object.entries(wanted)) {
+    if (JSON.stringify(ids) === JSON.stringify((l.now ?? l.flow)[type])) continue
+    const { results } = await unmanic("/plugins/flow", { library_id: l.id, plugin_type: type })
+    await unmanic("/plugins/flow/save", { library_id: l.id, plugin_type: type, plugin_flow: ids.flatMap((id) => results.find((p) => p.plugin_id === id) ?? []) })
+    const { results: now } = await unmanic("/plugins/flow", { library_id: l.id, plugin_type: type })
+    moved &&= JSON.stringify(now.map((p) => p.plugin_id)) === JSON.stringify(ids)
+  }
+  return moved
+}
+// Before a library's first move, never earlier: until then the order is the household's to change.
+const noteFlow = (l, entry) => noteUpdate({ ...entry, flows: { ...readState(UPDATE_NOTE)?.flows, [l.id]: l.flow } })
+
+// Versions from before 0.2.0-alpha.96, which can drop a film's main track for a commentary (#121).
+const LOSES_MAIN_TRACK = ["1.1d44f3bb", "1.27acca2d", "1.21ee36cc"]
+
+// The owner's yes to the rule covers its later versions, so a release brings a rule that is on up to date by itself, in the
+// libraries where it is on. One that is off stays off. Answers "off", "current", "updated", "busy", "elsewhere" or "failed",
+// and throws when Unmanic can't be read, which is never taken for "off".
+let settled = false
+export async function updateAudioRule() {
+  const unlock = lockAudioRule()
+  if (!unlock) return "elsewhere"
+  try {
+    const asked = lastAsked()
+    const overtaken = () => lastAsked().id !== asked.id
+    const read = async () => {
+      const libraries = (await unmanicLibraries()).filter((l) => l.kind)
+      if (libraries.some((l) => l.unread)) throw new ServiceError("unmanic_rule_unread", RULE_UNREAD)
+      return libraries
+    }
+    const audit = (entry) => auditChange({ caller: "release update" }, "media_audio_rule", { action: "update", version: AUDIO_RULE_VERSION, ...entry })
+    let libraries = withNotedFlows(await read())
+    if (offUnfinished()) {
+      const left = libraries.filter((l) => l.rule)
+      for (const l of left) if (!overtaken()) await saveRuleSettings(l, RULE_OFF)
+      if (overtaken()) return "elsewhere"
+      libraries = withNotedFlows(await read())
+      if (libraries.some((l) => l.rule)) throw new Error("Unmanic took the off but doesn't show it")
+      markAsked({ done: true })
+      ruleIsOff()
+      if (left.length) audit({ finished: "off", after: libraries.map(libraryView) })
+    }
+    const on = libraries.filter((l) => l.rule)
+    // Keys and addresses are checked once: two servers started with different ones would undo each other for ever.
+    const stale = on.filter((l) => l.rule === "stale" && (!settled || l.version !== AUDIO_RULE_VERSION))
+    // The order of the steps is the household's own, except where an older release put the rule or a save was cut short.
+    const moving = libraries.filter((l) => (l.noted || stale.includes(l)) && !inPlace(l))
+    if (!stale.length && !moving.length) {
+      clearUpdateNote()
+      settled = true
+      return on.length ? "current" : "off"
+    }
+    const install = stale.some((l) => l.version !== AUDIO_RULE_VERSION)
+    const logged = Boolean(readState(UPDATE_NOTE)?.logged)
+    // Without a reason the note only keeps an order, and the house sweep has nothing to say.
+    let move = moving.map((l) => l.id)
+    const note = (reason, more) => ({ ...(on.length ? { reason } : {}), logged, move, flows: readState(UPDATE_NOTE)?.flows ?? {}, ...more })
+    const risky = on.some((l) => LOSES_MAIN_TRACK.includes(l.version)) ? { risky: true } : {}
+    // As in setAudioRule: never the plugin or its place under files on their way through.
+    const busy = async (more) => {
+      const waiting = await filesOnTheirWay()
+      if (waiting && !overtaken()) noteUpdate(note("busy", { waiting, ...more }))
+      return waiting > 0
+    }
+    if ((install || moving.length) && await busy(risky)) return "busy"
+    if (overtaken()) return "elsewhere"
+    noteUpdate(note("failed", { ...risky, logged: true })) // until it has been read back
+    if (!logged) audit({ before: libraries.map(libraryView) })
+    try {
+      if (install) await installRule()
+      const saved = []
+      for (const l of stale) {
+        if (overtaken()) return "elsewhere"
+        if (await unlessTurnedOff(l, overtaken, () => saveRuleSettings(l, titlesSettings(l.kind), { onlyIfOn: true }))) saved.push(l.id)
+      }
+      for (const l of moving) {
+        if (await busy({ logged: true })) return "busy"
+        if (overtaken()) return "elsewhere"
+        noteFlow(l, note("failed", { logged: true }))
+        if (!await saveRuleOrder(l)) throw new Error("Unmanic took the new order of its steps but doesn't show it")
+        // Moved, so from here on this library's order is the household's again.
+        const { [l.id]: _, ...flows } = readState(UPDATE_NOTE)?.flows ?? {}
+        move = move.filter((id) => id !== l.id)
+        noteUpdate(note("failed", { logged: true, flows }))
+      }
+      if (overtaken()) return "elsewhere"
+      const now = withNotedFlows(await read())
+      if (!now.every((l) => (!saved.includes(l.id) || l.rule === "on") && (!moving.some((m) => m.id === l.id) || inPlace(l)))) throw new Error("Unmanic took the update but doesn't show it")
+      if (overtaken()) return "elsewhere"
+      clearUpdateNote()
+      audit({ after: now.map(libraryView) })
+      settled = true
+      return "updated"
+    } catch (e) {
+      if (!logged) audit({ error: e.message })
+      return "failed"
+    }
+  } finally { unlock() }
+}
+
+// With the rule off, an update has nothing left to say, but an order that was cut short is still put back.
+function ruleIsOff() {
+  const { since, flows } = readState(UPDATE_NOTE) ?? {}
+  if (Object.keys(flows ?? {}).length) writeState(UPDATE_NOTE, { since, flows })
+  else clearUpdateNote()
+}
+
+// One try, for the timer. A rule that can't be read is worth a word only in a home that has it on.
+export async function tryAudioRuleUpdate() {
+  try { return await updateAudioRule() } catch {
+    try {
+      const note = readState(UPDATE_NOTE)
+      if (offUnfinished()) noteUpdate({ ...note, since: lastAsked().at, reason: "off" })
+      else if (note?.reason || (lastAsked().enabled ?? lastSetInAudit()?.enabled)) noteUpdate({ ...note, reason: "unread" })
+    } catch (e) { process.stderr.write(`media-mcp: audio rule update not noted: ${e.message}\n`) }
+    return "unread"
+  }
+}
+function lastSetInAudit(which = () => true) {
+  try {
+    const lines = readFileSync(auditPath(), "utf8").split("\n").flatMap((line) => { try { return [JSON.parse(line)] } catch { return [] } })
+    return lines.findLast((l) => l.tool === "media_audio_rule" && l.action === "set" && !l.error && which(l))
+  } catch { return undefined }
+}
+
+const OVERTAKEN = { action: "set", result: "overtaken", message: "Another request to turn the rule on or off came in while this one waited, and that one counts. Read the rule to see how it stands." }
 async function setAudioRule(a) {
+  if (a.dry_run !== false || !ownerWordsOf(a)) return setAudioRuleLocked(a)
+  let id = randomUUID()
+  try { writeState(ASKED, { id, at: new Date().toISOString(), enabled: a.enabled !== false }) } catch { id = lastAsked().id } // the lock still keeps an update out
+  const overtaken = () => lastAsked().id !== id
+  return withAudioRuleLock(async () => {
+    const out = await setAudioRuleLocked(a, overtaken, id)
+    if (["applied", "unchanged"].includes(out.result) && !overtaken()) markAsked({ done: true })
+    return out
+  })
+}
+
+async function setAudioRuleLocked(a, overtaken = () => false, id = undefined) {
   const on = a.enabled !== false
   const dryRun = a.dry_run !== false
   if (!dryRun && !ownerWordsOf(a)) return OWNER_WORDS_REQUIRED
-  const libraries = (await unmanicLibraries()).filter((l) => l.kind)
+  const libraries = withNotedFlows((await unmanicLibraries()).filter((l) => l.kind))
   if (!libraries.length) return { action: "set", result: "no_library", message: "Unmanic has no library whose name says it holds films or TV shows, so there is nowhere to set the rule." }
   const before = libraries.map(libraryView)
+  if (libraries.some((l) => l.unread)) return { action: "set", dry_run: dryRun, result: "failed", libraries: before, error: "unmanic_rule_unread", message: `${RULE_UNREAD} Nothing was changed.${on || dryRun ? "" : " The rule is turned off by itself within an hour of Unmanic showing it again."}` }
+  if (overtaken()) return OVERTAKEN
   if (libraries.every((l) => l.rule === (on ? "on" : null) && (!on || inPlace(l)))) return { action: "set", dry_run: dryRun, result: "unchanged", libraries: before }
   const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, and never re-encodes for it: a file Unmanic re-encodes anyway gets this done to the result. Titles made in another language or where TMDB disagrees, untagged tracks and files with no English stay as they are, and in the order they came. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule at once, files already waiting included; only one being rewritten this minute still finishes. The step stays in its list and does nothing. Dubs already removed don't come back."
   if (dryRun) return { action: "set", dry_run: true, result: "would_apply", does, before, after: libraries.map((l) => libraryView({ ...l, rule: on ? "on" : null, flow: on ? flowWithRule(l.flow) : l.flow })) }
@@ -3734,37 +4295,39 @@ async function setAudioRule(a) {
   const install = on && current !== AUDIO_RULE_VERSION
   if (on && current && (install || !libraries.every(inPlace))) {
     // A file on its way through must meet the same plugin at every step, or its result lands on the shelf unchecked.
-    const { recordsTotal: running } = await unmanic("/pending/tasks", { start: 0, length: 1 })
+    const running = await filesOnTheirWay()
     if (running) return { action: "set", result: "busy", libraries: before, message: `Unmanic has ${running} files on their way through, and the plugin can't be replaced or moved under them. Call again when it's idle.` }
   }
   // Written first: a call cut short must not lose how things stood.
-  const audit = (entry) => auditChange(a, "media_audio_rule", { action: "set", enabled: on, ...entry })
+  const audit = (entry) => auditChange(a, "media_audio_rule", { action: "set", enabled: on, ...(id ? { asked: id } : {}), ...entry })
   const logged = audit({ before })
   try {
-    if (install) {
-      await installAudioPlugin()
-      await audioPluginInfo(0) // Unmanic can't save a new plugin's settings until it has read them once.
-    }
+    if (install) await installRule()
+    const moving = on ? libraries.filter((l) => l.version && !inPlace(l)) : []
     for (const l of libraries) {
+      if (overtaken()) return OVERTAKEN
       // Once in a library the plugin never leaves it, for the same reason. Off is a setting it reads itself.
-      if (l.version) {
-        const wanted = on ? titlesSettings(l.kind) : { titles_url: "" }
-        const { settings } = await audioPluginInfo(l.id)
-        await unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: l.id, settings: settings.map((x) => ({ ...x, value: wanted[x.key] ?? x.value })) })
-      }
+      if (l.version) await (on ? unlessTurnedOff(l, overtaken, () => saveRuleSettings(l, titlesSettings(l.kind))) : saveRuleSettings(l, RULE_OFF))
       // An older release put it after the encoder, which then took small files too.
-      if (on && (!l.version || !inPlace(l))) {
+      if (moving.includes(l)) {
+        noteFlow(l, { reason: "failed" })
+        await saveRuleOrder(l)
+      }
+      if (on && !l.version) {
         const { library_config: config, plugins } = await unmanic("/settings/library/read", { id: l.id })
         const enabled = [...plugins.enabled_plugins.filter((p) => p.plugin_id !== AUDIO_RULE_ID).map((p) => ({ plugin_id: p.plugin_id })), { plugin_id: AUDIO_RULE_ID, has_config: true, settings: titlesSettings(l.kind) }]
-        await unmanic("/settings/library/write", { library_config: config, plugins: { enabled_plugins: enabled, plugin_flow: flowWithRule(l.flow) } })
+        await unlessTurnedOff(l, overtaken, () => unmanic("/settings/library/write", { library_config: config, plugins: { enabled_plugins: enabled, plugin_flow: flowWithRule(l.flow) } }))
       }
     }
   } catch (e) {
     return { action: "set", result: "failed", before, error: e.code ?? "failed", message: `${e.message}. Part of it may be set; the same call again finishes it.`, ...audit({ error: e.message }) }
   }
+  if (overtaken()) return OVERTAKEN
   const now = (await unmanicLibraries()).filter((l) => l.kind)
   const after = now.map(libraryView)
   const held = now.every((l) => l.rule === (on ? "on" : null) && (!on || inPlace(l)))
+  if (held && on) clearUpdateNote()
+  if (held && !on) ruleIsOff()
   return { action: "set", dry_run: false, result: held ? "applied" : "not_in_force", does, before, after, ...logged, ...(held ? {} : { message: "Unmanic took the change but doesn't show it. Read it again before telling anyone it's set." }) }
 }
 
@@ -3807,7 +4370,7 @@ async function testFile(libraries, f) {
 
 async function readAudioRule(a) {
   const libraries = await unmanicLibraries()
-  const out = { action: "read", libraries: libraries.map(libraryView) }
+  const out = { action: "read", libraries: libraries.map(libraryView), ...(libraries.some((l) => l.rule === "stale") ? { update: updateWaitsFor(libraries) } : {}) }
   if (a.service_id !== undefined) {
     if (!kindOk(a)) return invalidKind()
     const files = await dubbedFiles(a.kind, Number(a.service_id))
@@ -3827,14 +4390,26 @@ async function readAudioRule(a) {
   return out
 }
 
-const shelfFile = async (library, path) => unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: library.id,
-  settings: (await audioPluginInfo(library.id)).settings.map((x) => (x.key === "shelf_file" ? { ...x, value: path } : x)) })
+// Why a rule that is on isn't up to date yet, in words he can pass on.
+function updateWaitsFor(libraries) {
+  if (settled && libraries.every((l) => l.rule !== "stale" || l.version === AUDIO_RULE_VERSION)) return "Only its keys or addresses for Sonarr, Radarr or Jellyseerr differ from the Butler's. Setting the rule again puts his in."
+  const { reason, waiting } = readState(UPDATE_NOTE) ?? {}
+  if (reason === "busy") return `It updates by itself once Unmanic has no files on their way through (${waiting} at the last look).`
+  if (reason === "failed") return "Unmanic didn't take the last update; it is tried again every ten minutes."
+  return "It updates by itself within the hour, or once Unmanic has no files on their way through."
+}
+
+const shelfFile = (library, path, overtaken) => unlessTurnedOff(library, overtaken, () => saveRuleSettings(library, { shelf_file: path }))
 
 async function fixShelf(a) {
   const dryRun = a.dry_run !== false
   if (!dryRun && !ownerWordsOf(a)) return OWNER_WORDS_REQUIRED
   const wanted = a.count ?? 5
+  const asked = lastAsked().id
+  const overtaken = () => lastAsked().id !== asked
   const libraries = await unmanicLibraries()
+  if (libraries.some((l) => l.unread)) return { action: "fix_shelf", result: "failed", error: "unmanic_rule_unread", message: RULE_UNREAD }
+  if (libraries.some((l) => l.kind && l.rule === "stale")) return { action: "fix_shelf", result: "rule_out_of_date", message: `The rule is on, but not up to date. ${updateWaitsFor(libraries)} Then this works.` }
   if (!["movie", "series"].every((kind) => libraries.some((l) => l.kind === kind && l.rule === "on"))) return { action: "fix_shelf", result: "rule_off", message: "Set the rule first (action set), so every new file follows it too." }
   const files = [...await dubbedFiles("series"), ...await dubbedFiles("movie")].filter(madeInEnglish).sort((x, y) => startsInAnother(y) - startsInAnother(x))
   const playing = new Set((await jellyfin("/Sessions")).flatMap((s) => (s.NowPlayingItem?.Path ? [s.NowPlayingItem.Path.split("/").at(-1)] : [])))
@@ -3858,8 +4433,14 @@ async function fixShelf(a) {
     if (!dryRun) {
       // The owner agreed to an audio fix, so the plugin is told that this file comes for nothing else. The test makes it note that.
       try {
-        await shelfFile(library, path)
-        const noted = await testFile(libraries, f).finally(() => shelfFile(library, ""))
+        const noted = await withAudioRuleLock(async () => {
+          if (overtaken()) throw new Error("The rule was set anew meanwhile")
+          try {
+            await shelfFile(library, path, overtaken)
+            return await testFile(libraries, f)
+          } finally { await shelfFile(library, "", overtaken) }
+        }, { waitMs: 5000, must: true })
+        if (overtaken()) throw new Error("The rule was set anew meanwhile")
         if (!noted.wanted) { out.not_queued.push({ file: f.file, says: noted.says }); continue }
         await unmanic("/pending/create", { path, library_id: library.id })
       } catch (e) { out.not_queued.push({ file: f.file, says: e.message }); continue }
@@ -3885,15 +4466,28 @@ export async function mediaAudioRule(a) {
 
 // The harness waits 30 s for a tool call unless the tool declares longer; indexer searches can take minutes.
 const TIMEOUT_META_KEY = "ouro.bot/timeoutMs"
+const TIMEOUT_DEFAULT_MS = 30_000
+// The answer goes this long before the harness stops waiting, because after that nobody hears which app was the trouble.
+const ANSWER_EARLY_MS = 1_500
+export const answerBy = (name) => (TOOL_LIST.find((t) => t.name === name)?._meta?.[TIMEOUT_META_KEY] ?? TIMEOUT_DEFAULT_MS) - ANSWER_EARLY_MS
+
+function outOfTime(call, ms) {
+  const app = slowestApp(call, ms), seconds = (n) => `${Math.round(n / 1000)} s`
+  if (!app) return new ServiceError("took_too_long", `The call ran out of time after ${seconds(ms)}.`)
+  return app.waiting ? new ServiceError(`${app.service}_unreachable`, `${app.service} did not respond: it was asked ${seconds(app.ms)} ago, and the call ran out of time.`)
+    : new ServiceError(`${app.service}_slow`, `${app.service} took ${seconds(app.ms)} to answer, and the call ran out of time.`)
+}
 
 const TOOL_LIST = [
   {
     name: "media_search",
+    _meta: { [TIMEOUT_META_KEY]: 180_000 },
     annotations: { readOnlyHint: true },
-    description: "Search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
+    description: "For a book, pass kind 'book' with its title as query: in_library says whether the household's book library has it (null when nobody can say, and note says why), and when it doesn't, lookup_candidates are copies that can be added. For films and series: search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
     inputSchema: { type: "object", properties: {
       query: { type: "string", description: "Title or free text. Omit to browse by filters." },
-      kind: { type: "string", enum: ["movie", "series", "any"], description: "Default any." },
+      kind: { type: "string", enum: ["movie", "series", "any", "book"], description: "Default any, which is films and series. Books only with book." },
+      author: { type: "string", description: "Books only. Keep it out of query." },
       year_range: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: "[minYear, maxYear]" },
       genres: { type: "array", items: { type: "string" }, description: "TMDB genre names, e.g. ['Romance','Drama']." },
       keywords: { type: "array", items: { type: "string" }, description: "TMDB keywords, e.g. ['autumn','small town']. Best lever for mood/vibe requests." },
@@ -3904,31 +4498,38 @@ const TOOL_LIST = [
   },
   {
     name: "media_request",
-    description: "Request a film or series so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
+    _meta: { [TIMEOUT_META_KEY]: 600_000 },
+    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
     inputSchema: { type: "object", properties: {
       tmdb_id: { type: "number" },
       title: { type: "string" },
       year: { type: "number" },
-      kind: { type: "string", enum: ["movie", "series"] },
+      kind: { type: "string", enum: ["movie", "series", "book"] },
+      author: { type: "string", description: "Books only." },
+      series: { type: "string", description: "Books only: the series it belongs to, with series_index." },
+      series_index: { type: "number", description: "Books only: its number in the series." },
+      md5: { type: "string", description: "Books only: one copy, from media_search. Omit to take the best one." },
       season_number: { type: "number", description: "Series only. Omit to request all seasons." },
     } },
   },
   {
     name: "media_request_status",
     annotations: { readOnlyHint: true },
-    description: "One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check.",
+    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it (request.id is null then). One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string", description: "e.g. jellyseerr:42" },
       tmdb_id: { type: "number" },
       title: { type: "string" },
+      kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
     } },
   },
   {
     name: "media_diagnose_and_fix",
     _meta: { [TIMEOUT_META_KEY]: 240_000 },
-    description: "Act on a stuck request. Omit `action` to apply the fix that media_request_status already identified, including 'blocklist_and_research' for a release that has stalled at zero bytes and 'replace_stalled' for one stuck part way. For a finished download that Sonarr or Radarr left out of the library it changes nothing: the result is 'import_blocked', with the media_manual_import call to make in next. Returns 'rejected_fix_unsafe' without acting when the acquisition chain itself is down, because re-searching does nothing then. dry_run shows the fix without acting.",
+    description: "Fix a film or series that is stuck or missing, whether or not anybody requested it, and say what was done. Omit `action` to apply the fix that media_request_status already identified, including 'blocklist_and_research' for a release that has stalled at zero bytes and 'replace_stalled' for one stuck part way. For a finished download that Sonarr or Radarr left out of the library it changes nothing: the result is 'import_blocked', with the media_manual_import call to make in next. Returns 'rejected_fix_unsafe' without acting when the acquisition chain itself is down, because re-searching does nothing then. dry_run shows the fix without acting.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
+      kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
       action: { type: "string", enum: ["rescan", "enable_monitoring", "blocklist_and_research", "replace_stalled", "report_only"] },
       dry_run: { type: "boolean" },
     } },
@@ -3941,9 +4542,12 @@ const TOOL_LIST = [
   },
   {
     name: "media_play_or_resolve",
-    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check. If it is not playable you get the same diagnosis block explaining why.",
+    _meta: { [TIMEOUT_META_KEY]: 240_000 }, // a Sonarr that hangs is waited for more than once
+    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. reason which_title lists candidates: ask which, then call again with that one's id.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
+      kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
+      jellyfin_id: { type: "string", description: "From a which_title candidate that has no tmdb_id." },
     } },
   },
   {
@@ -4115,7 +4719,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_audio_rule",
-    description: "Make films and shows start in English and lose their other dubs, for an owner who asked for that ('strip the wrong audio', 'why is this in Italian'). Unmanic applies it to every new file by itself, small ones too, copying the tracks without re-encoding. It only touches titles made in English, by Sonarr or Radarr and TMDB alike: one made in another language keeps everything, and so does a track with no language tag or a file with no English. action read (default) says whether the rule is on, how many shelf files start in another language, and which foreign titles were left alone; with kind and service_id it says what the rule makes of each of that title's files and what Unmanic did with them. action set turns the rule on, or off with enabled false. action fix_shelf applies it to files already here, a few at a time, skipping anything being played. A removed track can't be put back, only downloaded again. The rule is this owner's choice: never set it unasked.",
+    description: "Make films and shows start in English and lose their other dubs, for an owner who asked for that ('strip the wrong audio', 'why is this in Italian'). Unmanic applies it to every new file by itself, small ones too, copying the tracks without re-encoding. It only touches titles made in English, by Sonarr or Radarr and TMDB alike: one made in another language keeps everything, and so does a track with no language tag or a file with no English. action read (default) says whether the rule is on, how many shelf files start in another language, and which foreign titles were left alone; with kind and service_id it says what the rule makes of each of that title's files and what Unmanic did with them. action set turns the rule on, or off with enabled false. action fix_shelf applies it to files already here, a few at a time, skipping anything being played. A removed track can't be put back, only downloaded again. The rule is this owner's choice: never set it unasked. After an upgrade a rule that is on updates by itself.",
     _meta: { [TIMEOUT_META_KEY]: 240_000 },
     inputSchema: { type: "object", properties: {
       action: { type: "string", enum: ["read", "set", "fix_shelf"], description: "Default read." },
@@ -4178,6 +4782,17 @@ const HANDLERS = {
 
 function send(msg) { process.stdout.write(JSON.stringify(msg) + "\n") }
 
+// Runs one tool and answers once: with its result, its error, or, after `ms`, the app it was waiting for.
+// It returns when the tool has ended, which can be later, so that a change under way isn't cut off.
+export async function answerCall(fn, args, ms, reply) {
+  const call = newCall()
+  const answer = (body, isError) => { if (!call.over) reply({ ...(isError ? { isError } : {}), content: [{ type: "text", text: JSON.stringify(body, null, 1) }] }) }
+  const fail = (e) => answer({ error: e.code ?? "tool_failed", retryable: !call.writes && /_(?:unreachable|slow|http_(?:429|5\d\d))$/u.test(e.code ?? ""),
+    message: call.writes ? `${e.message.replace(/\.$/u, "")}. A change may have been made already, so look before asking for it again.` : e.message }, true)
+  const timer = setTimeout(() => { fail(outOfTime(call, ms)); call.over = true }, ms)
+  try { answer(await calls.run(call, () => fn(args))) } catch (e) { fail(e) } finally { clearTimeout(timer) }
+}
+
 async function handle(msg) {
   const { id, method, params } = msg
   if (method === "initialize") {
@@ -4192,20 +4807,14 @@ async function handle(msg) {
   if (method === "tools/call") {
     const fn = HANDLERS[params?.name]
     if (!fn) return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: `Unknown tool: ${params?.name}` }] } })
-    if (credError) {
+    if (credError && params.arguments?.kind !== "book") { // books have their own
       const payload = { error: "credentials_unavailable", message: credError, human_action_required: true,
                         human_action_reason: credError }
       return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: JSON.stringify(payload, null, 1) }] } })
     }
     const unknown = unknownArguments(params.name, params.arguments)
     if (unknown) return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: JSON.stringify(unknown, null, 1) }] } })
-    try {
-      const out = await fn(params.arguments ?? {})
-      return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 1) }] } })
-    } catch (e) {
-      const payload = { error: e.code ?? "tool_failed", message: e.message, retryable: /_(?:unreachable|http_(?:429|5\d\d))$/u.test(e.code ?? "") }
-      return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: JSON.stringify(payload, null, 1) }] } })
-    }
+    return answerCall(fn, params.arguments ?? {}, answerBy(params.name), (result) => send({ jsonrpc: "2.0", id, result }))
   }
   if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } })
 }
@@ -4218,6 +4827,21 @@ let stdinClosed = false
 // alone drops in-flight tool calls, which silently truncates a slow answer.
 function exitWhenIdle() {
   if (stdinClosed && inFlight === 0) process.exit(0)
+}
+
+// Looks soon after a start, every ten minutes until the rule is this release's version or off, and now and then after that:
+// when two releases run side by side for a moment, the one that stays has the last word.
+const UPDATE_FIRST_MS = 60_000
+const UPDATE_AGAIN_MS = 10 * 60_000
+const UPDATE_SETTLED_MS = 60 * 60_000
+function keepAudioRuleCurrent(delay) {
+  setTimeout(async () => {
+    inFlight += 1
+    const result = await tryAudioRuleUpdate()
+    inFlight -= 1
+    if (stdinClosed) return exitWhenIdle()
+    keepAudioRuleCurrent(["off", "current", "updated"].includes(result) ? UPDATE_SETTLED_MS : UPDATE_AGAIN_MS)
+  }, delay).unref()
 }
 
 // Only run the stdio server when invoked directly (node media-mcp.mjs, exactly
@@ -4245,4 +4869,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
   })
   process.stdin.on("end", () => { stdinClosed = true; exitWhenIdle() })
+  if (!credError) keepAudioRuleCurrent(UPDATE_FIRST_MS)
 }

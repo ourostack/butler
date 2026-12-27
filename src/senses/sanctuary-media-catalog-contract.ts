@@ -66,9 +66,9 @@ function requestedTitle(request: string): string {
   if (/\bhow many\b/u.test(request)) return ""
   const conversationalSuffixRemoved = request.replace(/\s+(?:please|(?:right\s+)?now|currently)$/u, "")
   const haveMatch = conversationalSuffixRemoved.match(/\b(?:do|did|can|could)\s+(?:we|you)\s+(?:have|got|stock)\s+(.+)$/u)
-  if (haveMatch) return NOT_A_TITLE.test(haveMatch[1]!) ? "" : haveMatch[1]!.replace(/^(?:the\s+)?(?:movie|film|show)\s+/u, "").trim()
+  if (haveMatch) return NOT_A_TITLE.test(haveMatch[1]!) ? "" : haveMatch[1]!.replace(/^(?:the\s+)?(?:movie|film|show|book)\s+/u, "").trim()
   const locationMatch = conversationalSuffixRemoved.match(/\b(?:is|are)\s+(.+?)\s+(?:in|on)\s+(?:(?:the|our)\s+)?(?:jellyfin|library|lib|catalog|shelf)$/u)
-  return locationMatch?.[1]?.replace(/^(?:the\s+)?(?:movie|film|show)\s+/u, "").trim() ?? ""
+  return locationMatch?.[1]?.replace(/^(?:the\s+)?(?:movie|film|show|book)\s+/u, "").trim() ?? ""
 }
 
 function includesNormalizedPhrase(text: string, phrase: string): boolean {

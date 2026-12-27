@@ -138,6 +138,15 @@ describe("Sanctuary media catalog contract", () => {
     expect(contract.validateTerminalAnswer("You need to check Jellyfin logs to be sure.")).toContain("catalog tools can read here")
   })
 
+  it("a book looked up in the book library answers whether we have it", () => {
+    const contract = sanctuaryMediaCatalogRequiredToolCalls("Is the book Paper Lantern in the library?", ["media_search"])!
+    const looked = (there: boolean) => JSON.stringify({ source: "books", in_library: there, matched: there ? 1 : 0, items: there ? [{ title: "Paper Lantern", on_shelf: true }] : [], library_matches: there ? [{ kind: "book", title: "Paper Lantern", has_file: true }] : [] })
+    expect(contract.validateRequiredToolResult("media_search", looked(true), { kind: "book", query: "Paper Lantern" })).toBe(true)
+    expect(contract.validateTerminalAnswer("Yes, Paper Lantern is in the library.")).toBeUndefined()
+    expect(contract.validateRequiredToolResult("media_search", looked(false), { kind: "book", query: "Paper Lantern" })).toBe(true)
+    expect(contract.validateTerminalAnswer("Yes, Paper Lantern is in the library.")).toBeDefined()
+  })
+
   it("grounds a natural-language absent-title answer in an exact search", () => {
     const contract = sanctuaryMediaCatalogRequiredToolCalls("Is Moonstruck in the library?", requiredTools)!
     expect(contract.validateToolCallBeforeDispatch?.("sanctuary_search_media_catalog", { query: "Moonstruck" })).toBeUndefined()

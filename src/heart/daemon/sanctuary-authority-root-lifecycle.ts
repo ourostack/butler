@@ -124,6 +124,13 @@ interface Request {
 }
 /** A fresh install has no image to roll back to, so its rollback image is null. */
 interface Transaction { targetImageId: string; rollbackImageId: string | null }
+/**
+ * An upgrade's two images: the one it brings, and the running one it can go back to. The new one may be the release the
+ * running one came from. sanctuary-butler-upgrade.mjs looks for this function's name to tell whether a release allows that.
+ */
+export function sanctuaryUpgradeTransaction(fromImageId: string, toImageId: string): Transaction {
+  return { targetImageId: toImageId, rollbackImageId: fromImageId }
+}
 interface Container {
   Name: string
   Image: string
@@ -761,16 +768,17 @@ export class SanctuaryAuthorityRootLifecycle {
     if (!DIGEST.test(input.targetImageId) || !IMAGE_REFERENCE.test(input.imageReference)
       || (input.failAfter !== undefined && !(SANCTUARY_UPGRADE_STEPS as readonly string[]).includes(input.failAfter))) throw new Error("Sanctuary upgrade request is invalid")
     if (fs.existsSync(this.#p(TEMPLATE_JOURNAL))) throw new Error("Finish the pending installation before upgrading")
+    if (!fs.existsSync(this.#p(UPGRADE)) && input.targetImageId === this.#transaction.targetImageId) throw new Error("Sanctuary already runs the requested image")
     // The start step needs the vault, and by then the Butler is stopped. Ask it once first, while he is still running: a vault
     // that is busy or away then costs a wait or a refusal, never an outage.
-    if (!fs.existsSync(this.#p(UPGRADE)) && !new SanctuaryAuthorityRootLifecycle({ ...this.#transaction, targetImageId: input.targetImageId }, this.#options).#tokensAbsent()) throw new Error("Sanctuary root token custody is not exclusive")
+    if (!fs.existsSync(this.#p(UPGRADE)) && !new SanctuaryAuthorityRootLifecycle(sanctuaryUpgradeTransaction(this.#transaction.targetImageId, input.targetImageId), this.#options).#tokensAbsent()) throw new Error("Sanctuary root token custody is not exclusive")
     if (!fs.existsSync(this.#p(UPGRADE))) await this.#letChatsFinish()
     let journal = fs.existsSync(this.#p(UPGRADE)) ? this.#upgradeJournal() : this.#beginUpgrade(input)
     // A rollback that stopped partway has already restored some records; resuming
     // forward from its step list would act on a predecessor that the list calls switched.
     if (journal.rollingBack) throw new Error("A Sanctuary upgrade rollback is pending; run upgrade-rollback to finish it")
     if (journal.to.imageId !== input.targetImageId || journal.to.imageReference !== input.imageReference) throw new Error("A different Sanctuary upgrade is pending; roll it back first")
-    const target = () => new SanctuaryAuthorityRootLifecycle({ targetImageId: journal.to.imageId, rollbackImageId: journal.from.imageId }, this.#options)
+    const target = () => new SanctuaryAuthorityRootLifecycle(sanctuaryUpgradeTransaction(journal.from.imageId, journal.to.imageId), this.#options)
     const steps: Record<(typeof SANCTUARY_UPGRADE_STEPS)[number], () => void | Promise<void>> = {
       stop: () => this.#halt(),
       switch: async () => { await this.#halt(); this.#switchPackage(journal) },
@@ -907,7 +915,6 @@ export class SanctuaryAuthorityRootLifecycle {
   #beginUpgrade(input: { targetImageId: string; imageReference: string }): UpgradeJournal {
     this.#record(`${ROOT}/activation.json`, { ...this.#transaction, state: "active", epochId: this.#request.epochId })
     const current = this.#target()
-    if (input.targetImageId === this.#transaction.targetImageId) throw new Error("Sanctuary already runs the requested image")
     if (this.#docker(["image", "inspect", "--format", "{{.Id}}", input.imageReference]).trim() !== input.targetImageId) throw new Error("Sanctuary upgrade image identity does not match its reference")
     const running = this.#imageButler(this.#transaction.targetImageId)
     const renamed = this.#imageButler(input.targetImageId)
@@ -954,7 +961,7 @@ export class SanctuaryAuthorityRootLifecycle {
     this.#write(`${ROOT}/package-manifest.json`, manifestText)
     this.#write(`${ROOT}/request.json`, this.#private(INCOMING_REQUEST))
     rebindSanctuaryAuthorityEpochPackage(this.#p(this.#epochRoot()), { expectedUid: this.#uid, expectedGid: this.#gid, from: journal.from.packageDigest, to: journal.to.packageDigest })
-    const target = new SanctuaryAuthorityRootLifecycle({ targetImageId: journal.to.imageId, rollbackImageId: journal.from.imageId }, this.#options)
+    const target = new SanctuaryAuthorityRootLifecycle(sanctuaryUpgradeTransaction(journal.from.imageId, journal.to.imageId), this.#options)
     target.#rebindRecords()
   }
 
@@ -1141,7 +1148,9 @@ export class SanctuaryAuthorityRootLifecycle {
   }
   #directAutostartDisabled(): boolean {
     const file = this.#p("/var/lib/docker/unraid-autostart")
-    const stat = fs.lstatSync(file)
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    // Unraid keeps this list only while some container is set to start by itself.
+    if (!stat) return true
     if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== this.#uid || stat.gid !== this.#gid || (stat.mode & 0o7777) !== 0o644) throw new Error("Sanctuary DockerMan autostart state is unsafe")
     return !fs.readFileSync(file, "utf8").split("\n").some((line) => /^ouro-butler(?:-rollback|-staging|-legacy-evidence)?(?:\s|$)/u.test(line))
   }

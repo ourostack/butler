@@ -193,6 +193,13 @@ function ensureJournalParent(state) {
   validateJournalParent(state)
 }
 
+// Unraid makes this folder when the owner first presses Apply on a container, so on a new server it isn't there yet.
+function ensureTemplateParent(state) {
+  if (metadataIfPresent(state.templateParent)) return
+  mkdirSync(state.templateParent, { recursive: true, mode: 0o700 })
+  syncDirectory(dirname(state.templateParent))
+}
+
 function syncDirectory(path) {
   const fd = openSync(path, constants.O_RDONLY)
   try { fsyncSync(fd) } finally { closeSync(fd) }
@@ -338,6 +345,7 @@ function validateTemplateSource(input, state) {
 
 export function prepareDockerManTemplateTransaction(input, options = {}) {
   const state = paths(options)
+  ensureTemplateParent(state)
   const { sourceBytes, identity } = validateTemplateSource(input, state)
   const jellyfin = inspectCurrentJellyfinState()
   ensureJournalParent(state)

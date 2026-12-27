@@ -29,6 +29,22 @@ function harness(gate: { ok: boolean; detail?: string }, failing: Partial<Record
   }
 }
 
+describe("which release's lifecycle begins an upgrade (#165)", () => {
+  const begins = (incoming: string, installed: string) => upgrade.beginningLifecycle((file: string) => file.includes("/incoming-package/") ? incoming : installed)
+  const goesBack = fs.readFileSync(path.resolve(__dirname, "../../heart/daemon/sanctuary-authority-root-lifecycle.ts"), "utf8")
+  it.each([
+    ["the new one's, going forward", goesBack, "before the fix", "incoming-package"],
+    ["the new one's, when both can go back", goesBack, goesBack, "incoming-package"],
+    ["the new one's, when neither can", "before the fix", "before the fix", "incoming-package"],
+    ["the running one's, going back to a release that can't", "before the fix", goesBack, "package"],
+  ])("is %s", (_label, incoming, installed, folder) => {
+    expect(begins(incoming, installed)).toMatch(new RegExp(`/ouro-authority/${folder}/dist/heart/daemon/sanctuary-authority-root-lifecycle\\.js$`, "u"))
+  })
+  it("is the one the upgrade runs", () => {
+    expect(source).toContain('[beginningLifecycle(), "upgrade", id, image(version)')
+  })
+})
+
 describe("the owner's own shutdown script", () => {
   it("is moved aside once and still runs, and ours is never mistaken for it", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-stop-"))

@@ -9,6 +9,7 @@ import { readEscalationGrants } from "@ouro.bot/cli/a2a/escalation-grants"
 import { parseAwaitFile } from "@ouro.bot/cli/heart/awaiting/await-parser"
 import { openDatabase } from "@ouro.bot/cli/heart/sqlite"
 import type { ToolContext } from "@ouro.bot/cli/repertoire/tools-base"
+import { butlerPackageVersion } from "../products/butler-package"
 
 /**
  * The Butler's daily house-care sweep, gathered in one deterministic read so the model does not chain a dozen calls:
@@ -29,15 +30,21 @@ export const FAILED_HISTORY_DAYS = 3
 const GRAB_HISTORY_DAYS = 30
 /** A choice older than this was not found again by a later fill, which the daily sweep runs. */
 const CHOICE_MAX_AGE_DAYS = 2
+/** An audio rule update that waits this long isn't going to settle by itself soon. */
+const AUDIO_RULE_GRACE_DAYS = 2
+/** A server whose oldest missing release is younger than this is being kept up to date, so its owner hears nothing. */
+export const RELEASE_GRACE_DAYS = 3
 export const GRANT_WARNING_DAYS = 7
 export const REMIND_DAYS = 7
 export const STALL_FIX_DAYS = 7
 export const STALE_MISSING_DAYS = 180
 export const LIST_CAP = 8
+/** The longest a finding's line may be. */
+const SUMMARY_MAX = 220
 const HOUR_MS = 3_600_000
 const DAY_MS = 86_400_000
 
-export type FindingArea = "downloads" | "imports" | "missing" | "disk" | "parity" | "containers" | "grants" | "sweep"
+export type FindingArea = "downloads" | "imports" | "missing" | "disk" | "parity" | "containers" | "grants" | "butler" | "sweep"
 export type FindingSeverity = "info" | "warn" | "critical"
 
 export interface Finding {
@@ -71,6 +78,8 @@ export interface HouseSweepReport {
   queue: Record<"sonarr" | "radarr", { total: number; stalled: number; importProblems: number } | { unavailable: string }>
   sources: Record<"sonarr" | "radarr" | "host" | "policy" | "grants", "ok" | string>
   host?: { array: string | null; arrayUsedPercent: number | null; parity: string | null; parityAgeDays: number | null; containers: number }
+  /** His own version, and what newer releases change; absent when he can't tell, such as on a build that isn't a release. */
+  butler?: ButlerVersion
   findings: Finding[]
   omitted: number
   fresh: string[]
@@ -87,6 +96,8 @@ export interface HouseSweepDeps {
   credentialsPath?: string
   /** A replay identity's sweep treats every finding as new and never touches the owner's "already told" ledger. */
   replay?: boolean
+  /** The version that is running. */
+  butlerVersion?: string
   /** Whose question this is; a watch he keeps for anyone else stays out of the picture. */
   askerFriendId?: string
 }
@@ -225,6 +236,17 @@ interface ArrSummary {
 const nameOf = (service: "sonarr" | "radarr", item: Dict): string =>
   text(service === "sonarr" ? dict(item.series).title : dict(item.movie).title) || text(item.title) || "an unknown title"
 
+const subjectOf = (service: "sonarr" | "radarr", item: Dict): number | null => num(service === "sonarr" ? item.seriesId : item.movieId)
+
+/**
+ * Whether a download that matches no show or film is one Sonarr or Radarr finished and then couldn't add, as when its film was taken out.
+ * They also list everything else in the download client this way, such as downloads the owner added there himself, and those stay out.
+ */
+const leftBehind = (item: Dict): boolean => ["importblocked", "importfailed"].includes(lower(item.trackedDownloadState))
+
+/** Past this many of those, one line covers them all: an app that shares its download category with others can't match any of theirs. */
+const UNMATCHED_NAMED = 3
+
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
@@ -268,10 +290,11 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
   const testDownloads = testDownloadIds(grabsPayload)
   const toldDownloads = new Set<string>()
+  const unmatched: { id: string; refs: { service: "sonarr" | "radarr"; queueId: number }; release: string; problem: string | null }[] = []
   for (const item of items) {
     const queueId = num(item.id)
     if (queueId === null) continue
-    const subjectId = num(service === "sonarr" ? item.seriesId : item.movieId)
+    const subjectId = subjectOf(service, item)
     if (subjectId !== null) inFlight.add(subjectId)
     const key = `${service}:${queueId}`
     const left = num(item.sizeleft) ?? 0
@@ -300,19 +323,30 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const refs = { service, queueId: firstId }
     if (importBlocked) {
       const id = `imports:${service}:${firstId}`
+      if (subjectId === null) {
+        unmatched.push({ id, refs, release, problem })
+        continue
+      }
       const shelf = shelfOf(rows, service, onShelf)
       findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`) })
       continue
     }
     const id = `downloads:${service}:${firstId}`
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
-    const fix = subjectId === null ? undefined
-      : service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
+    const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
-      id, area: "downloads", severity: "warn", refs, next: fix ? "fix" : "owner", fix, fingerprint: fingerprintOf(id, "stuck"),
+      id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
       summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
     })
+  }
+  const [app, kind] = service === "sonarr" ? ["Sonarr", "show"] : ["Radarr", "film"]
+  if (unmatched.length <= UNMATCHED_NAMED) {
+    for (const { id, refs, release, problem } of unmatched) findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${release} is downloaded, but ${app} can't match it to a ${kind} it has, so it can't be added to the library${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, "unmatched") })
+  } else {
+    const id = `imports:${service}:unmatched`
+    const named = unmatched.slice(0, UNMATCHED_NAMED).map((one) => one.release).join(", ")
+    findings.push({ id, area: "imports", severity: "warn", next: "owner", refs: unmatched[0]!.refs, summary: `${unmatched.length} finished downloads can't be added to the library, because ${app} can't match them to a ${kind} it has: ${named} and ${unmatched.length - UNMATCHED_NAMED} more`, fingerprint: fingerprintOf(id, unmatched.map((one) => one.id).sort().join()) })
   }
 
   // Monitored but missing, and not already on its way.
@@ -457,6 +491,101 @@ function packsOverLimit(agentRoot: string, grabsPayload: unknown, historyPayload
       summary: `Sonarr took a pack of ${episodes} episodes at about ${each.toFixed(2)} GB each, over your ${limit} GB limit for ${resolution}p: ${clip(text(grab.sourceTitle), 90)}. Want me to look for a smaller copy?`,
     } satisfies Omit<Finding, "alreadyReported">]
   })
+}
+
+/**
+ * A release brings an audio rule that is on up to date by itself (media-mcp.mjs, updateAudioRule) and notes here what it
+ * still waits for. Only the reason, the risk and a count are read from the file; the words are ours.
+ */
+function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  const note = readJson(path.join(agentRoot, "state", "media", "audio-rule-update.json"))
+  const risky = note.risky === true
+  // Without a reason it only keeps the order of Unmanic's steps, for a rule that is off.
+  const off = note.reason === "off"
+  if (!text(note.reason) || !(nowMs - Date.parse(text(note.since)) > (risky || off ? HOUR_MS : AUDIO_RULE_GRACE_DAYS * DAY_MS))) return []
+  const id = "audio-rule:update"
+  if (off) return [{
+    id, area: "downloads", severity: "warn", next: "owner", fingerprint: fingerprintOf(id, "off"),
+    summary: "You turned the audio rule off, but Unmanic hasn't taken that yet, so it may still remove other languages from new films and shows. I keep trying; Unmanic may need a restart.",
+  }]
+  const reason = note.reason === "busy" || note.reason === "unread" ? note.reason : "failed"
+  const waiting = num(note.waiting)
+  const why = {
+    busy: `Unmanic still had files on their way through${waiting === null ? "" : ` (${waiting})`}`,
+    unread: "I can't read the rule in Unmanic",
+    failed: "Unmanic didn't take the update",
+  }[reason]
+  return [{
+    id, area: "downloads", severity: risky || reason !== "busy" ? "warn" : "info", next: "owner", fingerprint: fingerprintOf(id, risky ? "risky" : reason),
+    summary: risky
+      ? `Your audio rule still runs an old version that can delete a film's main audio for good. I couldn't replace it yet: ${why}. I keep trying. Shall I turn the rule off for now?`
+      : `Your audio rule isn't up to date, so new films and shows may not follow its latest version: ${why}. I keep trying.`,
+  }]
+}
+
+// ---- his own releases --------------------------------------------------------------------------------------------
+
+/** Made by scripts/release-list.mjs with each release. */
+const RELEASES_URL = "https://github.com/ourostack/butler/releases/latest/download/releases.json"
+/** Without "https://", which `safe` strips; Telegram still makes it a link. */
+const HOW_TO_UPDATE = "github.com/ourostack/butler#updates"
+const CHANGES_LISTED = 20
+const RELEASE_FINDING = "butler:release"
+
+export interface ButlerVersion { running: string; newest: string; changes: string[]; more_changes: number; how_to_update: string }
+
+/** Orders releases: 0.2.0-alpha.9 before 0.2.0-alpha.10 before 0.2.0. Null for anything else. */
+function releaseOrder(version: string): number[] | null {
+  const parts = /^v?(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?$/u.exec(version)
+  return parts ? [Number(parts[1]), Number(parts[2]), Number(parts[3]), parts[4] === undefined ? Infinity : Number(parts[4])] : null
+}
+const newerThan = (a: number[], b: number[]): boolean => {
+  const at = a.findIndex((part, i) => part !== b[i])
+  return at >= 0 && a[at]! > b[at]!
+}
+
+/**
+ * What changed for the owner between the version that is running and the newest release: the titles of the merged pull
+ * requests, which are written for him. Null when it can't be told: no answer, or this isn't a released build.
+ */
+async function newerReleases(running: string, fetchImpl: typeof fetch): Promise<{ version: ButlerVersion; news: string; oldestMissedAt: number } | null> {
+  const mine = releaseOrder(running)
+  if (!mine || mine[3] === 0) return null
+  try {
+    const response = await fetchImpl(RELEASES_URL, { signal: AbortSignal.timeout(10_000) })
+    if (!response.ok) return null
+    const releases = list(await response.json()).map(dict).flatMap((release) => {
+      const version = text(release.version)
+      const order = releaseOrder(version)
+      return order ? [{ version, order, at: Date.parse(text(release.at)), changes: list(release.changes).map(text).map(safe).filter(Boolean) }] : []
+    })
+    if (releases.length === 0) return null
+    const missed = releases.filter(({ order, changes }) => newerThan(order, mine) && changes.length > 0)
+    const changes = missed.flatMap((release) => release.changes)
+    return {
+      version: { running, newest: releases[0]!.version, changes: changes.slice(0, CHANGES_LISTED), more_changes: Math.max(0, changes.length - CHANGES_LISTED), how_to_update: HOW_TO_UPDATE },
+      news: missed[0]?.version ?? "",
+      oldestMissedAt: Math.min(...missed.map(({ at }) => at)),
+    }
+  } catch { return null }
+}
+
+/**
+ * One line, at most once every REMIND_DAYS: within that time a still newer release keeps the fingerprint the owner was
+ * told, so it isn't news yet. A release he was told about is never repeated.
+ */
+function newButlerFinding(found: Awaited<ReturnType<typeof newerReleases>>, told: LedgerEntry | undefined, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  if (!found || found.version.changes.length === 0 || nowMs - found.oldestMissedAt < RELEASE_GRACE_DAYS * DAY_MS) return []
+  const { changes, more_changes } = found.version
+  const others = changes.length + more_changes - 1
+  const line = (title: string): string => `There's a newer version of me. Its latest change: "${title}"${others > 0 ? `, and ${others} more (ask me)` : ""}. How to update: ${HOW_TO_UPDATE}`
+  const recently = told !== undefined && nowMs - Date.parse(told.reportedAt) < REMIND_DAYS * DAY_MS
+  return [{
+    id: RELEASE_FINDING, area: "butler", severity: "info", next: "owner",
+    // The title is cut, never the way to update behind it.
+    summary: line(clip(changes[0]!, SUMMARY_MAX - line("").length)),
+    fingerprint: recently ? told.fingerprint : fingerprintOf(RELEASE_FINDING, found.news),
+  }]
 }
 
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
@@ -648,6 +777,9 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     findings.push({ id: `sweep:${source}`, area: "sweep", severity: "warn", next: "owner", summary: `I could not check ${SOURCE_WORDS[source]} this time`, fingerprint: fingerprintOf(`sweep:${source}`, "unavailable") })
   }
 
+  // Read beside the house, so a slow answer holds nothing up. A replay asks about the house while a release is being tried,
+  // so whether an even newer one is out isn't its business.
+  const releasesRead = deps.replay ? null : newerReleases(deps.butlerVersion ?? butlerPackageVersion(), fetchImpl)
   const credentials = readCredentials(deps.credentialsPath ?? path.join(deps.agentRoot, "mcp", "media-credentials.json"))
   const progress = dict(readJson(progressPath(deps.agentRoot)).items)
   const nextProgress: Dict = {}
@@ -658,13 +790,13 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     try {
       const sonarr = service === "sonarr"
       const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
-        arrGet(service, creds, sonarr ? "/queue?pageSize=1000&includeSeries=true" : "/queue?pageSize=1000&includeMovie=true", fetchImpl),
+        arrGet(service, creds, sonarr ? "/queue?pageSize=1000&includeSeries=true&includeUnknownSeriesItems=true" : "/queue?pageSize=1000&includeMovie=true&includeUnknownMovieItems=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
         arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
       ])
       const tests = testDownloadIds(grabsPayload)
-      const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)))
+      const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)) && (subjectOf(service, item) !== null || leftBehind(item)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
       const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress)
       queue[service] = summary.queue
@@ -698,20 +830,24 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       unavailable("host", error instanceof Error ? error.message : String(error))
     }
   }
+  findings.push(...audioRuleBehind(deps.agentRoot, nowMs))
   const grantsStatus = await sweepGrants(deps.agentRoot, policy, nowMs, findings)
   if (grantsStatus !== "ok") unavailable("grants", grantsStatus)
 
   // What the owner has already been told. A replay sweep reads and writes none of it.
   const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
+  const releases = await releasesRead
+  findings.push(...newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs))
   const ordered = findings
-    .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), 220), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
+    .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id))
   if (!deps.replay) {
     // A finding gone for REMIND_DAYS in a row is forgotten, so it is told again if it comes back after that.
     // A brief disappearance (or an unreadable source) keeps the entry, so a flickering finding never returns as "new".
     const present = new Set(ordered.map((finding) => finding.id))
     const kept = Object.fromEntries(Object.entries(ledger).flatMap(([id, told]): [string, LedgerEntry][] => {
-      if (present.has(id)) return [[id, { fingerprint: told.fingerprint, reportedAt: told.reportedAt }]]
+      // What he was told about a release is never forgotten: he would hear it again after a week without GitHub.
+      if (present.has(id) || id === RELEASE_FINDING) return [[id, { fingerprint: told.fingerprint, reportedAt: told.reportedAt }]]
       if (sourcesFor(id).some((source) => sources[source] !== "ok")) return [[id, told]]
       const goneSince = told.goneSince ?? new Date(nowMs).toISOString()
       return nowMs - Date.parse(goneSince) < REMIND_DAYS * DAY_MS ? [[id, { ...told, goneSince }]] : []
@@ -730,6 +866,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     queue,
     sources,
     ...(host ? { host } : {}),
+    ...(releases ? { butler: releases.version } : {}),
     findings: shown,
     omitted: ordered.length - shown.length,
     fresh: fresh.filter((finding) => shownIds.has(finding.id)).map((finding) => finding.id),

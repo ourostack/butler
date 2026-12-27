@@ -75,6 +75,16 @@ describe("media MCP: a stuck partial download is replaced without asking", () =>
     expect(writes()).toEqual(["DELETE http://radarr/queue/5", "POST http://radarr/command"])
   })
 
+  it("names the app whose reply breaks off, and offers another try only for a question", async () => {
+    queue = []
+    const whole = (globalThis as any).fetch
+    const breaksOff = (at: string, error: Error) => vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith(at) ? { ok: true, status: 200, text: async () => { throw error } } : whole(url, init)))
+    breaksOff("http://jellyfin/Users", new DOMException("The operation was aborted due to timeout", "TimeoutError"))
+    await expect(mod.mediaWatchHistory({ user: "alex" })).rejects.toMatchObject({ code: "jellyfin_unreachable", message: "jellyfin started to answer and didn't finish: timeout" })
+    breaksOff("http://radarr/api/v3/command", new Error("terminated"))
+    await expect(mod.mediaSearchNow({ kind: "movie", service_id: 812 })).rejects.toMatchObject({ code: "radarr_reply_cut_short", message: "radarr started to answer and didn't finish: terminated" })
+  })
+
   it("a series: leaves the partial in place while no seeded copy exists", async () => {
     queue = [partial({ seriesId: 191, episodeId: 14472, seasonNumber: 2 })]
     const out = await mod.mediaDiagnoseAndFix({ request_id: "jellyseerr:9" })
@@ -153,7 +163,19 @@ describe("media MCP: a stuck partial download is replaced without asking", () =>
     vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
     expect(await mod.mediaPlayOrResolve({ title: "nothing like this" })).toMatchObject({ playable: false, reason: "not_on_shelf", human_action_required: false, next: "media_request" })
     expect(await mod.mediaDiagnoseAndFix({ title: "nothing like this" })).toMatchObject({ result: "no_such_request", human_action_required: false, next: "media_request" })
-    expect(await mod.mediaDiagnoseAndFix({ title: "trouble with wally" })).toMatchObject({ result: "no_such_request", next: "media_search_now" })
+    expect(await mod.mediaDiagnoseAndFix({ title: "trouble" })).toMatchObject({ result: "no_such_request", next: "media_diagnose_and_fix", before: { library_matches: [{ tmdb_id: 11219 }] } })
+    expect(writes()).toEqual([])
+  })
+
+  it.each([["dry run", true], ["fix", false]])("a tracked film nobody requested gets its %s", async (_, dry_run) => {
+    queue = []
+    const base = (globalThis as any).fetch
+    vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
+    vi.stubGlobal("setTimeout", (fn: () => void) => { fn(); return 0 })
+    const out = await mod.mediaDiagnoseAndFix({ title: "trouble with wally", action: "rescan", dry_run })
+    if (dry_run) expect(out).toMatchObject({ result: "would_apply", before: { request: { id: null, radarr_id: 812 } } })
+    else expect(out).toMatchObject({ result: "queued_for_search", command: { name: "MoviesSearch" }, after: { active_downloads: 0 } })
+    expect(writes()).toEqual(dry_run ? [] : ["POST http://radarr/command"])
   })
 })
 

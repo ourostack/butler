@@ -416,6 +416,17 @@ beforeEach(() => {
 })
 
 describe("root-owned DockerMan template transaction", () => {
+  it("makes Unraid's template folder on a server where no container was ever added from the Docker page", async () => {
+    const module = await load()
+    const state = fixture()
+    const targetPath = join(state.root, "dockerMan", "templates-user", "my-ouro-butler.xml")
+    const options = { ...state.options, targetPath }
+    module.prepareDockerManTemplateTransaction(state.input, options)
+    expect(readFileSync(targetPath, "utf8")).toBe(template())
+    expect(lstatSync(join(targetPath, "..")).mode & 0o777).toBe(0o700)
+    expect(module.rollbackDockerManTemplateTransaction(options)).toBe(true)
+    expect(readdirSync(join(targetPath, ".."))).toEqual([])
+  })
   it("resolves fixed root defaults read-only and leaves absent recovery state absent", async () => {
     const module = await load()
     const state = fixture()

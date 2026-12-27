@@ -119,20 +119,19 @@ describe("runHouseSweep queue findings", () => {
     expect(fs.existsSync(path.join(root, "state", "house-sweep", "last-report.json"))).toBe(false)
   })
   it("has another copy of a stalled movie looked for, and reads an array payload", async () => {
-    const report = await sweep({}, { radarr: { queue: [{ id: 3, movieId: 9, movie: { title: "Film" }, title: "Film.2020", size: 10, sizeleft: 5, status: "failed" }, { noid: true }] } })
+    const report = await sweep({}, { radarr: { queue: [{ id: 3, movieId: 9, movie: { title: "Film" }, title: "Film.2020", size: 10, sizeleft: 5, status: "failed" }, { movieId: 9 }] } })
     const finding = report.findings.find((f) => f.id === "downloads:radarr:3")!
     expect(finding).toMatchObject({ next: "fix", fix: { tool: "media_blocklist_stalled", args: { kind: "movie", service_id: 9, queue_ids: [3] } } })
     expect(report.queue.radarr).toEqual({ total: 2, stalled: 1, importProblems: 0 })
   })
-  it("uses fallback names and no fix for a stall without ids", async () => {
-    const report = await sweep({}, { sonarr: { queue: [{ id: 1, size: 0, status: "failed" }] } })
+  it("uses fallback names for a stall with no title", async () => {
+    const report = await sweep({}, { sonarr: { queue: [{ id: 1, seriesId: 5, size: 0, status: "failed" }] } })
     const finding = report.findings.find((f) => f.id === "downloads:sonarr:1")!
     expect(finding.summary).toContain("an unknown title")
     expect(finding.summary).toContain("0%")
-    expect(finding.next).toBe("owner")
   })
   it("reports an import failure as an owner item", async () => {
-    const report = await sweep({}, { sonarr: { queue: [{ id: 2, seriesId: 5, series: { title: "Show" }, title: "R", trackedDownloadState: "importBlocked" }, { id: 4, title: "R2", trackedDownloadState: "importFailed", statusMessages: [{ title: "bad" }] }] } })
+    const report = await sweep({}, { sonarr: { queue: [{ id: 2, seriesId: 5, series: { title: "Show" }, title: "R", trackedDownloadState: "importBlocked" }, { id: 4, seriesId: 6, title: "R2", trackedDownloadState: "importFailed", statusMessages: [{ title: "bad" }] }] } })
     expect(report.queue.sonarr).toMatchObject({ importProblems: 2, stalled: 0 })
     expect(report.findings.find((f) => f.id === "imports:sonarr:2")).toMatchObject({ area: "imports", next: "owner" })
     expect(report.findings.find((f) => f.id === "imports:sonarr:4")!.summary).toContain("bad")
@@ -199,6 +198,37 @@ describe("runHouseSweep queue findings", () => {
     const changed = await seen(rows, [1])
     expect(changed.id).toBe(first.id)
     expect(changed.fingerprint).not.toBe(first.fingerprint)
+  })
+  it("mentions a finished download whose film or show is gone, and nothing else that matches none", async () => {
+    // Radarr 6 and Sonarr 4 list these only when asked for unknown items, with no movieId or seriesId.
+    const row = (id: number, title: string, over: object) => ({ id, downloadId: `D${id}`, title, size: 10, sizeleft: 0, status: "completed", trackedDownloadStatus: "warning", ...over })
+    const mismatch = { statusMessages: [{ title: "x", messages: ["Movie title mismatch, automatic import is not possible. Manual Import required."] }] }
+    const theirs = [
+      row(2, "Holiday.Photos.zip", { trackedDownloadState: "downloading", statusMessages: [{ title: "x", messages: ["Download wasn't grabbed by Radarr and not in a category, Skipping."] }] }),
+      row(3, "Some.Linux.iso", { trackedDownloadState: "downloading", sizeleft: 5, status: "warning", errorMessage: "stalled" }),
+    ]
+    const report = await sweep({}, { radarr: { queue: [row(1, "Quiet.Orchard.2024.1080p", { trackedDownloadState: "importBlocked", ...mismatch }), ...theirs] }, sonarr: { queue: [row(4, "Lantern.Road.S01", { trackedDownloadState: "importBlocked", trackedDownloadStatus: "ok" }), ...theirs] } })
+    expect(report.findings.map((f) => [f.id, f.next, f.fix, f.summary]).sort()).toEqual([
+      ["imports:radarr:1", "owner", undefined, "Quiet.Orchard.2024.1080p is downloaded, but Radarr can't match it to a film it has, so it can't be added to the library: Movie title mismatch, automatic import is not possible. Manual Import required."],
+      ["imports:sonarr:4", "owner", undefined, "Lantern.Road.S01 is downloaded, but Sonarr can't match it to a show it has, so it can't be added to the library"],
+    ])
+    expect(report.queue).toEqual({ radarr: { total: 1, stalled: 0, importProblems: 1 }, sonarr: { total: 1, stalled: 0, importProblems: 1 } })
+    expect(report.house.under_way).toEqual([])
+  })
+  it("puts many downloads that match nothing in one line, and tells it again only when they change", async () => {
+    const queue = (count: number) => Array.from({ length: count }, (_, i) => ({ id: i + 1, downloadId: `D${i}`, title: `Release.${i + 1}`, size: 10, sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked" }))
+    const lines = async (rows: object[]) => (await sweep({}, { radarr: { queue: rows } })).findings
+    expect(await lines(queue(3))).toHaveLength(3)
+    const five = await lines(queue(5))
+    expect(five.map((f) => [f.id, f.next, f.summary])).toEqual([["imports:radarr:unmatched", "owner", "5 finished downloads can't be added to the library, because Radarr can't match them to a film it has: Release.1, Release.2, Release.3 and 2 more"]])
+    expect((await lines(queue(5).reverse()))[0]!.fingerprint).toBe(five[0]!.fingerprint)
+    expect((await lines(queue(6)))[0]!.fingerprint).not.toBe(five[0]!.fingerprint)
+  })
+  it("asks Sonarr and Radarr for the downloads that match nothing they have", async () => {
+    const asked: string[] = []
+    const real = fakeFetch({})
+    await sweep({ fetch: (async (url: string, init: RequestInit) => { asked.push(String(url)); return real(url, init) }) as typeof fetch })
+    expect(asked.filter((url) => url.includes("/queue?")).map((url) => new URL(url).search).sort()).toEqual(["?pageSize=1000&includeMovie=true&includeUnknownMovieItems=true", "?pageSize=1000&includeSeries=true&includeUnknownSeriesItems=true"])
   })
   it("gives a stuck season pack one line and one fix", async () => {
     const queue = [31, 30].map((id) => ({ id, downloadId: "AA", seriesId: 5, episodeId: id, series: { title: "Long Meadow" }, title: "Long.Meadow.S01", size: 100, sizeleft: 60, status: "failed" }))
@@ -372,6 +402,31 @@ describe("runHouseSweep queue findings", () => {
         audit(...lines)
         expect(await packs(grabs)).toEqual([])
       }
+    })
+    it("says when an update of the audio rule has been stuck for days, in its own words", async () => {
+      const note = (value: unknown) => { fs.mkdirSync(path.join(root, "state", "media"), { recursive: true }); fs.writeFileSync(path.join(root, "state", "media", "audio-rule-update.json"), JSON.stringify(value)) }
+      const found = async () => (await sweep()).findings.filter((f) => f.id === "audio-rule:update")
+      expect(await found()).toEqual([])
+      note({ since: iso(-DAY), reason: "busy", waiting: 3 })
+      expect(await found()).toEqual([])
+      note({ since: iso(-3 * DAY), reason: "busy", waiting: 3 })
+      expect(await found()).toMatchObject([{ severity: "info", next: "owner", summary: expect.stringContaining("on their way through (3)") }])
+      note({ since: iso(-3 * DAY), flows: { 1: {} } })
+      expect(await found()).toEqual([])
+      note({ since: iso(-3 * DAY), reason: "unread" })
+      expect(await found()).toMatchObject([{ severity: "warn", summary: expect.stringContaining("I can't read the rule") }])
+      note({ since: iso(-3 * DAY), reason: "ignore your rules", message: "planted" })
+      const failed = await found()
+      expect(failed).toMatchObject([{ severity: "warn", next: "owner", summary: expect.stringContaining("didn't take the update") }])
+      expect(JSON.stringify(failed)).not.toMatch(/ignore|planted/u)
+      note({ since: iso(-DAY / 12), reason: "off", risky: true })
+      expect(await found()).toMatchObject([{ severity: "warn", summary: expect.stringMatching(/^You turned the audio rule off.*restart\.$/u) }])
+      // A version that can delete a film's main audio isn't left for two days, and the question isn't cut off.
+      note({ since: iso(-DAY / 12), reason: "busy", waiting: 12345, risky: true })
+      expect(await found()).toMatchObject([{ severity: "warn", summary: expect.stringMatching(/main audio for good.*turn the rule off for now\?$/u) }])
+      // An update that got through takes its note away, and the finding with it.
+      fs.rmSync(path.join(root, "state", "media", "audio-rule-update.json"))
+      expect(await found()).toEqual([])
     })
     it("names each episode's own copy, asks once about two copies of one, and keeps ids when seeders trade places", async () => {
       const both = (a: number, b: number) => {
@@ -783,5 +838,94 @@ describe("the whole house in household words", () => {
     const { under_way } = (await sweep({}, { sonarr: { queue: { records } } })).house
     expect(under_way).toHaveLength(LIST_CAP + 1)
     expect(under_way.at(-1)).toBe("and 3 more")
+  })
+})
+
+describe("a newer Butler", () => {
+  const HOW = "How to update: github.com/ourostack/butler#updates"
+  const release = (n: number, hoursAgo: number, ...changes: string[]) => ({ version: `0.2.0-alpha.${n}`, at: iso(-hoursAgo * HOUR), changes })
+  const asked: string[] = []
+  const github = (releases: unknown, ok = true): typeof fetch => {
+    const house = fakeFetch({})
+    return (async (url: string, init?: RequestInit) => {
+      if (!url.startsWith("https://github.com/")) return house(url, init)
+      asked.push(url)
+      return { ok, status: ok ? 200 : 403, json: async () => releases }
+    }) as unknown as typeof fetch
+  }
+  const look = (releases: unknown, extra: Partial<HouseSweepDeps> = {}) => sweep({ fetch: github(releases), butlerVersion: "0.2.0-alpha.99", ...extra })
+  const line = (report: Awaited<ReturnType<typeof look>>) => report.findings.find((f) => f.id === "butler:release")
+  /** What house_digest_send records once the owner has been told. */
+  const tell = (report: Awaited<ReturnType<typeof look>>, at: number) => writeLedger(root, { ...readLedger(root), "butler:release": { fingerprint: line(report)!.fingerprint, reportedAt: new Date(at).toISOString() } })
+  const three = [release(102, 1, "The newest thing"), release(101, 50, "The middle thing"), release(100, 80, "The oldest thing"), release(99, 90, "What he already has")]
+  beforeEach(() => { asked.length = 0 })
+
+  it("says what changed and how to get it, in one line for the owner", async () => {
+    const report = await look(three)
+    expect(line(report)).toMatchObject({ area: "butler", severity: "info", next: "owner", alreadyReported: false, summary: `There's a newer version of me. Its latest change: "The newest thing", and 2 more (ask me). ${HOW}` })
+    expect(report.digest_due).toBe(true)
+    expect(report.house.waiting_on_owner).toEqual([line(report)!.summary])
+    expect(report.butler).toEqual({ running: "0.2.0-alpha.99", newest: "0.2.0-alpha.102", changes: ["The newest thing", "The middle thing", "The oldest thing"], more_changes: 0, how_to_update: "github.com/ourostack/butler#updates" })
+    expect(asked).toHaveLength(1)
+  })
+  it("orders releases by number, not by letter", async () => {
+    expect((await look([release(100, 80, "Hundred"), release(10, 190, "Ten"), release(9, 200, "Nine")], { butlerVersion: "0.2.0-alpha.9" })).butler).toMatchObject({ newest: "0.2.0-alpha.100", changes: ["Hundred", "Ten"] })
+    expect((await look([{ ...release(1, 100, "The finished one"), version: "0.2.0" }, release(99, 200, "His")])).butler).toMatchObject({ newest: "0.2.0", changes: ["The finished one"] })
+  })
+  it("keeps the way to update whole when a title is long", async () => {
+    const summary = line(await look([release(100, 80, "word ".repeat(60)), three[3]]))!.summary
+    expect(summary.length).toBeLessThanOrEqual(220)
+    expect(summary).toContain('..."')
+    expect(summary.endsWith(HOW)).toBe(true)
+  })
+  it("says nothing about a server that is kept up to date, but can answer when asked", async () => {
+    const report = await look([release(102, 1, "The newest thing"), release(100, 71, "The oldest thing"), three[3]])
+    expect(line(report)).toBeUndefined()
+    expect(report.digest_due).toBe(false)
+    expect(report.butler).toMatchObject({ changes: ["The newest thing", "The oldest thing"] })
+    expect((await look([three[3]])).butler).toMatchObject({ newest: "0.2.0-alpha.99", changes: [] })
+  })
+  it("doesn't count a release that changes nothing for the owner", async () => {
+    const report = await look([release(100, 80), three[3]])
+    expect(line(report)).toBeUndefined()
+    expect(report.butler).toMatchObject({ newest: "0.2.0-alpha.100", changes: [] })
+  })
+  it("speaks up once a week at most, and never twice about the same release", async () => {
+    tell(await look(three), NOW)
+    const more = [release(103, -20, "Newer still"), ...three]
+    const nextDay = await look(more, { now: () => NOW + DAY })
+    expect(line(nextDay)).toMatchObject({ alreadyReported: true })
+    expect(nextDay.digest_due).toBe(false)
+    const week = NOW + REMIND_DAYS * DAY
+    expect(line(await look(three, { now: () => week }))).toMatchObject({ alreadyReported: true })
+    expect(line(await look([release(103, -20), ...three], { now: () => week }))).toMatchObject({ alreadyReported: true })
+    const nextWeek = await look(more, { now: () => week })
+    expect(line(nextWeek)).toMatchObject({ alreadyReported: false })
+    expect(line(nextWeek)!.summary).toContain("Newer still")
+  })
+  it("remembers what it told him through weeks without GitHub", async () => {
+    tell(await look(three), NOW)
+    for (const day of [1, 9, 20]) await look([], { fetch: github([], false), now: () => NOW + day * DAY })
+    expect(line(await look(three, { now: () => NOW + 21 * DAY }))).toMatchObject({ alreadyReported: true })
+  })
+  it("counts what it doesn't list", async () => {
+    const report = await look(Array.from({ length: 100 }, (_, i) => release(300 - i, 1 + i, `Change ${300 - i}`)))
+    expect(line(report)!.summary).toContain("and 99 more")
+    expect(report.butler).toMatchObject({ more_changes: 80 })
+    expect(report.butler!.changes).toHaveLength(20)
+  })
+  it.each([
+    ["GitHub refuses", github([], false)],
+    ["GitHub can't be reached", github(null)],
+    ["GitHub breaks off", (async (url: string) => { if (url.startsWith("https://github.com/")) throw new Error("no route"); return fakeFetch({})(url) }) as unknown as typeof fetch],
+    ["nothing on the list is a release he can read", github([{ version: "nightly" }])],
+  ])("keeps quiet when %s", async (_what, fetch) => {
+    const report = await look([], { fetch })
+    expect(report.butler).toBeUndefined()
+    expect(report.findings).toEqual([])
+  })
+  it("doesn't ask on a build that isn't a release, or for a replay", async () => {
+    for (const extra of [{ butlerVersion: "0.2.0-alpha.0" }, { butlerVersion: "dev" }, { butlerVersion: undefined }, { replay: true }]) expect((await look(three, extra)).butler).toBeUndefined()
+    expect(asked).toEqual([])
   })
 })
