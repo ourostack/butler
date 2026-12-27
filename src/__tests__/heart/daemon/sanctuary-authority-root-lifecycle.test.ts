@@ -1074,6 +1074,15 @@ describe("fixed root installation effects", () => {
         await expect(f.lifecycle.effect("verify-install").apply()).rejects.toThrow(/readback/u)
       } else await expect(f.lifecycle.effect("start-resident").apply()).rejects.toThrow(/rollback/u)
     })
+    it("configures the resident on a server where no container starts by itself, so Unraid keeps no list", async () => {
+      const f = await preparedFixture()
+      f.publish()
+      f.createTarget()
+      fs.rmSync(f.p("/var/lib/docker/unraid-autostart"))
+      await f.lifecycle.effect("configure-resident").apply()
+      expect(await f.lifecycle.effect("configure-resident").readback()).toMatch(/^sha256:/u)
+      expect(fs.existsSync(f.p("/var/lib/docker/unraid-autostart"))).toBe(false)
+    })
     it("refuses boot during a pending transaction and a rollback epoch without touching Docker", async () => {
       const f = await preparedFixture()
       f.write(`${rootPath}/activation.json`, { ...f.transaction, state: "active", epochId: f.request.epochId })
