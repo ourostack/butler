@@ -1,4 +1,5 @@
 import { notInstalledMessage } from "./butler-not-installed"
+import { withSharedFolders } from "./butler-shared-folders"
 import { butlerPackageRoot, butlerPackageVersion } from "./butler-package"
 import { FIXED_USENET_SYSTEM_FAILSAFE } from "../senses/sanctuary-sab"
 import * as path from "node:path"
@@ -191,11 +192,13 @@ function relationshipMenu(input: ProductToolSelectionInput, profileId: string | 
   ]
 }
 
+const isShell = (definition: ToolDefinition): boolean => definition.tool.function.name === "shell"
+
 /** The Butler's menu for a turn: a relationship's own, the root-host tool in the owner's Telegram chat, and house care on its own private turns. */
 export function selectButlerTools(input: ProductToolSelectionInput): readonly ToolDefinition[] {
   // The Butler's own scheduled turns (the daily house-care await) carry no relationship, so they cannot take the owner profile's menu.
-  if (!input.relationshipScoped) return input.channel === "inner" ? houseCareToolDefinitions : []
-  const menu = relationshipMenu(input, input.context.relationshipAuthorization?.profileId)
+  if (!input.relationshipScoped) return [...(input.channel === "inner" ? houseCareToolDefinitions : []), ...input.core.filter(isShell).map((shell) => withSharedFolders(shell))]
+  const menu = relationshipMenu(input, input.context.relationshipAuthorization?.profileId).map((definition) => isShell(definition) ? withSharedFolders(definition) : definition)
   // Offered only when this turn carries the owner's current, verified request; selectRootHostTool says so.
   const hostTool = input.channel === "telegram" ? selectRootHostTool(input.context, input.providerCapabilities) : undefined
   return hostTool ? [...menu, hostTool] : menu
