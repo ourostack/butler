@@ -590,7 +590,7 @@ right = came`)
   })
   it("gives a foreign film its order back when an mp4 lost the titles, or a subtitle", () => {
     const [, , made] = reencode(`${italian}\nmain, talk = [{**ita, "index": n, "tags": {"language": "ita", "title": t}} for n, t in ((1, "Main"), (5, "Commento"))]\ncame = [picture, main, eng, talk, sign, full]\nencoded = [picture, {**eng, **on, "index": 1}, {**ita, "index": 2}, {**ita, "index": 3}, {**sign, "index": 4}]\nright = [picture, {**ita, **on}, eng, ita, sign]`)
-    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:3 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default -disposition:a:2 -default -metadata:s:a:0 title=Main -metadata:s:a:2 title=Commento -default_mode")
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:3 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default -disposition:a:2 -default+comment -metadata:s:a:0 title=Main -metadata:s:a:2 title=Commento -default_mode")
   })
   it("puts an English film back in its untagged main track when a title with eng in it went first", () => {
     const [, , made] = reencode(`${italian}\nrule.made_in = lambda path, library: "English"\nplain, ben = {**ita, "tags": {}}, {**eng, "tags": {"language": "ben", "title": "Bengali"}}\ncame = right = [picture, {**plain, **on}, ben]\nencoded = [picture, {**ben, **on, "index": 1}, {**plain, "index": 2}]`)
@@ -608,13 +608,34 @@ right = came`)
     expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
     expect(made[0].join(" ")).toContain("-metadata:s:a:1 title=Commentary")
     expect(moved.copy_file).toBe(true)
-    // Not certain which is which: Unmanic's result stays as it is.
-    expect(reencode(`${hidden}\nencoded = encoded + [{**eng, "index": 5}]`, "cache/a.mp4")[2]).toEqual([])
+    // Not certain which is which: the film stays as it came. With a track fewer, another step took one out, and that stands.
+    const unsure = (tracks: string) => reencode(`${hidden}\nencoded = ${tracks}`, "cache/a.mp4")
+    expect(unsure('encoded + [{**eng, "index": 5}]')[3]).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
+    expect(unsure("[picture, {**ita, **on}]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: true })
   })
   it("puts a commentary's name back when that is all a change from mp4 to mkv cost", () => {
     const [, , made, moved] = reencode(`${hidden}\nencoded = [picture, {**ita, **on}, eng]`)
-    expect(made[0].join(" ")).toContain("-map 0:1 -map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default -metadata:s:a:1 title=Commentary -default_mode")
+    expect(made[0].join(" ")).toContain("-map 0:1 -map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default+comment -metadata:s:a:1 title=Commentary -default_mode")
     expect(moved.copy_file).toBe(true)
+  })
+  // Unmanic's reorder step sets the flags of the track it puts first, so a commentary known by its flag alone loses it.
+  const unflagged = `${hidden}\ncame = right = [picture, {**ita, **on}, {**eng, "disposition": {"comment": 1}}]`
+  it("knows a commentary by the flag it came with", () => {
+    const [, , made, moved] = reencode(unflagged)
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default+comment")
+    expect(moved.copy_file).toBe(true)
+    const [, , three] = reencode(`${unflagged}\ncame = came + [{**eng, "index": 5}]\nencoded = [picture, {**eng, **on, "index": 1}, {**eng, "index": 2}, {**ita, "index": 3}]\nright = [picture, {**eng, **on}, {**eng, "disposition": {"comment": 1}}]`)
+    expect(three[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
+  })
+  it("marks the commentary again even when nobody can say where the film was made, or keeps the film as it came", () => {
+    const silent = `${unflagged}\ndef nobody(path, library): raise rule.NoAnswer(path)\nrule.made_in = nobody`
+    const [, , made, moved] = reencode(`${silent}\nright = [picture, {**eng, "disposition": {"comment": 1, "default": 1}}, ita]`)
+    expect(made[0].join(" ")).toContain("-map 0:1 -map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default+comment -disposition:a:1 -default")
+    expect(moved.copy_file).toBe(true)
+    expect(reencode(`${silent}\nright = encoded[:2]`)[3]).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
+  })
+  it("knows a commentary by the name some tools give an MP4's track", () => {
+    expect(plan(audio(1, "ita", chosen), audio(2, "eng", { tags: { handler_name: "Director's commentary" } }))).toBeNull()
   })
   it("reads an MP4's own track names, which ffmpeg doesn't", () => {
     const [names, found, broken] = run(`import struct
