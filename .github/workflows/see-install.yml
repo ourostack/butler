@@ -9,7 +9,7 @@ jobs:
     name: a whole new install, alpha.${{ matrix.v }}, ${{ matrix.installer }} installer
     strategy:
       fail-fast: false
-      matrix: { v: [106], installer: [changed] }
+      matrix: { v: [108], installer: [changed] }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -31,10 +31,16 @@ jobs:
           sudo ls -ld /boot/config/plugins/dockerMan/templates-user; sudo ls -l /boot/config/plugins/dockerMan/templates-user /var/lib/docker/unraid-autostart
           sudo cat /var/lib/docker/unraid-autostart
           curl -sS -o /dev/null -d '{"text":"are you there?"}' http://127.0.0.1:8788/say; sleep 45; curl -sS http://127.0.0.1:8788/sent | cut -c1-1500
-      - name: Why his Telegram stops
+      - name: Does his Telegram stay up
         run: |
-          sudo docker exec ouro-butler sh -c 'ls -la /home/ouro/AgentBundles/butler.ouro/friends 2>&1; ls /opt/ouro/node_modules/@ouro.bot/cli/dist/senses/ | grep entry'
-          sudo docker exec -w /opt/ouro/node_modules/@ouro.bot/cli ouro-butler timeout 40 node dist/senses/telegram-entry.js --agent butler 2>&1 | cut -c1-600 | tail -25 || true
+          sudo ls -la /mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/friends; sudo sh -c 'cat /mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/friends/*.json' || true
+          for i in 1 2 3 4 5 6; do
+            echo "$(date -u +%T) $(sudo docker inspect --format '{{.State.Status}}/{{.State.Health.Status}} streak {{.State.Health.FailingStreak}}' ouro-butler) telegram pids: $(pgrep -f 'telegram-entry.js' | tr '\n' ' ')"
+            sleep 30
+          done
+          curl -sS -o /dev/null -d '{"text":"and now?"}' http://127.0.0.1:8788/say; sleep 45; curl -sS http://127.0.0.1:8788/sent | cut -c1-2500
+          sudo docker exec ouro-butler sh -c 'grep -rh "\"level\":\"error\"" /home/ouro/AgentBundles/butler.ouro/state/daemon/logs/ | tail -8' | cut -c1-600 || true
+          sudo sh -c 'tail -n 12 /mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/state/daemon/logs/telegram.ndjson' | cut -c1-500
       - name: Logs
         if: always()
         run: |
