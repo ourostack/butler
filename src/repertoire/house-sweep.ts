@@ -502,7 +502,8 @@ function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alrea
 
 // ---- his own releases --------------------------------------------------------------------------------------------
 
-const RELEASES_URL = "https://api.github.com/repos/ourostack/butler/releases?per_page=100"
+/** Made by scripts/release-list.mjs with each release. */
+const RELEASES_URL = "https://github.com/ourostack/butler/releases/latest/download/releases.json"
 /** Without "https://", which `safe` strips; Telegram still makes it a link. */
 const HOW_TO_UPDATE = "github.com/ourostack/butler#updates"
 const CHANGES_LISTED = 20
@@ -522,34 +523,26 @@ const newerThan = (a: number[], b: number[]): boolean => {
 
 /**
  * What changed for the owner between the version that is running and the newest release: the titles of the merged pull
- * requests, which are written for him. A release that only moves the harness says nothing to him, so it doesn't count.
- * Null when it can't be told: GitHub didn't answer, or this isn't a released build.
+ * requests, which are written for him. Null when it can't be told: no answer, or this isn't a released build.
  */
 async function newerReleases(running: string, fetchImpl: typeof fetch): Promise<{ version: ButlerVersion; news: string; oldestMissedAt: number } | null> {
   const mine = releaseOrder(running)
   if (!mine || mine[3] === 0) return null
   try {
-    const response = await fetchImpl(RELEASES_URL, { headers: { accept: "application/vnd.github+json", "user-agent": "ouro-butler" }, signal: AbortSignal.timeout(10_000) })
+    const response = await fetchImpl(RELEASES_URL, { signal: AbortSignal.timeout(10_000) })
     if (!response.ok) return null
     const releases = list(await response.json()).map(dict).flatMap((release) => {
-      const order = releaseOrder(text(release.tag_name))
-      return order && release.draft !== true && release.prerelease !== true ? [{ order, release }] : []
-    }).sort((a, b) => (newerThan(a.order, b.order) ? -1 : 1))
+      const version = text(release.version)
+      const order = releaseOrder(version)
+      return order ? [{ version, order, at: Date.parse(text(release.at)), changes: list(release.changes).map(text).map(safe).filter(Boolean) }] : []
+    })
     if (releases.length === 0) return null
-    const missed = releases.filter(({ order }) => newerThan(order, mine))
-      .map(({ release }) => ({
-        tag: text(release.tag_name),
-        at: Date.parse(text(release.published_at)),
-        changes: [...text(release.body).matchAll(/^\* (.+) by @\S+ in https:\/\/\S+\s*$/gmu)].map((line) => safe(line[1]!)).filter((title) => title && !/^Run on Ouroboros /u.test(title)),
-      }))
-      .filter(({ changes }) => changes.length > 0)
+    const missed = releases.filter(({ order, changes }) => newerThan(order, mine) && changes.length > 0)
     const changes = missed.flatMap((release) => release.changes)
-    // GitHub gives the newest hundred. If his own isn't among them, he is further behind than this can count.
-    const beyond = releases.every(({ order }) => newerThan(order, mine))
     return {
-      version: { running, newest: text(releases[0]!.release.tag_name).replace(/^v/u, ""), changes: changes.slice(0, CHANGES_LISTED), more_changes: Math.max(0, changes.length - CHANGES_LISTED), how_to_update: HOW_TO_UPDATE },
-      news: missed[0]?.tag ?? "",
-      oldestMissedAt: beyond ? 0 : Math.min(...missed.map(({ at }) => at)),
+      version: { running, newest: releases[0]!.version, changes: changes.slice(0, CHANGES_LISTED), more_changes: Math.max(0, changes.length - CHANGES_LISTED), how_to_update: HOW_TO_UPDATE },
+      news: missed[0]?.version ?? "",
+      oldestMissedAt: Math.min(...missed.map(({ at }) => at)),
     }
   } catch { return null }
 }
