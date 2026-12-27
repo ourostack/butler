@@ -1710,7 +1710,8 @@ describe("in-place authority upgrade", () => {
   it("goes back to the release he came from, and can still undo that", async () => {
     const cameFrom = async () => {
       const f = await upgradeFixture()
-      f.write(`${rootPath}/activation.json`, { ...JSON.parse(fs.readFileSync(f.p(`${rootPath}/activation.json`), "utf8")), rollbackImageId: digest("next-image") })
+      // The update that brought him here wrote the release he came from in both records.
+      for (const record of ["activation.json", "epochs/fixture-epoch/migration.json"]) f.write(`${rootPath}/${record}`, { ...JSON.parse(fs.readFileSync(f.p(`${rootPath}/${record}`), "utf8")), rollbackImageId: digest("next-image") })
       return f
     }
     const back = { targetImageId: digest("next-image"), imageReference: nextReference }
