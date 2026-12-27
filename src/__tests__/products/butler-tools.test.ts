@@ -4,6 +4,7 @@ import * as path from "node:path"
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import type { ProductRelationshipRole, ProductToolSelectionInput } from "@harness/heart/product/types"
 import { product, selectButlerTools } from "../../products/butler"
+import { withSharedFolders } from "../../products/butler-shared-folders"
 import { houseCareToolDefinitions } from "../../repertoire/tools-house-care"
 import { stewardPolicyToolDefinition } from "../../repertoire/tools-steward-policy"
 import { unraidToolDefinitions } from "../../repertoire/tools-unraid"
@@ -57,6 +58,24 @@ describe("the Butler's tools", () => {
     expect(menu("agentPeer")).toEqual(["query_active_work", "shell", ...house, ...care, "media_queue", "media_fake", "notes_read"])
     expect(menu("household")).toEqual(["query_active_work", ...house, "media_queue"])
     expect(menu("event")).toEqual(["query_active_work", ...house])
+  })
+
+  it("say in his shell's description which of the owner's folders it reads, on every turn that has a shell", () => {
+    const shell = { tool: { type: "function", function: { name: "shell", description: "Run a command." } }, handler: vi.fn() } as unknown as ToolDefinition
+    const words = (definitions: readonly ToolDefinition[]) => definitions.filter((definition) => definition.tool.function.name === "shell").map((definition) => definition.tool.function.description)
+    const relationship = (role: ProductRelationshipRole) => input({ channel: "telegram", relationshipScoped: true, core: [shell], context: { agentName: "butler", relationshipAuthorization: { profileId: product.relationships![role], advertisedToolNames: [] } } })
+    for (const turn of [input({ core: [shell] }), input({ channel: "cli", core: [shell] }), relationship("owner"), relationship("agentPeer")]) {
+      expect(words(selectButlerTools(turn))).toEqual([expect.stringMatching(/^Run a command\. .*shared? .*with you/u)])
+    }
+    expect(words(selectButlerTools(relationship("household")))).toEqual([])
+    const media = fs.mkdtempSync(path.join(os.tmpdir(), "butler-media-"))
+    onTestFinished(() => { fs.rmSync(media, { recursive: true, force: true }) })
+    const none = "Run a command. None of the server's film or TV folders is shared with you. The owner can choose them in Unraid: Docker, ouro-butler, Edit."
+    expect(words([withSharedFolders(shell, media)])).toEqual([none])
+    expect(words([withSharedFolders(shell, path.join(media, "missing"))])).toEqual([none])
+    fs.mkdirSync(path.join(media, "tv")); fs.mkdirSync(path.join(media, "films")); fs.writeFileSync(path.join(media, "note"), "")
+    expect(words([withSharedFolders(shell, media)])).toEqual(["Run a command. The owner shares these folders of his films and shows with you, to read: /media/films, /media/tv. ffprobe shows a file's audio and subtitle tracks."])
+    expect(withSharedFolders(shell, media).handler).toBe(shell.handler)
   })
 
   it("offer the root-host tool in Telegram only to a turn bound to the owner's verified request", () => {
