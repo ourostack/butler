@@ -111,3 +111,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: left, path: /srv/see/out }
+  play:
+    if: contains(github.event.head_commit.message, '[play]')
+    name: playing what is on the shelf, alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [104, 110] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see118/up.sh ${{ matrix.v }} sonarr radarr jellyfin
+      - run: sudo -E env "PATH=$PATH" node see118/play.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "play-${{ matrix.v }}", path: /srv/see/out }
