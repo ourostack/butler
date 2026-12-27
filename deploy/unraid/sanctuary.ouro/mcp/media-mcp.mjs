@@ -296,8 +296,9 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
       for (const j of body?.Items ?? []) {
         const k = j.Type === "Series" ? "series" : "movie"
         const tmdb = Number(j.ProviderIds?.Tmdb ?? j.ProviderIds?.tmdb) || null
-        const twin = items.find((i) => i.kind === k && ((tmdb && i.tmdb_id === tmdb) || normalizeTitle(i.title) === normalizeTitle(j.Name)))
-        if (twin) twin.in_jellyfin = true
+        const named = (i) => normalizeTitle(i.title) === normalizeTitle(j.Name) && !(tmdb && i.tmdb_id) // two known ids that differ are two titles
+        const twin = items.find((i) => i.kind === k && ((tmdb && i.tmdb_id === tmdb) || named(i)))
+        if (twin) Object.assign(twin, { in_jellyfin: true, jellyfin_id: j.Id ?? null })
         else items.push({ kind: k, source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
           tmdb_id: tmdb, tvdb_id: null, in_library: true, in_jellyfin: true, has_file: true })
       }
@@ -568,7 +569,7 @@ async function resolveTarget(a, titled) {
   if (a.title) {
     const body = await seerr("/search", { query: { query: a.title, page: 1 } })
     // Only titles Jellyseerr already knows about can have a request behind them.
-    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo)) {
+    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")))) {
       const found = await findExistingRequest(pick.id, pick.mediaType === "tv" ? "series" : "movie")
       if (found?.hasRequest) return found
     }
@@ -583,10 +584,10 @@ async function resolveTarget(a, titled) {
   return null
 }
 
-export async function mediaRequestStatus(a, { language = true } = {}) {
-  // One title search for the whole answer: a slow Jellyfin is waited for once.
-  let search
-  const titled = () => (search ??= findLibraryCandidates(a.title))
+const once = (fn) => { let made; return () => (made ??= fn()) }
+
+// `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
+export async function mediaRequestStatus(a, { language = true, titled = once(() => findLibraryCandidates(a.title)) } = {}) {
   const request = await resolveTarget(a, titled)
   if (!request) {
     const resolution = a.title ? await titled().then((library) => resolutionOf(library, a.title)).catch(() => null) : null
@@ -598,7 +599,11 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
              diagnosis: { stuck_stage: "request", stuck_reason: "never_requested",
                           likely_fix: "Submit it with media_request.", human_action_required: false } }
   }
+  return statusOf(request, { language, byTitle: a.title && !a.tmdb_id && !a.request_id ? titled : null })
+}
 
+// Every stage of one title. `request` is Jellyseerr's, or the same shape with no id for a title Sonarr or Radarr has that nobody requested.
+async function statusOf(request, { language = true, byTitle = null } = {}) {
   const kind = request.type === "tv" ? "series" : "movie"
   const media = request.media ?? {}
   const svcId = media.externalServiceId ?? null
@@ -606,11 +611,11 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   const result = {
     found: true,
     request: {
-      id: `jellyseerr:${request.id}`,
+      id: request.id ? `jellyseerr:${request.id}` : null,
       kind,
       tmdb_id: media.tmdbId ?? null,
       tvdb_id: media.tvdbId ?? null,
-      jellyseerr_status: REQUEST_STATUS[request.status] ?? "unknown",
+      jellyseerr_status: request.id ? REQUEST_STATUS[request.status] ?? "unknown" : "never_requested",
       shelf_state: svcId ? "unknown_library_unreadable" : "not_on_shelf",
       submitted_at: request.createdAt,
       sonarr_id: kind === "series" ? svcId : null,
@@ -659,7 +664,6 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   const chain = await chainHealth()
   result.chain = chain
   result.diagnosis = diagnose({ result, chain, entity, kind })
-  const byTitle = a.title && !a.tmdb_id && !a.request_id ? titled().catch(() => []) : null
   if (language && result.file?.on_shelf) {
     const starts = await startsIn(kind, entity)
     if (starts) result.file.starts_in = starts
@@ -669,7 +673,7 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   // A title can match more than one tracked item: on 2026-11-19 "holmes" found the old Sherlock Holmes request while the
   // person meant the Elizabeth Holmes documentary Radarr was waiting on. Name the other matches so the answer can too.
   if (byTitle) {
-    const library = await byTitle
+    const library = await byTitle().catch(() => [])
     if (library.notes) result.notes = library.notes
     const others = library
       .filter((c) => !(c.kind === kind && ((c.tmdb_id && c.tmdb_id === result.request.tmdb_id) || (svcId && c.service_id === svcId))))
@@ -1024,17 +1028,18 @@ async function importedFiles(kind, title) {
     .map((f) => ({ file: basename(f.relativePath ?? f.path ?? ""), name: episodes.filter((e) => e.episodeFileId === f.id).map(sxe).join("+") || basename(f.relativePath ?? f.path ?? "") }))
 }
 
+async function findInJellyfin(kind, title, timeoutMs) {
+  const all = { IncludeItemTypes: kind === "series" ? "Series" : "Movie", Recursive: true, Fields: "ProviderIds" }
+  const byId = (j) => [["Tmdb", title.tmdbId], ["Tvdb", title.tvdbId]].some(([name, id]) => Boolean(id) && String(j.ProviderIds?.[name] ?? "") === String(id))
+  const look = async (more) => ((await jellyfin("/Items", { query: { ...all, ...more }, timeoutMs }))?.Items ?? []).find(byId)
+  // Jellyfin's search only finds the name as it spells it itself, so when that misses, look through every title for the id.
+  return (title.title ? await look({ searchTerm: title.title, Limit: 25 }) : undefined) ?? await look()
+}
+
 async function readStartsIn(kind, title, notKnown) {
   const ask = (path, query) => jellyfin(path, { query, timeoutMs: STARTS_IN_MS })
   const itemsOf = async (path, query) => (await ask(path, query))?.Items ?? []
-  const type = kind === "series" ? "Series" : "Movie"
-  const byId = (j) => [["Tmdb", title.tmdbId], ["Tvdb", title.tvdbId]].some(([name, id]) => Boolean(id) && String(j.ProviderIds?.[name] ?? "") === String(id))
-  const find = async () => {
-    const all = { IncludeItemTypes: type, Recursive: true, Fields: "ProviderIds" }
-    // Jellyfin's search only finds the name as it spells it itself, so when that misses, look through every title for the id.
-    return (await itemsOf("/Items", { ...all, searchTerm: title.title, Limit: 25 })).find(byId) ?? (await itemsOf("/Items", all)).find(byId)
-  }
-  const [original, item, users, imported] = await Promise.all([originalLanguage(kind, title), find(), ask("/Users"), importedFiles(kind, title)])
+  const [original, item, users, imported] = await Promise.all([originalLanguage(kind, title), findInJellyfin(kind, title, STARTS_IN_MS), ask("/Users"), importedFiles(kind, title)])
   if (!item) return { original_language: original, ...notKnown("Jellyfin doesn't list this title, so what it starts with can't be read.") }
   if (!imported.length) return { original_language: original, ...notKnown(`${kind === "series" ? "Sonarr" : "Radarr"} names no file for it.`) }
   const wanted = imported.slice(0, STARTS_IN_FILES)
@@ -1104,27 +1109,104 @@ function howItStarts(source, original) {
 
 // ------------------------------------------------------- tool: play/resolve
 
+// A title can be on the shelf without a request: added straight in Sonarr or Radarr, or put in the folder by hand, which
+// only Jellyfin knows. So the libraries say what is there, and Jellyseerr's request only says which title was meant.
 export async function mediaPlayOrResolve(a) {
-  const status = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title })
-  if (!status.found || !status.file) {
-    return { playable: false, reason: "not_on_shelf", diagnosis: status.diagnosis ?? null, ...(status.notes ? { notes: status.notes } : {}),
-             human_action_required: false, next: status.found ? "media_diagnose_and_fix" : status.library_matches?.length ? "media_search_now" : "media_request" }
+  const library = once(() => readLibrary(a.kind).catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
+  const titled = once(async () => findLibraryCandidates(a.title, a.kind, await library()))
+  const status = await mediaRequestStatus(a, { titled }).catch((e) => {
+    if (!a.title && !a.tmdb_id) throw e
+    return { found: false, notes: [`requests_unavailable: ${e.message}`] }
+  })
+  const { matches, notes: unread } = await libraryMatches(a, { library, titled })
+  const notes = [...new Set([...(status.notes ?? []), ...unread])]
+
+  const tier = matches.filter((m) => m.match === matches[0].match)
+  const there = tier.filter((m) => m.has_file || m.in_jellyfin)
+  const sure = tier[0]?.match !== "subject"
+  const pick = sure && there.length === 1 ? there[0] : sure && !there.length && tier.length === 1 ? tier[0] : null
+
+  let target = status.found ? status : null
+  let copy = null // the match whose Jellyfin copy counts as this title
+  if (target) {
+    const asked = matches.find((m) => m.kind === target.request.kind && ((m.tmdb_id && m.tmdb_id === target.request.tmdb_id)
+      || (m.service_id && m.service_id === (target.request.sonarr_id ?? target.request.radarr_id))))
+    // A request for something with a similar name doesn't hide the title that was asked for.
+    const requested = asked?.match ?? matchKind(a.title, target.request.title)
+    if (!a.request_id && !a.tmdb_id && matches[0]?.match === "exact" && requested !== "exact") target = null
+    else copy = asked ?? null
   }
-  const onShelf = status.request.kind === "series" ? (status.file.episodes_on_disk ?? 0) > 0 : status.file.on_shelf
-  return {
-    playable: Boolean(onShelf),
-    title: status.request.title ?? null,
-    kind: status.request.kind,
-    tmdb_id: status.request.tmdb_id,
-    episodes_on_disk: status.file.episodes_on_disk ?? null,
-    episodes_total: status.file.episodes_total ?? null,
-    path: status.file.path,
-    size_bytes: status.file.size_bytes,
-    ...(status.file.starts_in ? { starts_in: status.file.starts_in } : {}),
-    play_url: onShelf && JELLYFIN_WEB ? `${JELLYFIN_WEB}/web/index.html#!/search.html?query=${encodeURIComponent(status.request.title ?? "")}` : null,
-    diagnosis: status.diagnosis,
-    ...(status.notes ? { notes: status.notes } : {}),
+  if (!target) {
+    if (there.length && !pick) {
+      return { playable: false, reason: "which_title", candidates: there.slice(0, 10), human_action_required: false, next: "media_play_or_resolve",
+               note: `${there.length === 1 ? "This title on the shelf only matches by what it is about" : "More than one title on the shelf matches"}, so nothing was picked. Call again with the tmdb_id and kind of the one they mean.`, ...(notes.length ? { notes } : {}) }
+    }
+    copy = pick
+    if (pick?.service_id) target = await statusOf({ type: pick.kind === "series" ? "tv" : "movie", media: { tmdbId: pick.tmdb_id, tvdbId: pick.tvdb_id, externalServiceId: pick.service_id } })
   }
+
+  const title = { kind: target?.request.kind ?? copy?.kind, title: target?.request.title ?? copy?.title ?? null, tmdb_id: target?.request.tmdb_id ?? copy?.tmdb_id ?? null }
+  let file = target?.file ?? null
+  if (!file?.on_shelf && title.kind && !notes.some((n) => n.startsWith("jellyfin_unavailable"))) {
+    try {
+      const found = await jellyfinCopy(title.kind, { title: title.title, tmdbId: title.tmdb_id, tvdbId: target?.request.tvdb_id }, copy?.jellyfin_id)
+      if (found?.on_shelf) { file = found; title.title ??= found.title }
+    } catch (e) {
+      notes.push(`jellyfin_unavailable: ${e.message}, so a copy only Jellyfin has would be missing here.`)
+    }
+  }
+  const others = target?.other_library_matches ?? tier.filter((m) => m !== copy).slice(0, 5)
+  const more = { diagnosis: target?.diagnosis ?? null, ...(notes.length ? { notes } : {}) }
+  const onDisk = file ? { episodes_on_disk: file.episodes_on_disk ?? null, episodes_total: file.episodes_total ?? null, path: file.path, size_bytes: file.size_bytes } : {}
+  if (file?.on_shelf) {
+    return { playable: true, ...title, ...onDisk, ...(file.starts_in ? { starts_in: file.starts_in } : {}),
+             play_url: JELLYFIN_WEB ? `${JELLYFIN_WEB}/web/index.html#!/search.html?query=${encodeURIComponent(title.title ?? "")}` : null,
+             ...(others.length ? { other_library_matches: others } : {}), ...more }
+  }
+  // Sonarr or Radarr answering about its own title is enough to say it isn't there. For anything else, every library has to have answered.
+  const known = file || (!target?.chain_error && !notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n)))
+  const reason = !known ? "unknown_library_unreadable" : target || a.title || a.tmdb_id ? "not_on_shelf" : "no_matching_request"
+  return { playable: false, reason, ...title, ...onDisk, play_url: null, ...(others.length ? { other_library_matches: others } : {}),
+           ...more, diagnosis: more.diagnosis ?? status.diagnosis ?? null, human_action_required: false,
+           next: !known ? null : target?.request.id ? "media_diagnose_and_fix" : matches.length ? "media_search_now" : "media_request" }
+}
+
+const withNotes = (list, notes) => Object.defineProperty(list, "notes", { value: notes, enumerable: false })
+
+// What the libraries have under this title or TMDB id, best first.
+async function libraryMatches(a, { library, titled }) {
+  if (!a.title && !a.tmdb_id) return { matches: [], notes: [] }
+  const named = a.title ? await titled() : []
+  const notes = [...(a.title ? named.notes ?? [] : (await library()).notes)]
+  if (!a.tmdb_id) return { matches: named, notes }
+  const byId = [...named, ...await library()].filter((c, i, all) => c.tmdb_id === a.tmdb_id && all.findIndex((o) => candidateKey(o) === candidateKey(c)) === i)
+    .map(({ overview, ...c }) => ({ ...c, match: "id" }))
+  if (!byId.some((c) => c.has_file || c.in_jellyfin) && JELLYFIN.url && JELLYFIN.apiKey && !notes.some((n) => n.startsWith("jellyfin_unavailable"))) {
+    try {
+      for (const kind of a.kind ? [a.kind] : ["movie", "series"]) {
+        const item = await findInJellyfin(kind, { title: a.title, tmdbId: a.tmdb_id }, JELLYFIN_TITLE_MS)
+        const tracked = byId.find((c) => c.kind === kind)
+        if (item && tracked) Object.assign(tracked, { in_jellyfin: true, jellyfin_id: item.Id })
+        else if (item) byId.push({ kind, source: "jellyfin", service_id: null, jellyfin_id: item.Id, title: item.Name, tmdb_id: a.tmdb_id, in_library: true, in_jellyfin: true, has_file: true, match: "id" })
+      }
+    } catch (e) {
+      notes.push(`jellyfin_unavailable: ${e.message}, so anything only Jellyfin has is missing here.`)
+    }
+  }
+  return { matches: byId.length ? byId : named.filter((c) => !c.tmdb_id), notes }
+}
+
+// The files Jellyfin has for a title. A show whose files are gone can still be listed, so its episodes are counted.
+async function jellyfinCopy(kind, title, knownId) {
+  if (!JELLYFIN.url || !JELLYFIN.apiKey) return null
+  const itemsOf = async (query) => (await jellyfin("/Items", { query: { Fields: "Path,MediaSources", ...query }, timeoutMs: JELLYFIN_TITLE_MS }))?.Items ?? []
+  const id = knownId ?? (await findInJellyfin(kind, title, JELLYFIN_TITLE_MS))?.Id
+  const item = id ? (await itemsOf({ Ids: id }))[0] : null
+  if (!item) return null
+  const files = (kind === "series" ? await itemsOf({ ParentId: id, IncludeItemTypes: "Episode", Recursive: true, IsMissing: false }) : [item]).filter((f) => f.Path)
+  return { title: item.Name, on_shelf: files.length > 0, ...(kind === "series" ? { episodes_on_disk: files.length } : {}), path: item.Path ?? null,
+           size_bytes: files.reduce((sum, f) => sum + (f.MediaSources?.[0]?.Size ?? 0), 0),
+           starts_in: { not_known: `${kind === "series" ? "Sonarr" : "Radarr"} doesn't have these files, only Jellyfin does, so the language it starts in wasn't checked.` } }
 }
 
 // --------------------------------------------------------- tool: chain health
@@ -3941,9 +4023,10 @@ const TOOL_LIST = [
   },
   {
     name: "media_play_or_resolve",
-    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check. If it is not playable you get the same diagnosis block explaining why.",
+    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. reason which_title lists candidates: ask which, then call again with its tmdb_id and kind.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
+      kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
     } },
   },
   {
