@@ -9,7 +9,7 @@ jobs:
     name: a whole new install, alpha.${{ matrix.v }}, ${{ matrix.installer }} installer
     strategy:
       fail-fast: false
-      matrix: { v: [108], installer: [changed] }
+      matrix: { v: [110], installer: [changed] }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
