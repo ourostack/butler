@@ -65,7 +65,7 @@ const cred = `${W}/bundle/mcp/media-credentials.json`; fs.writeFileSync(cred, JS
 // ---- Sonarr and Radarr
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies")
 const copper = await addShow(990002, "Copper Lane"), strada = await addShow(990003, "Strada Lontana"), lantern = await addShow(990001, "Lantern Road")
-const film = {}; for (const [id, t] of [[770003, "Tin Compass"], [770004, "Il Faro Spento"], [770005, "The Glass Ferry"], [770006, "Blue Kite Hill"], [770001, "The Paper Harbour"], [770002, "Quiet Orchard"]]) film[t] = await addFilm(id, t)
+const film = {}; for (const [id, t] of [[770003, "Tin Compass"], [770004, "Il Faro Spento"], [770005, "The Glass Ferry"], [770006, "Blue Kite Hill"], [770001, "The Paper Harbour"], [770002, "Quiet Orchard"], [770007, "Amber Signal"]]) film[t] = await addFilm(id, t)
 await until("episodes", async () => (await sonarr(`/episode?seriesId=${copper.id}`)).length === 12 && (await sonarr(`/episode?seriesId=${strada.id}`)).length === 2)
 for (const [app] of [[sonarr], [radarr]]) { const c = await app("/config/mediamanagement"); await app(`/config/mediamanagement/${c.id}`, { method: "PUT", body: { ...c, setPermissionsLinux: true, chmodFolder: "777" } }) }
 const before = {}
@@ -120,6 +120,7 @@ const news = {
   "Blue.Kite.Hill.2024.1080p.WEB-DL.x265-SEE": { audio: [["tgl"], ["eng"]], rate: "250k" },
   "Lantern.Road.S01E01.1080p.WEB-DL.x265-SEE": big, // the first file of a show, in folders made for it
   "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE": { ...big, codec: "libx264" }, // re-encoded smaller, and the audio as well
+  "Amber.Signal.2024.1080p.WEB-DL.H264-SEE": { codec: "libx264", audio: [["eng"]], subs: [["ita"], ["eng"]] }, // audio already right; only a re-encode, and no subtitle marked
   "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE": { ...small, codec: "libx264" }, // small: its audio only, no re-encode
 }
 await arrive(news); await sleep(15000); await idle()
@@ -137,14 +138,18 @@ say("F. what Jellyfin starts with")
 const none = { EnableInternetProviders: false, TypeOptions: [] }
 for (const [n, t, p] of [["TV", "tvshows", "/media/tv"], ["Films", "movies", "/media/movies"]]) await http(`${J}/Library/VirtualFolders?name=${n}&collectionType=${t}&paths=${encodeURIComponent(p)}&refreshLibrary=true`, { method: "POST", body: { LibraryOptions: { ...none, PathInfos: [{ Path: p }] } }, headers: T })
 const items = async () => (await http(`${J}/Items?userId=${login.User.Id}&recursive=true&includeItemTypes=Episode,Movie&fields=Path,MediaStreams`, { headers: T })).Items
-await until("Jellyfin to read the files", async () => { const i = await items(); return i.length >= 18 && i.every((x) => x.MediaStreams?.length) }, { tries: 60, soft: true })
-out.jellyfin = []
-for (const i of await items()) { const m = (await http(`${J}/Items/${i.Id}/PlaybackInfo?userId=${login.User.Id}`, { method: "POST", body: {}, headers: T })).MediaSources[0]; const l = (n) => { const s = m.MediaStreams.find((x) => x.Index === n && x.Type !== "Video"); return s ? `${s.Language ?? "untagged"}${s.Title ? ` "${s.Title}"` : ""}${s.IsForced ? " forced" : ""}` : "none" }; out.jellyfin.push({ file: m.Path.split("/").pop(), audio: l(m.DefaultAudioStreamIndex), subtitle: l(m.DefaultSubtitleStreamIndex) }) }
-console.table(out.jellyfin.sort((a, b) => a.file.localeCompare(b.file)))
+await until("Jellyfin to read the files", async () => { const i = await items(); return i.length >= 19 && i.every((x) => x.MediaStreams?.length) }, { tries: 60, soft: true })
+async function starts(label) { const list = []
+for (const i of await items()) { const m = (await http(`${J}/Items/${i.Id}/PlaybackInfo?userId=${login.User.Id}`, { method: "POST", body: {}, headers: T })).MediaSources[0]; const l = (n) => { const s = m.MediaStreams.find((x) => x.Index === n && x.Type !== "Video"); return s ? `${s.Language ?? "untagged"}${s.Title ? ` "${s.Title}"` : ""}${s.IsForced ? " forced" : ""}` : "none" }; list.push({ file: m.Path.split("/").pop(), audio: l(m.DefaultAudioStreamIndex), subtitle: l(m.DefaultSubtitleStreamIndex) }) }
+console.log(label); console.table(list.sort((a, b) => a.file.localeCompare(b.file))); return list }
+out.jellyfin = await starts("as they came through")
 // ---- does Unmanic's next library scan bring back a re-encode that was thrown away?
-const SHOWN = ["The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE"]
+const SHOWN = ["Amber.Signal.2024.1080p.WEB-DL.H264-SEE", "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE"]
 for (const l of (await U("/settings/libraries")).libraries) { const { library_config } = await U("/settings/library/read", { id: l.id }); await U("/settings/library/write", { library_config: { ...library_config, enable_scanner: true } }) }
-await U("/pending/rescan", {}); await sleep(30000); await idle(); compare("H. the two films after Unmanic's next library scan", SHOWN)
+for (const nth of ["first", "second"]) {
+  await U("/pending/rescan", {}); await sleep(30000); await idle(); compare(`H. the films after Unmanic's ${nth} library scan`, SHOWN)
+  await http(`${J}/Library/Refresh`, { method: "POST", headers: T }); await sleep(60000); out[`jellyfin after the ${nth} scan`] = await starts(`what Jellyfin starts with after the ${nth} scan`)
+}
 if (on) {
   say("G. the rule turned off again")
   out.off = ask([{ who: "family", tool: "media_audio_rule", args: { action: "set", enabled: false, dry_run: false, owner_words: "stop doing that" } }, { who: "family", tool: "media_audio_rule", args: { action: "read" } }]); show(out.off)
