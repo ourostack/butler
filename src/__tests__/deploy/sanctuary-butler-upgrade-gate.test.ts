@@ -635,7 +635,8 @@ describe("the installed DockerMan template loses its psyche Config", () => {
   it("is applied by pinTemplate with the installed package's parser", () => {
     const pin = source.slice(source.indexOf("function pinTemplate("), source.indexOf("// Every release pulls"))
     expect(pin).toContain("withoutPsycheConfig(")
-    expect(pin).toContain("${ROOT}/package/deploy/unraid/docker-man-template-xml.cjs")
+    expect(pin).toContain('from = "package"')
+    expect(pin).toContain("${ROOT}/${from}/deploy/unraid/docker-man-template-xml.cjs")
   })
 })
 
