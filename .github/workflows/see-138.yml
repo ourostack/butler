@@ -11,10 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        path: ${{ fromJSON(contains(github.event.head_commit.message, '[one]') && '["105"]' || contains(github.event.head_commit.message, '[upd]') && '["99 101 105","105 110"]' || '["99","105","99 101 105"]') }}
+        path: ${{ fromJSON(contains(github.event.head_commit.message, '[one]') && '["105"]' || contains(github.event.head_commit.message, '[upd]') && '["99 114","111 114"]' || '["99","105","99 101 105"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env: { SEED: "1", STAGE2: "1" }
+    env: { RING: "111 113 114" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -97,10 +97,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        path: ${{ fromJSON(contains(github.event.head_commit.message, '[first]') && '["102 idle","102 idle ","105 idle"]' || '["102 idle","102 films","105 idle","105 busy","105 down","105 films","105 off"]') }}
+        path: ${{ fromJSON(contains(github.event.head_commit.message, '[down]') && '["105 down"]' || contains(github.event.head_commit.message, '[first]') && '["102 idle","102 idle ","105 idle"]' || '["102 idle","102 films","105 idle","105 busy","105 down","105 films","105 off"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
-    env: { SEED: "1", STAGE2: "1", GITHUB_TOKEN: "${{ github.token }}" }
+    env: { GITHUB_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
