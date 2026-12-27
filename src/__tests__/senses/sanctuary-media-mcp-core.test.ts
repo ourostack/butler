@@ -1099,7 +1099,7 @@ describe("media MCP — release numbering tools", () => {
     await mod.mediaReleaseSearch({ kind: "series", service_id: 191, episode_ids: [14472, 14473] })
     expect(calls.map((c) => c.url).filter((url) => url.includes("/release"))).toEqual(["http://sonarr/api/v3/release?episodeId=14472", "http://sonarr/api/v3/release?episodeId=14473"])
     const movie = await mod.mediaReleaseSearch({ kind: "movie", service_id: 3 })
-    expect(calls.at(-2)!.url).toBe("http://radarr/api/v3/release?movieId=3")
+    expect(calls.map((c) => c.url)).toContain("http://radarr/api/v3/release?movieId=3")
     expect(movie.releases[0].mapped_movie_id).toBeNull()
     expect(await mod.mediaReleaseSearch({ kind: "series", service_id: 191 })).toEqual({ result: "season_number_or_episode_ids_required" })
     expect(await mod.mediaReleaseSearch({ kind: "tv", service_id: 1 })).toMatchObject({ result: "invalid_kind" })

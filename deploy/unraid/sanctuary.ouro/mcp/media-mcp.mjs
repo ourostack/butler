@@ -10,7 +10,7 @@
 // Protocol: JSON-RPC 2.0 over stdio, newline framed, MCP 2024-11-05.
 
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { createHash } from "node:crypto"
 import { crc32 } from "node:zlib"
@@ -573,7 +573,7 @@ async function resolveTarget(a) {
   return null
 }
 
-export async function mediaRequestStatus(a) {
+export async function mediaRequestStatus(a, { language = true } = {}) {
   const request = await resolveTarget(a)
   if (!request) {
     const resolution = a.title ? await resolveTitle(a.title).catch(() => null) : null
@@ -642,6 +642,12 @@ export async function mediaRequestStatus(a) {
   const chain = await chainHealth()
   result.chain = chain
   result.diagnosis = diagnose({ result, chain, entity, kind })
+  if (language && result.file?.on_shelf) {
+    const starts = await startsIn(kind, entity)
+    if (starts) result.file.starts_in = starts
+    const say = [starts?.not_known, starts?.tell_them].filter(Boolean).join(" ")
+    if (say && result.diagnosis?.summary) result.diagnosis.summary += ` ${say}`
+  }
   // A title can match more than one tracked item: on 2026-11-19 "holmes" found the old Sherlock Holmes request while the
   // person meant the Elizabeth Holmes documentary Radarr was waiting on. Name the other matches so the answer can too.
   if (a.title && !a.tmdb_id && !a.request_id) {
@@ -831,7 +837,7 @@ function fillResult(outcome) {
 
 export async function mediaDiagnoseAndFix(a) {
   const startedAt = Date.now()
-  const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title })
+  const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title }, { language: false })
   if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
                               human_action_reason: null, next: before.library_matches?.length ? "media_search_now" : "media_request" }
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
@@ -899,7 +905,7 @@ export async function mediaDiagnoseAndFix(a) {
   }
 
   await new Promise((r) => setTimeout(r, 12_000))
-  const after = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title })
+  const after = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title }, { language: false })
   return {
     action, dry_run: false, applied_at: new Date().toISOString(),
     command: { id: commanded?.id ?? null, name: commanded?.name ?? null },
@@ -924,6 +930,129 @@ function describeAction(action) {
   }[action] ?? "Unknown action."
 }
 
+// ------------------------------------------- what Jellyfin starts a file with
+
+// "English" only when TMDB says so too: Sonarr and Radarr say English when they don't know.
+async function originalLanguage(kind, title) {
+  const name = title?.originalLanguage?.name ?? null
+  if (name !== "English") return name
+  if (!title.tmdbId) return "unclear, not on TMDB"
+  const tmdb = await seerr(`/${kind === "series" ? "tv" : "movie"}/${title.tmdbId}`).then((x) => x.originalLanguage ?? "nothing", () => "no answer")
+  return tmdb === "en" ? "English" : `unclear, TMDB says ${tmdb}`
+}
+// One language under two names: "Portuguese (Brazil)", or what Sonarr and Radarr call it against what a track's code is called.
+const SAME_LANGUAGE = { "Norwegian Bokmål": "Norwegian", "Norwegian Nynorsk": "Norwegian", Bangla: "Bengali", Filipino: "Tagalog", Cantonese: "Chinese", "Mandarin Chinese": "Chinese", Flemish: "Dutch" }
+const baseLanguage = (name) => { const base = String(name ?? "").split(" (")[0]; return SAME_LANGUAGE[base] ?? base }
+const knownLanguage = (name) => Boolean(name) && name !== "Unknown" && !name.startsWith("unclear")
+const trackLanguage = (t) => (/^[a-z]{2,3}$/i.test(t?.Language ?? "") && !NO_LANGUAGE.includes(t.Language.toLowerCase()) ? LANGUAGE_NAMES.of(t.Language) : null)
+
+// A release's name lists its languages but not which one plays first.
+function releaseLanguageNote(languages, original) {
+  if (!knownLanguage(original) || !languages?.length || languages.every((l) => baseLanguage(l) === baseLanguage(original))) return null
+  return languages.some((l) => baseLanguage(l) === baseLanguage(original))
+    ? `It lists ${languages.join(" and ")}, and may start in a dub: the original language is ${original}. Once it's on the shelf, media_request_status says which one it starts in; check before saying it's ready.`
+    : `It lists only ${languages.join(" and ")}, not ${original}, the original language. Tell them before they press play.`
+}
+
+const STARTS_IN_FILES = 20 // the newest imports, which is what somebody is waiting for
+const STARTS_IN_MS = 8000 // the agent's own wait for this tool is 30 seconds, and the rest of the answer matters more
+
+/** The audio and subtitle Jellyfin starts a title's newest imports with, for each person, and what to tell them when it isn't the original language. */
+async function startsIn(kind, title) {
+  if (!JELLYFIN.url || !JELLYFIN.apiKey || !title?.title) return null
+  const notKnown = (why) => ({ not_known: why })
+  let timer
+  const late = new Promise((done) => { timer = setTimeout(() => done(notKnown("Jellyfin took too long to answer, so what it starts with wasn't checked.")), STARTS_IN_MS) })
+  const read = readStartsIn(kind, title, notKnown).catch((e) => notKnown(`What it starts with couldn't be read: ${String(e?.message ?? e).slice(0, 200)}`))
+  try { return await Promise.race([read, late]) } finally { clearTimeout(timer) }
+}
+
+// The files Sonarr or Radarr has for a title, newest import first, each named the way people name it.
+async function importedFiles(kind, title) {
+  if (kind === "movie") return title.movieFile ? [{ file: basename(title.movieFile.relativePath ?? title.movieFile.path ?? ""), name: title.title }] : []
+  const [files, episodes] = await Promise.all([sonarr("/episodefile", { query: { seriesId: title.id }, timeoutMs: STARTS_IN_MS }), sonarr("/episode", { query: { seriesId: title.id }, timeoutMs: STARTS_IN_MS })])
+  return [...files].sort((x, y) => String(y.dateAdded ?? "").localeCompare(String(x.dateAdded ?? "")))
+    .map((f) => ({ file: basename(f.relativePath ?? f.path ?? ""), name: episodes.filter((e) => e.episodeFileId === f.id).map(sxe).join("+") || basename(f.relativePath ?? f.path ?? "") }))
+}
+
+async function readStartsIn(kind, title, notKnown) {
+  const ask = (path, query) => jellyfin(path, { query, timeoutMs: STARTS_IN_MS })
+  const itemsOf = async (path, query) => (await ask(path, query))?.Items ?? []
+  const type = kind === "series" ? "Series" : "Movie"
+  const byId = (j) => [["Tmdb", title.tmdbId], ["Tvdb", title.tvdbId]].some(([name, id]) => Boolean(id) && String(j.ProviderIds?.[name] ?? "") === String(id))
+  const find = async () => {
+    const all = { IncludeItemTypes: type, Recursive: true, Fields: "ProviderIds" }
+    // Jellyfin's search only finds the name as it spells it itself, so when that misses, look through every title for the id.
+    return (await itemsOf("/Items", { ...all, searchTerm: title.title, Limit: 25 })).find(byId) ?? (await itemsOf("/Items", all)).find(byId)
+  }
+  const [original, item, users, imported] = await Promise.all([originalLanguage(kind, title), find(), ask("/Users"), importedFiles(kind, title)])
+  if (!item) return { original_language: original, ...notKnown("Jellyfin doesn't list this title, so what it starts with can't be read.") }
+  if (!imported.length) return { original_language: original, ...notKnown(`${kind === "series" ? "Sonarr" : "Radarr"} names no file for it.`) }
+  const wanted = imported.slice(0, STARTS_IN_FILES)
+  const fileOf = (x) => basename(x.Path ?? "")
+  const listed = kind === "series" ? await itemsOf("/Items", { ParentId: item.Id, IncludeItemTypes: "Episode", Recursive: true, IsMissing: false, Fields: "Path" }) : [item]
+  const ids = kind === "series" ? wanted.map((w) => listed.find((j) => fileOf(j) === w.file)?.Id).filter(Boolean) : [item.Id]
+  // The API key sees every library, so who can open this one is worked out here. Unknown counts as yes.
+  const viewers = (users ?? []).filter((u) => !u.Policy?.IsDisabled)
+  let library = null
+  if (viewers.some((u) => u.Policy?.EnableAllFolders === false)) {
+    const path = kind === "series" ? listed.find((j) => ids.includes(j.Id))?.Path : (await itemsOf("/Items", { Ids: item.Id, Fields: "Path" }))[0]?.Path
+    library = (await ask("/Library/VirtualFolders").catch(() => null))?.find((v) => (v.Locations ?? []).some((at) => path?.startsWith(`${at.replace(/\/$/, "")}/`)))?.ItemId ?? null
+  }
+  const people = viewers.filter((u) => u.Policy?.EnableAllFolders !== false || !library || (u.Policy.EnabledFolders ?? []).includes(library))
+  if (!people.length) return { original_language: original, ...notKnown("Nobody on Jellyfin can open this library.") }
+  // Jellyfin picks by each person's language settings, and, while it remembers their choices, by the track they last
+  // played that file with. So only people who both share settings and have remembering off can be asked as one.
+  const groups = new Map()
+  for (const u of people) {
+    const c = u.Configuration ?? {}
+    const forgets = c.RememberAudioSelections === false && c.RememberSubtitleSelections === false
+    const key = forgets ? JSON.stringify([c.AudioLanguagePreference || null, c.PlayDefaultAudioTrack ?? null, c.SubtitleLanguagePreference || null, c.SubtitleMode ?? null]) : u.Id
+    groups.set(key, [...(groups.get(key) ?? []), u])
+  }
+  const answers = ids.length ? await Promise.all([...groups.values()].map(async (group) => ({ group, items: await itemsOf(`/Users/${group[0].Id}/Items`, { Ids: ids.join(","), Fields: "MediaSources" }) }))) : []
+  const ways = new Map()
+  const unread = []
+  for (const w of wanted) {
+    const perWay = new Map() // for this one file: how it starts, and for whom
+    for (const { group, items } of answers) {
+      const source = items.flatMap((j) => j.MediaSources ?? []).find((m) => fileOf(m) === w.file)
+      if (!source) continue
+      const key = JSON.stringify(howItStarts(source, original))
+      perWay.set(key, [...(perWay.get(key) ?? []), ...group.map((u) => u.Name)])
+    }
+    if (!perWay.size) unread.push(w.name)
+    for (const [way, names] of perWay) {
+      const who = names.length === people.length ? "everyone" : names.sort()
+      const key = JSON.stringify([way, who])
+      ways.set(key, { ...JSON.parse(way), files: [...(ways.get(key)?.files ?? []), w.name], for: who })
+    }
+  }
+  const names = (list) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""}`
+  const starts = [...ways.values()]
+  const told = starts.filter((w) => w.is_original === false).map((w) => {
+    const many = w.files.length > 1
+    const other = w.original_in_file ? `They can pick ${original} under Audio while it plays.`
+      : w.original_in_file === null ? "Another audio track has no language label, so it may be the original." : `There is no ${original} audio in ${many ? "those files" : "the file"}.`
+    return `${kind === "series" ? names(w.files) : "It"} ${many ? "start" : "starts"} in ${w.audio}${w.subtitle ? ` with ${w.subtitle} subtitles` : ""}${w.for === "everyone" ? "" : ` for ${w.for.join(", ")}`}, not ${original}, the original language. ${other}`
+  })
+  return { original_language: original, files_checked: wanted.length - unread.length, ...(imported.length > wanted.length ? { newest_of: imported.length } : {}), starts,
+    ...(unread.length ? { not_known: `Jellyfin hasn't read ${kind === "series" ? names(unread) : "the newest file"} yet, so it can't be played or checked there. Look again before saying it's ready.` } : {}),
+    ...(told.length ? { tell_them: `Say this before they press play: ${told.join(" ")}` } : {}) }
+}
+
+function howItStarts(source, original) {
+  const streams = source.MediaStreams ?? []
+  const audio = streams.filter((t) => t.Type === "Audio")
+  const starts = trackLanguage(audio.find((t) => t.Index === source.DefaultAudioStreamIndex))
+  const subtitle = streams.find((t) => t.Type === "Subtitle" && t.Index === source.DefaultSubtitleStreamIndex)
+  const isOriginal = (language) => baseLanguage(language) === baseLanguage(original)
+  const languages = audio.map(trackLanguage)
+  return { audio: starts, subtitle: subtitle ? `${trackLanguage(subtitle) ?? "unlabelled"}${subtitle.IsForced ? " (forced)" : ""}` : null,
+    is_original: starts && knownLanguage(original) ? isOriginal(starts) : null,
+    original_in_file: !knownLanguage(original) ? null : languages.some((l) => l && isOriginal(l)) ? true : languages.includes(null) ? null : false }
+}
+
 // ------------------------------------------------------- tool: play/resolve
 
 export async function mediaPlayOrResolve(a) {
@@ -942,6 +1071,7 @@ export async function mediaPlayOrResolve(a) {
     episodes_total: status.file.episodes_total ?? null,
     path: status.file.path,
     size_bytes: status.file.size_bytes,
+    ...(status.file.starts_in ? { starts_in: status.file.starts_in } : {}),
     play_url: onShelf && JELLYFIN_WEB ? `${JELLYFIN_WEB}/web/index.html#!/search.html?query=${encodeURIComponent(status.request.title ?? "")}` : null,
     diagnosis: status.diagnosis,
   }
@@ -1433,7 +1563,7 @@ function releaseRow(kind, r) {
   const row = {
     guid: r.guid, indexer_id: r.indexerId ?? null, indexer: r.indexer ?? null, title: r.title ?? null, size_bytes: r.size ?? null,
     seeders: r.seeders ?? null, age_days: r.age ?? null, quality: r.quality?.quality?.name ?? null, protocol: r.protocol ?? null,
-    rejected: Boolean(r.rejected), rejections, blocklisted: rejections.some((x) => /blocklist/i.test(x)),
+    languages: languageNames(r.languages), rejected: Boolean(r.rejected), rejections, blocklisted: rejections.some((x) => /blocklist/i.test(x)),
   }
   if (kind === "series") {
     return { ...row, full_season: Boolean(r.fullSeason), parsed_season: r.seasonNumber ?? null, parsed_episodes: r.episodeNumbers ?? [],
@@ -1508,7 +1638,7 @@ export async function mediaReleaseSearch(a) {
   const unique = (Array.isArray(raw) ? raw : []).filter((r) => (seen.has(r.guid) ? false : seen.add(r.guid)))
   // Sonarr's override grab needs the release's own quality and languages objects back.
   const rawByGuid = new Map(unique.map((r) => [r.guid, r]))
-  const limits = await sizeLimits(a.kind, serviceId).catch(() => [])
+  const [limits, original] = await Promise.all([sizeLimits(a.kind, serviceId).catch(() => []), getItem(a.kind, serviceId).then((t) => originalLanguage(a.kind, t), () => null)])
   let rows = unique.map((r) => ({ ...releaseRow(a.kind, r), ...(overLimit(r, limits) ? { over_size_limit: true } : {}) }))
   const total = rows.length
   const tooBig = onlyOverLimit(rows.map((row) => ({ ...row, about_size: row.rejections.length > 0 && row.rejections.every((x) => isAboutSize(x, limitFor(rawByGuid.get(row.guid), limits))) })))
@@ -1520,10 +1650,10 @@ export async function mediaReleaseSearch(a) {
   const limit = Math.min(Math.max(Number(a.limit) || 40, 1), 100)
   for (const r of rows) {
     const source = rawByGuid.get(r.guid)
-    cacheRelease(`${a.kind}:${r.guid}`, { ...r, service_id: serviceId, season_number: a.season_number ?? null,
+    cacheRelease(`${a.kind}:${r.guid}`, { ...r, service_id: serviceId, season_number: a.season_number ?? null, original_language: original,
       quality_raw: source?.quality ?? null, languages_raw: source?.languages ?? null })
   }
-  return { kind: a.kind, service_id: serviceId, ...(early ? { not_out_yet: early } : {}), ...(tooBig ? { only_over_size_limit: tooBig } : {}), total_found: total, matched: rows.length, releases: rows.slice(0, limit) }
+  return { kind: a.kind, service_id: serviceId, ...(early ? { not_out_yet: early } : {}), ...(tooBig ? { only_over_size_limit: tooBig } : {}), original_language: original, total_found: total, matched: rows.length, releases: rows.slice(0, limit) }
 }
 
 export async function mediaReleaseGrab(a) {
@@ -1559,7 +1689,9 @@ export async function mediaReleaseGrab(a) {
     }
   }
   const res = await arrFor(a.kind)("/release", { method: "POST", body })
+  const otherLanguage = releaseLanguageNote(cached.languages, cached.original_language)
   return { result: "grabbed", kind: a.kind, title: cached.title, seeders: cached.seeders, waiting_for_seeders: cached.seeders === 0,
+           ...(otherLanguage ? { language_note: otherLanguage } : {}),
            ...(cached.over_size_limit ? { over_size_limit: `This copy is ${sizeGb(cached.size_bytes)} GB${cached.mapped_episodes?.length > 1 ? ` for ${cached.mapped_episodes.length} episodes` : ""}, over the size limit. It was taken because it was picked by hand; the limit still holds for everything else.${cached.full_season ? "" : ` If the shelf already has a copy of the same quality within the limit, ${a.kind === "series" ? "Sonarr" : "Radarr"} keeps that one and does not import this.`}` } : {}), request: body,
            response: { approved: res?.approved ?? null, rejected: res?.rejected ?? null, rejections: res?.rejections ?? [], download_id: res?.downloadId ?? null } }
 }
@@ -3220,13 +3352,7 @@ async function dubbedFiles(kind, serviceId) {
     file: f.path.slice(dirname(t.path).length + 1), audio: (f.mediaInfo?.audioLanguages ?? "").split("/") })))).flat()
     .filter((f) => serviceId !== undefined || (f.audio.some((l) => ENGLISH_TAGS.includes(l)) && f.audio.some((l) => !ENGLISH_TAGS.includes(l) && !NO_LANGUAGE.includes(l))))
   // As the plugin decides it: English only when TMDB agrees.
-  const madeIn = new Map(await inTens([...new Set(found.map((f) => f.title))], async (t) => {
-    const name = t.originalLanguage?.name ?? null
-    if (name !== "English") return [t, name]
-    if (!t.tmdbId) return [t, "unclear, not on TMDB"]
-    const tmdb = await seerr(`/${kind === "series" ? "tv" : "movie"}/${t.tmdbId}`).then((x) => x.originalLanguage ?? "nothing", () => "no answer")
-    return [t, tmdb === "en" ? "English" : `unclear, TMDB says ${tmdb}`]
-  }))
+  const madeIn = new Map(await inTens([...new Set(found.map((f) => f.title))], async (t) => [t, await originalLanguage(kind, t)]))
   return found.map(({ title: t, ...f }) => ({ kind, title: t.title, service_id: t.id, made_in: madeIn.get(t), ...f }))
 }
 const startsInAnother = (f) => !ENGLISH_TAGS.includes(f.audio[0])
@@ -3337,7 +3463,7 @@ const TOOL_LIST = [
   {
     name: "media_request_status",
     annotations: { readOnlyHint: true },
-    description: "One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports.",
+    description: "One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string", description: "e.g. jellyseerr:42" },
       tmdb_id: { type: "number" },
@@ -3362,7 +3488,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_play_or_resolve",
-    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path). If it is not playable you get the same diagnosis block explaining why.",
+    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check. If it is not playable you get the same diagnosis block explaining why.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
     } },
@@ -3457,7 +3583,7 @@ const TOOL_LIST = [
     name: "media_release_search",
     annotations: { readOnlyHint: true },
     _meta: { [TIMEOUT_META_KEY]: 240_000 },
-    description: "Interactive release search for a series or movie already in the library: what the indexers offer and how Sonarr/Radarr parsed each release (full_season, parsed_season, parsed_episodes, mapped_episodes), whether it is rejected and why, and whether it is blocklisted. Series: give season_number or episode_ids. Can take a minute or more. `query` filters returned titles. Use it when the automatic search found nothing: compare each release title with its parse, the scene_code from media_episodes and the blocklist, then grab with media_release_grab.",
+    description: "Interactive release search for a series or movie already in the library: what the indexers offer and how Sonarr/Radarr parsed each release (full_season, parsed_season, parsed_episodes, mapped_episodes), its languages, whether it is rejected and why, and whether it is blocklisted. original_language is the title's own: prefer a release in that language alone, because one that also lists a dub may start in the dub. A name that gives no language is listed as the original, so look for MULTi or DUAL in the title too. Series: give season_number or episode_ids. Can take a minute or more. `query` filters returned titles. Use it when the automatic search found nothing: compare each release title with its parse, the scene_code from media_episodes and the blocklist, then grab with media_release_grab.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
       service_id: { type: "number", description: "Sonarr series id or Radarr movie id." },
