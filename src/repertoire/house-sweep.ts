@@ -228,18 +228,37 @@ const nameOf = (service: "sonarr" | "radarr", item: Dict): string =>
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
+interface OnShelf { has: boolean; code: string }
+const episodeCode = (episode: Dict): string => `S${String(num(episode.seasonNumber)).padStart(2, "0")}E${String(num(episode.episodeNumber)).padStart(2, "0")}`
+
 /**
- * Whether the library holds a copy of each finished download, by episode or film id. Asked of the library, because a queue row
+ * Whether the library holds a copy of each finished download, by episode or film id, and which episode it is. Asked of the library, because a queue row
  * keeps the episode or film as it was when Sonarr or Radarr first saw the download, and Radarr's leaves hasFile out. One that can't be read is left out.
  */
-async function copiesOnShelf(service: "sonarr" | "radarr", creds: ArrCredentials, queued: Dict[], fetchImpl: typeof fetch): Promise<Map<number | null, boolean>> {
+async function copiesOnShelf(service: "sonarr" | "radarr", creds: ArrCredentials, queued: Dict[], fetchImpl: typeof fetch): Promise<Map<number | null, OnShelf>> {
   const ids = new Set(queued.filter((item) => (num(item.sizeleft) ?? 0) === 0).map((item) => num(service === "sonarr" ? item.seriesId : item.movieId)).filter((id) => id !== null))
   const read = await Promise.allSettled([...ids].map((id) => arrGet(service, creds, service === "sonarr" ? `/episode?seriesId=${id}` : `/movie/${id}`, fetchImpl)))
   const found = read.flatMap((answer) => (answer.status === "rejected" ? [] : service === "sonarr" ? records(answer.value) : [dict(answer.value)]))
-  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), one.hasFile === true]))
+  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), { has: one.hasFile === true, code: episodeCode(one) }]))
 }
 
-function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, boolean>, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
+/** The episodes a refused download's line names before it only counts them. */
+const EPISODES_NAMED = 5
+
+/**
+ * What the shelf holds of one refused download, whose rows are one film, one episode, or each episode of a pack. The words are empty
+ * when it isn't known. A pack also gives the episodes with no other copy, so that he is told again when those change.
+ */
+function shelfOf(rows: Dict[], service: "sonarr" | "radarr", onShelf: ReadonlyMap<number | null, OnShelf>): { words: string; missing: string } {
+  const known = rows.map((row) => onShelf.get(num(service === "sonarr" ? row.episodeId : row.movieId)))
+  const missing = known.flatMap((one) => (one && !one.has ? [one.code] : [])).sort((a, b) => a.localeCompare(b, "en", { numeric: true }))
+  if (missing.length === 0) return { words: known.includes(undefined) ? "" : rows.length > 1 ? ", and a copy of every episode is already there" : ", and a copy is already there", missing: "" }
+  if (rows.length === 1) return { words: ", and no other copy is there", missing: "" }
+  const more = missing.length - EPISODES_NAMED
+  return { words: `, and no other copy is there of ${missing.slice(0, EPISODES_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`, missing: `:${missing.join()}` }
+}
+
+function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
@@ -248,6 +267,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const inFlight = new Set<number>()
   const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
   const testDownloads = testDownloadIds(grabsPayload)
+  const toldDownloads = new Set<string>()
   for (const item of items) {
     const queueId = num(item.id)
     if (queueId === null) continue
@@ -267,21 +287,27 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const percent = size > 0 ? Math.round(((size - left) / size) * 100) : 0
     const name = nameOf(service, item)
     if (problem === null && !importBlocked) { moving.push(`${name}, ${percent}% downloaded`); continue }
+    if (importBlocked) importProblems += 1
+    else stalled += 1
+    // Sonarr gives a season pack one row for each episode, and the owner has one download to settle.
+    const download = lower(item.downloadId)
+    if (toldDownloads.has(download)) continue
+    if (download) toldDownloads.add(download)
+    const rows = download ? items.filter((row) => num(row.id) !== null && lower(row.downloadId) === download) : [item]
+    // Sonarr doesn't keep its rows in one order, so the lowest id is the one that stays the same between sweeps.
+    const firstId = Math.min(...rows.map((row) => num(row.id)!))
     const release = clip(text(item.title), 80)
-    const refs = { service, queueId }
+    const refs = { service, queueId: firstId }
     if (importBlocked) {
-      importProblems += 1
-      const id = `imports:${service}:${queueId}`
-      const hasFile = onShelf.get(num(service === "sonarr" ? item.episodeId : item.movieId))
-      const shelf = hasFile === undefined ? "" : hasFile ? ", and a copy is already there" : ", and no other copy is there"
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, importState) })
+      const id = `imports:${service}:${firstId}`
+      const shelf = shelfOf(rows, service, onShelf)
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`) })
       continue
     }
-    stalled += 1
-    const id = `downloads:${service}:${queueId}`
+    const id = `downloads:${service}:${firstId}`
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
     const fix = subjectId === null ? undefined
-      : service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [queueId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
+      : service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: fix ? "fix" : "owner", fix, fingerprint: fingerprintOf(id, "stuck"),
@@ -632,7 +658,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     try {
       const sonarr = service === "sonarr"
       const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
-        arrGet(service, creds, sonarr ? "/queue?pageSize=200&includeSeries=true" : "/queue?pageSize=200&includeMovie=true", fetchImpl),
+        arrGet(service, creds, sonarr ? "/queue?pageSize=1000&includeSeries=true" : "/queue?pageSize=1000&includeMovie=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
         arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
