@@ -82,7 +82,7 @@ describe("media MCP: a stuck partial download is replaced without asking", () =>
     breaksOff("http://jellyfin/Users", new DOMException("The operation was aborted due to timeout", "TimeoutError"))
     await expect(mod.mediaWatchHistory({ user: "alex" })).rejects.toMatchObject({ code: "jellyfin_unreachable", message: "jellyfin started to answer and didn't finish: timeout" })
     breaksOff("http://radarr/api/v3/command", new Error("terminated"))
-    await expect(mod.mediaSearchNow({ kind: "movie", service_id: 812 })).rejects.toMatchObject({ code: "radarr_reply_cut_short", message: "radarr started to answer and didn't finish: terminated" })
+    await expect(mod.mediaSearchNow({ kind: "movie", service_id: 812 })).rejects.toMatchObject({ code: "radarr_reply_cut_short", message: "radarr started to answer and didn't finish: terminated. It may have made the change already, so look before asking for it again." })
   })
 
   it("a series: leaves the partial in place while no seeded copy exists", async () => {
