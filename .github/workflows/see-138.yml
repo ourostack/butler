@@ -8,7 +8,10 @@ jobs:
   folders:
     if: contains(github.event.head_commit.message, '[folders]')
     name: shared folders, ${{ matrix.path }}
-    strategy: { fail-fast: false, matrix: { path: ["99", "102", "99 101 102"] } }
+    strategy:
+      fail-fast: false
+      matrix:
+        path: ${{ fromJSON(contains(github.event.head_commit.message, '[one]') && '["102"]' || '["99","102","99 101 102"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -25,6 +28,7 @@ jobs:
         if: always()
         run: |
           sudo docker logs --tail 60 ouro-butler 2>&1 | cut -c1-400 || true
+          sudo tail -n 60 /srv/see/out/health.txt /srv/see/out/butler.log /srv/see/out/gateway.log 2>/dev/null | cut -c1-900 || true
           sudo tail -n 40 /srv/telegram.log /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
           sudo chmod -R a+rX /srv/see/out
       - uses: actions/upload-artifact@v4

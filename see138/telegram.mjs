@@ -7,6 +7,7 @@ const json = (res, o, c = 200) => { res.writeHead(c, { "Content-Type": "applicat
 https.createServer({ key: fs.readFileSync("/srv/tls/key.pem"), cert: fs.readFileSync("/srv/tls/cert.pem") }, async (req, res) => {
   const u = new URL(req.url, "https://x"), m = u.pathname.match(/^\/bot[^/]+\/(\w+)$/)?.[1]; if (!m) return json(res, { ok: false, description: "Not Found", error_code: 404 }, 404)
   const b = { ...Object.fromEntries(u.searchParams), ...(req.method === "POST" ? await read(req) : {}) }, ok = (result) => json(res, { ok: true, result })
+  if (m !== "getUpdates" || !globalThis.polled) console.log(new Date().toISOString(), m); if (m === "getUpdates") globalThis.polled = true
   if (m === "getMe") return ok({ id: 1, is_bot: true, first_name: "Butler", username: "see_test_bot" })
   if (m === "getUpdates") { while (b.offset && queue[0]?.update_id < +b.offset) queue.shift(); const end = Date.now() + Math.min(+(b.timeout ?? 0), 20) * 1000; while (!queue.length && Date.now() < end && !res.destroyed) await sleep(200); return ok(queue.slice(0, 50)) }
   if (m === "sendMessage" || m === "sendPhoto" || m === "sendDocument") { const x = { message_id: ++message, at: Date.now(), method: m, chat: String(b.chat_id), text: b.text ?? b.caption ?? "", markup: b.reply_markup }; sent.push(x); return ok({ message_id: message, date: Math.floor(Date.now() / 1000), chat: { id: +b.chat_id, type: "private" }, from: { id: 1, is_bot: true, first_name: "Butler" }, text: x.text }) }
