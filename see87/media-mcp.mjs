@@ -3031,6 +3031,7 @@ import re
 import struct
 import subprocess
 import urllib.request
+from collections import Counter
 
 from unmanic.libs.unplugins.settings import PluginSettings
 
@@ -3488,10 +3489,12 @@ def finish(data, cached, source):
             return
         fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
         came, streams = probe(source)["streams"], probe(made)["streams"]
-        spoken = lambda found: [language(s) for s in found if s.get("codec_type") == "audio"]
-        asides = [language(s) for s in came if s.get("codec_type") == "audio" and aside(s)]
-        # With fewer tracks in its language, another step may have taken the commentary out.
-        hidden = lost(came, streams) and all(spoken(streams).count(code) >= spoken(came).count(code) for code in asides)
+        code = lambda s: "" if language(s) in UNTAGGED else language(s)
+        count = lambda found, only: Counter(code(s) for s in found if s.get("codec_type") == "audio" and only(s))
+        every = lambda s: True
+        # Another step may take a commentary out. One that lost only its mark is still there: more marks went than tracks.
+        gone = count(came, every) - count(streams, every)
+        hidden = any(marks > gone[c] for c, marks in (count(came, aside) - count(streams, aside)).items())
         recall(came, streams)
         if not (plan(streams) or renamed(streams) or arrived(came, streams, True) or arrived(came, streams, False)):
             return
