@@ -65,7 +65,7 @@ describe("the Butler's tools", () => {
     const words = (definitions: readonly ToolDefinition[]) => definitions.filter((definition) => definition.tool.function.name === "shell").map((definition) => definition.tool.function.description)
     const relationship = (role: ProductRelationshipRole) => input({ channel: "telegram", relationshipScoped: true, core: [shell], context: { agentName: "butler", relationshipAuthorization: { profileId: product.relationships![role], advertisedToolNames: [] } } })
     for (const turn of [input({ core: [shell] }), input({ channel: "cli", core: [shell] }), relationship("owner"), relationship("agentPeer")]) {
-      expect(words(selectButlerTools(turn))).toEqual([expect.stringMatching(/^Run a command\. .*shared? .*with you/u)])
+      expect(words(selectButlerTools(turn))).toEqual([expect.stringMatching(/^Run a command\. .*share[sd] .*with you/u)])
     }
     expect(words(selectButlerTools(relationship("household")))).toEqual([])
     const media = fs.mkdtempSync(path.join(os.tmpdir(), "butler-media-"))
@@ -74,7 +74,9 @@ describe("the Butler's tools", () => {
     expect(words([withSharedFolders(shell, media)])).toEqual([none])
     expect(words([withSharedFolders(shell, path.join(media, "missing"))])).toEqual([none])
     fs.mkdirSync(path.join(media, "tv")); fs.mkdirSync(path.join(media, "films")); fs.writeFileSync(path.join(media, "note"), "")
-    expect(words([withSharedFolders(shell, media)])).toEqual(["Run a command. The owner shares these folders of his films and shows with you, to read: /media/films, /media/tv. ffprobe shows a file's audio and subtitle tracks."])
+    expect(words([withSharedFolders(shell, media)])).toEqual(["Run a command. The owner shares these folders with you, to read: /media/films, /media/tv. ffprobe shows a video's audio and subtitle tracks."])
+    fs.chmodSync(path.join(media, "tv"), 0)
+    expect(words([withSharedFolders(shell, media)])).toEqual(["Run a command. The owner shares these folders with you, to read: /media/films. ffprobe shows a video's audio and subtitle tracks. The owner shares these, but their permissions on the server don't let you open them: /media/tv."])
     expect(withSharedFolders(shell, media).handler).toBe(shell.handler)
   })
 
