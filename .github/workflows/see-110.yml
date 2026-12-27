@@ -241,7 +241,7 @@ jobs:
         with: { name: "${{ github.job }}-${{ matrix.c[0] }}-${{ matrix.c[1] }}-${{ strategy.job-index }}", path: /srv/see/out }
   slow:
     if: contains(github.event.head_commit.message, '[slow]')
-    name: slow answers on alpha.106
+    name: slow answers on alpha.114
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     continue-on-error: true
@@ -250,7 +250,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: see110/pull.sh vaultwarden/server:1.38.0-alpine
-      - run: sudo -E env "PATH=$PATH" bash see110/house.sh 106
+      - run: sudo -E env "PATH=$PATH" bash see110/house.sh 114
       - name: Look
         continue-on-error: true
         run: |
