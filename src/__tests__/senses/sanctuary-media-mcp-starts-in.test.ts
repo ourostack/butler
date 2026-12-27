@@ -299,7 +299,7 @@ describe("media MCP: the language a title starts in", () => {
     it("says a title only Jellyfin has wasn't checked", async () => {
       jellyfinTitles = [{ Id: "j9", Type: "Series", Name: "Kite", ProviderIds: { Tmdb: "5" } }]
       found = []
-      expect((await find({ query: "Kite" })).before_saying_ready).toBe("Kite: Sonarr doesn't have it, only Jellyfin does, so the language it starts in wasn't checked.")
+      expect((await find({ query: "Kite" })).before_saying_ready).toBe("Kite: It was found only in Jellyfin, so the language it starts in wasn't checked.")
     })
 
     it("a similar name doesn't hide the show they know by another name", async () => {
@@ -312,7 +312,7 @@ describe("media MCP: the language a title starts in", () => {
       expect((await find()).before_saying_ready).toContain("S02E02 starts in Italian, and the original language isn't certain (unclear, TMDB says no answer).")
       tmdb = { originalLanguage: "en" }
       filesFor = () => [1, 2].map((n) => episodeOf(n, [audio(1), audio(2, "eng")], 1))
-      expect((await find()).before_saying_ready).toBe("The Kite Show (2019): S02E02, S02E01 start with an audio track that has no language label.")
+      expect((await find()).before_saying_ready).toBe("The Kite Show (2019): Jellyfin doesn't say which language S02E02, S02E01 start in.")
     })
 
     it("keeps to the years they asked for", async () => {
@@ -321,16 +321,36 @@ describe("media MCP: the language a title starts in", () => {
       expect(await find({ year_range: [1950, 1960] })).not.toHaveProperty("before_saying_ready")
     })
 
-    it("a Jellyfin that hangs costs the search 13 seconds, not the answer", async () => {
+    it("doesn't warn about another show when the library has never had the one they named", async () => {
+      jellyfinTitles = []
+      found = [{ id: 5, mediaType: "movie", title: "Kite", releaseDate: "2001-01-01" }]
+      expect((await find({ query: "kite" })).before_saying_ready).toMatch(HINT)
+    })
+
+    it("a year they gave has to fit", async () => {
+      shows = [{ ...show, id: 190, year: 1978, tmdbId: 5, tvdbId: 5, statistics: { episodeFileCount: 0 } }, show]
+      expect((await find({ query: "The Kite Show (1978)" })).before_saying_ready).toMatch(HINT)
+      expect((await find({ query: "The Kite Show (2019)" })).before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
+    })
+
+    it("a show found only by its description is a guess, and one Jellyseerr finds too is warned about once", async () => {
+      show.overview = "A dragonfly learns to fly."
+      jellyfinTitles = [{ Id: "j1", Name: "Kite Show, The", ProviderIds: { Tmdb: "83867" } }]
+      expect((await find({ query: "dragonfly documentary" })).before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
+      found = [{ id: 5, mediaType: "movie", title: "Dragonfly", releaseDate: "2002-01-01" }]
+      expect((await find({ query: "dragonfly" })).before_saying_ready).toMatch(HINT)
+    })
+
+    it("still answers when Jellyfin hangs", async () => {
       const answers = globalThis.fetch
-      vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://jellyfin/") ? new Promise((_, no) => init?.signal?.addEventListener("abort", () => no(new Error("aborted")))) : answers(url, init)))
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      const within = AbortSignal.timeout.bind(AbortSignal)
+      vi.spyOn(AbortSignal, "timeout").mockImplementation(() => within(20))
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://jellyfin/") ? new Promise((_, no) => init.signal.addEventListener("abort", () => no(init.signal.reason))) : answers(url, init)))
       try {
-        const asked = find()
-        await vi.advanceTimersByTimeAsync(5000)
-        await vi.advanceTimersByTimeAsync(8000)
-        expect((await asked).before_saying_ready).toMatch(/^The Kite Show \(2019\): (Jellyfin took too long|What it starts with couldn't be read)/u)
-      } finally { vi.useRealTimers() }
-    }, 20_000)
+        const answer = await find()
+        expect(answer.items[0].on_shelf).toBe(true)
+        expect(answer.before_saying_ready).toMatch(/^The Kite Show \(2019\): What it starts with couldn't be read/u)
+      } finally { vi.restoreAllMocks() }
+    })
   })
 })

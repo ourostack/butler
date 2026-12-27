@@ -474,16 +474,23 @@ async function languageOfFound(a, resolution, items, library) {
   const [lo, hi] = a.year_range ?? []
   const inYears = (c) => !c.year || ((!lo || c.year >= lo) && (!hi || c.year <= hi))
   const onShelf = (c) => c.has_file || c.in_jellyfin
+  // Sonarr names a remake with its year, "The Kite Show (2019)", and that is the same title. A year they gave has to fit.
+  const year = Number(/\(((?:19|20)\d{2})\)\s*$/u.exec(a.query)?.[1]) || null
+  const named = (c) => bareTitle(c.title) === bareTitle(a.query) && sameYear(c.year, year)
   const matches = resolution.library_matches.filter(inYears)
   const titled = matches.filter((m) => m.match !== "subject")
-  // Sonarr names a remake with its year, "The Kite Show (2019)", and that is the same title.
-  const exact = titled.filter((m) => m.match === "exact" || bareTitle(m.title) === bareTitle(a.query))
+  // From the whole library: a name typed with its year isn't a match for the same title without one.
+  const exact = [...library.filter(inYears), ...titled.filter((m) => !m.service_id)].filter(named)
+  const isExact = (c) => exact.some((e) => candidateKey(e) === candidateKey(c))
   // Jellyseerr also finds a title by its other names, which the library doesn't know.
   const isSame = (i, c) => i.kind === c.kind && ((i.tmdb_id && i.tmdb_id === c.tmdb_id) || (i.tvdb_id && i.tvdb_id === c.tvdb_id))
   const otherNames = library.filter((c) => !titled.some((m) => candidateKey(m) === candidateKey(c)) && items.some((i) => i.on_shelf && isSame(i, c)))
-  const near = [...(titled.length ? titled : matches).filter((m) => !exact.includes(m)), ...otherNames].filter(onShelf)
-  const meant = exact.length ? exact.filter(onShelf) : near
-  if (!meant.length && !near.length) return null
+  const near = [...titled, ...otherNames].filter((c) => onShelf(c) && !isExact(c))
+  // The title they named may be one the library doesn't have at all.
+  const elsewhere = !exact.length && items.some((i) => !i.on_shelf && named(i))
+  const meant = exact.length ? exact.filter(onShelf) : elsewhere ? [] : near
+  // A title found only by its description is a guess, so it's never answered for.
+  if (!meant.length && !near.length && !matches.some(onShelf)) return null
   // The very title they named isn't on the shelf, and another one is: a warning about that one would sound like an answer.
   if (!meant.length || meant.length > 2) return "On the shelf doesn't say which language a title starts in. Once you know which one they mean, media_request_status does."
   const said = await Promise.all(meant.map(async (m) => {
@@ -494,10 +501,10 @@ async function languageOfFound(a, resolution, items, library) {
 }
 
 async function languageOf(m) {
-  if (!m.service_id) return `${m.kind === "series" ? "Sonarr" : "Radarr"} doesn't have it, only Jellyfin does, so the language it starts in wasn't checked.`
+  if (!m.service_id) return "It was found only in Jellyfin, so the language it starts in wasn't checked."
   const entity = await arrFor(m.kind)(`/${m.kind === "series" ? "series" : "movie"}/${m.service_id}`, { timeoutMs: STARTS_IN_MS }).catch(() => null)
   if (!entity) return "Which language it starts in couldn't be read."
-  const { not_known, tell_them, not_certain } = await startsIn(m.kind, entity)
+  const { not_known, tell_them, not_certain } = await startsIn(m.kind, entity) ?? {}
   return [not_known, tell_them, not_certain].filter(Boolean).join(" ")
 }
 
@@ -1325,7 +1332,7 @@ async function readStartsIn(kind, title, notKnown) {
     const which = kind === "series" ? names(w.files) : "It"
     const whom = w.for === "everyone" ? "" : ` for ${w.for.join(", ")}`
     return w.audio ? `${which} ${many ? "start" : "starts"} in ${w.audio}${whom}, and the original language isn't certain${original ? ` (${original})` : ""}.`
-      : `${which} ${many ? "start" : "starts"}${whom} with an audio track that has no language label.`
+      : `Jellyfin doesn't say which language ${kind === "series" ? names(w.files) : "it"} ${many ? "start" : "starts"} in${whom}.`
   })
   return { original_language: original, files_checked: wanted.length - unread.length, ...(imported.length > wanted.length ? { newest_of: imported.length } : {}), starts,
     ...(unread.length ? { not_known: `Jellyfin hasn't read ${kind === "series" ? names(unread) : "the newest file"} yet, so it can't be played or checked there. Look again before saying it's ready.` } : {}),
@@ -4589,7 +4596,7 @@ const TOOL_LIST = [
   {
     name: "media_play_or_resolve",
     _meta: { [TIMEOUT_META_KEY]: 240_000 }, // a Sonarr that hangs is waited for more than once
-    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. reason which_title lists candidates: ask which, then call again with that one's id.",
+    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. reason which_title lists candidates: ask which, then call again with that one's id.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
       kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
