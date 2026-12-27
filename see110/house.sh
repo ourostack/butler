@@ -25,6 +25,7 @@ curl -sS --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://127.
 node -e 'process.stdout.write(`Aa1!${require("node:crypto").randomBytes(32).toString("base64url")}`)' | ouro vault create --agent "$AGENT" --email butler@butler.invalid --server http://127.0.0.1:8743 --store plaintext-file --secret-file /dev/stdin | tail -5
 printf 'stand-in-key-not-real' | ouro auth --agent "$AGENT" --provider anthropic --api-key-file /dev/stdin --base-url http://127.0.0.1:8787 </dev/stdin | tail -3
 for l in outward inner; do ouro check --agent "$AGENT" --lane $l </dev/null | tail -1; done
+for kv in unraidGraphqlUrl=http://127.0.0.1:8787/graphql unraidReadApiKey=stand-in-read unraidWriteApiKey=stand-in-write; do ouro vault config set --agent "$AGENT" --key "${kv%%=*}" --scope machine --value "${kv#*=}" </dev/null | tail -1; done
 ouro connect a2a --agent "$AGENT" </dev/null | head -4 || true
 node -e 'const fs=require("fs"),f=process.argv[1],c=JSON.parse(fs.readFileSync(f));c.senses.telegram.enabled=false;if(process.env.CREDS)c.mcpServers={...c.mcpServers,media:{...c.mcpServers?.media,command:"node",args:[`/home/ouro/AgentBundles/${process.argv[2]}.ouro/mcp/media-mcp.mjs`]}};fs.writeFileSync(f,JSON.stringify(c,null,2))' "$B/agent.json" "$AGENT"
 chown 10001:10001 "$B/agent.json"

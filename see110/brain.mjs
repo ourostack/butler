@@ -24,6 +24,7 @@ http.createServer((req, res) => {
   let b = ""; req.on("data", (d) => b += d).on("end", async () => {
     let body = {}; try { body = JSON.parse(b || "{}") } catch {}
     if (req.method !== "POST") { res.writeHead(200, { "Content-Type": "application/json" }); return res.end('{"ok":true,"data":[]}') }
+    if (req.url.includes("graphql")) { log({ graphql: String(b).slice(0, 300) }); res.writeHead(200, { "Content-Type": "application/json" }); return res.end('{"data":{"docker":{"containers":[{"id":"1","names":["/ouro-butler"],"state":"RUNNING","status":"Up"}]}}}') }
     const id = ++n, d = body.stream ? decide(body) : { say: "pong" }
     if (body.stream) log({ id, model: body.model, tools: body.tools?.length, last: flat(body.messages?.filter((x) => x.role === "user" && flat(x.content).trim()).at(-1)?.content).slice(-160), does: d.name ?? "text", args: d.args, why: d.why })
     if (d.wait) await sleep(d.wait * 1000)
