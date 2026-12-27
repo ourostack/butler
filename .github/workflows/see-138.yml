@@ -5,6 +5,21 @@ on:
 permissions:
   contents: read
 jobs:
+  says:
+    if: contains(github.event.head_commit.message, '[says]')
+    name: does a search say the language, on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [124, 125] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see138/up.sh ${{ matrix.v }} sonarr radarr jellyfin
+      - run: sudo -E env "PATH=$PATH" node see138/says.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "says-${{ matrix.v }}", path: /srv/see/out }
   folders:
     if: contains(github.event.head_commit.message, '[folders]')
     name: shared folders, ${{ matrix.path }}
