@@ -27,6 +27,10 @@ printf '#!/bin/bash\necho "{\\"key\\":\\"stand-in-unraid-key\\"}"\n' > /srv/shim
 printf '#!/bin/bash\nfor a in "$@"; do if [ "$a" = --api-key-file ]; then exec /usr/bin/docker "$@" --base-url http://127.0.0.1:8787; fi; done\nexec /usr/bin/docker "$@"\n' > /srv/shims/docker
 chmod 0755 /srv/shims /srv/shims/*
 curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh; sha256sum /tmp/ouro-butler-install.sh
+if [ "${STAGE2:-}" = 1 ]; then # The released installer's update leaves this file out, so every update stops. This adds it.
+  sed -i 's/^  stage_from_image sanctuary-butler-upgrade.mjs$/  stage_from_image sanctuary-butler-upgrade.mjs sanctuary-replay-gate.mjs/' /tmp/ouro-butler-install.sh
+  echo "ADDED TO THE UPDATE:"; grep -n 'upgrade.mjs sanctuary-replay-gate.mjs' /tmp/ouro-butler-install.sh
+fi
 if [ "${SEED:-}" = 1 ]; then # The released installer never makes the vault item runtime/config, and then no new install can finish. This one line makes it.
   sed -i '/--key unraidGraphqlUrl --scope machine/a ouro vault config set --agent "$AGENT" --key unraidGraphqlUrl --scope agent --value "$GRAPHQL_URL" >/dev/null' /tmp/ouro-butler-install.sh
   # Nor does it write down who his owner is, and his Telegram exits without that. This adds the record.
