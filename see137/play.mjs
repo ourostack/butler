@@ -1,22 +1,27 @@
 // Issue 137: asking to play what is on the shelf, requested or not.
 import fs from "node:fs"
-import { ask, addFilm, addShow, command, http, radarr, say, setupArr, sh, sonarr, until, W } from "./lib.mjs"
+import { HERE, ask, addFilm, addShow, command, http, radarr, say, setupArr, sh, sonarr, until, W } from "./lib.mjs"
 const clip = `${W}/files/clip.mkv`
 sh("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=1920x1080:r=5:d=120", "-f", "lavfi", "-i", "sine=f=300:d=120", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-metadata:s:a:0", "language=eng", clip])
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies")
 const onShelf = (rel) => { const f = `${W}/media/${rel}`; fs.mkdirSync(f.replace(/\/[^/]*$/, ""), { recursive: true }); fs.copyFileSync(clip, f); sh("chmod", ["-R", "777", `${W}/media`]) }
 const slate = await addShow(990004, "Slate Harbor"), fern = await addShow(990005, "Fern Valley"), lantern = await addShow(990001, "Lantern Road")
 const harbour = await addFilm(770001, "The Paper Harbour"), orchard = await addFilm(770002, "Quiet Orchard"), compass = await addFilm(770003, "Tin Compass")
+const ferry = await addFilm(770005, "The Glass Ferry"), pier = await addFilm(770010, "Cobalt Pier")
 await until("episodes", async () => (await sonarr(`/episode?seriesId=${slate.id}`)).length === 3 && (await sonarr(`/episode?seriesId=${lantern.id}`)).length === 10)
 for (const e of [1, 2, 3]) onShelf(`tv/Slate Harbor/Season 1/Slate Harbor - S01E0${e} - x WEBDL-1080p.mkv`)
 onShelf("tv/Lantern Road/Season 1/Lantern Road - S01E01 - x WEBDL-1080p.mkv")
 onShelf("tv/Hollow Bridge/Season 1/Hollow Bridge - S01E01 - x WEBDL-1080p.mkv")
 onShelf("movies/The Paper Harbour (2024)/The Paper Harbour (2024) WEBDL-1080p.mkv")
 onShelf("movies/Old Kiln (2020)/Old Kiln (2020).mkv")
+// Two films of one name: Radarr's own and an older one put there by hand. For Cobalt Pier only the older one is there.
+onShelf("movies/The Glass Ferry (2024)/The Glass Ferry (2024) WEBDL-1080p.mkv")
+onShelf("movies/By hand/The Glass Ferry (1984) [tmdbid-770905]/The Glass Ferry (1984) [tmdbid-770905].mkv")
+onShelf("movies/By hand/Cobalt Pier (1984) [tmdbid-770910]/Cobalt Pier (1984) [tmdbid-770910].mkv")
 // Radarr tracks it but looks in another folder, and Jellyfin has it.
 onShelf("movies/By hand/Tin Compass (2024) [tmdbid-770003]/Tin Compass (2024) [tmdbid-770003].mkv")
 for (const s of [slate, lantern, fern]) await command(sonarr, { name: "RescanSeries", seriesId: s.id })
-for (const f of [harbour, orchard, compass]) await command(radarr, { name: "RescanMovie", movieId: f.id })
+for (const f of [harbour, orchard, compass, ferry, pier]) await command(radarr, { name: "RescanMovie", movieId: f.id })
 await until("the shelf in Sonarr", async () => (await sonarr(`/series/${slate.id}`)).statistics.episodeFileCount === 3)
 await until("the shelf in Radarr", async () => (await radarr(`/movie/${harbour.id}`)).hasFile)
 
@@ -31,7 +36,7 @@ const creds = (over) => fs.writeFileSync(cred, JSON.stringify({ ...JSON.parse(fs
 creds({})
 for (const [n, t, p] of [["TV", "tvshows", "/media/tv"], ["Films", "movies", "/media/movies"]]) await http(`${J}/Library/VirtualFolders?name=${n}&collectionType=${t}&paths=${encodeURIComponent(p)}&refreshLibrary=true`, { method: "POST", body: { LibraryOptions: { EnableInternetProviders: false, TypeOptions: [], PathInfos: [{ Path: p }] } }, headers: T })
 const items = async (type) => (await http(`${J}/Items?userId=${login.User.Id}&recursive=true&includeItemTypes=${type}&fields=ProviderIds,Path`, { headers: T })).Items
-await until("Jellyfin to know the films", async () => (await items("Movie")).length >= 3, { soft: true })
+await until("Jellyfin to know the films", async () => (await items("Movie")).length >= 6, { soft: true })
 await until("Jellyfin to know the shows", async () => (await items("Episode")).length >= 5, { soft: true })
 for (const t of ["Movie", "Series"]) for (const i of await items(t)) console.log("jellyfin:", t, i.Name, JSON.stringify(i.ProviderIds), i.Path)
 
@@ -41,12 +46,22 @@ const all = (when) => {
   go(when, "plays", { title: "Slate Harbor" }); go(when, "plays", { tmdb_id: 880004 }); go(when, "plays", { title: "lantern road" })
   go(when, "plays", { title: "The Paper Harbour" }); go(when, "plays", { tmdb_id: 770001 })
   go(when, "plays", { title: "Old Kiln" }); go(when, "plays", { title: "Hollow Bridge" }); go(when, "plays", { title: "Tin Compass" })
+  go(when, "which_title", { title: "The Glass Ferry" }); go(when, "plays", { tmdb_id: 770005 }); go(when, "plays", { tmdb_id: 770905 })
+  go(when, "plays", { title: "Cobalt Pier" }); go(when, "not_on_shelf", { tmdb_id: 770010 }); go(when, "which_title", { title: "Paper Harbour film" }); go(when, "which_title", { title: "harbour" })
   go(when, "not_on_shelf", { title: "Quiet Orchard" }); go(when, "not_on_shelf", { title: "Fern Valley" }); go(when, "not_on_shelf", { title: "Nowhere At All" })
 }
 all("nothing requested")
-fs.writeFileSync(`${W}/files/asked.json`, JSON.stringify({ "tv/880004": slate.id, "tv/880005": fern.id, "movie/770001": harbour.id, "movie/770002": orchard.id, "movie/770003": compass.id }))
+fs.writeFileSync(`${W}/files/asked.json`, JSON.stringify({ "tv/880004": slate.id, "tv/880005": fern.id, "movie/770001": harbour.id, "movie/770002": orchard.id, "movie/770003": compass.id, "movie/770010": pier.id }))
 all("requested in Jellyseerr")
 fs.writeFileSync(`${W}/files/asked.json`, "{}")
+fs.writeFileSync(`${W}/files/late.txt`, "0")
+sh("docker", ["run", "-d", "--name", "late", "--network", "see", "-v", `${W}/files:/files:ro`, "-v", `${HERE}:/see137:ro`, "node:22-bookworm-slim", "node", "/see137/late.mjs"])
+creds({ jellyfin: { url: "http://late:8096", apiKey: key } })
+for (const how of ["2000", "refuse", "error", "stall", "20000"]) {
+  fs.writeFileSync(`${W}/files/late.txt`, how); const when = `Jellyfin: ${how}`
+  go(when, "plays", { title: "Slate Harbor" }); go(when, "plays", { title: "The Paper Harbour" }); go(when, how === "2000" ? "plays" : "unknown_library_unreadable", { title: "Old Kiln" }); go(when, how === "2000" ? "not_on_shelf" : "unknown_library_unreadable", { title: "Nowhere At All" })
+}
+creds({ jellyfin: { url: J, apiKey: key } })
 sh("docker", ["stop", "sonarr"])
 go("Sonarr stopped", "plays", { title: "The Paper Harbour" }); go("Sonarr stopped", "plays", { title: "Slate Harbor" }); go("Sonarr stopped", "unknown_library_unreadable", { title: "Nowhere At All" })
 fs.writeFileSync(`${W}/out/play.json`, JSON.stringify(out, null, 1)); fs.writeFileSync(`${W}/out/summary.txt`, sum.join("\n") + "\n")
