@@ -926,6 +926,20 @@ describe("the bundle sync key mount", () => {
     expect(pin).toContain("withSyncConfig(withoutPsycheConfig(")
     expect(pin).toContain("Config; add it before the next DockerMan Apply")
   })
+  it("adds the TV and film fields empty, keeps a folder the owner chose, and ships the same fields", () => {
+    const shipped = fs.readFileSync(path.resolve(__dirname, "../../../deploy/unraid/sanctuary.xml"), "utf8")
+    const [tv, films] = upgrade.MEDIA_CONFIGS
+    for (const config of [tv, films]) {
+      expect(shipped).toContain(`${config}\n`)
+      expect(config.endsWith("></Config>")).toBe(true)
+    }
+    const installed = shipped.replace(`${tv}\n`, "").replace(`${films}\n`, "")
+    expect(upgrade.withMediaConfigs(installed, parseDockerManTemplateXml)).toBe(installed.replace("</Container>", `${tv}\n${films}\n</Container>`))
+    const chosen = shipped.replace(tv, tv.replace("></Config>", ">/mnt/user/media/tv</Config>"))
+    expect(upgrade.withMediaConfigs(chosen, parseDockerManTemplateXml)).toBe(chosen)
+    expect(upgrade.withMediaConfigs("not a template", parseDockerManTemplateXml)).toBe("not a template")
+    expect(upgrade.pinTemplateText(installed, "ghcr.io/ourostack/butler:0.2.0-alpha.7", "butler", parseDockerManTemplateXml, null, null).text).toContain(tv)
+  })
   it("matches the Config the shipped sanctuary.xml carries", () => {
     const shipped = fs.readFileSync(path.resolve(__dirname, "../../../deploy/unraid/sanctuary.xml"), "utf8")
     expect(shipped).toContain(`${upgrade.SYNC_CONFIG}\n</Container>`)
@@ -1119,7 +1133,7 @@ describe("the Butler's name follows the image", () => {
       "  <Repository>ghcr.io/ourostack/ouroboros-butler:0.1.0-alpha.1999</Repository>\n",
       config(`/home/ouro/AgentBundles/${name}.ouro`, "/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro"),
       config(`/etc/ouro/trust/${trust}`, "/mnt/user/appdata/ouro-butler/trust/sanctuary"),
-      extra, sync, "</Container>\n",
+      extra, sync, ...upgrade.MEDIA_CONFIGS.map((field: string) => `${field}\n`), "</Container>\n",
     ].join("")
     const pinned = (name: string) => template(name).replace("0.1.0-alpha.1999", "0.1.0-alpha.2000")
 

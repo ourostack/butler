@@ -1384,20 +1384,30 @@ export function withoutPsycheConfig(text, parse) {
 
 export const SYNC_CONFIG = `  <Config Name="Bundle sync key (read-only)" Target="${SYNC_TARGET}" Default="${SYNC_HOST_DIR}" Mode="ro" Description="Deploy key the Butler's bundle sync pushes with, owned by 10002:10002 mode 0400 so only the sync wrapper reads it. Read-only inside the Butler" Type="Path" Display="always" Required="true" Mask="false">${SYNC_HOST_DIR}</Config>`
 
+/** The fields where the owner may share his TV and film folders with the Butler. An update adds them empty, so nothing is shared until he fills one in. */
+export const MEDIA_CONFIGS = [
+  `  <Config Name="TV folder (optional, read-only)" Target="/media/tv" Default="" Mode="ro" Description="Your TV shows folder, such as /mnt/user/media/tv. Lets the Butler look at the files themselves, for example to see which audio tracks an episode has. He can't change anything in it. Leave it empty to keep it from him" Type="Path" Display="always" Required="false" Mask="false"></Config>`,
+  `  <Config Name="Film folder (optional, read-only)" Target="/media/films" Default="" Mode="ro" Description="Your films folder, such as /mnt/user/media/movies. Read-only for the Butler, like the TV folder. Leave it empty to keep it from him" Type="Path" Display="always" Required="false" Mask="false"></Config>`,
+]
+
 /**
- * The DockerMan template with the sync key's read-only Config added before </Container>, so a DockerMan Apply keeps the
- * mount. `parse` is docker-man-template-xml.cjs's parseDockerManTemplateXml: a template it cannot read, one that already
- * has a Config for the target, or one where the insertion does not add exactly that element comes back unchanged.
+ * The DockerMan template with `config` added before </Container>, so a DockerMan Apply keeps the mount. `parse` is
+ * docker-man-template-xml.cjs's parseDockerManTemplateXml: a template it cannot read, one that already has a Config for
+ * the target, or one where the insertion does not add exactly that element comes back unchanged.
  */
-export function withSyncConfig(text, parse) {
-  const syncConfigs = (document) => document?.children.filter((child) => child.name === "Config" && child.attributes.Target === SYNC_TARGET).length
+function withConfig(text, config, parse) {
+  const target = config.match(/ Target="([^"]+)"/u)[1]
+  const present = (document) => document?.children.filter((child) => child.name === "Config" && child.attributes.Target === target).length
   const before = parse(text)
-  if (!before || syncConfigs(before) !== 0) return text
+  if (!before || present(before) !== 0) return text
   const close = text.lastIndexOf("</Container>")
-  const next = `${text.slice(0, close)}${SYNC_CONFIG}\n${text.slice(close)}`
+  const next = `${text.slice(0, close)}${config}\n${text.slice(close)}`
   const after = parse(next)
-  return after && syncConfigs(after) === 1 && after.children.length === before.children.length + 1 ? next : text
+  return after && present(after) === 1 && after.children.length === before.children.length + 1 ? next : text
 }
+
+export function withSyncConfig(text, parse) { return withConfig(text, SYNC_CONFIG, parse) }
+export function withMediaConfigs(text, parse) { return MEDIA_CONFIGS.reduce((next, config) => withConfig(next, config, parse), text) }
 
 // Keep Unraid's DockerMan template (what the UI's Apply/Update uses) on the live image, without the old psyche mount, and
 // mounting the bundle and trust where that image's Butler expects them. Runs after the commit, so the parser comes from the
@@ -1491,7 +1501,7 @@ export function pinTemplateText(text, reference, name, parse, parserError, icon)
     if (needsName) return { problem: `the DockerMan template parser could not be loaded (${parserError})` }
     warnings.push(`could not load the DockerMan template parser (${parserError}); psyche Config left in place, sync key Config not added`)
   } else {
-    next = withSyncConfig(withoutPsycheConfig(next, parse), parse)
+    next = withMediaConfigs(withSyncConfig(withoutPsycheConfig(next, parse), parse), parse)
     if (needsName) {
       const moved = withButlerTargets(next, name, parse)
       if (moved.problem) return { problem: moved.problem }

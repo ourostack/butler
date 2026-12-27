@@ -1716,6 +1716,52 @@ describe("in-place authority upgrade", () => {
     await expect(f.lifecycleFor().boot()).resolves.toBe(true)
   })
 
+  describe("the TV and film folders the owner shares", () => {
+    const templatePath = "/boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml"
+    const config = (target: string, source: string, mode = "ro") => `<Config Target="${target}" Mode="${mode}" Type="Path">${source}</Config>`
+    const template = (...configs: string[]) => `<?xml version="1.0"?>\n<Container version="2">\n${configs.join("\n")}\n</Container>\n`
+    const created = () => host.exec.mock.calls.filter(([file, args]: [string, string[]]) => file === "/usr/bin/docker" && args[0] === "create").map(([, args]: [string, string[]]) => args)
+    const media = (args: string[]) => args.filter((arg) => arg.includes("dst=/media/"))
+    const upgrade = { targetImageId: digest("next-image"), imageReference: nextReference }
+
+    it("mounts each folder the template names, read-only, on the way forward and on a rollback", async () => {
+      const f = await upgradeFixture()
+      for (const folder of ["tv", "films"]) fs.mkdirSync(f.p(`/mnt/user/media/${folder}`), { recursive: true })
+      f.write(templatePath, template(config("/media/tv", "/mnt/user/media/tv/"), config("/media/films", "/mnt/user/media/films")))
+      const wanted = ["type=bind,src=/mnt/user/media/tv,dst=/media/tv,readonly", "type=bind,src=/mnt/user/media/films,dst=/media/films,readonly"]
+      await f.lifecycle.upgrade({ ...upgrade, holdCommit: true })
+      expect(media(created().at(-1)!)).toEqual(wanted)
+      await f.lifecycleFor().rollbackUpgrade()
+      expect(created()).toHaveLength(2)
+      expect(media(created().at(-1)!)).toEqual(wanted)
+    })
+
+    it("mounts nothing when there is no template, it can't be read, or the fields are empty", async () => {
+      for (const text of [null, "not a template", template(config("/media/tv", ""), config("/media/films", " "))]) {
+        host.exec.mockClear()
+        const f = await upgradeFixture()
+        if (text !== null) f.write(templatePath, text)
+        await f.lifecycle.upgrade(upgrade)
+        expect(media(created().at(-1)!)).toEqual([])
+      }
+    })
+
+    it("leaves out a folder that is missing, a link, writable or full of keys, and still starts the Butler", async () => {
+      const f = await upgradeFixture()
+      fs.mkdirSync(f.p("/mnt/user/media/films"), { recursive: true })
+      fs.mkdirSync(f.p("/mnt/user/appdata/radarr"), { recursive: true })
+      fs.symlinkSync(f.p("/mnt/user/appdata/radarr"), f.p("/mnt/user/media/link"))
+      f.write("/mnt/user/media/file", "not a folder")
+      f.write(templatePath, template(
+        config("/media/films", "/mnt/user/media/films"), config("/media/gone", "/mnt/user/media/gone"), config("/media/link", "/mnt/user/media/link"),
+        config("/media/file", "/mnt/user/media/file"), config("/media/rw", "/mnt/user/media/films", "rw"), config("/media/keys", "/mnt/user/appdata/radarr"),
+      ))
+      await f.lifecycle.upgrade(upgrade)
+      expect(media(created().at(-1)!)).toEqual(["type=bind,src=/mnt/user/media/films,dst=/media/films,readonly"])
+      expect(f.resident.running).toBe(true)
+    })
+  })
+
   describe("the replay window directory across the recursive ownership restore", () => {
     const chowns = () => host.exec.mock.calls.filter(([file]: [string]) => file === "/bin/chown").map(([, args]: [string, string[]]) => args)
     it("puts state/replay back under root, read-only to the Butler, and drops any window file, after the recursive chown", async () => {

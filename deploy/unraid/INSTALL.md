@@ -59,6 +59,16 @@ Once Sonarr or Radarr is connected, he does three things there without asking yo
 
 The keys are kept in `/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/mcp/media-credentials.json`, which only he and root can read; to disconnect an app, remove its entry there and restart the container.
 
+## Let him look at your files
+
+He can also read your TV and film files themselves, so he can tell you which audio tracks an episode has, or whether a file is really in 4K. This is off until you choose the folders:
+
+1. In Unraid, open **Docker**, click **ouro-butler** and choose **Edit**.
+2. Fill in **TV folder** and **Film folder**. Pick only the folders with your shows and films in them, not the whole media share. He can see everything inside.
+3. Click **Apply**. He restarts, which takes a minute or two.
+
+He can only read these folders, and updates keep your choice. To take a folder back, empty its field and click **Apply**. A folder inside `appdata`, `system` or `domains` is never shared by an update, because apps keep their keys there.
+
 ## Let someone else talk to him
 
 When someone new messages his bot, he tells them he has asked you, and doesn't read the message until you allow them. You get a card, "Unknown Telegram contact", with **Allow**, **Deny** and **Block**. The name on it is whatever they call themselves on Telegram, so check with the person first. Allow someone and they can ask him about the house, and look after films and shows with him: request them, choose releases, clear stuck downloads, and change what is monitored. Commands on the server stay yours.

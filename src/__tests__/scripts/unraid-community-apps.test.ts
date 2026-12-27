@@ -34,7 +34,7 @@ describe("Media Server Butler Community Apps release", () => {
     expect(links.filter((link) => !link.startsWith("https://"))).toEqual([])
     // It shows each setting's description too, so none may carry a name only our own server uses.
     const descriptions = [...fs.readFileSync("deploy/unraid/sanctuary.xml", "utf8").matchAll(/ Description="([^"]*)"/gu)].map((match) => match[1])
-    expect(descriptions).toHaveLength(6)
+    expect(descriptions).toHaveLength(8)
     expect(descriptions.filter((description) => /sanctuary/iu.test(description))).toEqual([])
   })
 
@@ -43,7 +43,7 @@ describe("Media Server Butler Community Apps release", () => {
 
     expect(template.match(/<Name>[^<]+<\/Name>/gu)).toEqual(["<Name>ouro-butler</Name>"])
     expect(template.match(/<Repository>[^<]+<\/Repository>/gu)).toEqual(["<Repository>ghcr.io/ourostack/butler:latest</Repository>"])
-    expect(template.match(/<Config\b/gu)).toHaveLength(6)
+    expect(template.match(/<Config\b/gu)).toHaveLength(8)
     expect(template).toContain('Target="/run/ouro-authority"')
     expect(template).toContain('Default="/run/ouro-authority" Mode="ro"')
     expect(template).not.toContain("sanctuary.ouro/psyche")

@@ -889,6 +889,42 @@ describe("canonical-gateway bundle sync key mount", () => {
     for (const result of auditTemplates(gatewayTemplate([syncConfig("rw")]), true)) expect(result.violations).toContain("template Config entries must equal the canonical path binds")
   })
 
+  describe("the media folders the owner shares", () => {
+    const mount = (source: string, target: string, over: object = {}) => ({ Type: "bind", Source: source, Destination: target, RW: false, Propagation: "rprivate", ...over })
+    const withMounts = (...mounts: object[]) => { const spec = validInspect(true, { syncMount: true }); (spec.Mounts as object[]).push(...mounts); return spec }
+    const config = (source: string, target = "/media/tv", mode = "ro") => `<Config Target="${target}" Mode="${mode}" Type="Path">${source}</Config>`
+    const mountViolation = "effective mounts do not match the selected Sanctuary mount contract"
+    const bindViolation = "template Config entries must equal the canonical path binds"
+
+    it("passes read-only media folders, and template fields that are filled in or empty", () => {
+      expect(audit(withMounts(mount("/mnt/user/media/tv", "/media/tv"), mount("/mnt/films", "/media/films")), true).ok).toBe(false)
+      expect(audit(withMounts(mount("/mnt/user/media/tv", "/media/tv"), mount("/mnt/user/films", "/media/films")), true)).toEqual({ ok: true, violations: [] })
+      for (const extra of [config("/mnt/user/media/tv/"), config("")]) {
+        for (const result of auditTemplates(gatewayTemplate([syncConfig("ro"), extra]), true)) expect(result).toEqual({ ok: true, violations: [] })
+      }
+    })
+
+    it.each([
+      ["an app's settings", "/mnt/user/appdata/radarr", "/media/tv"], ["settings in another case", "/mnt/cache/AppData/radarr", "/media/tv"],
+      ["a whole pool", "/mnt/user", "/media/tv"], ["the flash drive", "/boot/config", "/media/tv"],
+      ["a way back up", "/mnt/user/media/../appdata", "/media/tv"], ["a second option", "/mnt/user/tv,readonly=false", "/media/tv"],
+      ["a target outside /media", "/mnt/user/media/tv", "/etc/ouro"], ["a nested target", "/mnt/user/media/tv", "/media/tv/deep"],
+    ])("refuses %s", (_what, source, target) => {
+      expect(audit(withMounts(mount(source, target)), true).violations).toContain(mountViolation)
+      for (const result of auditTemplates(gatewayTemplate([syncConfig("ro"), config(source, target)]), true)) expect(result.violations).toContain(bindViolation)
+    })
+
+    it("refuses a writable folder, another kind of mount, and any folder before the gateway", () => {
+      for (const over of [{ RW: true }, { Type: "volume" }, { Propagation: "shared" }]) expect(audit(withMounts(mount("/mnt/user/media/tv", "/media/tv", over)), true).violations).toContain(mountViolation)
+      for (const extra of [config("/mnt/user/media/tv", "/media/tv", "rw"), config("", "/media/tv", "rw"), config("", "/media/T V")]) {
+        for (const result of auditTemplates(gatewayTemplate([syncConfig("ro"), extra]), true)) expect(result.violations).toContain(bindViolation)
+      }
+      const old = validInspect(false)
+      ;(old.Mounts as object[]).push(mount("/mnt/user/media/tv", "/media/tv"))
+      expect(auditSpec(old, { mountContract: "canonical-pre-gateway", expectedImage: image, expectedImageReference, expectedIcon, expectedEnvironment }).ok).toBe(false)
+    })
+  })
+
   describe("through the auditor CLI", () => {
     function withFiles(files: Record<string, string>, run: (dir: string) => void) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ouro-sync-audit-cli-"))
