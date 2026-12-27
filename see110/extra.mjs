@@ -14,10 +14,10 @@ http.createServer((req, res) => {
     const tv = q.get("t") === "tvsearch" || /^5/.test(q.get("cat") ?? "")
     const s = q.get("season"), e = q.get("ep"), tag = s ? `S${s.padStart(2, "0")}${e ? `E${e.padStart(2, "0")}` : ""}` : "", words = (q.get("q") ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
     const hit = read("indexer.json", []).filter((r) => (r.cat < 5000) !== tv && words.every((w) => r.title.toLowerCase().includes(w)) && r.title.includes(tag))
-    return res.end(`<?xml version="1.0"?><rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><title>See</title>${(hit.length || q.get("q") || s ? hit : read("indexer.json", []).filter((r) => (r.cat < 5000) !== tv)).map((r) => `<item><title>${x(r.title)}</title><guid>http://meta:5055/files/${r.file}</guid><link>http://extra:5060/get/${r.file}</link><pubDate>${new Date(Date.now() - 36e5).toUTCString()}</pubDate><size>${r.size}</size><category>${r.cat}</category><enclosure url="http://extra:5060/get/${r.file}" length="${r.size}" type="application/x-bittorrent"/><torznab:attr name="category" value="${r.cat}"/><torznab:attr name="seeders" value="9"/><torznab:attr name="peers" value="12"/></item>`).join("")}</channel></rss>`)
+    return res.end(`<?xml version="1.0"?><rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><title>See</title>${(hit.length || q.get("q") || s ? hit : read("indexer.json", []).filter((r) => (r.cat < 5000) !== tv)).map((r) => `<item><title>${x(r.title)}</title><guid>http://meta:5055/files/${r.file}</guid><link>http://extra:5070/get/${r.file}</link><pubDate>${new Date(Date.now() - 36e5).toUTCString()}</pubDate><size>${r.size}</size><category>${r.cat}</category><enclosure url="http://extra:5070/get/${r.file}" length="${r.size}" type="application/x-bittorrent"/><torznab:attr name="category" value="${r.cat}"/><torznab:attr name="seeders" value="9"/><torznab:attr name="peers" value="12"/></item>`).join("")}</channel></rss>`)
   }
   if (p.startsWith("/get/")) { const f = `/files/${p.slice(5).replaceAll("/", "")}`; if (!fs.existsSync(f)) return json({}, 404); res.writeHead(200, { "Content-Type": "application/x-bittorrent" }); return res.end(fs.readFileSync(f)) }
   // Jellyfin that never answers in time
   if (p.startsWith("/slow/")) return setTimeout(() => json({ Items: [] }), 60000)
   json({}, 404)
-}).listen(5060)
+}).listen(5070)

@@ -8,7 +8,7 @@ const note = (k, x) => { short.push(`${k}: ${typeof x === "string" ? x : JSON.st
 sh("docker", ["run", "-d", "--name", "extra", "--network", "see", "-v", `${W}/files:/files:ro`, "-v", `${HERE}:/see110:ro`, "node:22-bookworm-slim", "node", "/see110/extra.mjs"])
 const cred = `${W}/bundle/mcp/media-credentials.json`
 const settings = (x) => fs.writeFileSync(cred, JSON.stringify({ ...JSON.parse(fs.readFileSync(cred, "utf8")), ...x }))
-settings({ jellyseerr: { url: "http://extra:5060/seerr", apiKey: "x" }, prowlarr: { url: "http://extra:5060/prowlarr", apiKey: "x" } })
+settings({ jellyseerr: { url: "http://extra:5070/seerr", apiKey: "x" }, prowlarr: { url: "http://extra:5070/prowlarr", apiKey: "x" } })
 function open() {
   const c = spawn("docker", ["run", "--rm", "-i", "--network", "see", "--user", "10001:10001", "--mount", `type=bind,src=${W}/bundle,dst=/home/ouro/AgentBundles/${env.AGENT}.ouro`, "--mount", `type=bind,src=${HERE},dst=/see110,ro`, "--entrypoint", "node", env.IMG, "/see110/session.cjs", env.AGENT], { stdio: ["pipe", "pipe", "pipe"] })
   let err = ""; c.stderr.on("data", (d) => err = (err + d).slice(-3000)); const lines = [], wait = []
@@ -46,7 +46,7 @@ one("Copper.Lane.S01E12.1080p.WEB-DL.H264-SEE", 5040, ENG, { full: false }); one
 for (const [app, cat, cats, kind] of [[sonarr, "tvCategory", [5000, 5040], "tv"], [radarr, "movieCategory", [2000, 2040], "movies"]]) {
   const s = (await app("/downloadclient/schema")).find((x) => x.implementation === "QBittorrent"); for (const f of s.fields) { if (f.name === "host") f.value = "qbit"; if (f.name === "port") f.value = 8080; if (f.name === cat) f.value = cat }
   await until("the download client", () => app("/downloadclient", { method: "POST", body: { ...s, name: "qBittorrent", enable: true } }), { tries: 10 })
-  const t = (await app("/indexer/schema")).find((x) => x.implementation === "Torznab"); for (const f of t.fields) { if (f.name === "baseUrl") f.value = "http://extra:5060/torznab"; if (f.name === "apiPath") f.value = "/api"; if (f.name === "categories") f.value = cats }
+  const t = (await app("/indexer/schema")).find((x) => x.implementation === "Torznab"); for (const f of t.fields) { if (f.name === "baseUrl") f.value = "http://extra:5070/torznab"; if (f.name === "apiPath") f.value = "/api"; if (f.name === "categories") f.value = cats }
   await until("the indexer", () => app("/indexer", { method: "POST", body: { ...t, name: "See", enableRss: false, enableAutomaticSearch: true, enableInteractiveSearch: true, priority: 25 } }), { tries: 8 })
 }
 const show = {}, film = {}, seerr = {}
@@ -84,14 +84,14 @@ async function pick(label, kind, id, more, part) { const s = await ask(label, "m
   note(`${label}, choosing`, { title: r.title, languages: r.languages ?? "NOT SHOWN", original: s.original_language ?? "NOT SHOWN" }); return r }
 async function grab(label, kind, r, more = {}) { if (!r) return; const g = await ask(label, "media_release_grab", { kind, guid: r.guid, indexer_id: r.indexer_id, ...more }); const q = await ask(label, "media_queue", { kind })
   const row = q.queue?.filter((x) => (x.download_id ?? x.downloadId) && (x.download_id ?? x.downloadId) === hash[r.title] || x.title === r.title) ?? []
-  note(`${label}, grab`, { result: g.result, approved: g.approved, download_id: g.download_id, right_id: g.download_id ? g.download_id.toUpperCase() === hash[r.title] : undefined, queue_id: g.queue_id, queue_ids: g.queue_ids, not_shown_yet: g.not_shown_yet, language_note: g.language_note, message: g.message, refused: g.refused, seconds: out[label].at(-2).seconds, media_queue_shows: row.map((x) => x.queue_id) }); return g }
+  note(`${label}, grab`, { result: g.result, response: g.response, download_id: g.download_id, right_id: g.download_id ? g.download_id.toUpperCase() === hash[r.title] : undefined, queue_id: g.queue_id, queue_ids: g.queue_ids, not_shown_yet: g.not_shown_yet, language_note: g.language_note, message: g.message, refused: g.refused, seconds: out[label].at(-2).seconds, media_queue_shows: row.map((x) => x.queue_id) }); return g }
 const step = async (label, fn) => { try { await fn() } catch (e) { console.log(`!! ${label}:`, e.stack); note(label, `DID NOT RUN: ${e.message.slice(0, 300)}`) } }
 
 // ---- 1. choosing and grabbing
 await importing(false)
 const X = "1080p.WEB-DL.H264-SEE"
 one(`Copper.Lane.S01E01.ITA.ENG.${X}`, 5040, DUB); one(`Copper.Lane.S01E02.${X}`, 5040, ENG); one(`Copper.Lane.S01E03.ITALIAN.${X}`, 5040, { audio: [["ita"]] }); one(`Copper.Lane.S01E04.${X}`, 5040, DUB) // the last one's name doesn't say it is a dub
-release(`Copper.Lane.S01E05E06.ITA.ENG.${X}`, 5040, { [`Copper.Lane.S01E05E06.ITA.ENG.${X}.mkv`]: DUB })
+release(`Copper.Lane.S01E05E06.ITA.ENG.${X}`, 5040, { [`Copper.Lane.S01E05E06.ITA.ENG.${X}.mkv`]: { ...DUB, secs: 200 } })
 one(`Strada.Lontana.S01E01.ITA.ENG.${X}`, 5040, { audio: [["ita"], ["eng"]] }); one(`Strada.Lontana.S01E02.ENGLISH.${X}`, 5040, { audio: [["eng"]] })
 release(`Lantern.Road.S02.${X}`, 5040, { [`Lantern.Road.S02E01.${X}.mkv`]: ENG, [`Lantern.Road.S02E02.${X}.mkv`]: ENG })
 one(`Tin.Compass.2024.ITA.ENG.${X}`, 2040, DUB); one(`Il.Faro.Spento.2024.ENGLISH.${X}`, 2040, { audio: [["eng"]] }); one(`Blue.Kite.Hill.2024.${X}`, 2040, { audio: [["tgl"], ["eng"]] }); one(`Quiet.Orchard.2024.${X}`, 2040, { audio: [["und"], ["eng"]] })
@@ -116,13 +116,13 @@ nfos()
 const starts = async (label, args, tool = "media_request_status") => { const r = await ask(label, tool, args); const s = r.file?.starts_in ?? r.starts_in; note(label, s ? { original: s.original_language, starts: s.starts?.map((w) => `${w.files} ${w.audio}/${w.subtitle} original:${w.is_original} for ${w.for}`), not_known: s.not_known, tell_them: s.tell_them } : `says nothing about language; ${r.diagnosis?.summary ?? r.reason ?? r.refused ?? ""}`); note(`${label} (summary)`, r.diagnosis?.summary ?? "none"); return r }
 await starts("77 J before Jellyfin has read it", { title: "Copper Lane" })
 await scan()
-for (const [t, id] of [["Copper Lane", 880002], ["Strada Lontana", 880003]]) { await starts(`77 K ${t}`, { title: t }); await starts(`77 K ${t}, play`, { tmdb_id: id, kind: "series" }, "media_play_or_resolve") }
+for (const [t, id] of [["Copper Lane", 880002], ["Strada Lontana", 880003]]) { await starts(`77 K ${t}`, { title: t }); console.log("Jellyfin itself says it starts with:", (await http(`${J}/Items?userId=${login.User.Id}&recursive=true&includeItemTypes=Series,Episode&fields=Path,ProviderIds`, { headers: T })).Items.map((x) => `${x.Type} ${x.Name} ${x.Path} ${JSON.stringify(x.ProviderIds)}`).join("\n")); await starts(`77 K ${t}, play`, { tmdb_id: id }, "media_play_or_resolve") }
 for (const t of ["Tin Compass", "Il Faro Spento", "Blue Kite Hill", "Quiet Orchard"]) await starts(`77 L ${t}`, { title: t })
-for (const part of ["Copper Lane - S01E01", "Copper Lane - S01E02", "Copper Lane - S01E03", "Copper Lane - S01E04", "Strada Lontana - S01E01", "Strada Lontana - S01E02", "Tin Compass", "Il Faro Spento", "Quiet Orchard"]) note(`pressing play in Jellyfin: ${part}`, `Robin ${await pressPlay(part, login.User.Id)}; Fern (prefers English) ${await pressPlay(part, fern.Id)}`)
+for (const part of ["Copper.Lane.S01E01", "Copper.Lane.S01E02", "Copper.Lane.S01E03", "Copper.Lane.S01E04", "Strada.Lontana.S01E01", "Strada.Lontana.S01E02", "Tin Compass", "Il Faro Spento", "Blue Kite Hill", "Quiet Orchard"]) note(`pressing play in Jellyfin: ${part}`, `Robin ${await pressPlay(part, login.User.Id)}; Fern (prefers English) ${await pressPlay(part, fern.Id)}`)
 await step("77 M a new episode Jellyfin hasn't read", async () => { const l = "77 M a new episode Jellyfin hasn't read"; await grab(l, "series", await pick(l, "series", CL, { episode_ids: [eps["Copper Lane"]["1x10"].id] }, "S01E10"), ep("Copper Lane", "1x10")); await until("its import", async () => { await refresh(); return (await sonarr(`/episode/${eps["Copper Lane"]["1x10"].id}`)).hasFile }, { tries: 20, soft: true }); await starts(l, { title: "Copper Lane" }) })
 await step("90 F import right after the grab", async () => { const l = "90 F import right after the grab"; await grab(l, "series", await pick(l, "series", LR, { episode_ids: [eps["Lantern Road"]["1x8"].id] }, "S01E08"), ep("Lantern Road", "1x8")) })
 await step("77 N Jellyfin down", async () => { sh("docker", ["stop", "jellyfin"]); await starts("77 N Jellyfin down", { title: "Copper Lane" }); sh("docker", ["start", "jellyfin"]); await until("Jellyfin again", () => http(`${J}/Users`, { headers: T })) })
-await step("77 O Jellyfin too slow", async () => { b.end(); settings({ jellyfin: { url: "http://extra:5060/slow", apiKey: key } }); b = open(); await b.hello; await starts("77 O Jellyfin too slow", { title: "Copper Lane" }); note("77 O seconds", String(out["77 O Jellyfin too slow"].at(-1).seconds)); b.end(); settings({ jellyfin: { url: J, apiKey: key } }); b = open(); await b.hello })
+await step("77 O Jellyfin too slow", async () => { b.end(); settings({ jellyfin: { url: "http://extra:5070/slow", apiKey: key } }); b = open(); await b.hello; await starts("77 O Jellyfin too slow", { title: "Copper Lane" }); note("77 O seconds", String(out["77 O Jellyfin too slow"].at(-1).seconds)); b.end(); settings({ jellyfin: { url: J, apiKey: key } }); b = open(); await b.hello })
 
 // ---- 3. finished, and refused
 const shelfCopy = (rel, spec) => { const f = `${W}/media/${rel}`; fs.mkdirSync(f.replace(/\/[^/]*$/, ""), { recursive: true }); make(f, spec); sh("chmod", ["-R", "777", `${W}/media`]) }
