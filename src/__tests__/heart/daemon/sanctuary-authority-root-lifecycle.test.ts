@@ -1921,8 +1921,11 @@ describe("in-place authority upgrade", () => {
     let healthyAt = Number.POSITIVE_INFINITY
     Object.defineProperty(f.resident, "healthy", { get: () => Date.now() >= healthyAt ? "healthy" : "starting" })
     const forwardStart = Date.now()
+    const docker = host.exec.getMockImplementation()!
+    host.exec.mockImplementation((file: string, args: string[], options: unknown) => file === "/bin/sh" && args[1]?.includes("docker logs")
+      ? '05:54:36 ERROR [daemon] butler:telegram stopped because of an error: no owner on record {"error":"no owner on record"}\n' : docker(file, args, options))
     const forward = f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: nextReference })
-    const forwardFailed = expect(forward).rejects.toThrow(/readback timed out/u)
+    const forwardFailed = expect(forward).rejects.toThrow("readback timed out: the Butler never got ready. His last error: butler:telegram stopped because of an error: no owner on record")
     await vi.advanceTimersByTimeAsync(100)
     vi.setSystemTime(forwardStart + 299_800)
     await vi.advanceTimersByTimeAsync(100)

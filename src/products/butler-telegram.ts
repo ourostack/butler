@@ -7,6 +7,7 @@ import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { authorizeRootHostContext, rootHostToolDefinition, type ButlerRootHost } from "../repertoire/tools-sanctuary-host"
 import type { RootHostApprovalPort } from "./root-host-approval-port"
 import { createRootHostApprovalRuntime } from "./root-host-approval-runtime"
+import { noteTelegramStarted } from "./telegram-started"
 import { openSanctuaryResidentAuthority } from "../senses/sanctuary-authority-resident"
 import { renderSanctuaryGroundedResponse, type SanctuaryGroundingToolName } from "../senses/sanctuary-grounding"
 import { createSanctuaryInteractiveControl } from "../senses/sanctuary-interactive-control"
@@ -40,7 +41,7 @@ export async function openButlerTelegramGateway({ agentName, waitForAuthority }:
   for (;;) {
     try {
       const { credentials, authorityTransport } = openSanctuaryResidentAuthority(runtime.config, machine.config)
-      return { credentials, authorityTransport, verifyProtectiveState: createSabQueueProtectiveStateVerifier({ agentName }) }
+      return { credentials, authorityTransport: waitForAuthority ? noteTelegramStarted(authorityTransport) : authorityTransport, verifyProtectiveState: createSabQueueProtectiveStateVerifier({ agentName }) }
     } catch (error) {
       if (!waitForAuthority || (error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error
       if (!waiting) {

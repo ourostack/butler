@@ -10,6 +10,8 @@ const { statSync, readFileSync, existsSync, homedir, execFileSync } = vi.hoisted
 
 const harness = vi.hoisted(() => ({ root: "/opt/ouro" }))
 
+const started = vi.hoisted(() => ({ pid: vi.fn() }))
+
 const packageManagement = vi.hoisted(() => ({
   resolve: vi.fn(),
   inspect: vi.fn(),
@@ -28,6 +30,13 @@ vi.mock("../../../heart/daemon/sanctuary-bundle-migration", () => ({
 }))
 
 import { runContainerHealthcheck, runContainerHealthcheckMain } from "../../../heart/daemon/container-healthcheck"
+
+vi.mock("../../../products/telegram-started", () => ({ telegramStartedPid: started.pid }))
+
+/** What `ps` prints for these command lines: process 100 onwards, each up for a minute. */
+function ps(commands: string, telegram = "101 60"): string {
+  return commands.split("\n").filter(Boolean).map((args, index) => `  ${args.includes("telegram-entry") ? telegram : `${200 + index} 60`} ${args}\n`).join("")
+}
 
 const NOW = 1_800_000_000_000
 const AGENT = "node /opt/ouro/dist/heart/agent-entry.js --agent sanctuary"
@@ -53,7 +62,8 @@ describe("container healthcheck", () => {
     statSync.mockReset().mockReturnValue({ mtimeMs: NOW - 1_000 })
     readFileSync.mockReset().mockReturnValue(JSON.stringify(healthyState()))
     existsSync.mockReset().mockImplementation((value: string) => value !== "/home/ouro/AgentBundles/butler.ouro")
-    execFileSync.mockReset().mockReturnValue(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`)
+    execFileSync.mockReset().mockReturnValue(ps(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`))
+    started.pid.mockReset().mockReturnValue("101")
     packageManagement.resolve.mockReset().mockReturnValue({ kind: "active", packageRoot: "/opt/ouro/deploy/unraid/sanctuary.ouro", agentRoot: "/home/ouro/AgentBundles/sanctuary.ouro", runtimePackageVersion: "0.1.0-alpha.798" })
     packageManagement.inspect.mockReset().mockReturnValue({ ok: true, data: { runtimePackageVersion: "0.1.0-alpha.798", packagedBundleVersion: "0.1.0-alpha.798", liveBundleVersion: "0.1.0-alpha.798", parity: "exact", mismatchCodes: [], journalState: "absent", ready: true, repair: { actor: "none", action: "none" } } })
     process.exitCode = undefined
@@ -63,7 +73,7 @@ describe("container healthcheck", () => {
   it("finds the harness's processes under the harness's own folder, and the starter bundle under the Butler's", () => {
     harness.root = "/opt/ouro/node_modules/@ouro.bot/cli"
     expect(() => run()).toThrow("managed agent is not running exactly once")
-    execFileSync.mockReturnValue(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`.replaceAll("/opt/ouro/dist", `${harness.root}/dist`))
+    execFileSync.mockReturnValue(ps(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`.replaceAll("/opt/ouro/dist", `${harness.root}/dist`)))
     process.exitCode = undefined
     expect(() => run()).not.toThrow()
     expect(packageManagement.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ repoRoot: "/opt/ouro", runtimePackageVersion: "0.1.0-alpha.798" }))
@@ -71,14 +81,14 @@ describe("container healthcheck", () => {
 
   it("passes only for a fresh healthy PID-1 daemon with one managed Telegram and scheduler process", () => {
     expect(() => run()).not.toThrow()
-    expect(execFileSync).toHaveBeenCalledWith("ps", ["-eo", "args="], { encoding: "utf8", timeout: 2_000 })
+    expect(execFileSync).toHaveBeenCalledWith("ps", ["-eo", "pid=,etimes=,args="], { encoding: "utf8", timeout: 2_000 })
     expect(process.exitCode).toBeUndefined()
   })
 
   it("checks the Butler under the name its bundle has, whichever Butler name it is given", () => {
     existsSync.mockImplementation((value: string) => value !== "/home/ouro/AgentBundles/sanctuary.ouro")
     readFileSync.mockReturnValue(JSON.stringify(healthyState({ agents: { butler: { status: "running", pid: 22 } } })))
-    execFileSync.mockReturnValue(`${AGENT.replace("sanctuary", "butler")}\n${TELEGRAM.replace("sanctuary", "butler")}\n${SUPERCRONIC.replace("sanctuary.crontab", "butler.crontab")}\n`)
+    execFileSync.mockReturnValue(ps(`${AGENT.replace("sanctuary", "butler")}\n${TELEGRAM.replace("sanctuary", "butler")}\n${SUPERCRONIC.replace("sanctuary.crontab", "butler.crontab")}\n`))
     for (const name of ["butler", "sanctuary"]) {
       expect(() => run(["node", "healthcheck", "--package-managed-agent", name, "--agent", name])).not.toThrow()
       expect(packageManagement.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ managedAgents: ["butler"] }))
@@ -100,12 +110,27 @@ describe("container healthcheck", () => {
     ["managed agent is not running", () => { readFileSync.mockReturnValue(JSON.stringify(healthyState({ agents: { sanctuary: { status: "running", pid: "22" } } }))); run() }],
     ["managed agent is not running", () => { readFileSync.mockReturnValue(JSON.stringify(healthyState({ agents: { sanctuary: { status: "running", pid: 0 } } }))); run() }],
     ["managed process inventory is unavailable", () => { execFileSync.mockImplementation(() => { throw new Error("ps failed") }); run() }],
-    ["managed agent is not running exactly once", () => { execFileSync.mockReturnValue(`${TELEGRAM}\n${SUPERCRONIC}\n`); run() }],
-    ["managed Telegram sense is not running exactly once", () => { execFileSync.mockReturnValue(`${AGENT}\n${SUPERCRONIC}\n`); run() }],
-    ["managed Supercronic scheduler is not running exactly once", () => { execFileSync.mockReturnValue(`${AGENT}\n${TELEGRAM}\n`); run() }],
+    ["managed agent is not running exactly once", () => { execFileSync.mockReturnValue(ps(`${TELEGRAM}\n${SUPERCRONIC}\n`)); run() }],
+    ["managed Telegram sense is not running exactly once", () => { execFileSync.mockReturnValue(ps(`${AGENT}\n${SUPERCRONIC}\n`)); run() }],
+    ["managed Supercronic scheduler is not running exactly once", () => { execFileSync.mockReturnValue(ps(`${AGENT}\n${TELEGRAM}\n`)); run() }],
   ])("fails closed when %s", (reason, action) => {
     expect(action).toThrow(expect.objectContaining({ message: reason, code: reason === "missing agent" ? "missing-agent" : "unhealthy" }))
     expect(process.exitCode).toBe(1)
+  })
+
+  it.each([
+    ["hasn't asked for messages since the container started", null, "101 60"],
+    ["replaced one that had finished starting and then exited", "99", "101 60"],
+    ["asked for messages only just now", "101", "101 9"],
+  ])("isn't healthy when his Telegram %s", (_what, pid, telegram) => {
+    started.pid.mockReturnValue(pid)
+    execFileSync.mockReturnValue(ps(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`, telegram))
+    expect(() => run()).toThrow(expect.objectContaining({ message: "managed Telegram sense has not finished starting", code: "unhealthy" }))
+  })
+
+  it("is healthy once his Telegram has asked for messages and lasted ten seconds", () => {
+    execFileSync.mockReturnValue(ps(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`, "101 10"))
+    expect(() => run()).not.toThrow()
   })
 
   it("fails when a provider live check is failing, even in partial status", () => {
