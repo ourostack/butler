@@ -10,6 +10,15 @@ sent() { curl -sS http://127.0.0.1:8788/sent | node -e 'let t="";process.stdin.o
 state() { docker inspect --format '{{.Config.Image}} {{.State.Status}}/{{.State.Health.Status}}' ouro-butler; }
 n=0
 for to in "$@"; do
+  # cut-N: the update is killed, as by a power cut, once his container is made from N. The next step runs it again.
+  if [[ $to = cut-* ]]; then
+    n=$((n + 1)); v=0.2.0-alpha.${to#cut-}; was=$(state)
+    env "PATH=/srv/shims:/usr/local/bin:$PATH" setsid script -qfec "bash $I --update --version $v" /dev/null > /srv/update-$n.txt 2>&1 &
+    for _ in $(seq 3000); do [[ $(docker inspect --format '{{.Config.Image}}' ouro-butler 2>/dev/null) = *:$v ]] && break; sleep 0.1; done
+    pkill -9 -f 'sanctuary-butler-upgrade.mjs|sanctuary-authority-root-lifecycle.js'; pkill -9 -f "$I"
+    echo "RESULT step $n | killed going to $v | was $was | now $(docker inspect --format '{{.Config.Image}} {{.State.Status}}' ouro-butler) | the record left: $(cut -c1-600 /mnt/user/appdata/ouro-authority/upgrade.json 2>&1)"
+    continue
+  fi
   # stop-at-<step>-N: the upgrade tool's own rehearsal, which stops after that step and has to put him back.
   if [[ $to = stop-at-* ]]; then
     n=$((n + 1)); rest=${to#stop-at-}; was=$(state); a=$(sent)
