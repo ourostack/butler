@@ -15,6 +15,14 @@ for (const e of [1, 2, 3]) put(`tv/Lantern Road/Season 01/Lantern Road - S01E0${
 await command(sonarr, { name: "RescanSeries", seriesId: lantern.id }); await command(radarr, { name: "RescanMovie", movieId: bell.id })
 const watch = async (f, monitored) => { await radarr(`/movie/${f.id}`, { method: "PUT", body: { ...(await radarr(`/movie/${f.id}`)), monitored } }) }
 await watch(orchard, false); await watch(tin, false)
+// A working indexer, in Prowlarr and in both apps, so "nothing can be found" isn't the answer to everything.
+sh("docker", ["run", "-d", "--name", "indexer", "--network", "see", "-v", `${HERE}:/see118:ro`, "node:22-bookworm-slim", "node", "/see118/indexer.mjs"]); await sleep(4000)
+const cf = `${W}/bundle/mcp/media-credentials.json`; fs.writeFileSync(cf, JSON.stringify({ ...JSON.parse(fs.readFileSync(cf, "utf8")), prowlarr: { url: "http://indexer:5056", apiKey: "x" } }))
+for (const [app, categories] of [[sonarr, [5000]], [radarr, [2000]]]) {
+  const d = (await app("/indexer/schema")).find((x) => x.implementation === "Torznab"), set = { baseUrl: "http://indexer:5056", apiPath: "/api", apiKey: "x", categories }
+  await app("/indexer?forceSave=true", { method: "POST", body: { ...d, name: "Stand-in", enableRss: true, enableAutomaticSearch: true, enableInteractiveSearch: true, fields: d.fields.map((f) => f.name in set ? { ...f, value: set[f.name] } : f) } })
+  await command(app, { name: "CheckHealth" }); console.log("its health:", JSON.stringify((await app("/health")).map((h) => `${h.type} ${h.source} ${h.message}`)))
+}
 const state = async () => ({ books: fs.existsSync(`${B}/db.json`) ? JSON.parse(fs.readFileSync(`${B}/db.json`, "utf8")).map((b) => `${b.title}/${b.authors}`) : null, watched: Object.fromEntries((await radarr("/movie")).map((m) => [m.title, m.monitored])), searches: [...await radarr("/command"), ...await sonarr("/command")].filter((c) => /Search/.test(c.name)).map((c) => c.name).sort() })
 const mode = (m) => { fs.writeFileSync(`${B}/mode.txt`, m); sh("chown", ["-R", "10001:10001", B]) }
 const out = []
