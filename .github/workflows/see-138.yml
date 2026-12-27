@@ -118,3 +118,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "rule-${{ strategy.job-index }}", path: /srv/see/out }
+  gone:
+    if: contains(github.event.head_commit.message, '[gone]')
+    name: a film or show left while its download waits, on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [107, 109] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see138/up.sh ${{ matrix.v }} sonarr radarr qbit
+      - run: sudo -E env "PATH=$PATH" node see138/gone.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "gone-${{ matrix.v }}", path: /srv/see/out }
