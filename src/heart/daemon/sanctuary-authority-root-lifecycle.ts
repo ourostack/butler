@@ -17,7 +17,7 @@ import { BUTLER_AGENT_NAMES, butlerContainerPaths, butlerNameFromEntrypoint, but
 type TemplateDocument = { children: unknown[] }
 const { parseDockerManTemplateXml, templateMediaFolders } = require("../../../deploy/unraid/docker-man-template-xml.cjs") as {
   parseDockerManTemplateXml(input: string): TemplateDocument | null
-  templateMediaFolders(document: TemplateDocument): { folders: { source: string; target: string }[]; refused: string[] }
+  templateMediaFolders(document: TemplateDocument, onHost: (source: string) => string): { folders: { source: string; target: string }[]; refused: { target: string; why: string }[] }
 }
 
 const ROOT = "/mnt/user/appdata/ouro-authority"
@@ -992,15 +992,13 @@ export class SanctuaryAuthorityRootLifecycle {
 
   /** The TV and film folders the owner shares, as read-only mounts. One that is refused or missing is left out, so it can't keep the Butler down. */
   #mediaMounts(): string[] {
-    const document = fs.existsSync(this.#p(TEMPLATE)) ? parseDockerManTemplateXml(fs.readFileSync(this.#p(TEMPLATE), "utf8")) : null
-    if (!document) return []
-    const { folders, refused } = templateMediaFolders(document)
-    // A link could lead out of the share to a folder that holds keys, so the folder must be where the template says it is.
-    const real = (source: string) => { try { return fs.statSync(this.#p(source)).isDirectory() && fs.realpathSync(this.#p(source)) === path.join(fs.realpathSync(this.#p("/mnt")), source.slice("/mnt".length)) } catch { return false } }
-    const shared = folders.filter(({ source }) => real(source))
-    const left = [...refused, ...folders.filter((folder) => !shared.includes(folder)).map(({ target }) => target)]
-    if (left.length > 0) emitNervesEvent({ level: "warn", component: "daemon", event: "daemon.sanctuary_media_folder_left_out", message: "A media folder in the Butler's template was not shared with him", meta: { targets: left.join(", ") } })
-    return shared.flatMap(({ source, target }) => ["--mount", `type=bind,src=${source},dst=${target},readonly`])
+    if (!fs.existsSync(this.#p(TEMPLATE))) return []
+    const document = parseDockerManTemplateXml(fs.readFileSync(this.#p(TEMPLATE), "utf8"))
+    const { folders, refused } = document ? templateMediaFolders(document, (source) => this.#p(source)) : { folders: [], refused: [{ target: "all", why: "the template can't be read" }] }
+    if (refused.length > 0) emitNervesEvent({ level: "warn", component: "daemon", event: "daemon.sanctuary_media_folder_left_out", message: "A media folder in the Butler's template was not shared with him", meta: { folders: refused.map(({ target, why }) => `${target}: ${why}`).join("; ") } })
+    // `--mount` reads its value as one line of CSV, so a name with a comma or a quote goes in quotes.
+    const field = (text: string) => /[",]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text
+    return folders.flatMap(({ source, target }) => ["--mount", `type=bind,${field(`src=${source}`)},dst=${target},readonly`])
   }
 
   /**

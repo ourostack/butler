@@ -1,7 +1,11 @@
+import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
 
-import { beforeAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+
+type Folders = { folders: Array<{ source: string; target: string }>; refused: Array<{ source: string; target: string; field: string; why: string }> }
 
 interface ParsedTemplate {
   root: { name: string; attributes: Record<string, string> }
@@ -9,12 +13,14 @@ interface ParsedTemplate {
 }
 
 let parseDockerManTemplateXml: (input: unknown) => ParsedTemplate | null
+let templateMediaFolders: (document: ParsedTemplate, onHost?: (source: string) => string) => Folders
+let mediaFolderNotices: (xml: string, mounted: string[], onHost?: (source: string) => string) => string[]
 
 beforeAll(async () => {
   const loaded = await import(pathToFileURL(path.resolve(__dirname, "../../../deploy/unraid/docker-man-template-xml.cjs")).href) as {
-    default: { parseDockerManTemplateXml(input: unknown): ParsedTemplate | null }
+    default: { parseDockerManTemplateXml: typeof parseDockerManTemplateXml; templateMediaFolders: typeof templateMediaFolders; mediaFolderNotices: typeof mediaFolderNotices }
   }
-  parseDockerManTemplateXml = loaded.default.parseDockerManTemplateXml
+  ;({ parseDockerManTemplateXml, templateMediaFolders, mediaFolderNotices } = loaded.default)
 })
 
 describe("canonical DockerMan template parser", () => {
@@ -51,6 +57,13 @@ describe("canonical DockerMan template parser", () => {
     expect(parseDockerManTemplateXml(Uint8Array.of(0xFF))).toBeNull()
   })
 
+  it("reads what Unraid writes for an ampersand, a quote or an accented letter", () => {
+    const xml = "<?xml version=\"1.0\"?><Container version=\"2\"><Config Name=\"S&#xE9;ries &amp; &quot;films&quot;\" Description=\"é\">/mnt/user/Kids &amp; Family, &#xC0; voir &lt;4K&gt; &#39;&apos; &amp;amp;</Config></Container>"
+    expect(parseDockerManTemplateXml(xml)!.children).toEqual([
+      { name: "Config", attributes: { Name: "Séries & \"films\"", Description: "é" }, form: "text", text: "/mnt/user/Kids & Family, À voir <4K> '' &amp;" },
+    ])
+  })
+
   it.each([
     "<Container version=\"2\"></Container>",
     "\uFEFF<?xml version=\"1.0\"?><Container version=\"2\"></Container>",
@@ -65,7 +78,6 @@ describe("canonical DockerMan template parser", () => {
     "<?xml version=\"1.0\"?><Container version=\"2\"><Name 1attribute=\"value\">ouro-butler</Name></Container>",
     "<?xml version=\"1.0\"?><Container version=\"2\"><Name attribute \"value\">ouro-butler</Name></Container>",
     "<?xml version=\"1.0\"?><Container version=\"2\"><Name attribute=\"value>ouro-butler</Name></Container>",
-    "<?xml version=\"1.0\"?><Container version=\"2\"><Name attribute=\"é\">ouro-butler</Name></Container>",
     "<?xml version=\"1.0\"?><Container version=\"2\"><Name attribute=\"&\">ouro-butler</Name></Container>",
     "<?xml version=\"1.0\"?><Container version=\"2\"><Name attribute=\"one\" attribute=\"two\">ouro-butler</Name></Container>",
     "<?xml version=\"1.0\"?><Container version=\"2\"><Name>ouro<Name>nested</Name>-butler</Name></Container>",
@@ -73,7 +85,10 @@ describe("canonical DockerMan template parser", () => {
     "<?xml version=\"1.0\"?><Container version=\"2\"><![CDATA[text]]></Container>",
     "<?xml version=\"1.0\"?><!DOCTYPE Container><Container version=\"2\"></Container>",
     "<?xml version=\"1.0\"?><Container version=\"2\"><?pi data?></Container>",
-    "<?xml version=\"1.0\"?><Container version=\"2\"><Name>ouro&amp;butler</Name></Container>",
+    ...["&", "&;", "& b", "&amp", "&nbsp;", "&#0;", "&#1;", "&#xD800;", "&#x110000;", "&#9999999;"].flatMap((text) => [
+      `<?xml version="1.0"?><Container version="2"><Name>${text}</Name></Container>`,
+      `<?xml version="1.0"?><Container version="2"><Name attribute="${text}">ouro-butler</Name></Container>`,
+    ]),
     "<Container version=\"2\"></Container><?xml version=\"1.0\"?>",
     "<?xml bananas?><Container version=\"2\"></Container>",
     "<?XmL nope?><Container version=\"2\"></Container>",
@@ -92,5 +107,67 @@ describe("canonical DockerMan template parser", () => {
     "<?xml version=\"1.0\"?><Container version=\"2\">",
   ])("rejects input outside the canonical dialect: %s", (xml) => {
     expect(parseDockerManTemplateXml(xml)).toBeNull()
+  })
+})
+
+describe("the TV and film folders the owner chose", () => {
+  const field = (text: string, { target = "/media/tv", name = "TV folder (optional, read-only)", mode = "ro", type = "Path" } = {}) =>
+    `<Config Name="${name}" Target="${target}" Mode="${mode}" Type="${type}">${text}</Config>`
+  const films = field("/mnt/user/media/films", { target: "/media/films", name: "Film folder (optional, read-only)" })
+  const template = (...fields: string[]) => `<?xml version="1.0"?>\n<Container version="2">\n${fields.join("\n")}\n</Container>\n`
+  const chosen = (...fields: string[]) => templateMediaFolders(parseDockerManTemplateXml(template(...fields))!)
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "media-folders-")))
+  const onHost = (source: string) => path.join(root, source)
+  beforeAll(() => {
+    for (const folder of ["Kids & Family, TV", "media/films", "appdata/radarr"]) fs.mkdirSync(onHost(`/mnt/user/${folder}`), { recursive: true })
+    fs.symlinkSync(onHost("/mnt/user/appdata"), onHost("/mnt/user/media/link"))
+    fs.writeFileSync(onHost("/mnt/user/media/file"), "")
+    fs.symlinkSync("loop", onHost("/mnt/user/media/loop"))
+  })
+  afterAll(() => { fs.rmSync(root, { recursive: true, force: true }) })
+
+  it("reads a name with an ampersand and a comma as the owner typed it", () => {
+    expect(chosen(field("/mnt/user/Kids &amp; Family, TV/"), films)).toEqual({
+      folders: [{ source: "/mnt/user/Kids & Family, TV", target: "/media/tv" }, { source: "/mnt/user/media/films", target: "/media/films" }], refused: [],
+    })
+  })
+
+  it.each([
+    ["set to writable", field("/mnt/user/tv", { mode: "rw" }), /set to Read Only/u],
+    ["not a path", field("/mnt/user/tv", { type: "Variable" }), /type Path/u],
+    ["with a colon", field("/mnt/user/Alien: Earth"), /colon/u],
+    ["a whole pool", field("/mnt/user"), /a share, or a folder inside one/u],
+    ["outside /mnt", field("/boot/config/tv"), /a share, or a folder inside one/u],
+    ["climbing out", field("/mnt/user/media/../appdata"), /a share, or a folder inside one/u],
+    ["among the apps' keys", field("/mnt/user/appdata/radarr"), /apps keep their keys/u],
+    ["at an awkward container path", field("/mnt/user/tv", { target: "/media/My TV" }), /\/media\/My TV, has to be/u],
+    ["at a path already taken", field("/mnt/user/other", { target: "/media/films" }), /already shares a folder at \/media\/films/u],
+  ])("refuses a folder %s, says why, and keeps the other one", (_what, bad, why) => {
+    const { folders, refused } = chosen(films, bad)
+    expect(folders).toEqual([{ source: "/mnt/user/media/films", target: "/media/films" }])
+    expect(refused).toEqual([expect.objectContaining({ field: "TV folder (optional, read-only)", why: expect.stringMatching(why) })])
+  })
+
+  it("tells the owner about each folder the Butler doesn't have, and nothing else", () => {
+    const notices = (tv: string, mounted: string[] = ["/media/films"]) => mediaFolderNotices(template(field(tv), films), mounted, onHost)
+    expect(notices("/mnt/user/gone")).toEqual(["TV folder: /mnt/user/gone is not shared with the Butler: there is no such folder."])
+    expect(notices("/mnt/user/media/link")).toEqual(["TV folder: /mnt/user/media/link is not shared with the Butler: it is a link, or inside one; choose the folder it leads to."])
+    expect(notices("/mnt/user/media/file")).toEqual(["TV folder: /mnt/user/media/file is not shared with the Butler: it isn't a folder."])
+    expect(notices("/mnt/user/media/loop")).toEqual([expect.stringMatching(/it can't be opened \(ELOOP\)/u)])
+    expect(notices("")).toEqual([])
+    expect(notices("/mnt/user/Kids &amp; Family, TV", ["/media/tv", "/media/films"])).toEqual([])
+    expect(notices("/mnt/user/Kids &amp; Family, TV")).toEqual(["/mnt/user/Kids & Family, TV is not shared with the Butler at /media/tv, though nothing is wrong with the folder."])
+    // Unraid's own Apply mounts what an update would refuse, so what counts is whether he has it.
+    expect(notices("/mnt/user/appdata/radarr", ["/media/tv", "/media/films"])).toEqual([])
+  })
+
+  it("names the field by its path when it has no name", () => {
+    expect(mediaFolderNotices(template("<Config Target=\"/media/tv\" Mode=\"ro\" Type=\"Path\">/mnt/user</Config>"), [], onHost)[0]).toMatch(/^\/media\/tv: \/mnt\/user is not shared/u)
+  })
+
+  it("says so when the settings can't be read, if he had chosen a folder", () => {
+    const broken = (tv: string) => mediaFolderNotices(template("<!-- a note -->", field(tv)), [], onHost)
+    expect(broken("/mnt/user/media/films")).toEqual([expect.stringContaining("can't be read")])
+    expect(broken("")).toEqual([])
   })
 })

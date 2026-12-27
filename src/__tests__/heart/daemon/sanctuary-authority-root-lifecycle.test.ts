@@ -1777,6 +1777,17 @@ describe("in-place authority upgrade", () => {
       }
     })
 
+    it("shares folders with an ampersand, a comma, a quote or an accent in their names", async () => {
+      const f = await upgradeFixture()
+      for (const folder of ["Kids & Family, TV", 'The "Good" Films', "À voir"]) fs.mkdirSync(f.p(`/mnt/user/${folder}`), { recursive: true })
+      f.write(templatePath, template(config("/media/tv", "/mnt/user/Kids &amp; Family, TV"), config("/media/films", "/mnt/user/The \"Good\" Films"), config("/media/more", "/mnt/user/&#xC0; voir")))
+      await f.lifecycle.upgrade(upgrade)
+      expect(media(created().at(-1)!)).toEqual([
+        'type=bind,"src=/mnt/user/Kids & Family, TV",dst=/media/tv,readonly', 'type=bind,"src=/mnt/user/The ""Good"" Films",dst=/media/films,readonly',
+        "type=bind,src=/mnt/user/À voir,dst=/media/more,readonly",
+      ])
+    })
+
     it("leaves out a folder that is missing, a link, writable or full of keys, and still starts the Butler", async () => {
       const f = await upgradeFixture()
       fs.mkdirSync(f.p("/mnt/user/media/films"), { recursive: true })

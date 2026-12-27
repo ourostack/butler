@@ -899,7 +899,7 @@ describe("canonical-gateway bundle sync key mount", () => {
     it("passes read-only media folders, and template fields that are filled in or empty", () => {
       expect(audit(withMounts(mount("/mnt/user/media/tv", "/media/tv"), mount("/mnt/films", "/media/films")), true).ok).toBe(false)
       expect(audit(withMounts(mount("/mnt/user/media/tv", "/media/tv"), mount("/mnt/user/films", "/media/films")), true)).toEqual({ ok: true, violations: [] })
-      for (const extra of [config("/mnt/user/media/tv/"), config("")]) {
+      for (const extra of [config("/mnt/user/media/tv/"), config("/mnt/user/Kids &amp; Family, TV"), config("")]) {
         for (const result of auditTemplates(gatewayTemplate([syncConfig("ro"), extra]), true)) expect(result).toEqual({ ok: true, violations: [] })
       }
     })
@@ -907,7 +907,7 @@ describe("canonical-gateway bundle sync key mount", () => {
     it.each([
       ["an app's settings", "/mnt/user/appdata/radarr", "/media/tv"], ["settings in another case", "/mnt/cache/AppData/radarr", "/media/tv"],
       ["a whole pool", "/mnt/user", "/media/tv"], ["the flash drive", "/boot/config", "/media/tv"],
-      ["a way back up", "/mnt/user/media/../appdata", "/media/tv"], ["a second option", "/mnt/user/tv,readonly=false", "/media/tv"],
+      ["a way back up", "/mnt/user/media/../appdata", "/media/tv"], ["a colon", "/mnt/user/tv:rw", "/media/tv"],
       ["a target outside /media", "/mnt/user/media/tv", "/etc/ouro"], ["a nested target", "/mnt/user/media/tv", "/media/tv/deep"],
     ])("refuses %s", (_what, source, target) => {
       expect(audit(withMounts(mount(source, target)), true).violations).toContain(mountViolation)

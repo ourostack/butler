@@ -135,6 +135,8 @@ describe("parseUpgradeArgs", () => {
     expect(upgrade.parseUpgradeArgs(["upgrade", "0.1.0-alpha.865", "--no-gate"])).toMatchObject({ noGate: true })
     expect(upgrade.parseUpgradeArgs(["upgrade", "0.1.0-alpha.865", "--rehearse", "start"])).toMatchObject({ rehearse: "start" })
     expect(upgrade.parseUpgradeArgs(["verify"])).toMatchObject({ phase: "verify", gate: false })
+    expect(upgrade.parseUpgradeArgs(["folders"])).toMatchObject({ phase: "folders" })
+    expect(() => upgrade.parseUpgradeArgs(["folders", "0.1.0-alpha.865"])).toThrow(/Usage/u)
     expect(upgrade.parseUpgradeArgs(["verify", "--gate"])).toMatchObject({ phase: "verify", gate: true })
     expect(upgrade.parseUpgradeArgs(["preflight", "0.1.0-alpha.865"])).toMatchObject({ phase: "preflight", fresh: false })
     expect(upgrade.parseUpgradeArgs(["preflight", "0.1.0-alpha.865", "--fresh"])).toMatchObject({ phase: "preflight", fresh: true })
