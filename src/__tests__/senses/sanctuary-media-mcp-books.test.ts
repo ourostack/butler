@@ -16,12 +16,13 @@ const out = (x) => { fs.writeSync(1, JSON.stringify(x)); process.exit(x.ok ? 0 :
 const value = (name) => args.find((x) => x.startsWith("--" + name + "="))?.split("=").slice(1).join("=")
 const command = args[0] === "library" ? "library " + args[1] : args[0]
 if (house.fails?.[command]) out(house.fails[command])
-if (command === "library find") out({ ok: true, results: house.books.filter((b) => b.title.toLowerCase().includes(args.at(-1).toLowerCase())) })
+if (command === "library find") out({ ok: true, results: house.books.filter((b) => (b.title + "|" + b.authors).toLowerCase().includes(args.at(-1).toLowerCase())) })
 if (command === "search") out({ ok: true, count: 1, results: [{ md5: "${MD5}", title: "Salt Road", author: "Ada Quill", ext: "epub" }] })
 if (command === "get") { fs.writeFileSync(at("got.json"), JSON.stringify({ title: value("title"), authors: value("author") })); out({ ok: true, file: at("got.epub"), source: { md5: "${MD5}" } }) }
 if (command === "library add") {
   const book = { id: 41, ...JSON.parse(fs.readFileSync(at("got.json"), "utf8")) }
   if (!house.loses) fs.writeFileSync(at("house.json"), JSON.stringify({ ...house, books: [...house.books, book] }))
+  if (house.dies) process.exit(1)
   out({ ok: true, results: [{ ok: true, already_in_library: false, book }] })
 }
 out({ ok: false, error: "unknown" })
@@ -75,7 +76,34 @@ describe("media MCP: books", () => {
   it("what somebody types stays one argument", () => {
     const title = "--deliver; touch /tmp/x $(id)"
     add(title)
-    expect(calls().slice(0, 2)).toEqual([["library", "find", "--", title], ["get", `--title=${title}`]])
+    expect(calls().filter((c) => c[0] === "library" && c[1] === "find").every((c) => c.length === 4 && c[2] === "--")).toBe(true)
+    expect(calls().find((c) => c[0] === "get")).toEqual(["get", `--title=${title}`])
+  })
+
+  it("another book with the same start is not the one asked for, and is not a reason to say it is missing", () => {
+    house({ books: [{ id: 1, title: "Tidewater: House of Reeds", authors: "Bryn Halloway & Kit Marsh" }] })
+    expect(find("Tidewater", { author: "Fern Halloway" })).toMatchObject({ in_library: null, library_matches: [{ id: 1, match: "close" }], note: expect.stringContaining("something close") })
+    expect(add("Tidewater", { author: "Fern Halloway" })).toMatchObject({ resolved: false, reason: "which_book", candidates: [{ id: 1 }], changed: [] })
+    expect(calls().some((c) => c[0] === "get")).toBe(false)
+    expect(add("Tidewater", { author: "Fern Halloway", md5: MD5 })).toMatchObject({ approval_state: "added" })
+    expect(find("Tide")).toMatchObject({ in_library: false, library_matches: [{ match: "related" }, { match: "related" }] })
+  })
+
+  it.each([
+    ["Reed: A Short History of Rivers", "Ada Quill", { title: "Reed", authors: "Ada Quill" }, null],
+    ["The Ferryman's Bell", undefined, { title: "The Ferryman\u2019s Bell", authors: "Ada Quill" }, true],
+    ["Salt Road", "Ada Quill and Bo Marsh", { title: "Salt Road", authors: "Bo Marsh & Ada Quill" }, true],
+    ["Salt Road", "Bo Marsh Jr.", { title: "Salt Road (Roads, #2)", authors: "Marsh, Bo" }, true],
+    ["Salt Road", "Quill, Ada", { title: "Salt Road", authors: "Ada Quill" }, true],
+    ["Salt Road", "Cy Penn", { title: "Salt Road", authors: "Ada Quill" }, null],
+  ])("%s by %s is found as the library spells it", (title, author, book, there) => {
+    house({ books: [{ id: 3, ...book }] })
+    expect(find(title, author ? { author } : {})).toMatchObject({ in_library: there, library_matches: [{ id: 3 }] })
+  })
+
+  it("an add that dies without a word may have worked, and says so", () => {
+    house({ dies: true })
+    expect(add("Salt Road")).toMatchObject({ error: "books_failed", message: expect.stringMatching(/may or may not have reached/u) })
   })
 
   it("a library that doesn't answer is not a missing book, and nothing is added blind", () => {
