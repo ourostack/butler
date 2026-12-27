@@ -16,8 +16,8 @@ onShelf("movies/The Paper Harbour (2024)/The Paper Harbour (2024) WEBDL-1080p.mk
 onShelf("movies/Old Kiln (2020)/Old Kiln (2020).mkv")
 // Two films of one name: Radarr's own and an older one put there by hand. For Cobalt Pier only the older one is there.
 onShelf("movies/The Glass Ferry (2024)/The Glass Ferry (2024) WEBDL-1080p.mkv")
-onShelf("movies/By hand/The Glass Ferry (1984) [tmdbid-770905]/The Glass Ferry (1984) [tmdbid-770905].mkv")
-onShelf("movies/By hand/Cobalt Pier (1984) [tmdbid-770910]/Cobalt Pier (1984) [tmdbid-770910].mkv")
+onShelf("movies/By hand/The Glass Ferry (1984) [tmdbid-99770905]/The Glass Ferry (1984) [tmdbid-99770905].mkv")
+onShelf("movies/By hand/Cobalt Pier (1984) [tmdbid-99770910]/Cobalt Pier (1984) [tmdbid-99770910].mkv")
 // Radarr tracks it but looks in another folder, and Jellyfin has it.
 onShelf("movies/By hand/Tin Compass (2024) [tmdbid-770003]/Tin Compass (2024) [tmdbid-770003].mkv")
 for (const s of [slate, lantern, fern]) await command(sonarr, { name: "RescanSeries", seriesId: s.id })
@@ -46,8 +46,8 @@ const all = (when) => {
   go(when, "plays", { title: "Slate Harbor" }); go(when, "plays", { tmdb_id: 880004 }); go(when, "plays", { title: "lantern road" })
   go(when, "plays", { title: "The Paper Harbour" }); go(when, "plays", { tmdb_id: 770001 })
   go(when, "plays", { title: "Old Kiln" }); go(when, "plays", { title: "Hollow Bridge" }); go(when, "plays", { title: "Tin Compass" })
-  go(when, "which_title", { title: "The Glass Ferry" }); go(when, "plays", { tmdb_id: 770005 }); go(when, "plays", { tmdb_id: 770905 })
-  go(when, "plays", { title: "Cobalt Pier" }); go(when, "not_on_shelf", { tmdb_id: 770010 }); go(when, "which_title", { title: "Paper Harbour film" }); go(when, "which_title", { title: "harbour" })
+  go(when, "which_title", { title: "The Glass Ferry" }); go(when, "plays", { tmdb_id: 770005 }); go(when, "plays", { tmdb_id: 99770905 })
+  go(when, "plays", { title: "Cobalt Pier" }); go(when, "plays", { title: "Cobalt Pier (1984)" }); go(when, "which_title", { title: "The Paper Harbour", tmdb_id: 880004 }); go(when, "not_on_shelf", { tmdb_id: 770010 }); go(when, "which_title", { title: "Paper Harbour film" }); go(when, "which_title", { title: "harbour" })
   go(when, "not_on_shelf", { title: "Quiet Orchard" }); go(when, "not_on_shelf", { title: "Fern Valley" }); go(when, "not_on_shelf", { title: "Nowhere At All" })
 }
 all("nothing requested")
