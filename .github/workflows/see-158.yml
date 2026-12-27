@@ -1,0 +1,50 @@
+name: see-158
+on:
+  push:
+    branches: [slugger-mini-butler-137/see-158]
+permissions:
+  contents: read
+jobs:
+  crash:
+    name: ${{ matrix.h.how }} alpha.${{ matrix.h.v }} ${{ matrix.h.live }} ${{ matrix.h.n }}
+    continue-on-error: true # a scratch run ends green; the verdict is in its log
+    strategy:
+      fail-fast: false
+      matrix:
+        h:
+          - { how: record, v: 114, n: 1 }
+          - { how: record, v: 114, n: 2 }
+          - { how: record, v: 114, n: 3 }
+          - { how: record, v: 114, n: 4 }
+          - { how: record, v: 115, n: 1 }
+          - { how: record, v: 115, n: 2 }
+          - { how: record, v: 115, n: 3 }
+          - { how: record, v: 115, n: 4 }
+          - { how: killed, v: 114, live: 5, n: 1 }
+          - { how: killed, v: 114, live: 5, n: 2 }
+          - { how: killed, v: 115, live: 5, n: 1 }
+          - { how: killed, v: 115, live: 5, n: 2 }
+          - { how: killed, v: 115, live: 20, n: 1 }
+          - { how: update-killed, v: 114, from: 113, live: 0, n: 1 }
+          - { how: update-killed, v: 114, from: 113, live: 5, n: 1 }
+          - { how: update-killed, v: 115, from: 114, live: 0, n: 1 }
+          - { how: update-killed, v: 115, from: 114, live: 0, n: 2 }
+          - { how: update-killed, v: 115, from: 114, live: 5, n: 1 }
+          - { how: update-plain, v: 115, from: 114, n: 1 }
+          - { how: plain, v: 115, n: 1 }
+    env:
+      NOFILES: "1"
+      INSTALLER: "https://raw.githubusercontent.com/ourostack/butler/v0.2.0-alpha.${{ matrix.h.v }}/deploy/unraid/install.sh"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo install -d -m 0777 /srv/see /srv/see/out
+      - run: sudo -E env "PATH=$PATH" bash see158/try.sh ${{ matrix.h.how }} ${{ matrix.h.v }} "${{ matrix.h.from }}" "${{ matrix.h.live || 0 }}"
+      - name: Logs
+        if: always()
+        run: |
+          sudo tail -n 15 /srv/see/out/killer.txt 2>/dev/null || true
+          sudo sh -c 'tail -n 60 /var/log/ouro-*.log | cut -c1-500' || true
