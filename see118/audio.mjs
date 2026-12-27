@@ -107,7 +107,7 @@ if (!SCANS) { sh("docker", ["stop", "unmanic"]); await arrive({ [BELL]: { ...big
 // ---- the Butler sets the rule
 say("B. the Butler's tool")
 const words = "strip the wrong audio and make English the default"
-out.tool = ask([{ who: "family", tool: "media_audio_rule", args: { action: "read" } }, { who: "family", tool: "media_audio_rule", args: { action: "set" } }, { who: "friend", tool: "media_audio_rule", args: { action: "set", dry_run: false, owner_words: words } }, { who: "family", tool: "media_audio_rule", args: { action: "set", dry_run: false } }, { who: "family", tool: "media_audio_rule", args: { action: "set", dry_run: false, owner_words: words } }, { who: "family", tool: "media_audio_rule", args: { action: "read" } }])
+out.tool = process.env.NORULE ? [] : ask([{ who: "family", tool: "media_audio_rule", args: { action: "read" } }, { who: "family", tool: "media_audio_rule", args: { action: "set" } }, { who: "friend", tool: "media_audio_rule", args: { action: "set", dry_run: false, owner_words: words } }, { who: "family", tool: "media_audio_rule", args: { action: "set", dry_run: false } }, { who: "family", tool: "media_audio_rule", args: { action: "set", dry_run: false, owner_words: words } }, { who: "family", tool: "media_audio_rule", args: { action: "read" } }])
 show(out.tool)
 if (env.NEXT) {
   say("B2. the household upgrades, and nobody sets the rule again"); upgrade()
