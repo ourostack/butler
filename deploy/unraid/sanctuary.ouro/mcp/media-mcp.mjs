@@ -3562,7 +3562,7 @@ export const TOOLS = TOOL_LIST.map((t) => ({ ...t, inputSchema: closeSchema(t.in
 
 // The same check inside the server, for any caller that does not validate against the schema.
 // The harness adds who is asking after the model's call, so those names are accepted here and not advertised.
-const RUNTIME_ARGUMENTS = { media_blocklist: ["caller", "caller_rung"], media_quality_profile: ["caller"], media_release_profile: ["caller"], media_manual_import: ["caller_rung"] }
+const RUNTIME_ARGUMENTS = { media_blocklist: ["caller", "caller_rung"], media_quality_profile: ["caller"], media_release_profile: ["caller"], media_audio_rule: ["caller"], media_manual_import: ["caller_rung"] }
 export function unknownArguments(toolName, args) {
   const tool = TOOLS.find((t) => t.name === toolName)
   const allowed = Object.keys(tool?.inputSchema?.properties ?? {})

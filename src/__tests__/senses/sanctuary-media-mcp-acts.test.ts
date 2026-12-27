@@ -2,6 +2,7 @@
 // didn't answer is something to retry, not a job for a person.
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -163,6 +164,18 @@ describe("media MCP: what the caller reads", () => {
     for (const tool of mod.TOOLS) expect(Object.keys(tool.inputSchema.properties), tool.name).not.toEqual(expect.arrayContaining([expect.stringMatching(/^caller/u)]))
     expect(mod.unknownArguments("media_blocklist", { kind: "movie", caller: "rowan", caller_rung: "family" })).toBeNull()
     expect(mod.unknownArguments("media_queue", { caller: "rowan" })).toMatchObject({ unknown: ["caller"] })
+  })
+
+  it("accepts whatever the installed Ouroboros adds to a call on its way here", async () => {
+    // @ts-expect-error - untyped hand-written module deployed verbatim
+    const mod: any = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+    const { guardMcpArgs } = createRequire(import.meta.url)(resolve("node_modules/@ouro.bot/cli/dist/repertoire/mcp-write-guard.js"))
+    const added = Object.fromEntries(mod.TOOLS.map(({ name }: { name: string }) => {
+      const { dry_run: _sent, ...rest } = guardMcpArgs({ toolName: name, declaresDryRun: true, args: { dry_run: true }, ctx: undefined }).args
+      return [name, rest]
+    }))
+    expect(added.media_audio_rule).toHaveProperty("caller")
+    expect(mod.TOOLS.map(({ name }: { name: string }) => mod.unknownArguments(name, added[name])).filter(Boolean)).toEqual([])
   })
 
   it("a service that didn't answer is retryable, not a job for a person", () => {
