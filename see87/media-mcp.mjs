@@ -3488,8 +3488,10 @@ def finish(data, cached, source):
             return
         fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
         came, streams = probe(source)["streams"], probe(made)["streams"]
-        tracks = lambda found: sum(s.get("codec_type") == "audio" for s in found)
-        hidden = lost(came, streams) and tracks(streams) >= tracks(came) # with fewer, another step may have taken it out
+        spoken = lambda found: [language(s) for s in found if s.get("codec_type") == "audio"]
+        asides = [language(s) for s in came if s.get("codec_type") == "audio" and aside(s)]
+        # With fewer tracks in its language, another step may have taken the commentary out.
+        hidden = lost(came, streams) and all(spoken(streams).count(code) >= spoken(came).count(code) for code in asides)
         recall(came, streams)
         if not (plan(streams) or renamed(streams) or arrived(came, streams, True) or arrived(came, streams, False)):
             return
