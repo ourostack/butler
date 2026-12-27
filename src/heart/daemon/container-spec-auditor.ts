@@ -14,7 +14,11 @@ interface DockerManTemplateDocument {
   children: DockerManTemplateElement[]
 }
 
-const { parseDockerManTemplateXml } = require("../../../deploy/unraid/docker-man-template-xml.cjs") as { parseDockerManTemplateXml(input: string | Uint8Array): DockerManTemplateDocument | null }
+const { isMediaConfig, isMediaFolder, parseDockerManTemplateXml } = require("../../../deploy/unraid/docker-man-template-xml.cjs") as {
+  isMediaConfig(config: DockerManTemplateElement): boolean
+  isMediaFolder(source: string, target: string): boolean
+  parseDockerManTemplateXml(input: string | Uint8Array): DockerManTemplateDocument | null
+}
 
 // The host folders never change with the Butler's name: the bundle stays in sanctuary.ouro on the live host. Only where the
 // bundle, its psyche and the operator trust are mounted inside the container follows the name the image runs.
@@ -191,7 +195,12 @@ export function auditSanctuaryContainerSpec(
       if (labels?.["net.unraid.docker.icon"] !== options.expectedIcon) violations.push("container icon label must equal the canonical template icon")
       if (labels && Object.prototype.hasOwnProperty.call(labels, "net.unraid.docker.webui")) violations.push("container must not carry a DockerMan WebUI label")
     }
-    const mounts = Array.isArray(root.Mounts) ? root.Mounts : []
+    // The media folders the owner shares are his to choose, so they are checked by rule, not against a fixed list.
+    const mounts = (Array.isArray(root.Mounts) ? root.Mounts : []).filter((mount) => {
+      const item = record(mount)
+      return !(mountContract === "canonical-gateway" && item?.Type === "bind" && item.RW === false && item.Propagation === "rprivate"
+        && isMediaFolder(String(item.Source), String(item.Destination)))
+    })
     const normalizedMounts = mounts.map((mount) => {
       const item = record(mount)
       return item && item.Type === "bind" && typeof item.RW === "boolean" && typeof item.Source === "string" && typeof item.Destination === "string" && item.Propagation === "rprivate"
@@ -250,7 +259,7 @@ function auditTemplate(input: { templateXml: string | Uint8Array; runtimePolicyT
   if (!isContainerRuntimePolicy(runtimePolicy)) {
     violations.push("container runtime policy must be exactly scheduler=supercronic and updates=disabled, with an optional product module under /opt")
   }
-  const configEntries = directChildren(template, "Config")
+  const configEntries = directChildren(template, "Config").filter((entry) => !(input.mountContract === "canonical-gateway" && isMediaConfig(entry)))
   const pathConfigs = configEntries.map((entry) => {
     const { Type: type, Target: target, Mode: mode } = entry.attributes
     return entry.form === "text" && type === "Path" && target && mode ? `${entry.text}:${target}:${mode}` : "invalid"

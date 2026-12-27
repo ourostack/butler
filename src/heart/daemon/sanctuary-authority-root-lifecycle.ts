@@ -14,6 +14,12 @@ import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { failureCodeLine } from "@ouro.bot/cli/heart/daemon/cli-commands/failure-code"
 import { BUTLER_AGENT_NAMES, butlerContainerPaths, butlerNameFromEntrypoint, butlerOnDisk, type ButlerAgentName } from "../butler-agent"
 
+type TemplateDocument = { children: unknown[] }
+const { parseDockerManTemplateXml, templateMediaFolders } = require("../../../deploy/unraid/docker-man-template-xml.cjs") as {
+  parseDockerManTemplateXml(input: string): TemplateDocument | null
+  templateMediaFolders(document: TemplateDocument): { folders: { source: string; target: string }[]; refused: string[] }
+}
+
 const ROOT = "/mnt/user/appdata/ouro-authority"
 // The host folder that holds the Butler's bundle. The bundle in it keeps the name it has on disk (the live host's stays
 // sanctuary.ouro through the rename); only where it is mounted inside the container follows the image's name.
@@ -23,6 +29,8 @@ const OFFSET = "state/senses/telegram/offset.json"
 const SOCKET = "/run/ouro-authority"
 // Operator-set grants, root-owned on the host and mounted read-only into the Butler at /etc/ouro/trust/<the image's Butler name>.
 const TRUST = "/mnt/user/appdata/ouro-butler/trust/sanctuary"
+/** The owner's Unraid template for the Butler. Only root can write it, so what it shares with him is the owner's choice. */
+const TEMPLATE = "/boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml"
 // The bundle sync deploy key's host folder, mounted read-only where the sync wrapper reads it (from alpha.991).
 const SYNC = "/mnt/user/appdata/ouro-butler/sync"
 const STAGING = "/var/lib/ouro-authority/staging"
@@ -982,6 +990,19 @@ export class SanctuaryAuthorityRootLifecycle {
     this.#write(BOOT, fs.readFileSync(this.#p(`${ROOT}/package/deploy/unraid/sanctuary-authority-service.sh`), "utf8"))
   }
 
+  /** The TV and film folders the owner shares, as read-only mounts. One that is refused or missing is left out, so it can't keep the Butler down. */
+  #mediaMounts(): string[] {
+    const document = fs.existsSync(this.#p(TEMPLATE)) ? parseDockerManTemplateXml(fs.readFileSync(this.#p(TEMPLATE), "utf8")) : null
+    if (!document) return []
+    const { folders, refused } = templateMediaFolders(document)
+    // A link could lead out of the share to a folder that holds keys, so the folder must be where the template says it is.
+    const real = (source: string) => { try { return fs.statSync(this.#p(source)).isDirectory() && fs.realpathSync(this.#p(source)) === path.join(fs.realpathSync(this.#p("/mnt")), source.slice("/mnt".length)) } catch { return false } }
+    const shared = folders.filter(({ source }) => real(source))
+    const left = [...refused, ...folders.filter((folder) => !shared.includes(folder)).map(({ target }) => target)]
+    if (left.length > 0) emitNervesEvent({ level: "warn", component: "daemon", event: "daemon.sanctuary_media_folder_left_out", message: "A media folder in the Butler's template was not shared with him", meta: { targets: left.join(", ") } })
+    return shared.flatMap(({ source, target }) => ["--mount", `type=bind,src=${source},dst=${target},readonly`])
+  }
+
   /**
    * `psycheMount` adds the read-only psyche mount that releases up to alpha.978 expect; only a rollback to such a release
    * passes true. `syncMount` adds the read-only bundle sync key mount that releases from alpha.991 carry; an older
@@ -994,6 +1015,7 @@ export class SanctuaryAuthorityRootLifecycle {
     const bundle = this.#hostBundle()
     const { agentRoot, trustRoot } = butlerContainerPaths(this.#imageButler(imageId))
     const icon = this.#imageIcon(imageId)
+    const media = this.#mediaMounts()
     if (this.#containers().some((container) => container.Name === "/ouro-butler")) this.#docker(["rm", "-f", "ouro-butler"])
     this.#docker(["create", "--name", "ouro-butler", "--network", "host", "--restart", "unless-stopped", "--user", "10001:10001",
       "-l", "net.unraid.docker.managed=dockerman", "-l", `${ICON_LABEL}=${icon}`, "-l", "org.opencontainers.image.source=https://github.com/ourostack/butler",
@@ -1001,7 +1023,7 @@ export class SanctuaryAuthorityRootLifecycle {
       "-v", `${EVENTS}:/run/ouro-events:ro`, "-v", `${SOCKET}:${SOCKET}:ro`,
       ...(psycheMount ? ["--mount", `type=bind,src=${bundle}/psyche,dst=${agentRoot}/psyche,readonly`] : []),
       "--mount", `type=bind,src=${TRUST},dst=${trustRoot},readonly`,
-      ...(syncMount ? ["-v", `${SYNC}:/run/ouro-sync:ro`] : []), reference])
+      ...(syncMount ? ["-v", `${SYNC}:/run/ouro-sync:ro`] : []), ...media, reference])
     const resident = this.#containers().find((container) => container.Name === "/ouro-butler")
     if (resident?.Image !== imageId || resident.State.Running) throw new Error("Sanctuary resident recreation readback failed")
   }
