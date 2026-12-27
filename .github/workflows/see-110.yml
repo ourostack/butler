@@ -1,0 +1,29 @@
+name: see-110
+on:
+  push:
+    branches: [drift-remote-drain/see-110]
+permissions:
+  contents: read
+jobs:
+  model:
+    if: contains(github.event.head_commit.message, '[model]')
+    name: does GitHub's model service answer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      models: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Ask
+        run: |
+          {
+          echo '### Model service'; echo '```'
+          curl -sS -m 60 -w '\ncatalog HTTP %{http_code}\n' -H "Authorization: Bearer $GITHUB_TOKEN" https://models.github.ai/catalog/models > cat.txt || true
+          head -c 600 cat.txt; tail -1 cat.txt
+          head -n -1 cat.txt | jq -r '.[] | [.id, .rate_limit_tier, (.limits.max_input_tokens|tostring), (.capabilities|join("+"))] | @tsv' || true
+          for u in https://models.github.ai/inference/chat/completions https://models.github.ai/orgs/ourostack/inference/chat/completions; do for m in openai/gpt-4.1-mini openai/gpt-4o-mini; do echo "== $u $m"; curl -sS -m 60 -i -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Content-Type: application/json' -d "{\"model\":\"$m\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}" $u | grep -viE '^(set-cookie|x-github-request)' | head -c 1500; echo; done; done
+          echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
