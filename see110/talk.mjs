@@ -15,7 +15,7 @@ for (let i = 0; i <= +count; i++) {
   const who = person("sol", trust), c = randomUUID(); await idle(600); const mark = calls_().length, t0 = Date.now()
   say(`${label}, alpha.${V}, conversation ${i}`); const r = await send(who, i ? words : "good evening, how are you?", c); let s; const sent = (Date.now() - t0) / 1000
   for (let k = 0; k < 150 && (k < 2 || Date.now() - t0 < 690000); k++) { s = session(c); if (settled(s)) break; await sleep(5000) }
-  const t = trace(c), calls = calls_().slice(mark), done = settled(s), seconds = Math.round((Date.now() - t0) / 1000)
+  const t = trace(c), calls = calls_().slice(mark), seconds = Math.round((Date.now() - t0) / 1000), done = settled(s) && seconds < 598 // half a sentence kept when the ten minutes ran out is not an answer
   console.log(`asked: ${i ? words : "(not counted) good evening, how are you?"}\nreply (${Math.round(sent)} s, code ${r.code}): ${r.text}\n${r.code ? r.err : ""}\nturn finished: ${done}, ${seconds} s`)
   for (const x of t) console.log("  he called", x.name, String(x.args).slice(0, 1500), "\n    came back:", String(x.result).slice(0, 1800))
   for (const x of calls.filter((x) => !x.began)) console.log("  model call", x.id, x.http ?? "", `first word ${x.first_word_s} s, all ${x.seconds} s`, JSON.stringify(x.usage ?? {}), x.stopped ?? "", x.gave_up ?? x.failed ?? x.error ?? "", (x.said ?? []).map((b) => `${b.type}${b.name ? ` ${b.name}` : ""} ${b.text?.length}`).join("; "))
