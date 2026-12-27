@@ -60,6 +60,8 @@ const E = (t, s, e) => `${t}.S0${s}E0${e}.1080p.WEB-DL.H264-SEE`, clip = (names)
 await push("Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE", { app: radarr, id: { tmdbId: 770002 } })
 await push("Tin.Compass.2024.1080p.WEB-DL.H264-SEE", { app: radarr, id: { tmdbId: 770003 }, have: 0.3 })
 await push("The.Paper.Harbour.and.the.Winter.Tide.2024.1080p.WEB-DL.H264-SEE", { app: radarr, id: { tmdbId: 770001 } })
+const bell = await addFilm(770009, "Harvest Bell"), pier = await addFilm(770010, "Cobalt Pier")
+for (const [t, id] of [["Harvest.Bell", 770009], ["Cobalt.Pier", 770010]]) await push(`${t}.and.the.Far.Shore.2024.1080p.WEB-DL.H264-SEE`, { app: radarr, id: { tmdbId: id } })
 await push("Slate.Harbor.S01.1080p.WEB-DL.H264-SEE", { id: { tvdbId: 990004 }, files: clip([1, 2, 3].map((e) => E("Slate.Harbor", 1, e))) })
 await push(E("Fern.Valley", 1, 1), { id: { tvdbId: 990005 } })
 // 5. The owner's own: put into the same download program by hand, with no category. One of them is even named like a film.
@@ -70,7 +72,7 @@ async function own(name) {
 }
 await own("holiday-video"); await own("Some.Other.Film.2023.1080p.WEB-DL.H264-OWN")
 const finished = async () => (await http("http://qbit:8080/api/v2/torrents/info")).map((t) => `${t.name} | category "${t.category}" | ${t.state} ${Math.round(t.progress * 100)}%`)
-await until("the downloads", async () => (await http("http://qbit:8080/api/v2/torrents/info")).filter((t) => t.progress === 1).length >= 7, { soft: true, tries: 40 })
+await until("the downloads", async () => (await http("http://qbit:8080/api/v2/torrents/info")).filter((t) => t.progress === 1).length >= 9, { soft: true, tries: 40 })
 console.log((await finished()).join("\n"))
 await importing(true); await sleep(5000)
 const facts = {}
@@ -93,4 +95,6 @@ await sonarr(`/series/${slate.id}?deleteFiles=false`, { method: "DELETE" }); awa
 await look("2 three films and two shows gone")
 for (const a of ["sonarr", "radarr"]) sh("docker", ["restart", a]); for (const app of [sonarr, radarr]) await until("the app again", () => app("/system/status")); await sleep(20000)
 await look("3 after both apps restart")
+for (const f of [harbour, bell, pier]) await radarr(`/movie/${f.id}?deleteFiles=false`, { method: "DELETE" }); sh("docker", ["restart", "radarr"]); await until("the app again", () => radarr("/system/status")); await sleep(20000)
+await look("4 five finished films gone from Radarr")
 say("In short: lines naming each download"); for (const [k, v] of Object.entries(facts)) console.log(k, JSON.stringify(v))
