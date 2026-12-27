@@ -27,3 +27,35 @@ jobs:
           for u in https://models.github.ai/inference/chat/completions https://models.github.ai/orgs/ourostack/inference/chat/completions; do for m in openai/gpt-4.1-mini openai/gpt-4o-mini; do echo "== $u $m"; curl -sS -m 60 -i -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Content-Type: application/json' -d "{\"model\":\"$m\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}" $u | grep -viE '^(set-cookie|x-github-request)' | head -c 1500; echo; done; done
           echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+  turn:
+    if: contains(github.event.head_commit.message, '[turn]')
+    name: audio rule in a real turn on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [85, 91]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      CREDS: '{"sonarr":{"url":"http://127.0.0.1:8989","apiKey":"0123456789abcdef0123456789abcdef"},"radarr":{"url":"http://127.0.0.1:7878","apiKey":"0123456789abcdef0123456789abcdef"},"unmanic":{"url":"http://127.0.0.1:8888"}}'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see87/up.sh ${{ matrix.v }} sonarr radarr unmanic
+      - run: sudo -E env "PATH=$PATH" bash see110/house.sh ${{ matrix.v }}
+      - name: Look
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see110/turn.mjs 2>&1 | tee look.txt
+          { echo "### alpha.${{ matrix.v }}"; echo '```'; cat /srv/see/out/which-copy.txt look.txt | cut -c1-600; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Logs
+        if: always()
+        run: |
+          sudo tail -n 40 /srv/brain/log.ndjson | cut -c1-500 || true
+          docker logs --tail 60 ouro-butler 2>&1 | cut -c1-400
+          sudo cat /mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/agent.json | head -c 2500
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "turn-${{ matrix.v }}", path: /srv/see/out }
