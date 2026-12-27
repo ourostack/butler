@@ -136,7 +136,9 @@ const saw = {
   "70: with a stalled one of another show, that show is asked about": friend(5).asks?.includes("Copper Lane") === true,
   "70: the same with only unfinished ones, and the check passes": friend(6).asks?.includes("Copper Lane") === true && friend(6).if_he_uses_his_tool.checks.every((c) => c.ok),
 }
-const wrong = Object.entries(saw).filter(([k, ok]) => ok !== (v >= (k.startsWith("71") ? 71 : 72)))
+// before 72 the check takes whichever row comes first, so these two go either way there
+const chance = (k) => v < 72 && /another show|only unfinished/.test(k)
+const wrong = Object.entries(saw).filter(([k, ok]) => !chance(k) && ok !== (v >= (k.startsWith("71") ? 71 : 72)))
 const never = { "an unfinished download is never called finished": !row(4, "S01E05").finished && !row(4, "S01E07").finished, "a new or moving one is not asked about": v < 72 || !friend(7).runs }
 say(`alpha.${v}`); show({ ...saw, ...never }); for (const [k, ok] of Object.entries(never)) if (!ok) wrong.push([k, ok])
 console.log(wrong.length ? `NOT AS EXPECTED: ${JSON.stringify(wrong)}` : "as expected for this release"); process.exitCode = wrong.length ? 1 : 0
