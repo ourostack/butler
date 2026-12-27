@@ -421,6 +421,56 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(calls.filter((c) => c.method !== "GET")).toEqual([])
       })
 
+      // 2026-12-27, ourostack/butler#124: a pack was described by its first episode, so the only copy of another could be cleared.
+      describe("a season pack", () => {
+        const pack = (n: number, extra: Record<string, unknown> = {}) => blocked({ id: n, episodeId: 80 + n, seasonNumber: 2, downloadId: "PACK", title: "Tidewater.and.the.First.Winter.S02", ...extra })
+        const episode = (n: number, audio?: string) => ({ id: 80 + n, seasonNumber: 2, episodeNumber: n, title: `Tide ${n}`, hasFile: audio !== undefined, ...(audio ? { episodeFile: file(audio) } : {}) })
+
+        it("names each episode that isn't on the shelf, on every row and once in the summary", async () => {
+          queues.sonarr = [pack(1), pack(2), pack(3)]
+          answer("/api/v3/episode", [episode(1, "eng"), episode(2), episode(3)])
+          const out = await mod.mediaQueue({ kind: "series", service_id: 7 })
+          expect(out.summary).toBe('3 queue rows; 0 stalled. A download of 3 episodes has finished but Sonarr hasn\'t put it on the shelf. S02E02 "Tide 2" and S02E03 "Tide 3" are in it with no other copy on the shelf, so don\'t clear it as a leftover. S02E01 "Tide 1" is already on the shelf and can be watched now.')
+          for (const row of out.queue) expect(row.finished.whole_download).toMatchObject({ episodes: 3, on_shelf: false, not_on_shelf: ['S02E02 "Tide 2"', 'S02E03 "Tide 3"'], note: expect.stringContaining("clears the whole download") })
+          expect(out.queue[0].finished).toMatchObject({ episode: 'S02E01 "Tide 1"', on_shelf: true })
+        })
+
+        it("is another copy only when all of its episodes are on the shelf", async () => {
+          queues.sonarr = [pack(1), pack(2), pack(3)]
+          answer("/api/v3/episode", [episode(1, "eng"), episode(2, "eng"), episode(3, "ita/eng")])
+          const out = await mod.mediaQueue({ kind: "series", service_id: 7 })
+          expect(out.summary).toBe('3 queue rows; 0 stalled. S02E01 "Tide 1", S02E02 "Tide 2" and S02E03 "Tide 3" are already on the shelf and can be watched now; the finished download in the queue is another copy of them that Sonarr won\'t import. The copy on the shelf lists Italian audio first and this one is English; the original language is English. Don\'t clear this one as a leftover.')
+          expect(out.queue[0].finished.whole_download).toMatchObject({ on_shelf: true, not_on_shelf: [] })
+        })
+
+        it("says so when the shelf can't be read for some or all of its episodes", async () => {
+          queues.sonarr = [pack(1), pack(2)]
+          answer("/api/v3/episode", [episode(1, "eng")])
+          const some = await mod.mediaQueue({ kind: "series", service_id: 7 })
+          expect(some.summary).toContain('hasn\'t put it on the shelf. Whether 1 of its episodes is on the shelf could not be read. S02E01 "Tide 1" is already on the shelf')
+          expect(some.queue[0].finished.whole_download.on_shelf).toBeNull()
+          queues.sonarr = [pack(4), pack(5)]
+          expect((await mod.mediaQueue({ kind: "series", service_id: 7 })).summary).toContain("Whether its episodes are on the shelf could not be read.")
+          queues.sonarr = [pack(1), pack(4), pack(5)]
+          expect((await mod.mediaQueue({ kind: "series", service_id: 7 })).summary).toContain("Whether 2 of its episodes are on the shelf could not be read.")
+        })
+
+        it("counts the episodes whose rows are past the ones shown, on another page too", async () => {
+          queues.sonarr = [pack(1), ...Array.from({ length: 220 }, (_, i) => ({ id: 1000 + i, seriesId: 7, title: `R${i}` })), pack(2)]
+          answer("/api/v3/episode", [episode(1, "eng"), episode(2)])
+          const out = await mod.mediaQueue({ kind: "series" })
+          expect(out).toMatchObject({ count: 222, shown: 100, truncated: true })
+          expect(out.queue[0].finished.whole_download.not_on_shelf).toEqual(['S02E02 "Tide 2"'])
+          expect(out.summary).toContain('S02E02 "Tide 2" is in it with no other copy on the shelf')
+        })
+      })
+
+      it("says how many finished downloads its summary leaves out", async () => {
+        queues.sonarr = Array.from({ length: 7 }, (_, i) => blocked({ id: i + 1, downloadId: `d${i}` }))
+        answer("/api/v3/episode", [{ id: 71, seasonNumber: 1, episodeNumber: 2, hasFile: true, episodeFile: file("eng") }])
+        expect((await mod.mediaQueue({ kind: "series", service_id: 7 })).summary).toMatch(/2 more finished downloads weren't imported either; check each one's own entry before clearing it\.$/u)
+      })
+
       it("says not to clear the copy in the original language when the one on the shelf starts with a dub", async () => {
         queues.sonarr = [blocked()]
         answer("/api/v3/episode", [{ id: 71, seasonNumber: 1, episodeNumber: 2, title: "First Winter", hasFile: true, episodeFile: file("ita/eng") }])
@@ -468,6 +518,25 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(out.message).toMatch(/^Nothing was changed\. S01E02 "Slack Water" is already on the shelf/u)
       expect(out.before.download.import_blocked).toHaveLength(1)
       expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+    })
+
+    it("media_request_status and media_diagnose_and_fix name the episode a blocked pack holds the only copy of", async () => {
+      queues.sonarr = [81, 82].map((episodeId) => stalledRow(episodeId, { episodeId, seasonNumber: 2, downloadId: "PACK", size: 3 * GB, sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", title: "Tidewater.S02",
+        statusMessages: [{ title: "x", messages: ["Release was matched to series by ID"] }] }))
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        if (url.startsWith("http://seerr") && url.includes("/tv/95396")) return json({ name: "Tidewater", mediaInfo: { status: 4, tmdbId: 95396, externalServiceId: 7, requests: [{ id: 9, status: 2 }] } })
+        if (url.startsWith("http://seerr")) return json({ id: 9, status: 2, type: "tv", media: { status: 4, tmdbId: 95396, externalServiceId: 7 } })
+        if (url.startsWith("http://sonarr/api/v3/series/7")) return json({ id: 7, title: "Tidewater", tmdbId: 95396, monitored: true, statistics: { episodeFileCount: 9, episodeCount: 10 } })
+        if (url.includes("/api/v3/episode")) return json([{ id: 81, seasonNumber: 2, episodeNumber: 1, title: "The Return", hasFile: true, episodeFile: { size: GB, languages: [{ name: "English" }] } }, { id: 82, seasonNumber: 2, episodeNumber: 2, title: "The Quarry", hasFile: false }])
+        if (url.includes("/history") || url.includes("/health") || url.startsWith("http://prowlarr")) return json([])
+        return base(url, init)
+      })
+      const fix = await mod.mediaDiagnoseAndFix({ tmdb_id: 95396 })
+      expect(fix.message).toMatch(/^Nothing was changed\. A download of 2 episodes has finished but Sonarr hasn't put it on the shelf\. S02E02 "The Quarry" is in it with no other copy on the shelf, so don't clear it as a leftover\. S02E01 "The Return" is already on the shelf/u)
+      expect(fix.message).toContain("Compare the languages")
+      const status = await mod.mediaRequestStatus({ tmdb_id: 95396 }, { language: false })
+      expect(status.download.import_blocked).toEqual([expect.objectContaining({ download_id: "PACK", on_shelf: false, not_on_shelf: ['S02E02 "The Quarry"'], this_copy_is: "the whole download, 2 episodes" })])
     })
 
     it("clears and blocklists a fake release on sight, so the app looks for a real copy, and shows only the real rows", async () => {
