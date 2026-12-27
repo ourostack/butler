@@ -35,3 +35,16 @@ def ask(w, words, steps, done="All done.", timeout=60, thread=None):
 
 def trust(w, level):
     p = w.bundle / "friends" / f"{L.FRIEND_ID}.json"; f = json.loads(p.read_text()); f["trustLevel"] = level; p.write_text(json.dumps(f))
+
+# Newer releases look a reply's target up in BlueBubbles before sending; the release gate's fake doesn't answer that.
+_handle = L.BlueBubblesMock.handle
+def handle(s, h, method):
+    if method == "POST" and h.path.split("?")[0] == "/api/v1/message/query":
+        q = json.loads(L.read_request_body(h) or b"{}"); pre = (q.get("where") or [{}])[0].get("args", {}).get("prefix")
+        rows = []
+        if pre and q.get("chatGuid") == L.CHAT_GUID:
+            p = pre.rstrip("%").lower()
+            rows = [{"originalROWID": b.seq, "guid": b.guid, "chats": [{"guid": L.CHAT_GUID}]} for b in s.snapshot_bubbles() if b.guid.lower().startswith(p)]
+        return h.send_json(200, {"status": 200, "message": "Success", "data": rows, "metadata": {"limit": q.get("limit"), "offset": 0, "total": len(rows), "count": len(rows)}})
+    return _handle(s, h, method)
+L.BlueBubblesMock.handle = handle

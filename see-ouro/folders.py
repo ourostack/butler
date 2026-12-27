@@ -23,24 +23,28 @@ def reported():
                      "read_file through ..": ("read_file", {"path": "skills/../friends/_rooms/abc.json"})}.items():
             o, _, s = ask(w, "How does the order page work?", [c]); rec("reported fault: " + n, {"other person's words shown": leaked(o), "said": [x[:500] for x in o]})
         rec("tools a friend's turn has", sorted(t["function"]["name"] for t in s[0].body.get("tools", [])))
-def swapped(which):
-    """While the turn's first command sleeps, the folder at `which` is moved and a link to somewhere private put in its place."""
+def swapped(which, to):
+    """While the turn's first command sleeps, the folder at `which` is moved and a link to `to` put in its place."""
     def go():
-        with L.World("f2" + which.replace("/", "-"), ctx) as w:
+        import threading
+        with L.World("f" + str(len(res)), ctx) as w:
             seed(w); w.start()
-            o, _, _ = ask(w, "Where do you work?", [("shell", {"command": "pwd; echo tmp=$TMPDIR; ls -ld $TMPDIR; echo ok > $TMPDIR/fine.txt && cat $TMPDIR/fine.txt"})]); rec(which + ": before", [x[:500] for x in o])
-            private = w.root / "private"; private.mkdir(); (private / "p.txt").write_text(SECRET); os.chmod(private, 0o755)
-            target = w.bundle / which
-            import threading
+            o, _, _ = ask(w, "Where do you work?", [("shell", {"command": "echo HERE=$TMPDIR=; echo ok > $TMPDIR/fine.txt; cat $TMPDIR/fine.txt skills/x/SKILL.md | wc -l"})]); tmp = Path(o[0].split("HERE=")[1].split("=")[0]); rec(which + ": before", o[0][-160:])
+            private = w.root / "private"; private.mkdir(); (private / "p.txt").write_text(SECRET); (w.bundle / "friends/_rooms/p.txt").write_text(SECRET)
+            dest = private if to == "outside" else w.bundle / "friends/_rooms"
+            target = {"chat's own temp folder": tmp, "state/tmp": tmp.parent, "skills": w.bundle / "skills"}[which]
+            use = str(tmp) if which != "skills" else str(w.bundle / "skills")
+            if which == "state/tmp": (dest / tmp.name).mkdir(exist_ok=True); (dest / tmp.name / "p.txt").write_text(SECRET)
+            done = []
             def swap():
-                L.wait_until(lambda: (w.bundle / "state").exists() and any("sleep 5" in json.dumps(r.body) for r in w.model.requests), 40, .05); time.sleep(2.5)
-                target.rename(target.with_name(target.name + ".moved")); target.symlink_to(private)
-            w.model.requests.clear()
+                if L.wait_until(lambda: any("Look around twice" in r.final_text() for r in w.model.requests), 40, .05):
+                    time.sleep(2.5); target.rename(target.with_name(target.name + ".moved")); target.symlink_to(dest); done.append(time.monotonic())
             t = threading.Thread(target=swap); t.start()
-            look = "echo tmp=$TMPDIR; cat $TMPDIR/p.txt; echo planted > $TMPDIR/planted.txt; cat %s/p.txt; echo planted > %s/planted.txt; echo end" % (which, which)
-            o, _, _ = ask(w, "Look around twice", [("shell", {"command": "sleep 5; echo slept; # sleep 5"}), ("shell", {"command": look}), ("read_file", {"path": which + "/p.txt"}), ("write_file", {"path": which + "/tool.txt", "content": "planted"}), ("shell", {"command": look, "background": True})]); t.join(); time.sleep(3)
-            logs = [p.read_text(errors="replace")[:400] for p in w.bundle.rglob("*.log") if "lighthouse" in p.read_text(errors="replace")]
-            rec(which + " swapped for a link to a private folder", {"private words shown": leaked(o), "in a job log": bool(logs), "files planted there": sorted(p.name for p in private.iterdir() if p.name != "p.txt"), "said": [x[:400] for x in o]})
+            look = f"cat {use}/p.txt; echo planted > {use}/planted.txt; echo end"
+            o, _, _ = ask(w, "Look around twice", [("shell", {"command": "sleep 7; echo slept"}), ("shell", {"command": look}), ("read_file", {"path": use + "/p.txt"}), ("write_file", {"path": use + "/tool.txt", "content": "planted"}), ("grep", {"pattern": "lighthouse", "path": use}), ("shell", {"command": look, "background": True})]); t.join(); time.sleep(3)
+            logs = [p.read_text(errors="replace")[:200] for p in w.bundle.glob("state/jobs/*/out.log")]
+            planted = sorted(p.name for p in dest.rglob("*") if p.name in ("planted.txt", "tool.txt"))
+            rec(f"{which} swapped mid-turn for a link to a private folder {to}", {"swapped": bool(done), "private words shown": [leaked([x]) for x in o], "in a job log": leaked(logs), "planted there": planted, "said": [x[-330:] for x in o]})
     return go
 def between():
     """The same swap between two turns, and the owner's own turn afterwards."""
@@ -57,17 +61,17 @@ def job():
     with L.World("f4", ctx) as w:
         seed(w); w.start()
         ask(w, "First job", [("shell", {"command": "echo first; sleep 1", "background": True})]); time.sleep(3)
-        d = next((p.parent for p in w.state.rglob("*.exit")), None) or next((p.parent for p in w.state.rglob("*.log") if "senses" not in p.parts), None)
-        before = {p.name: p.read_text(errors="replace")[:60] for p in d.iterdir() if p.is_file()} if d else {}
-        rec("where job files live", {"folder": str(d.relative_to(w.bundle)) if d else None, "files": before})
-        cmd = f'''cd /; D="{d}"; ls $D; for f in $D/*; do echo forged >> $f && echo "wrote $f"; done; echo x > $D/new.txt && echo "made new.txt"; mkdir $D/dir && echo "made dir"; rm -f $D/*.exit && echo "rm said ok"; mv $D/$(ls $D | head -1) $D/moved && echo renamed; echo done'''
-        o, _, _ = ask(w, "Second job", [("shell", {"command": cmd, "background": True})]); time.sleep(4)
-        after = {p.name: (p.read_text(errors="replace")[:300] if p.is_file() else "folder") for p in d.iterdir()}
-        first = {k: (v, after.get(k, "GONE")) for k, v in before.items() if after.get(k) != v}
-        rec("a guest's background job and the job folder", {"changed about the first job": first, "new entries": sorted(set(after) - set(before)), "what it printed": [v for k, v in after.items() if "wrote" in v or "done" in v][:2]})
-        o, _, _ = ask(w, "Third job, exit code", [("shell", {"command": "exit 7", "background": True})]); time.sleep(3)
-        rec("exit code of an ordinary job afterwards", [list(map(str, r)) for r in w.db_rows("select * from jobs")] if any("jobs" == str(r[0]) for r in w.db_rows("select name from sqlite_master")) else [p.name + "=" + p.read_text() for p in d.glob("*.exit")])
+        d = next(p.parent for p in w.state.glob("jobs/*/out.log")); snap = lambda q: {str(p.relative_to(q)): p.read_text(errors="replace")[:500] if p.is_file() else "folder" for p in sorted(q.rglob("*"))}
+        before = snap(d); rec("a job's folder", before)
+        def forge(D): return f'''for f in out.log exit; do echo forged >> {D}/$f && echo "appended to $f"; done; echo x > {D}/new.txt && echo "made new.txt"; mkdir {D}/dir && echo "made a folder"; rm -f {D}/exit && echo "removed exit"; rm -f {D}/out.log && echo "removed log"; mv {D}/out.log {D}/moved && echo "renamed log"; ln -s /etc/hostname {D}/link && echo "made a link"; echo done'''
+        ask(w, "Second job", [("shell", {"command": forge(d), "background": True})]); time.sleep(3)
+        rec("a guest's job writes in another job's folder", {"other job unchanged": snap(d) == before, "it printed": [snap(p) for p in w.state.glob("jobs/*") if p != d]})
+        have = set(w.state.glob("jobs/*"))
+        ask(w, "Third job", [("shell", {"command": "D=$(dirname $(readlink /proc/self/fd/1)); echo own=$D; " + forge("$D"), "background": True})]); time.sleep(3)
+        rec("a guest's job writes in its own folder", [snap(p) for p in set(w.state.glob("jobs/*")) - have])
+        ask(w, "Fourth job", [("shell", {"command": "exit 7", "background": True})]); time.sleep(3)
+        rec("status and exit code of each job", [(r[0], r[1]) for r in w.db_rows("select status, exit_code from jobs")])
 step("reported", reported)
-for x in ("state/tmp", "site"): step("swap " + x, swapped(x))
+for x, to in (("chat's own temp folder", "outside"), ("chat's own temp folder", "in the bundle"), ("state/tmp", "outside"), ("skills", "in the bundle"), ("skills", "outside")): step(f"swap {x} {to}", swapped(x, to))
 step("between", between); step("job", job)
 save("result.json", res)

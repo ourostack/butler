@@ -1,12 +1,12 @@
 """#3862: does the released phone sense notice when the voice model's own transcript isn't the line it was asked to say?
 The daemon and sense are the published files. The sense only knows Twilio's real address, so a copy of it has that one
-address swapped for a loopback address of the same length. Nothing leaves the machine and no sound is played."""
+address swapped for a made-up name of the same length that this machine's hosts file points at itself. Nothing leaves the machine and no sound is played."""
 import base64, hashlib, hmac, os, re, shutil, socket, struct, subprocess, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from websockets.sync.client import connect
 from kit import *
 
-REAL, FAKE = b"https://api.twilio.com", b"http://127.0.0.1:18080"
+REAL, FAKE = b"https://api.twilio.com", b"http://xapi.twilio.com"
 assert len(REAL) == len(FAKE)
 raw = (BIN / "sense-voice").read_bytes()
 say("Twilio's address appears", raw.count(REAL), "time(s) in the published sense; sha256", hashlib.sha256(raw).hexdigest())
@@ -73,7 +73,7 @@ class H(BaseHTTPRequestHandler):
             except (EOFError, OSError): return
         s.out(200, {"incoming_phone_numbers": [{"phone_number": "+12025550199", "voice_url": BASE + "/incoming"}]})
 ThreadingHTTPServer.allow_reuse_address = True
-threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 18080), H).serve_forever, daemon=True).start()
+threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 80), H).serve_forever, daemon=True).start()
 
 def telemetry(w): 
     out = []
@@ -90,7 +90,7 @@ with L.World("voice", ctx, extra_senses=("voice",)) as w:
     p = subprocess.Popen([str(sense_bin), "--sense-socket", str(w.state / "sense.sock"), "--token-file", str(w.state / "sense-tokens" / "voice.token"),
         "--agent-id", L.AGENT_NAME, "--listen", f"127.0.0.1:{port}", "--public-base-url", BASE, "--twilio-auth-token-file", str(sec / "tw"),
         "--openai-api-key-file", str(sec / "ai"), "--audio-root-dir", str(w.root), "--twilio-account-sid", SID,
-        "--azure-endpoint", "http://127.0.0.1:18080", "--realtime-model", "rt", "--transcription-model", "ears"], stdout=log, stderr=log, env=w.env)
+        "--azure-endpoint", "http://127.0.0.1:80", "--realtime-model", "rt", "--transcription-model", "ears"], stdout=log, stderr=log, env=w.env)
     ok = L.wait_until(lambda: w.sense_connected("voice"), 30)
     say("phone sense connected:", ok, L.http_request("GET", f"http://127.0.0.1:{port}/health"))
 
@@ -113,6 +113,7 @@ with L.World("voice", ctx, extra_senses=("voice",)) as w:
         ws.send(json.dumps({"event": "start", "streamSid": "MZ" + sid, "start": {"callSid": sid, "streamSid": "MZ" + sid, "customParameters": {"OuroToken": tok}}}))
         threading.Thread(target=read, daemon=True).start()
         return ws, heard
+    assert L.http_request('GET', f'http://127.0.0.1:{port}/health')[0] == 200, 'the phone sense is not ready'
     ws, heard = dial("CA" + "1" * 32)
     L.wait_until(lambda: any(f["type"] == "session.update" for _, f in C.frames), 20)
     time.sleep(8)   # whatever the agent says as the call connects

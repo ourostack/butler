@@ -50,6 +50,7 @@ jobs:
           TAG: ${{ matrix.tag }}
         run: |
           mkdir -p out
+          echo '127.0.0.1 xapi.twilio.com' | sudo tee -a /etc/hosts; sudo sysctl -q net.ipv4.ip_unprivileged_port_start=80
           D=$(dirname "$(find "$PWD/bin" -name ouro-v2 -type f)")
           python3 -m pip install --quiet websockets
           PYTHONPATH=harness/engine/tools/lived-in python3 see-ouro/"$WHAT".py "$D" "$TAG" out
