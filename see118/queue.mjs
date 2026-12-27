@@ -51,7 +51,7 @@ const facts = []
 async function look(label) {
   for (const app of [sonarr, radarr]) await command(app, { name: "RefreshMonitoredDownloads" })
   await sleep(4000)
-  const films = await radarr("/movie")
+  const films = await radarr("/movie"), episodes = [...await sonarr(`/episode?seriesId=${lantern.id}`), ...await sonarr(`/episode?seriesId=${copper.id}`)] // the library itself: the queue's own word goes stale
   const q = { sonarr: await queue(sonarr), radarr: await queue(radarr) }
   say(`${label}: what Sonarr and Radarr say`); console.log([...brief(q.sonarr), "--- Radarr", ...brief(q.radarr)].join("\n"))
   const [one, two] = ask([{ tool: "house_sweep (its report only)" }, { tool: "house_sweep (its report only)" }]).map((x) => x.result)
@@ -59,7 +59,7 @@ async function look(label) {
   say(`${label}: his house sweep`); show(one); console.log("asked twice, the same report:", JSON.stringify(one) === JSON.stringify(two))
   for (const app of ["sonarr", "radarr"]) for (const r of q[app]) {
     const f = one.findings.filter((x) => x.id.endsWith(`:${app}:${r.id}`)), text = f.map((x) => x.summary).join(" // ")
-    const reasons = (r.statusMessages ?? []).flatMap((m) => m.messages), shelf = app === "sonarr" ? r.episodeHasFile : films.find((x) => x.id === r.movieId)?.hasFile
+    const reasons = (r.statusMessages ?? []).flatMap((m) => m.messages), shelf = app === "sonarr" ? episodes.find((x) => x.id === r.episodeId)?.hasFile : films.find((x) => x.id === r.movieId)?.hasFile
     const offer = f.map((x) => x.fix).filter(Boolean); let dry
     if (r.sizeleft === 0 && offer.length) dry = ask(offer.map((o) => ({ who: "family", tool: o.tool, args: { ...(o.args ?? {}), dry_run: true } }))).map((x) => x.result)
     facts.push({ look: label[0], app, download: r.title, state: `${r.status}/${r.trackedDownloadState}/${r.trackedDownloadStatus}`, left: r.sizeleft, app_says_on_shelf: shelf, rows: f.length, group: f.map((x) => x.id.split(":")[0]).join(), next: f.map((x) => x.next).join(), called_stuck: /stuck at/.test(text), gives_apps_reason: reasons.length ? reasons.every((m) => text.includes(m.slice(0, 40))) : "app gave none", only_its_name: new RegExp(`\\): ${r.title}$`).test(text), offers: offer.map((o) => o.tool).join(), says: text, dry })
