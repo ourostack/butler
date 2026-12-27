@@ -267,7 +267,7 @@ export function matchKind(query, title) {
   // another query token already matched exactly, so "kite" never drifts to "chess".
   const exactHit = (q) => tt.includes(q)
   const fuzzyHit = (q) => tt.some((t) => {
-    if (q.length < 4 || t.length < 4 || /\d/u.test(q + t)) return false // another number is another title
+    if (q.length < 4 || t.length < 4 || (/\d/u.test(q) && /\d/u.test(t))) return false // another number is another title, though Seven is Se7en
     const tol = q.length >= 8 ? 2 : 1
     return editDistance(q, t) <= tol
   })
@@ -429,7 +429,7 @@ const SHORTER_SEARCH_MS = 5000 // an extra look, so it never holds up the answer
 async function resolveAsked(query, kind, tracked, raw) {
   const asIs = { asked: { title: query, year: yearInBrackets(query), episode: false }, more: [], unsure: false }
   const shorter = shorterTitles(query)
-  const known = (results, title) => results.some((x) => { const i = shelfItem(x, null); return (kind === "any" || i.kind === kind) && normalizeTitle(i.title) === normalizeTitle(title) })
+  const known = (results, title, episode) => results.some((x) => { const i = shelfItem(x, null); return (kind === "any" || i.kind === kind) && (!episode || i.kind === "series") && normalizeTitle(i.title) === normalizeTitle(title) })
   if (!shorter.length || known(raw, query)) return { ...asIs, resolution: await resolveTitle(query, kind, tracked) }
   const library = tracked ?? await readLibrary(kind)
   const found = await findLibraryCandidates(query, kind, library)
@@ -444,7 +444,7 @@ async function resolveAsked(query, kind, tracked, raw) {
       unsure ? [] : seerr("/search", { query: { query: asked.title, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).then((b) => b?.results ?? [], () => { unsure = true; return [] })])
     for (const n of again.notes ?? []) notes.add(n)
     const step = { asked, again, more }
-    if (byTitle(again) || known(more, asked.title)) { second = step; break }
+    if (byTitle(again) || known(more, asked.title, asked.episode)) { second = step; break }
     if (!second && (again.length || more.length)) second = step
   }
   const { asked, again, more } = second ?? { asked: shorter[0], again: [], more: [] }
@@ -567,7 +567,9 @@ async function languageOfFound(a, asked, resolution, items, library) {
   const near = [...titled, ...otherNames].filter((c) => onShelf(c) && !isExact(c))
   // The title they named may be one the library doesn't have at all.
   const elsewhere = !exact.some(ofThatYear) && ((asked.unsure && asked.year) || items.some((i) => !i.on_shelf && named(i) && ofThatYear(i)))
-  const meant = elsewhere ? [] : exact.length ? exact.filter(onShelf) : near.filter((c) => ofThatKind(c) && ofThatYear(c))
+  // With an episode named, a film that fits the words too may be the one: "Star Wars Episode 1" isn't The Clone Wars.
+  const orAFilm = asked.episode && !exact.length && (matches.some((m) => m.match === "other_kind") || items.some((i) => i.kind === "movie" && matchKind(asked.title, i.title)))
+  const meant = elsewhere || orAFilm ? [] : exact.length ? exact.filter(onShelf) : near.filter((c) => ofThatKind(c) && ofThatYear(c))
   // A title found only by its description is a guess, so it's never answered for.
   if (!meant.length && !near.length && !matches.some(onShelf)) return null
   // The very title they named isn't on the shelf, and another one is: a warning about that one would sound like an answer.
