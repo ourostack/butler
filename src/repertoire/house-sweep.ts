@@ -29,6 +29,8 @@ export const FAILED_HISTORY_DAYS = 3
 const GRAB_HISTORY_DAYS = 30
 /** A choice older than this was not found again by a later fill, which the daily sweep runs. */
 const CHOICE_MAX_AGE_DAYS = 2
+/** An audio rule update that waits this long isn't going to settle by itself soon. */
+const AUDIO_RULE_GRACE_DAYS = 2
 export const GRANT_WARNING_DAYS = 7
 export const REMIND_DAYS = 7
 export const STALL_FIX_DAYS = 7
@@ -459,6 +461,36 @@ function packsOverLimit(agentRoot: string, grabsPayload: unknown, historyPayload
   })
 }
 
+/**
+ * A release brings an audio rule that is on up to date by itself (media-mcp.mjs, updateAudioRule) and notes here what it
+ * still waits for. Only the reason, the risk and a count are read from the file; the words are ours.
+ */
+function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  const note = readJson(path.join(agentRoot, "state", "media", "audio-rule-update.json"))
+  const risky = note.risky === true
+  // Without a reason it only keeps the order of Unmanic's steps, for a rule that is off.
+  const off = note.reason === "off"
+  if (!text(note.reason) || !(nowMs - Date.parse(text(note.since)) > (risky || off ? HOUR_MS : AUDIO_RULE_GRACE_DAYS * DAY_MS))) return []
+  const id = "audio-rule:update"
+  if (off) return [{
+    id, area: "downloads", severity: "warn", next: "owner", fingerprint: fingerprintOf(id, "off"),
+    summary: "You turned the audio rule off, but Unmanic hasn't taken that yet, so it may still remove other languages from new films and shows. I keep trying; Unmanic may need a restart.",
+  }]
+  const reason = note.reason === "busy" || note.reason === "unread" ? note.reason : "failed"
+  const waiting = num(note.waiting)
+  const why = {
+    busy: `Unmanic still had files on their way through${waiting === null ? "" : ` (${waiting})`}`,
+    unread: "I can't read the rule in Unmanic",
+    failed: "Unmanic didn't take the update",
+  }[reason]
+  return [{
+    id, area: "downloads", severity: risky || reason !== "busy" ? "warn" : "info", next: "owner", fingerprint: fingerprintOf(id, risky ? "risky" : reason),
+    summary: risky
+      ? `Your audio rule still runs an old version that can delete a film's main audio for good. I couldn't replace it yet: ${why}. I keep trying. Shall I turn the rule off for now?`
+      : `Your audio rule isn't up to date, so new films and shows may not follow its latest version: ${why}. I keep trying.`,
+  }]
+}
+
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
 
 function okData(result: unknown): Dict | null {
@@ -698,6 +730,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       unavailable("host", error instanceof Error ? error.message : String(error))
     }
   }
+  findings.push(...audioRuleBehind(deps.agentRoot, nowMs))
   const grantsStatus = await sweepGrants(deps.agentRoot, policy, nowMs, findings)
   if (grantsStatus !== "ok") unavailable("grants", grantsStatus)
 

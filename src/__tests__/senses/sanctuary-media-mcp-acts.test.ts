@@ -75,6 +75,16 @@ describe("media MCP: a stuck partial download is replaced without asking", () =>
     expect(writes()).toEqual(["DELETE http://radarr/queue/5", "POST http://radarr/command"])
   })
 
+  it("names the app whose reply breaks off, and offers another try only for a question", async () => {
+    queue = []
+    const whole = (globalThis as any).fetch
+    const breaksOff = (at: string, error: Error) => vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith(at) ? { ok: true, status: 200, text: async () => { throw error } } : whole(url, init)))
+    breaksOff("http://jellyfin/Users", new DOMException("The operation was aborted due to timeout", "TimeoutError"))
+    await expect(mod.mediaWatchHistory({ user: "alex" })).rejects.toMatchObject({ code: "jellyfin_unreachable", message: "jellyfin started to answer and didn't finish: timeout" })
+    breaksOff("http://radarr/api/v3/command", new Error("terminated"))
+    await expect(mod.mediaSearchNow({ kind: "movie", service_id: 812 })).rejects.toMatchObject({ code: "radarr_reply_cut_short", message: "radarr started to answer and didn't finish: terminated" })
+  })
+
   it("a series: leaves the partial in place while no seeded copy exists", async () => {
     queue = [partial({ seriesId: 191, episodeId: 14472, seasonNumber: 2 })]
     const out = await mod.mediaDiagnoseAndFix({ request_id: "jellyseerr:9" })
