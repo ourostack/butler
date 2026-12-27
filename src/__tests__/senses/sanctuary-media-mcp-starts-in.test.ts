@@ -374,7 +374,8 @@ describe("media MCP: the language a title starts in", () => {
     })
 
     it.each(["The Kite Show S02E02", "the kite show s2e2", "The Kite Show 2x02", "The Kite Show season 2", "The Kite Show, season 2, episode 2", "The Kite Show season two episode two", "The Kite Show - S02",
-      "episode 2 of The Kite Show", "season 2 episode 2 of the kite show", "The Kite Show 2019", "The Kite Show (2019) S02E02", "Kite Shwo S02E02"])("finds it for %s", async (query) => {
+      "episode 2 of The Kite Show", "season 2 episode 2 of the kite show", "The Kite Show 2019", "The Kite Show (2019) S02E02", "Kite Shwo S02E02",
+      "The Kite Show (S02E02)", "The Kite Show [S02E02]", "The Kite Show S02E02?", "The Kite Show [2019]", "2019 The Kite Show", "The.Kite.Show.S02E02"])("finds it for %s", async (query) => {
       const answer = await search(query)
       expect(answer.library_matches[0]).toMatchObject({ title: "The Kite Show", service_id: 191, has_file: true })
       expect(answer.before_saying_ready).toContain("S02E02 starts in Italian")
@@ -410,6 +411,87 @@ describe("media MCP: the language a title starts in", () => {
       expect((await search("1917")).library_matches).toEqual([])
     })
 
+    const AGAIN = /Once you know which one they mean/u
+    const other = (more: object) => ({ ...show, id: 192, tmdbId: 77, tvdbId: 77, ...more })
+
+    it("a film is never the answer when they named an episode or season", async () => {
+      jellyfinTitles = []
+      films = [{ ...film, title: "The Kite Show", year: 2001, tmdbId: 5 }]
+      shows = []
+      const answer = await search("The Kite Show season 2")
+      expect(answer.library_matches[0]).toMatchObject({ kind: "movie", match: "other_kind" })
+      expect(answer.before_saying_ready).toMatch(AGAIN)
+      shows = [show]
+      expect((await search("The Kite Show season 2")).library_matches.map((m: any) => [m.kind, m.match])).toEqual([["series", "exact"], ["movie", "other_kind"]])
+    })
+
+    it.each([["Reply 1988 S01E03", "Reply 1988", "Reply"], ["Space: 1999 S01E03", "Space: 1999", "Space"], ["3x3 Eyes S01E02", "3x3 Eyes", "Eyes Wide Shut"]])("%s loses only its episode", async (query, title, similar) => {
+      jellyfinTitles = [{ Id: "j1", Name: title, ProviderIds: { Tmdb: "83867" }, Type: "Series" }]
+      shows = [other({ title: similar, year: 1988 }), { ...show, title, year: 2015 }]
+      const answer = await search(query)
+      expect(answer.library_matches.map((m: any) => [m.title, m.match])).toEqual([[title, "exact"]])
+      expect(answer.before_saying_ready).toContain(`${title} (2015): Say this`)
+      // and when only Jellyseerr knows it, the similar one isn't the answer
+      shows = [shows[0]]
+      jellyfinTitles = []
+      found = [{ id: 5, mediaType: "tv", name: title, firstAirDate: "2015-01-01" }]
+      const missing = await search(query)
+      expect(missing.library_matches).toEqual([])
+      expect(missing).not.toHaveProperty("before_saying_ready")
+    })
+
+    it("another number is another title, not a typo", async () => {
+      jellyfinTitles = []
+      shows = []
+      films = [{ ...film, title: "Death Race", year: 2008 }, { ...film, id: 8, tmdbId: 6, title: "Death Race 2000", year: 1975 }]
+      for (const query of ["Death Race 2008", "Death Race (2008)"]) {
+        const answer = await search(query)
+        expect(answer.library_matches[0]).toMatchObject({ title: "Death Race", year: 2008, match: "exact" })
+        expect(answer.before_saying_ready).toMatch(/^Death Race \(2008\): /u)
+        expect(answer.before_saying_ready).not.toContain("2000")
+      }
+    })
+
+    it("of two shows with one name, answers for the one of that year", async () => {
+      shows = [other({ title: "The Kite Show", year: 1978 }), show]
+      const { before_saying_ready: said } = await search("The Kite Show 2019")
+      expect(said).toMatch(/^The Kite Show \(2019\): Say this/u)
+      expect(said).not.toContain("1978")
+    })
+
+    it("a film Jellyseerr knows by the whole words doesn't hide a show that was asked for", async () => {
+      found.push({ id: 5, mediaType: "movie", title: "The Kite Show 2019" })
+      expect((await search("The Kite Show 2019", { kind: "series" })).library_matches[0]).toMatchObject({ service_id: 191 })
+    })
+
+    it("leaves out Jellyseerr's titles of another year", async () => {
+      found.push({ id: 5, mediaType: "movie", title: "The Kite Show", releaseDate: "1950-01-01" })
+      expect((await search("The Kite Show 2019")).items.map((i: any) => i.tmdb_id)).toEqual([83867])
+    })
+
+    it("when Jellyseerr answers only the first search, still finds the show, says so, and doesn't guess the year", async () => {
+      jellyfinTitles = [jellyfinTitles[1]]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => {
+        const { host, searchParams } = new URL(url)
+        return host === "seerr" && searchParams.get("query") === "The Kite Show" ? Promise.reject(new Error("slow")) : answers(url, init)
+      })
+      const answer = await search("The Kite Show 2025")
+      expect(answer.library_matches[0]).toMatchObject({ service_id: 191 })
+      expect(answer.notes.join()).toContain("jellyseerr_unavailable")
+      expect(answer.before_saying_ready).toMatch(AGAIN)
+      expect((await search("The Kite Show S02E02")).before_saying_ready).toContain("The Kite Show (2019): Say this")
+    })
+
+    it("asks a silent Jellyfin for the title only once, and keeps the note about it", async () => {
+      jellyfinStatus = 500
+      const answer = await search("The Kite Show 2019 S02E02")
+      expect(answer.library_matches[0]).toMatchObject({ service_id: 191 })
+      expect(answer.notes.join()).toContain("jellyfin_unavailable")
+      const terms = calls.filter((c) => c.startsWith("http://jellyfin/")).map((c) => new URL(c).searchParams).filter((q) => q.get("Limit") === "25" && q.get("IncludeItemTypes") === "Series,Movie")
+      expect(terms).toHaveLength(1)
+    })
+
     it("still says when nothing has that name", async () => {
       expect(await search("Glass Orchard S01E03")).toMatchObject({ matched: 0, library_matches: [], lookup_candidates: [] })
     })
@@ -423,6 +505,26 @@ describe("media MCP: the language a title starts in", () => {
       const asked = mod.mediaSearch({ query: "the kite show" })
       await vi.advanceTimersByTimeAsync(60_000)
       expect((await asked).before_saying_ready).toBe(`The Kite Show (2019): ${app} took too long to answer, so what it starts with wasn't checked.`)
+    } finally { vi.useRealTimers() }
+  })
+
+  it("names Radarr for a film", async () => {
+    films = [film]; shows = []; found = []; jellyfinTitles = [{ Id: "f1", Name: "A Kite Film", ProviderIds: { Tmdb: "83867" }, Type: "Movie" }]
+    const answers = globalThis.fetch
+    vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "radarr" ? Promise.resolve(json({}, 500)) : answers(url, init)))
+    jellyfinTitles[0].Name = "a kite film"
+    expect((await mod.mediaSearch({ query: "a kite film" })).before_saying_ready).toContain("It was read from Jellyfin and not Radarr")
+  })
+
+  it("names the app that took most of the time, not the one asked last (#186)", async () => {
+    vi.useFakeTimers()
+    try {
+      const answers = globalThis.fetch
+      const after = (ms: number, url: string, init: any) => new Promise((done) => { setTimeout(() => done(answers(url, init)), ms) })
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("/episodefile") ? after(7700, url, init) : url.startsWith("http://jellyfin/") ? after(250, url, init) : answers(url, init)))
+      const asked = mod.mediaSearch({ query: "the kite show" })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect((await asked).before_saying_ready).toContain("Sonarr took too long to answer")
     } finally { vi.useRealTimers() }
   })
 
