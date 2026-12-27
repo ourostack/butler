@@ -3023,6 +3023,7 @@ Installed and set by the Butler (media_audio_rule). Audio and flags only: every 
 A title made in another language, or whose language isn't certain, is left alone, and so is a file with no English track.
 A track with no language tag always stays.
 """
+import filecmp
 import hashlib
 import json
 import os
@@ -3295,19 +3296,24 @@ def turn_down_bigger(data):
 def finish(data, cached, source):
     """After Unmanic's own work on a file: puts right the audio, and the subtitle an encoder marks to come up by itself, in what
     that work made. If that can't be done, Unmanic's result goes to the shelf as it is, as without the rule."""
-    extension = os.path.splitext(cached)[1].lower()
-    if extension not in MUXERS or not Settings(library_id=data["library_id"]).get_setting("titles_url"):
+    if not Settings(library_id=data["library_id"]).get_setting("titles_url"):
         return
-    fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
     try:
         turn_down_bigger(data)
-        streams = probe(cached)["streams"]
+        # The original put back under a changed kind of name, an mp4 called .mkv, is fixed as what it is, where it is.
+        back = os.path.splitext(cached)[1] != os.path.splitext(source)[1] and filecmp.cmp(cached, source, shallow=False)
+        made = source if back else cached
+        extension = os.path.splitext(made)[1].lower()
+        if extension not in MUXERS:
+            return
+        fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
+        streams = probe(made)["streams"]
         found = plan(streams)
         if not found or made_in(source, data["library_id"]) != "English":
             return
-        command = rewrite(cached, streams, found, fixed, extension)
+        command = rewrite(made, streams, found, fixed, extension)
         subprocess.run(command[:1] + ["-v", "error"] + command[1:], check=True)
-        if not sound(cached, fixed):
+        if not sound(made, fixed):
             return
     except (NoAnswer, subprocess.CalledProcessError, OSError, LookupError, ValueError):
         return
@@ -3315,7 +3321,9 @@ def finish(data, cached, source):
     remove = data["remove_source_file"]
     data["remove_source_file"] = data["run_default_file_copy"] = False
     write(cached, "x") # as below
-    data.update(copy_file=True, file_in=fixed, remove_source_file=remove)
+    data.update(copy_file=True, file_in=fixed, remove_source_file=remove and not back)
+    if back:
+        data["file_out"] = source
 
 
 def on_postprocessor_file_movement(data, **_kwargs):
@@ -3430,6 +3438,8 @@ function flowWithRule(flow) {
   return next
 }
 
+const inPlace = (l) => JSON.stringify(flowWithRule(l.flow)) === JSON.stringify(l.flow)
+
 async function setAudioRule(a) {
   const on = a.enabled !== false
   const dryRun = a.dry_run !== false
@@ -3437,15 +3447,15 @@ async function setAudioRule(a) {
   const libraries = (await unmanicLibraries()).filter((l) => l.kind)
   if (!libraries.length) return { action: "set", result: "no_library", message: "Unmanic has no library whose name says it holds films or TV shows, so there is nowhere to set the rule." }
   const before = libraries.map(libraryView)
-  if (libraries.every((l) => l.rule === (on ? "on" : null))) return { action: "set", dry_run: dryRun, result: "unchanged", libraries: before }
+  if (libraries.every((l) => l.rule === (on ? "on" : null) && (!on || inPlace(l)))) return { action: "set", dry_run: dryRun, result: "unchanged", libraries: before }
   const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, and never re-encodes for it: a file Unmanic re-encodes anyway gets this done to the result. Titles made in another language or where TMDB disagrees, untagged tracks and files with no English stay as they are. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule at once, files already waiting included; only one being rewritten this minute still finishes. The step stays in its list and does nothing. Dubs already removed don't come back."
   if (dryRun) return { action: "set", dry_run: true, result: "would_apply", does, before, after: libraries.map((l) => libraryView({ ...l, rule: on ? "on" : null, flow: on ? flowWithRule(l.flow) : l.flow })) }
   const current = libraries.find((l) => l.version)?.version
   const install = on && current !== AUDIO_RULE_VERSION
-  if (install && current) {
+  if (on && current && (install || !libraries.every(inPlace))) {
     // A file on its way through must meet the same plugin at every step, or its result lands on the shelf unchecked.
     const { recordsTotal: running } = await unmanic("/pending/tasks", { start: 0, length: 1 })
-    if (running) return { action: "set", result: "busy", libraries: before, message: `Unmanic has ${running} files on their way through, and the plugin can't be replaced under them. Call again when it's idle.` }
+    if (running) return { action: "set", result: "busy", libraries: before, message: `Unmanic has ${running} files on their way through, and the plugin can't be replaced or moved under them. Call again when it's idle.` }
   }
   // Written first: a call cut short must not lose how things stood.
   const audit = (entry) => auditChange(a, "media_audio_rule", { action: "set", enabled: on, ...entry })
@@ -3463,7 +3473,7 @@ async function setAudioRule(a) {
         await unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: l.id, settings: settings.map((x) => ({ ...x, value: wanted[x.key] ?? x.value })) })
       }
       // An older release put it after the encoder, which then took small files too.
-      if (on && (!l.version || JSON.stringify(flowWithRule(l.flow)) !== JSON.stringify(l.flow))) {
+      if (on && (!l.version || !inPlace(l))) {
         const { library_config: config, plugins } = await unmanic("/settings/library/read", { id: l.id })
         const enabled = [...plugins.enabled_plugins.filter((p) => p.plugin_id !== AUDIO_RULE_ID).map((p) => ({ plugin_id: p.plugin_id })), { plugin_id: AUDIO_RULE_ID, has_config: true, settings: titlesSettings(l.kind) }]
         await unmanic("/settings/library/write", { library_config: config, plugins: { enabled_plugins: enabled, plugin_flow: flowWithRule(l.flow) } })

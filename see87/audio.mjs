@@ -41,7 +41,7 @@ const libs = (await U("/settings/libraries")).libraries; console.log("libraries"
 const set = async (plugin_id, library_id, values) => { const { settings } = await U("/plugins/info", { plugin_id, library_id }); for (const s of settings) if (s.key in values) s.value = values[s.key]; await U("/plugins/settings/update", { plugin_id, library_id, settings }) }
 for (const { id } of libs) {
   await set("ignore_under_size", id, { minimum_file_size: "4MB" })
-  await set("video_transcoder", id, { video_codec: "hevc", video_encoder: "libx265", mode: "standard", preset: "ultrafast", constant_quality_scale: id === 1 ? "8" : "36", ...(LAST && id !== 1 ? { keep_container: false, dest_container: "mkv" } : {}) }) // episodes come out bigger, films smaller
+  await set("video_transcoder", id, { video_codec: "hevc", video_encoder: "libx265", mode: "standard", preset: "ultrafast", constant_quality_scale: id === 1 ? "8" : "36", ...(LAST ? { keep_container: false, dest_container: "mkv" } : {}) }) // episodes come out bigger, films smaller
   await set("reorder_audio_streams_by_language", id, { "Search String": "eng" })
   await set("reject_files_larger_than_original", id, { if_end_result_file_is_still_larger_mark_as_ignore: true })
   const order = { "library_management.file_test": PL, "worker.process": LAST ? ["reorder_audio_streams_by_language", "reject_files_larger_than_original", "video_transcoder"] : ["video_transcoder", "reorder_audio_streams_by_language", "reject_files_larger_than_original"], "postprocessor.file_move": ["reject_files_larger_than_original"] }
@@ -116,6 +116,7 @@ console.log("rule set:", on)
 const news = {
   [L("03")]: big, [L("04")]: small,
   [L("05")]: { ...big, codec: "libx264" }, // Unmanic would re-encode this one, and at this quality it comes out bigger
+  [L("11")]: { ext: "mp4", codec: "libx264", audio: [["ita"], ["eng"]] }, // the same, as an mp4
   [L("06")]: { audio: [["eng"]], codec: "libx264" },
   [L("07")]: { audio: [["fra"], ["eng"], ["eng", "Director commentary"]] },
   [L("08")]: { audio: [["ita"], ["und"]] },
@@ -152,7 +153,7 @@ say("F. what Jellyfin starts with")
 const none = { EnableInternetProviders: false, TypeOptions: [] }
 for (const [n, t, p] of [["TV", "tvshows", "/media/tv"], ["Films", "movies", "/media/movies"]]) await http(`${J}/Library/VirtualFolders?name=${n}&collectionType=${t}&paths=${encodeURIComponent(p)}&refreshLibrary=true`, { method: "POST", body: { LibraryOptions: { ...none, PathInfos: [{ Path: p }] } }, headers: T })
 const items = async () => (await http(`${J}/Items?userId=${login.User.Id}&recursive=true&includeItemTypes=Episode,Movie&fields=Path,MediaStreams`, { headers: T })).Items
-await until("Jellyfin to read the files", async () => { const i = await items(); return i.length >= (SCANS ? 21 : 22) && i.every((x) => x.MediaStreams?.length) }, { tries: 60, soft: true })
+await until("Jellyfin to read the files", async () => { const i = await items(); return i.length >= (SCANS ? 22 : 23) && i.every((x) => x.MediaStreams?.length) }, { tries: 60, soft: true })
 async function starts(label) { const list = []
 for (const i of await items()) { const m = (await http(`${J}/Items/${i.Id}/PlaybackInfo?userId=${login.User.Id}`, { method: "POST", body: {}, headers: T })).MediaSources[0]; const l = (n) => { const s = m.MediaStreams.find((x) => x.Index === n && x.Type !== "Video"); return s ? `${s.Language ?? "untagged"}${s.Title ? ` "${s.Title}"` : ""}${s.IsForced ? " forced" : ""}` : "none" }; list.push({ file: m.Path.split("/").pop(), audio: l(m.DefaultAudioStreamIndex), subtitle: l(m.DefaultSubtitleStreamIndex) }) }
 console.log(label); console.table(list.sort((a, b) => a.file.localeCompare(b.file))); return list }
@@ -190,7 +191,7 @@ const fixedNow = {
   "small files never went to the encoder": enc("Orchard") === 0 && enc("S01E03") === 0 && enc("S01E04") === 0,
 }
 const always = {
-  "a re-encode that came out bigger is turned down": C[L("05")].same_picture && C[L("06")].same_picture, "commentary kept": C[L("07")].after.audio.some((x) => x.includes("commentary")),
+  "a re-encode that came out bigger is turned down": C[L("05")].same_picture && C[L("06")].same_picture, "a bigger re-encode of an mp4 too, and it stays an mp4 in English": C[L("11")].same_picture && a1(L("11")) === "eng" && shelfFile(L("11")).endsWith(".mp4"), "commentary kept": C[L("07")].after.audio.some((x) => x.includes("commentary")),
   "untagged kept": C[L("08")].after.audio.length === 2 && C[L("09")].after.audio.includes("untagged"), "foreign, unclear and no-English titles untouched": Object.keys(C).filter((n) => /Strada|Faro|Ferry|Kite/.test(n)).every((n) => C[n].before.audio.length === C[n].after.audio.length && C[n].same_picture),
   "an Italian film due a re-encode gets it and keeps its own audio": C[NERO].after.video === "hevc" && C[NERO].after.audio.length === 2 && j("Lago").startsWith("ita/"),
   "one file per film": Object.keys(film).every((t) => inFilms(t.replace(/^The /, "")).length === 1 || (SCANS && t === "Harvest Bell")),
