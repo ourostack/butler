@@ -81,11 +81,12 @@ async function req(base, path, { key, header = "X-Api-Key", method = "GET", body
   }
   const headers = { [header]: key, Accept: "application/json" }
   if (body !== undefined) headers["Content-Type"] = "application/json"
+  const reasonOf = (e) => (e.name === "TimeoutError" ? "timeout" : e.message)
   let res
   try {
     res = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
   } catch (e) {
-    throw new ServiceError(`${serviceOf(base)}_unreachable`, `${serviceOf(base)} did not respond: ${e.name === "TimeoutError" ? "timeout" : e.message}`)
+    throw new ServiceError(`${serviceOf(base)}_unreachable`, `${serviceOf(base)} did not respond: ${reasonOf(e)}`)
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "")
@@ -93,7 +94,10 @@ async function req(base, path, { key, header = "X-Api-Key", method = "GET", body
   }
   if (res.status === 204) return null
   // Sonarr/Radarr answer some DELETEs with 200 and an empty body; that is success, not a parse failure.
-  const raw = await res.text()
+  const raw = await res.text().catch((e) => {
+    // The app has already taken a change by now, so only a question is safe to ask again as it was.
+    throw new ServiceError(`${serviceOf(base)}_${method === "GET" ? "unreachable" : "reply_cut_short"}`, `${serviceOf(base)} started to answer and didn't finish: ${reasonOf(e)}`)
+  })
   return raw.trim() ? JSON.parse(raw) : null
 }
 
