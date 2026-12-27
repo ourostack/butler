@@ -24,6 +24,7 @@ jobs:
             docker cp -q newer:/opt/ouro/deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /srv/see/newer.mjs
           fi
           sha256sum /srv/see/newer.mjs /srv/see/bundle/mcp/media-mcp.mjs
+      - run: cp /srv/see/bundle/mcp/media-mcp.mjs /srv/see/older-plugin.mjs
       - name: Look
         run: sudo -E env "PATH=$PATH" node see128/look.mjs
       - name: What Unmanic logged
