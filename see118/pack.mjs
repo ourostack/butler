@@ -76,6 +76,7 @@ const now = {}; for (const s of Object.values(S)) now[s.title] = Object.fromEntr
 rows.forEach((r, i) => { const p = packs[r.title] ??= { show: names[r.seriesId], rows: 0, first_row: i + 1, state: `${r.trackedDownloadState}/${r.trackedDownloadStatus}`, missing: [], on_shelf: 0, why: (r.statusMessages ?? []).flatMap((m) => m.messages)[0] }; const c = `S${two(r.episode.seasonNumber)}E${two(r.episode.episodeNumber)}`; p.rows++; if (now[p.show][c]) p.on_shelf++; else p.missing.push(c) })
 out.packs = packs; out.shelf = now; show(packs)
 const timed = (who, tool, args) => { const t = Date.now(), [r] = ask([{ who, tool, args }]); return { tool, args, ms: r.ms ?? Date.now() - t, result: r.result } }
+fs.writeFileSync(`${W}/files/asked.json`, JSON.stringify(Object.fromEntries([...Object.values(S).map((s) => [`tv/${s.tvdbId - 990000 + 880000}`, s.id]), ["movie/770001", harbour.id]])))
 const kept = []; out.pack_answers = kept
 for (const [k, s] of Object.entries(S)) {
   const tmdb_id = { lantern: 880001, copper: 880002, slate: 880004, fern: 880005, meadow: 880006, birch: 880007, bells: 880008 }[k]
