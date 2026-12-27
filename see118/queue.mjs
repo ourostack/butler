@@ -96,6 +96,13 @@ const refused = async (app, n) => { const q = (await queue(app)).filter((x) => x
 await until("Sonarr to refuse them", () => refused(sonarr, 6), { soft: true, tries: 40 }); await until("Radarr to refuse them", () => refused(radarr, 4), { soft: true, tries: 40 })
 await sleep(20000)
 await look("2 every kind at once")
+// a copy arrives another way while the refused one waits, with no restart in between; then one is taken away again
+onShelf("tv/Lantern Road/Season 1/Lantern Road - S01E03 - The Well WEBDL-1080p.mkv"); onShelf("movies/Quiet Orchard (2024)/Quiet Orchard (2024) WEBDL-1080p.mkv"); fs.rmSync(`${W}/media/movies/The Paper Harbour (2024)/The Paper Harbour (2024) WEBDL-1080p.mkv`); fs.rmSync(`${W}/media/tv/Lantern Road/Season 1/Lantern Road - S01E02 - The Frost WEBDL-1080p.mkv`)
+await rescan(); await command(radarr, { name: "RescanMovie", movieId: orchard.id }); await sleep(5000)
+await look("4 a copy came, and another went, while they waited")
+const truth = { orchard: (await radarr(`/movie/${orchard.id}`)).hasFile, harbour: (await radarr(`/movie/${harbour.id}`)).hasFile, episodes: Object.fromEntries((await sonarr(`/episode?seriesId=${lantern.id}`)).map((e) => [`S${e.seasonNumber}E${e.episodeNumber}`, e.hasFile])) }
+for (const x of await queue(radarr)) console.log("STALE?", x.title, "queue says movieFileId", x.movie?.movieFileId); const qe = (await sonarr("/queue?pageSize=200&includeEpisode=true")).records
+for (const x of qe) console.log("STALE?", x.title, `S${x.episode?.seasonNumber}E${x.episode?.episodeNumber}`, "queue's episode.hasFile", x.episode?.hasFile, "episodeHasFile", x.episodeHasFile); console.log("STALE? the truth", JSON.stringify(truth))
 for (const x of await queue(sonarr)) if (!/S01E0[14]/.test(x.title)) await sonarr(`/queue/${x.id}?removeFromClient=true&blocklist=false`, { method: "DELETE", ok: true })
 for (const x of await queue(radarr)) if (!/Tin|Kite/.test(x.title)) await radarr(`/queue/${x.id}?removeFromClient=true&blocklist=false`, { method: "DELETE", ok: true })
 await sleep(5000)
