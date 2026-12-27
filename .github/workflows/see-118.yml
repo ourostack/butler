@@ -20,6 +20,29 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "queue-${{ matrix.v }}", path: /srv/see/out }
+  fix:
+    if: contains(github.event.head_commit.message, '[fix]')
+    name: queue on alpha.95 with the changed sweep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: slugger-mini-butler-118/film-copy-on-shelf, path: fix }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd fix && npm ci --no-audit --no-fund && npm run build
+      - run: see118/up.sh 95 sonarr radarr qbit
+      - name: The released image, with only the sweep changed
+        run: |
+          printf 'FROM ghcr.io/ourostack/butler:0.2.0-alpha.95\nCOPY dist/repertoire/house-sweep.js /opt/ouro/dist/repertoire/house-sweep.js\n' > fix/D
+          docker build -q -f fix/D -t changed:0.2.0-alpha.95 fix
+          sudo sed -i 's#^IMG=.*#IMG=changed:0.2.0-alpha.95#' /srv/see/env
+          (git -C fix log -1 --oneline; docker run --rm --entrypoint sha256sum changed:0.2.0-alpha.95 /opt/ouro/dist/repertoire/house-sweep.js) | tee -a /srv/see/out/which-copy.txt
+      - run: sudo -E env "PATH=$PATH" node see118/queue.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: queue-fix, path: /srv/see/out }
   audio:
     if: contains(github.event.head_commit.message, '[audio]')
     name: audio on alpha.${{ matrix.v }}${{ matrix.next && ' then ' }}${{ matrix.next }}, scans ${{ matrix.scans }}, ${{ matrix.steps }}, take ${{ matrix.take }}
