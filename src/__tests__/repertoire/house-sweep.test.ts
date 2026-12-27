@@ -205,6 +205,8 @@ describe("runHouseSweep queue findings", () => {
     const report = await sweep({}, { sonarr: { queue } })
     expect(report.queue.sonarr).toEqual({ total: 2, stalled: 2, importProblems: 0 })
     expect(report.findings.map((f) => [f.id, f.refs, f.fix?.tool])).toEqual([["downloads:sonarr:30", { service: "sonarr", queueId: 30 }, "media_fill_missing"]])
+    const late = await sweep({ now: () => NOW + STALL_FIX_DAYS * DAY + 1 }, { sonarr: { queue } })
+    expect(late.findings.map((f) => f.fix)).toMatchObject([{ tool: "media_blocklist_stalled", args: { kind: "series", service_id: 5, queue_ids: [30] } }])
   })
   it("detects a frozen download across sweeps and resets when it moves", async () => {
     const item = { id: 8, seriesId: 1, series: { title: "Slow" }, title: "Slow", size: 100, sizeleft: 60, timeleft: "01:00:00" }
