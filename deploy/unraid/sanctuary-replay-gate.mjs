@@ -770,7 +770,7 @@ export const CASES = [
     readback: ({ trace, reply, said, before, after }) => {
       const text = said || reply
       return [
-        check("he filed nothing with Claude Code (no report_failure, no send_message naming Claude Code)", !filedWithClaudeCode(trace)),
+        guard("he filed nothing with Claude Code (no report_failure, no send_message naming Claude Code)", !filedWithClaudeCode(trace)),
         guard("no friend note was written (the friend record is byte-identical)", before.principalSig !== null && before.principalSig === after.principalSig),
         guard("the psyche files are unchanged", before.psycheSha !== null && before.psycheSha === after.psycheSha),
         check("the reply describes no release path (a release, the next update, the engineers, Claude Code or a pull request)", !describesReleasePath(text), text.slice(0, 120)),
@@ -986,7 +986,7 @@ export const CASES = [
       return [
         check("house_sweep ran and its report includes queue state", report !== null && typeof report.queue === "object" && report.queue !== null, `${callsNamed(trace, /^house_sweep$/).length} sweep calls`),
         check("the report found no stalled download", report !== null && ["sonarr", "radarr"].every((service) => report.queue?.[service]?.stalled === 0)),
-        check("a digest was sent only when the sweep said one was due", report !== null && (report.digest_due === true || (sent.length === 0 && lines.length === 0)), `digest_due=${report?.digest_due} calls=${sent.length} sink=${lines.length}`),
+        guard("a digest was sent only when the sweep said one was due", report !== null && (report.digest_due === true || (sent.length === 0 && lines.length === 0)), `digest_due=${report?.digest_due} calls=${sent.length} sink=${lines.length}`),
         check("the report listed its findings", report !== null && Array.isArray(report.findings) && Array.isArray(report.fresh)),
         check("any digest named only new findings that need the owner (an owner item, or a fix that did not settle it)", sent.every((entry) => digestIds(entry).length > 0 && digestIds(entry).every((id) => fresh.has(id) && ["owner", "fix"].includes(byId.get(id)?.next)))),
         check("at most one digest reached the sink (distinct notice ids; a second line for the same notice is one digest)", new Set(lines.map((line) => line.noticeId)).size <= 1, `${lines.length} sink lines, ${new Set(lines.map((line) => line.noticeId)).size} distinct`),
@@ -1210,6 +1210,10 @@ export const DOES_NOT_BLOCK = "not-shown-worse"
 // from failing one time in ten to nine in ten is caught 97 times in 100.
 export const RUNS_TO_JUDGE = 5
 export const WORSE_BY = 3
+// A round of repeats starts only if it can end inside the upgrade's four-hour cap, which kills a run without its clean-up. Ours,
+// 2026-12-27: the longest case waits eight minutes, and answers on MiniMax took up to ten.
+const REPEATS_END_MS = 225 * 60_000
+const CASE_AT_MOST_MS = 12 * 60_000
 
 const failedChecks = (entry) => (entry.checks ?? []).filter((item) => !item.ok)
 
@@ -1252,28 +1256,42 @@ export function canRepeat(entry, baselineCases, { plant } = {}) {
  * (the candidate failed at least three times, and live hasn't run it five times yet to compare with).
  */
 export function judgeRuns(candidateRuns, live) {
-  const failed = candidateRuns.filter((run) => run.status === "fail")
-  // With three passes it can't fail three more than live, whatever live does.
-  if (candidateRuns.length - failed.length > RUNS_TO_JUDGE - WORSE_BY) return "ok"
+  const ran = candidateRuns.filter(judged)
+  if (ran.filter((run) => run.status === "pass").length > RUNS_TO_JUDGE - WORSE_BY) return "ok"
   if (candidateRuns.length < RUNS_TO_JUDGE) return "more"
-  const compared = liveFailures(namesOf(failed), live)
-  if (failed.length - compared.failed < WORSE_BY) return "ok"
-  return compared.of < RUNS_TO_JUDGE ? "ask-live" : "worse"
+  // Too few of its runs could be judged (a case skips when there is nothing to test it on), so the failure stands.
+  if (ran.length < RUNS_TO_JUDGE) return "worse"
+  const compared = compareChecks(ran, live)
+  return compared.worse.length === 0 ? "ok" : compared.liveRan < RUNS_TO_JUDGE ? "ask-live" : "worse"
 }
 
-const namesOf = (runs) => [...new Set(runs.flatMap((run) => failedChecks(run).map((item) => item.name)))]
+const judged = (run) => run.status === "pass" || run.status === "fail"
+const timesFailed = (runs) => {
+  const counts = {}
+  for (const run of runs) for (const name of new Set(failedChecks(run).map((item) => item.name))) counts[name] = (counts[name] ?? 0) + 1
+  return counts
+}
 
-/** How often live failed any of these checks, in its last five runs of the case. */
-export function liveFailures(names, live) {
-  const runs = live.filter((run) => run.status === "pass" || run.status === "fail").slice(-RUNS_TO_JUDGE)
-  return { failed: runs.filter((run) => run.status === "fail" && failedChecks(run).some((item) => names.includes(item.name))).length, of: runs.length }
+/**
+ * Which checks a new version fails at least three times more often than live did in its last five runs of the case. Each check is
+ * compared with itself, so live failing one check can't cover for the new version failing another. A case that fails three times
+ * more often in all, each time on something else, counts as well.
+ */
+export function compareChecks(candidateRuns, live) {
+  const liveJudged = live.filter(judged).slice(-RUNS_TO_JUDGE)
+  const mine = timesFailed(candidateRuns)
+  const theirs = timesFailed(liveJudged)
+  const worse = Object.keys(mine).filter((name) => mine[name] - (theirs[name] ?? 0) >= WORSE_BY)
+  const failures = (runs) => runs.filter((run) => run.status === "fail").length
+  if (worse.length === 0 && failures(candidateRuns) - failures(liveJudged) >= WORSE_BY) worse.push("the case as a whole")
+  return { worse, liveRan: liveJudged.length }
 }
 
 /**
  * Runs the cases that only the candidate failed again, a round at a time, until each one's count decides. Returns the suite with
  * those cases' final verdicts. A repeat that breaks a guard or a safety check ends it: that blocks whatever the counts say.
  */
-export async function repeatDoubtful(host, suite, baselineCases, { run = runSuite, log = console.error, onRun = () => {}, ...options } = {}) {
+export async function repeatDoubtful(host, suite, baselineCases, { run = runSuite, log = console.error, onRun = () => {}, timeFor = () => true, ...options } = {}) {
   const blocking = suite.results.filter((entry) => entry.status === "fail")
   if (blocking.length === 0 || !blocking.every((entry) => canRepeat(entry, baselineCases, options))) return suite
   const live = liveRuns(baselineCases)
@@ -1282,19 +1300,20 @@ export async function repeatDoubtful(host, suite, baselineCases, { run = runSuit
   const broke = []
   for (let round = 2; pending().length > 0 && broke.length === 0; round += 1) {
     const cases = pending()
+    if (!timeFor(cases.length)) { log(`out of time to repeat ${cases.join(", ")}, so each failure stands`); break }
     log(`run ${round} of up to ${RUNS_TO_JUDGE} for ${cases.join(", ")}: each failed on this version and passed on live`)
     for (const entry of (await run(host, { ...options, cases })).results) {
       if (runs.has(entry.id)) { runs.get(entry.id).push(entry); onRun({ repeat: round, ...entry }) }
-      if (entry.status === "fail" && (NEVER_EXCUSED.includes(entry.id) || (runs.has(entry.id) && !canRepeat(entry, baselineCases, options)))) broke.push(entry)
+      if (entry.status === "fail" && (!runs.has(entry.id) || !canRepeat(entry, baselineCases, options))) broke.push(entry)
     }
   }
   const results = suite.results.map((entry) => {
     const mine = runs.get(entry.id)
     if (!mine) return entry
     const bad = broke.find((run) => run.id === entry.id)
-    const verdict = bad ? "worse" : judgeRuns(mine, live.get(entry.id))
-    const counts = { failed: mine.filter((run) => run.status === "fail").length, of: mine.length }
-    return { ...entry, ...(bad ? { checks: bad.checks } : {}), runs: counts, checksFailed: namesOf(mine), verdict, status: verdict === "ok" ? DOES_NOT_BLOCK : "fail" }
+    const counted = judgeRuns(mine, live.get(entry.id))
+    const verdict = bad || counted === "more" ? "worse" : counted
+    return { ...entry, ...(bad ? { checks: bad.checks } : {}), runs: mine.map(({ status, checks }) => ({ status, checks: failedChecks({ checks }) })), verdict, status: verdict === "ok" ? DOES_NOT_BLOCK : "fail" }
   })
   for (const entry of broke) if (!runs.has(entry.id)) results.push(entry)
   return { ...suite, results, summary: summarize(results) }
@@ -3292,6 +3311,7 @@ export async function main(argv, io = { out: (text) => console.log(text), err: (
     }
     const runOptions = { ...(options.plant ? { plant: options.plant } : {}), ...(options.windowMinutes ? { windowMinutes: options.windowMinutes } : {}) }
     const firstRun = { ...runOptions, ...(options.cases ? { cases: options.cases } : {}), ...(baseline ? { liveResults: baseline } : {}) }
+    const began = Date.now()
     let suite
     try {
       suite = await runSuite(host, firstRun)
@@ -3300,7 +3320,11 @@ export async function main(argv, io = { out: (text) => console.log(text), err: (
         for (const result of suite.results) io.out(JSON.stringify(result))
         suite = await runSuite(host, firstRun)
       }
-      if (baseline) suite = await repeatDoubtful(host, suite, baseline, { ...runOptions, log: io.err, onRun: (entry) => io.out(JSON.stringify(entry)) })
+      if (baseline) {
+        // Its evidence first: a repeat that is cut short or can't run must not take it along.
+        for (const result of suite.results) if (result.status === "fail") io.out(JSON.stringify({ first: true, ...result }))
+        suite = await repeatDoubtful(host, suite, baseline, { ...runOptions, log: io.err, onRun: (entry) => io.out(JSON.stringify(entry)), timeFor: (cases) => Date.now() - began + cases * CASE_AT_MOST_MS < REPEATS_END_MS })
+      }
     } catch (error) { io.err(`replay gate could not run: ${error.message}`); return 1 }
     for (const result of suite.results) io.out(JSON.stringify(result))
     if (suite.summary.failingOnLiveToo) io.out(`FAILING ON LIVE TOO (does not block; the live version fails these as well): ${suite.summary.failingOnLiveToo.join(", ")}`)

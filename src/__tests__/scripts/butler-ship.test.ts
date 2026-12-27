@@ -698,14 +698,17 @@ describe("butler-ship live baseline (2026-10-25: live 911 failed its own gate)",
 
   describe("a case the new version keeps failing, that live has run once", () => {
     const run = (status: string) => JSON.stringify({ id: "chef-question", status, checks: [{ name: "too slow", ok: status === "pass" }] })
-    const inDoubt = JSON.stringify({ id: "chef-question", status: "fail", runs: { failed: 4, of: 5 }, checksFailed: ["too slow"], verdict: "ask-live" })
-    const outcome = async (repeats: string[], more: string[] = [], started = ok("started\n")) => {
+    const inDoubt = JSON.stringify({ id: "chef-question", status: "fail", runs: ["fail", "fail", "fail", "fail", "pass"].map((status) => ({ status, checks: status === "fail" ? [{ name: "too slow", ok: false }] : [] })), verdict: "ask-live" })
+    const outcome = async (repeats: string[], more: string[] = [], started = ok("started\n"), late = 0) => {
       let live = [run("pass")]
       let upgrades = 0
+      let asked = false
       const h = await harness({ ssh: (cmd: string) => {
-        if (cmd.includes("--times 4")) { live = [...live, ...repeats]; return started }
+        if (cmd.includes("--times 4")) { asked = true; return started }
         if (cmd.includes("sanctuary-replay-gate.mjs run")) return ok("started\n")
         if (cmd.includes("butler-upgrade.mjs upgrade")) { upgrades += 1; return ok("started\n") }
+        // The first polls can come before the repeats have written anything.
+        if (cmd.includes("cat /var/log/ouro-baseline-") && asked && late-- <= 0) { live = [...live, ...repeats]; asked = false }
         if (cmd.includes("cat /var/log/ouro-baseline-")) return ok(`${live.join("\n")}\n@@RUNNING:0\n`)
         if (cmd.includes("cat /var/log/ouro-upgrade-")) return ok(`${upgrades > 1 ? upgradeLog([run("pass")], "GATE PASS") : upgradeLog([inDoubt, ...more], rolled.split("\n").at(-1)!)}\n@@RUNNING:0\n`)
         return undefined as unknown as Res
@@ -729,6 +732,13 @@ describe("butler-ship live baseline (2026-10-25: live 911 failed its own gate)",
       const unstarted = await outcome([], [], nok("", 127))
       expect([unstarted.upgrades, unstarted.result.result.result]).toEqual([1, "rolled_back"])
       expect(unstarted.h.out.some((l) => l.includes("WARN the live version could not run them (exit 127)"))).toBe(true)
+    })
+
+    it("waits for the live runs to start, and doesn't judge on fewer than five", async () => {
+      const slow = await outcome([run("fail"), run("fail"), run("pass"), run("pass")], [], ok("started\n"), 2)
+      expect([slow.upgrades, slow.result.result.result]).toEqual([2, "kept"])
+      const crashed = await outcome([run("fail")])
+      expect([crashed.upgrades, crashed.result.result.result]).toEqual([1, "rolled_back"])
     })
 
     it("doesn't ask live when something else kept the release out as well", async () => {

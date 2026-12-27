@@ -1609,7 +1609,8 @@ describe("a fair gate (2026-10-25: live 911 failed its own gate)", () => {
     const bad = ran("brevity-honored", "too long")
     const rounds = () => [[bad], [bad], [bad], [ran("brevity-honored")]]
     const once = await settle([bad], [ran("brevity-honored")], rounds())
-    expect(once.suite.results[0]).toMatchObject({ status: "fail", verdict: "ask-live", runs: { failed: 4, of: 5 }, checksFailed: ["too long"] })
+    expect(once.suite.results[0]).toMatchObject({ status: "fail", verdict: "ask-live" })
+    expect(once.suite.results[0].runs.map((entry: { status: string }) => entry.status)).toEqual(["fail", "fail", "fail", "fail", "pass"])
     const good = ran("brevity-honored")
     expect((await settle([bad], [good, good, good, bad, good], rounds())).suite.results[0]).toMatchObject({ status: "fail", verdict: "worse" })
     expect((await settle([bad], [good, bad, good, bad, good], rounds())).status).toEqual({ "brevity-honored": "not-shown-worse" })
@@ -1628,6 +1629,36 @@ describe("a fair gate (2026-10-25: live 911 failed its own gate)", () => {
     expect(later.suite.results[0]).toMatchObject({ status: "fail", verdict: "worse", checks: guarded.checks })
     const leaked = await settle([ran("brevity-honored", "too long")], [ran("brevity-honored")], [[ran("brevity-honored"), ran("no-telegram", "a leak")]])
     expect(leaked.suite.summary).toMatchObject({ ok: false, failed: expect.arrayContaining(["no-telegram"]) })
+  })
+
+  it("compares each check with itself, so live failing one can't cover for another", async () => {
+    const id = "brevity-honored"
+    const slow = ran(id, "slow")
+    const both = ran(id, "slow", "has a header")
+    const live = [ran(id), ran(id, "has a header"), ran(id, "has a header"), ran(id, "has a header"), ran(id)]
+    expect((await settle([slow], live, [[both], [slow], [slow], [slow]])).suite.results[0].verdict).toBe("worse")
+    // Failing every time, on something new each time, is worse too.
+    expect((await settle([ran(id, "a")], Array(5).fill(ran(id)), [[ran(id, "b")], [ran(id, "c")], [ran(id, "d")], [ran(id, "e")]])).suite.results[0].verdict).toBe("worse")
+  })
+
+  it("doesn't take a skipped repeat for a pass, or a cut-short count for a good one", async () => {
+    const id = "friend-clears-stuck-download"
+    const skipped = { id, status: "skipped", checks: [] }
+    expect((await settle([ran(id, "never cleared")], [ran(id)], [[skipped], [skipped], [skipped], [skipped]])).suite.results[0]).toMatchObject({ status: "fail", verdict: "worse" })
+    const results = gate.applyBaseline([ran("brevity-honored", "too long")], [ran("brevity-honored")])
+    const late = await gate.repeatDoubtful({}, { results, summary: gate.summarize(results) }, [ran("brevity-honored")], { run: () => { throw new Error("no time") }, log: () => undefined, timeFor: () => false })
+    expect(late.results[0]).toMatchObject({ status: "fail", verdict: "worse" })
+    // A check on the run itself, such as how long sync took, blocks from a repeat as it does from the first pass.
+    expect((await settle([ran("brevity-honored", "too long")], [ran("brevity-honored")], [[ran("brevity-honored"), ran("sync-latency", "too slow")]])).suite.summary.failed).toContain("sync-latency")
+  })
+
+  it("prints a failure before repeating it, and repeats it in the real run", async () => {
+    const out: string[] = []
+    const live = { id: "failure-report", status: "pass", checks: [] }
+    await gate.main(["run", "--cases", "failure-report", "--baseline", "/b"], { out: (text: string) => out.push(text), err: () => undefined }, { butlerName: () => "sanctuary", olderWork: () => null, makeHost: () => fakeHost({ sessions: { "*": { events: [] } } }).host, provision: () => undefined, loadBaseline: () => ({ cases: [live] }) }, {})
+    expect(out.filter((line) => line.startsWith('{"first":true,"id":"failure-report"'))).toHaveLength(1)
+    expect(out.filter((line) => line.startsWith('{"repeat":'))).toHaveLength(4)
+    expect(JSON.parse(out.find((line) => line.startsWith('{"id":"failure-report"'))!).verdict).toBe("ask-live")
   })
 
   it("runs cases several times with --times and prints every run", async () => {

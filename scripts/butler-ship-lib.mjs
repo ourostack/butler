@@ -2,7 +2,7 @@
 // Nothing here touches the network or the host directly: every effect goes through `deps`.
 import semver from "semver"
 import { imageReference } from "../deploy/unraid/sanctuary-butler-upgrade.mjs"
-import { liveFailures, RUNS_TO_JUDGE, WORSE_BY } from "../deploy/unraid/sanctuary-replay-gate.mjs"
+import { compareChecks, RUNS_TO_JUDGE, WORSE_BY } from "../deploy/unraid/sanctuary-replay-gate.mjs"
 
 export const REPO = "ourostack/ouroboros"
 export const BUTLER_REPO = "ourostack/butler"
@@ -244,7 +244,11 @@ export function liveRunsWanted(result) {
 
 /** Which of those the new version still fails more often, now that live has run them as many times. */
 export function stillWorse(result, liveRuns) {
-  return result.cases.filter((c) => c.verdict === "ask-live" && c.runs.failed - liveFailures(c.checksFailed, liveRuns.filter((run) => run.id === c.id)).failed >= WORSE_BY).map((c) => c.id)
+  return result.cases.filter((c) => {
+    if (c.verdict !== "ask-live") return false
+    const compared = compareChecks(c.runs, liveRuns.filter((run) => run.id === c.id))
+    return compared.liveRan < RUNS_TO_JUDGE || compared.worse.length > 0
+  }).map((c) => c.id)
 }
 
 /**
@@ -413,7 +417,8 @@ export async function ship(opts, deps, timing = {}) {
       result = await follow({ version, host, deps, t, log: found.log, baseline: baseline ?? { skipped: "an earlier ship ran it" } })
     } else if (found.state === "baseline") {
       deps.log(`  an earlier ship of ${version} is running the baseline; following it`)
-      baseline = await followBaseline(found.log, host, deps, t)
+      // It may be on the longer run, the one that repeats cases.
+      baseline = await followBaseline(found.log, host, deps, { ...t, baseline: Math.max(t.baseline, t.repeats) })
     } else if (!ready) {
       await stage()
       if (found.state === "absent") await preflight(upgradeScript)
@@ -440,7 +445,8 @@ export async function ship(opts, deps, timing = {}) {
       repeated = true
       say(`the new version failed ${inDoubt.join(", ")} at least ${WORSE_BY} times in ${RUNS_TO_JUDGE}: run ${inDoubt.length === 1 ? "it" : "them"} as often on the live version`)
       const started = await deps.ssh(host, `setsid nohup timeout -s KILL ${LIVE_REPEATS_SECONDS} ${REMOTE_NODE} ${gateScript} run --cases ${inDoubt.join(",")} --times ${RUNS_TO_JUDGE - 1} >> ${baseline.log} 2>&1 < /dev/null & echo started`)
-      const again = started.code === 0 ? await followBaseline(baseline.log, host, deps, { ...t, baseline: t.repeats }) : { skipped: `exit ${started.code}` }
+      // The log already holds the first run, so what says the repeats have started is a line after it.
+      const again = started.code === 0 ? await followBaseline(baseline.log, host, deps, { ...t, baseline: t.repeats }, baseline.lines) : { skipped: `exit ${started.code}` }
       const worse = again.runs ? stillWorse(result.result, again.runs) : inDoubt
       if (again.runs && worse.length === 0) {
         deps.log("  ok   the live version fails as often, so the release goes in again and is judged against both counts")
@@ -460,11 +466,11 @@ const REFUSED = "refused beside older work"
 const endsRefused = (text) => /is already running \(pid \d+\)[^\n]*\s*$/.test(text)
 const endsRecovered = (text) => /\nRECOVERED[^\n]*\s*$/.test(text)
 
-/** Follows a log until no upgrade or gate process writes to it, passing each new line to `show`; returns its text. */
-async function tail({ host, log, deps, poll, limit, show }) {
+/** Follows a log until no upgrade or gate process writes to it, passing each new line to `show`; returns its text. `after` is how many lines it held before. */
+async function tail({ host, log, deps, poll, limit, show, after = 0 }) {
   const start = deps.now()
   // The host looks for the process before it reads the log, so the last lines of one that just ended are never missed.
-  for (let seen = 0, empty = 0; ; await deps.sleep(poll)) {
+  for (let seen = after, empty = 0; ; await deps.sleep(poll)) {
     const res = await deps.ssh(host, `r=0; for p in ${WORK_PIDS}; do [ "$(readlink /proc/$p/fd/1)" = ${log} ] && r=1; done; cat ${log} 2>/dev/null; echo "@@RUNNING:$r"`)
     const m = /@@RUNNING:([01])\s*$/.exec(res.stdout)
     if (res.code !== 0 || !m) throw new ShipError(`could not read ${log} on the host (exit ${res.code}); its process may still be running`)
@@ -473,7 +479,7 @@ async function tail({ host, log, deps, poll, limit, show }) {
     lines.slice(seen).forEach(show)
     seen = lines.length
     // The detached process may not have started yet on the very first polls.
-    if (m[1] === "0" && (text.trim() !== "" || (empty += 1) > 3)) return text
+    if (m[1] === "0" && (lines.slice(after).join("").trim() !== "" || (empty += 1) > 3)) return text
     if (deps.now() - start >= limit) throw new ShipError(`timed out following ${log}; its process may still be running, inspect the host`)
   }
 }
@@ -510,12 +516,12 @@ async function finish({ version, host, deps, log, text, terminal, baseline }) {
  * Follows a gate run against the live Butler. Returns { log, cases, summary }, or { skipped } when no usable baseline came
  * out of it, in which case the upgrade's gate stays strict, or REFUSED when it met older work.
  */
-async function followBaseline(log, host, deps, t) {
+async function followBaseline(log, host, deps, t, after = 0) {
   const show = (l) => { if (isCaseLine(l) || isSummaryLine(l)) deps.log(`  live ${l}`) }
-  const text = await tail({ host, log, deps, poll: t.poll, limit: t.baseline, show })
+  const text = await tail({ host, log, deps, poll: t.poll, limit: t.baseline, show, after })
   if (endsRefused(text)) return REFUSED
   const { cases, summary } = parseCases(text)
   const usable = cases.filter((c) => typeof c.id === "string")
   if (usable.length === 0) return { skipped: `the live run wrote no case results to ${log}` }
-  return { log, runs: usable, cases: usable.map((c) => ({ id: c.id, status: c.status })), ...(summary ? { summary } : {}) }
+  return { log, runs: usable, lines: splitLines(text.trimEnd()).length, cases: usable.map((c) => ({ id: c.id, status: c.status })), ...(summary ? { summary } : {}) }
 }
