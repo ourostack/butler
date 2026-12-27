@@ -187,11 +187,16 @@ export function shelfItem(item, library) {
 // lookup only runs when the library has nothing.
 
 export function normalizeTitle(s) {
-  return String(s ?? "")
+  const latin = String(s ?? "")
     .normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/&/g, " and ").replace(/['\u2019]/g, "")
     .replace(/[^a-z0-9]+/g, " ").trim().replace(/^the /, "")
+  return latin || String(s ?? "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() // a title with no Latin letters
 }
+
+// Jellyfin names a film it couldn't identify after its folder, year and all: "Glass Orchard (2024)", or with [tmdbid-7] after that.
+const bareTitle = (title) => seriesBaseTitle(String(title ?? "").replace(/\s*\[\w+id-[^\]]*\]\s*$/, ""))
+const sameYear = (a, b) => !a || !b || Math.abs(a - b) <= 1
 
 // Optimal-string-alignment distance: an adjacent swap ("shwo") costs one edit.
 function editDistance(a, b) {
@@ -301,11 +306,13 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
         const k = j.Type === "Series" ? "series" : "movie"
         const tmdb = Number(j.ProviderIds?.Tmdb ?? j.ProviderIds?.tmdb) || null
         // One name can be two titles: ids that differ, or years when an id is missing, say so.
-        const named = (i) => normalizeTitle(i.title) === normalizeTitle(j.Name) && !(tmdb && i.tmdb_id) && !(i.year && j.ProductionYear && Math.abs(i.year - j.ProductionYear) > 1)
-        const twin = items.find((i) => i.kind === k && ((tmdb && i.tmdb_id === tmdb) || named(i)))
+        const tvdb = Number(j.ProviderIds?.Tvdb) || null
+        const sameId = (i) => (tmdb && i.tmdb_id === tmdb) || (tvdb && i.tvdb_id === tvdb)
+        const named = (i) => bareTitle(i.title) === bareTitle(j.Name) && !(tmdb && i.tmdb_id) && !(tvdb && i.tvdb_id) && sameYear(i.year, j.ProductionYear)
+        const twin = items.find((i) => i.kind === k && sameId(i)) ?? items.find((i) => i.kind === k && named(i))
         if (twin) Object.assign(twin, { in_jellyfin: true, jellyfin_id: j.Id ?? null })
         else items.push({ kind: k, source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
-          tmdb_id: tmdb, tvdb_id: null, in_library: true, in_jellyfin: true, has_file: true })
+          tmdb_id: tmdb, tvdb_id: tvdb, in_library: true, in_jellyfin: true, has_file: true })
       }
     } catch (e) {
       notes.push(`jellyfin_unavailable: ${/ returned \d/u.test(e.message) ? "Jellyfin answered with an error to" : "Jellyfin didn't answer"} the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
@@ -1158,12 +1165,13 @@ export async function mediaPlayOrResolve(a) {
     if (copy) return answer({ ...copy, title: pick.title, tmdb_id: pick.tmdb_id }, pick)
   }
 
-  const asked = await mediaRequestStatus(a, { titled }).catch((e) => {
-    if (a.request_id) throw e
+  let asked = await mediaRequestStatus(a, { titled }).catch((e) => {
+    if (a.request_id && !a.title && !a.tmdb_id) throw e
     notes.push(`requests_unavailable: ${e.message}`)
     return { found: false }
   })
   if (!asked.found && a.request_id && (a.title || a.tmdb_id)) return mediaPlayOrResolve({ ...a, request_id: undefined })
+  if (asked.found && a.tmdb_id && !a.request_id && asked.request.tmdb_id !== a.tmdb_id) asked = { found: false } // found by its name, and it is another title
   notes.push(...(asked.notes ?? []))
   const sameTitle = (m) => m.kind === asked.request.kind && ((m.tmdb_id && m.tmdb_id === asked.request.tmdb_id) || (m.service_id && m.service_id === (asked.request.sonarr_id ?? asked.request.radarr_id)))
   // A request for something with a similar name doesn't hide the title that was asked for.
@@ -1183,7 +1191,8 @@ export async function mediaPlayOrResolve(a) {
     if (copy) return answer({ ...copy, title: status.request.title ?? copy.title, tmdb_id: status.request.tmdb_id }, null)
   }
   const near = matches.filter((m) => m.match !== "exact" && onShelf(m))
-  if (!status && near.length) return whichTitle(near, notes)
+  if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
+  if (!exact.length && near.length) return whichTitle(near, notes)
 
   const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
   return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
@@ -1196,7 +1205,7 @@ const jellyfinSilent = (e) => `jellyfin_unavailable: ${e.message}, so anything o
 
 function whichTitle(candidates, notes) {
   return { playable: false, reason: "which_title", candidates: candidates.slice(0, 10), human_action_required: false, next: "media_play_or_resolve",
-           note: `${candidates[0].match === "exact" ? "More than one title on the shelf has this name" : "Nothing on the shelf has exactly this name, and these come close"}. Call again with the kind and tmdb_id of the one they mean, or its jellyfin_id when it has no tmdb_id.`,
+           note: `${candidates[0].match === "exact" ? "More than one title on the shelf has this name" : "Nothing on the shelf is exactly that, and these come close"}. Call again with the kind and tmdb_id of the one they mean, or its jellyfin_id when it has no tmdb_id.`,
            ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
 }
 
@@ -1221,14 +1230,29 @@ async function libraryMatches(a, { library, titled, notes }) {
         else ids.push(item)
       }
     }
-    // A film and a show can share an id, so a title given too settles which.
-    const named = a.title ? ids.filter((c) => matchKind(a.title, c.title)) : []
-    return named.length ? named : ids
+    // TMDB numbers films and shows apart, so one id can be both: without a kind, a title given too has to fit.
+    const named = a.title && !a.kind ? ids.filter((c) => matchKind(a.title, c.title)) : ids
+    if (named.length || !a.title) return named
+    return [...ids.map((c) => ({ ...c, match: "id_only" })), ...(await byTitle()).filter((c) => !ids.some((i) => candidateKey(i) === candidateKey(c)))]
+      .map((c) => (c.match === "exact" && c.tmdb_id && c.tmdb_id !== a.tmdb_id ? { ...c, match: "title_only" } : c))
   }
-  if (!a.title) return []
-  const found = await titled()
-  notes.push(...(found.notes ?? []))
-  return found.map((c) => ({ ...c, match: seriesBaseTitle(c.title) === normalizeTitle(a.title) ? "exact" : c.match }))
+  return a.title ? byTitle() : []
+
+  // People write the year after a title, with or without brackets. Some titles end in one of their own, so that is tried first.
+  async function byTitle() {
+    const [, base, year] = String(a.title).match(/^(.*\S)\s*\(?((?:19|20)\d\d)\)?\s*$/u) ?? []
+    const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
+    const found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
+    if (!base || found.some((c) => c.match === "exact")) return found
+    return judged(await findLibraryCandidates(base, a.kind, await library()), (c) => bareTitle(c.title) === normalizeTitle(base) && c.year && sameYear(c.year, Number(year)))
+  }
+}
+
+// What Jellyseerr's search says a title is best known as, when the libraries have that. Only a suggestion: its first hit can be another title.
+async function knownAs(a, library) {
+  const [hit] = a.title ? (await seerr("/search", { query: { query: a.title, page: 1 } }).then((b) => b?.results ?? [], () => [])).filter((r) => r.mediaType !== "person") : []
+  const kind = hit?.mediaType === "tv" ? "series" : "movie"
+  return hit ? (await library()).filter((c) => c.has_file && c.tmdb_id === hit.id && c.kind === kind).map(({ overview, ...c }) => ({ ...c, match: "other_name" })) : []
 }
 
 // The files Jellyfin has for a title, or null. A show whose files are gone can still be listed, so its episodes are counted.
@@ -4317,7 +4341,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_play_or_resolve",
-    _meta: { [TIMEOUT_META_KEY]: 90_000 },
+    _meta: { [TIMEOUT_META_KEY]: 240_000 }, // a Sonarr that hangs is waited for more than once
     description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. reason which_title lists candidates: ask which, then call again with that one's id.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },

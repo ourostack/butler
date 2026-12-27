@@ -13,13 +13,14 @@ describe("media MCP: playing what is on the shelf", () => {
   let films: any[]
   let onJellyfin: any[]
   let requests: any[] // Jellyseerr's, with the title each one is for
+  let alsoFound: any[] // what else its search turns up, requested or not
   let down: string[]
   const show = (id: number, title: string, files: number, over = {}) => ({ id, title, tmdbId: 1000 + id, tvdbId: 2000 + id, path: `/media/tv/${title}`, monitored: true, statistics: { episodeFileCount: files, episodeCount: 3, sizeOnDisk: files * 100 }, ...over })
   const film = (id: number, title: string, hasFile: boolean, over = {}) => ({ id, title, tmdbId: 3000 + id, path: `/media/movies/${title}`, monitored: true, isAvailable: true, hasFile, sizeOnDisk: hasFile ? 700 : 0, ...over })
   const inJellyfin = (Id: string, Type: string, Name: string, Tmdb?: number, files = 1, ProductionYear?: number) => ({ Id, Type, Name, files, ProductionYear, ProviderIds: Tmdb ? { Tmdb: String(Tmdb) } : {}, Path: `/media/${Name}`, MediaSources: [{ Size: 500 }] })
 
   beforeEach(async () => {
-    shows = []; films = []; onJellyfin = []; requests = []; down = []
+    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []
     const path = join(mkdtempSync(join(tmpdir(), "media-play-")), "c.json")
     const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
     writeFileSync(path, JSON.stringify({ jellyseerr: service("seerr"), sonarr: service("sonarr"), radarr: service("radarr"), prowlarr: service("prowlarr"), jellyfin: service("jellyfin"), jellyfinWebUrl: "https://watch.example" }))
@@ -39,7 +40,7 @@ describe("media MCP: playing what is on the shelf", () => {
         return json({ Items: onJellyfin.filter((j) => asked.get("IncludeItemTypes")!.includes(j.Type) && j.Name.toLowerCase().includes(words)).map(given) })
       }
       if (host === "seerr") {
-        if (at === "/search") return json({ results: requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })) })
+        if (at === "/search") return json({ results: requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })).concat(alsoFound) })
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
         if (!mine) return json({}, 404)
@@ -185,8 +186,55 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await play({ title: "salt road" })).toMatchObject({ playable: false, reason: "not_on_shelf", notes: [expect.stringContaining("requests_unavailable")] })
     await expect(play({ request_id: "jellyseerr:9" })).rejects.toThrow("jellyseerr returned 503")
     down = []
+    down = ["seerr"]
+    expect(await play({ request_id: "jellyseerr:9", title: "paper lantern" })).toMatchObject({ playable: true })
+    down = []
     expect(await play({ request_id: "jellyseerr:9" })).toMatchObject({ playable: false, reason: "no_matching_request" })
     expect(await play({ request_id: "jellyseerr:9", title: "paper lantern" })).toMatchObject({ playable: true })
+  })
+
+  it("a film Jellyfin named after its folder is the one Radarr has, and a show is the same by its TVDB id", async () => {
+    films = [film(7, "Glass Orchard", true, { year: 2024 })]
+    onJellyfin = [inJellyfin("j", "Movie", "Glass Orchard (2024)", undefined, 1, 2024)]
+    expect(await play({ title: "glass orchard" })).toMatchObject({ playable: true, tmdb_id: 3007 })
+    films = [film(7, "Glass Orchard", false, { year: 2024 })]
+    onJellyfin = [inJellyfin("j", "Movie", "Glass Orchard (1984) [tmdbid-5]", 5, 1, 1984)]
+    expect(await play({ title: "glass orchard" })).toMatchObject({ playable: true, tmdb_id: 5 })
+    shows = [show(1, "Paper Lantern (2020)", 3, { tmdbId: 0, tvdbId: 61 })]
+    onJellyfin = [{ ...inJellyfin("s", "Series", "The Lantern of Paper"), ProviderIds: { Tvdb: "61" } }, inJellyfin("t", "Series", "Paper Lantern")] as any
+    onJellyfin[1]!.ProviderIds = { Tvdb: "61" } as any
+    expect(await play({ title: "paper lantern" })).toMatchObject({ playable: true, episodes_on_disk: 3 })
+  })
+
+  it("a year after the title picks the film of that year", async () => {
+    films = [film(7, "Glass Orchard", true, { year: 2021 }), film(8, "Glass Orchard", true, { year: 1984 }), film(9, "Salt Road 2049", true, { year: 2017 }), film(10, "Salt Road", true, { year: 1982 })]
+    for (const title of ["Glass Orchard (1984)", "glass orchard 1984"]) expect(await play({ title }), title).toMatchObject({ playable: true, tmdb_id: 3008 })
+    expect(await play({ title: "salt road 2049" })).toMatchObject({ playable: true, tmdb_id: 3009 })
+    expect(await play({ title: "glass orchard 1950" })).toMatchObject({ playable: false, reason: "which_title" })
+  })
+
+  it("an id and a title that disagree play nothing, and offer what each one is", async () => {
+    shows = [show(1, "Paper Lantern", 2, { tmdbId: 77 })]
+    films = [film(8, "Glass Orchard", true)]
+    requests = [{ id: 9, status: 5, type: "movie", media: { tmdbId: 3008, externalServiceId: 8 } }]
+    const both = await play({ title: "glass orchard", tmdb_id: 77 })
+    expect(both).toMatchObject({ playable: false, reason: "which_title" })
+    expect(both.candidates.map((c: any) => [c.title, c.match])).toEqual([["Paper Lantern", "id_only"], ["Glass Orchard", "title_only"]])
+    expect(await play({ title: "glass orchard", tmdb_id: 3007 })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3008 }] })
+    expect(await play({ title: "lanterne de papier", tmdb_id: 77, kind: "series" })).toMatchObject({ playable: true, title: "Paper Lantern" })
+    onJellyfin = [inJellyfin("j", "Movie", "Salt Road")]
+    expect(await play({ title: "salt road", tmdb_id: 4 })).toMatchObject({ playable: true, title: "Salt Road" })
+  })
+
+  it("a title in another alphabet plays", async () => {
+    films = [film(7, "硝子の果樹園。", true)]
+    expect(await play({ title: "硝子の果樹園" })).toMatchObject({ playable: true, tmdb_id: 3007 })
+  })
+
+  it("a title that Jellyseerr knows by another name is offered when nobody requested it", async () => {
+    films = [film(7, "Glass Orchard", true)]
+    alsoFound = [{ id: 3007, mediaType: "movie" }]
+    expect(await play({ title: "le verger de verre" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3007, match: "other_name" }] })
   })
 
   it("a title none of them has is not on the shelf", async () => {
