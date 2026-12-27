@@ -19,3 +19,7 @@ Ways to hit each fault, listed before anything was run:
 
 136 (#140: one line for each refused pack, naming the episodes with no other copy)
   one, nine, none or all missing; a long season; two packs of one show; a pack stuck on the way; the names after copies come and go
+
+Issue 141 (#142), listed before running: a reply that never ends (as reported); headers and then nothing; half a reply and then nothing;
+the connection dropped halfway; a reply that ends early; asking with a title or a state; the shelf question; Sonarr, Radarr, Jellyseerr
+(a stand-in) and Unmanic breaking the same way; and a change that goes through while its reply is cut.
