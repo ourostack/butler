@@ -11,9 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        path: ${{ fromJSON(contains(github.event.head_commit.message, '[one]') && '["102"]' || '["99","102","99 101 102"]') }}
+        path: ${{ fromJSON(contains(github.event.head_commit.message, '[one]') && '["105"]' || '["99","105","99 101 105"]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env: { SEED: "1" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,3 +66,51 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "cut-${{ matrix.v }}", path: /srv/see/out }
+  bare:
+    if: contains(github.event.head_commit.message, '[bare]')
+    name: a new install, nothing added, on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [102, 105] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo install -d -m 0777 /srv/see /srv/see/out
+      - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.v }}
+      - name: Logs
+        if: always()
+        run: |
+          sudo tail -n 60 /srv/see/out/health.txt 2>/dev/null | cut -c1-900 || true
+          sudo grep -E 'runtime/config|not ready' /srv/see/out/butler.log 2>/dev/null | cut -c1-400 | sort | uniq -c | head || true
+          sudo tail -n 40 /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
+          sudo chmod -R a+rX /srv/see/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "bare-${{ matrix.v }}", path: /srv/see/out }
+  rule:
+    if: contains(github.event.head_commit.message, '[rule]')
+    name: audio rule, 95 to ${{ matrix.path }}
+    strategy:
+      fail-fast: false
+      matrix:
+        path: ${{ fromJSON(contains(github.event.head_commit.message, '[first]') && '["102 idle","105 idle"]' || '["102 idle","102 films","105 idle","105 busy","105 down","105 films","105 off"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env: { SEED: "1", GITHUB_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see138/up.sh 95 sonarr radarr unmanic
+      - run: sudo -E env "PATH=$PATH" bash see138/house.sh 95
+      - run: sudo -E env "PATH=$PATH" node see138/rule.mjs 95 ${{ matrix.path }}
+      - name: Logs
+        if: always()
+        run: |
+          sudo ls /srv/see/cfg/unmanic/.unmanic/plugins || true
+          sudo tail -n 60 /srv/see/out/health.txt /srv/see/out/butler.log 2>/dev/null | cut -c1-700 || true
+          sudo chmod -R a+rX /srv/see/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "rule-${{ strategy.job-index }}", path: /srv/see/out }

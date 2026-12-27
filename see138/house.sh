@@ -21,6 +21,10 @@ printf '#!/bin/bash\necho "{\\"key\\":\\"stand-in-unraid-key\\"}"\n' > /srv/shim
 printf '#!/bin/bash\nfor a in "$@"; do if [ "$a" = --api-key-file ]; then exec /usr/bin/docker "$@" --base-url http://127.0.0.1:8787; fi; done\nexec /usr/bin/docker "$@"\n' > /srv/shims/docker
 chmod 0755 /srv/shims /srv/shims/*
 curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh; sha256sum /tmp/ouro-butler-install.sh
+if [ "${SEED:-}" = 1 ]; then # The released installer never makes the vault item runtime/config, and then no new install can finish. This one line makes it.
+  sed -i '/--key unraidGraphqlUrl --scope machine/a ouro vault config set --agent "$AGENT" --key unraidGraphqlUrl --scope agent --value "$GRAPHQL_URL" >/dev/null' /tmp/ouro-butler-install.sh
+  echo "ADDED TO THE INSTALLER:"; grep -n -- '--scope agent --value "$GRAPHQL_URL"' /tmp/ouro-butler-install.sh
+fi
 curl -sS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8788/sent
 setsid nohup "$HERE/record.sh" >/dev/null 2>&1 < /dev/null &
 LOG=/srv/install.txt; : > $LOG
