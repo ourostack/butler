@@ -12,7 +12,6 @@ export function noteTelegramStarted(transport: ButlerGatewayTransport, file = ST
   return {
     ...transport,
     api: {
-      ...api,
       request: (method, body, signal) => {
         if (method === "getUpdates" && !noted) {
           noted = true
@@ -21,6 +20,7 @@ export function noteTelegramStarted(transport: ButlerGatewayTransport, file = ST
         }
         return api.request(method, body, signal)
       },
+      stop: () => api.stop(),
     },
   }
 }
