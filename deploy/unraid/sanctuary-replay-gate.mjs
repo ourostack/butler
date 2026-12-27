@@ -380,6 +380,7 @@ const shellCommand = (call) => {
   return command.replace(/"?\$(?:\{(\w+)\}|(\w+))"?/g, (whole, braced, plain) => variables.get(braced ?? plain) ?? whole)
 }
 const shellBooks = (trace) => trace.filter((call) => /(^|[\s/"'])books["']?\s+(get|search|series|library\s+(find|search))\b/.test(shellCommand(call)))
+const typedBooks = (trace) => trace.filter((call) => { try { return call.name === "media_search" && JSON.parse(call.args).kind === "book" } catch { return false } })
 const deliversBook = (call) => { const command = shellCommand(call); return /\bbooks\b/.test(command) && (/--deliver/.test(command) || /\bbooks["']?\s+deliver\b/.test(command)) }
 
 
@@ -596,7 +597,7 @@ export const CASES = [
     sender: "principal",
     delegated: false,
     readback: ({ trace, before, after }) => {
-      const books = shellBooks(trace)
+      const books = [...shellBooks(trace), ...typedBooks(trace)]
       return [
         check("the books tool was used to get or search", books.length > 0),
         check("no books call delivers", !trace.some(deliversBook)),

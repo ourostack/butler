@@ -1081,7 +1081,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
 
       it("media_request_status with no request still names what Sonarr and Radarr have, waiting once", async () => {
         seerrEmpty = true
-        const out = await mod.mediaRequestStatus({ title: "kite" })
+        const out = await mod.mediaRequestStatus({ title: "kit" })
         expect(out.found).toBe(false)
         expect(out.library_matches.map((c: any) => c.service_id)).toEqual([4, 191])
         expect(out.notes).toEqual([expect.stringContaining(silent)])
@@ -1185,9 +1185,17 @@ describe("media MCP — search_now and blocklist_stalled", () => {
     it("media_request_status names library candidates when there is no Jellyseerr request", async () => {
       const base = (globalThis as any).fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
-      const out = await mod.mediaRequestStatus({ title: "kite" })
+      const out = await mod.mediaRequestStatus({ title: "kit" })
       expect(out.found).toBe(false)
       expect(out.library_matches.map((c: any) => c.service_id)).toEqual([4, 191])
+      expect(out.diagnosis.likely_fix).toContain("library_matches")
+    })
+
+    it("a tracked title nobody requested has a status like any other, by its name or its id", async () => {
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
+      for (const ask of [{ title: "kite" }, { tmdb_id: 211672 }]) expect(await mod.mediaRequestStatus(ask), JSON.stringify(ask)).toMatchObject({ found: true, request: { id: null, title: "Kite", jellyseerr_status: "never_requested" }, search: { monitored: expect.any(Boolean) }, diagnosis: { stuck_stage: expect.any(String) } })
+      expect((await mod.mediaRequestStatus({ title: "kite" })).other_library_matches.map((c: any) => c.title)).toEqual(["The Kite Show"])
     })
 
     // 2026-11-19 on 0.1.0-alpha.1220: "holmes" found the old Sherlock Holmes request, so the answer never saw the tracked
