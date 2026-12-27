@@ -15,7 +15,10 @@ ss -ltnp 'sport = :443' || true; systemctl stop apache2 nginx 2>/dev/null || tru
 setsid nohup /usr/local/bin/node "$HERE/telegram.mjs" > /srv/telegram.log 2>&1 < /dev/null &
 docker run -d --name brain --network host -v "$HERE:/see138:ro" -v /srv/brain:/brain --entrypoint node --user 0:0 "ghcr.io/ourostack/butler:$V" /see138/brain.mjs >/dev/null
 echo '127.0.0.1 api.telegram.org' >> /etc/hosts
-touch /var/lib/docker/unraid-autostart; chown 0:0 /var/lib/docker/unraid-autostart; chmod 0644 /var/lib/docker/unraid-autostart; echo 'version="7.2.3"' > /etc/unraid-version; mkdir -p /mnt/user/appdata /boot/config; install -d -m 0700 /boot/config/plugins /boot/config/plugins/dockerMan /boot/config/plugins/dockerMan/templates-user; printf '#!/bin/bash\n' > /boot/config/go; echo 'PORT="8787"' > /boot/config/ident.cfg
+echo 'version="7.2.3"' > /etc/unraid-version; mkdir -p /mnt/user/appdata /boot/config; install -d -m 0700 /boot/config/plugins /boot/config/plugins/dockerMan; printf '#!/bin/bash\n' > /boot/config/go; echo 'PORT="8787"' > /boot/config/ident.cfg
+# Issue 144: Unraid makes these two later. NOFILES=1 leaves them out, as on a new server.
+[ "${NOFILES:-}" = 1 ] || { install -d -m 0700 /boot/config/plugins/dockerMan/templates-user; touch /var/lib/docker/unraid-autostart; chown 0:0 /var/lib/docker/unraid-autostart; chmod 0644 /var/lib/docker/unraid-autostart; }
+ls -la /boot/config/plugins/dockerMan /var/lib/docker/unraid-autostart || true
 printf '#!/bin/bash\necho "{\\"key\\":\\"stand-in-unraid-key\\"}"\n' > /srv/shims/unraid-api
 # The installer always uses Anthropic's own address. This adds the stand-in's to that one command, and changes nothing else.
 printf '#!/bin/bash\nfor a in "$@"; do if [ "$a" = --api-key-file ]; then exec /usr/bin/docker "$@" --base-url http://127.0.0.1:8787; fi; done\nexec /usr/bin/docker "$@"\n' > /srv/shims/docker

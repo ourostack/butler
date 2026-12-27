@@ -31,6 +31,7 @@ jobs:
           sudo docker logs --tail 60 ouro-butler 2>&1 | cut -c1-400 || true
           sudo tail -n 60 /srv/see/out/health.txt /srv/see/out/butler.log /srv/see/out/gateway.log 2>/dev/null | cut -c1-900 || true
           sudo tail -n 40 /srv/telegram.log /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
+          sudo bash see138/logs.sh || true
           sudo chmod -R a+rX /srv/see/out
       - uses: actions/upload-artifact@v4
         if: always()
@@ -68,8 +69,9 @@ jobs:
         with: { name: "cut-${{ matrix.v }}", path: /srv/see/out }
   bare:
     if: contains(github.event.head_commit.message, '[bare]')
-    name: a new install, nothing added, on alpha.${{ matrix.v }}
-    strategy: { fail-fast: false, matrix: { v: [102, 105] } }
+    name: a new install without Unraid's two files, on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [105, 106] } }
+    env: { SEED: "1", NOFILES: "1" }
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -84,6 +86,7 @@ jobs:
           sudo tail -n 60 /srv/see/out/health.txt 2>/dev/null | cut -c1-900 || true
           sudo grep -E 'runtime/config|not ready' /srv/see/out/butler.log 2>/dev/null | cut -c1-400 | sort | uniq -c | head || true
           sudo tail -n 40 /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
+          sudo bash see138/logs.sh || true
           sudo chmod -R a+rX /srv/see/out
       - uses: actions/upload-artifact@v4
         if: always()
@@ -94,7 +97,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        path: ${{ fromJSON(contains(github.event.head_commit.message, '[first]') && '["102 idle","105 idle"]' || '["102 idle","102 films","105 idle","105 busy","105 down","105 films","105 off"]') }}
+        path: ${{ fromJSON(contains(github.event.head_commit.message, '[first]') && '["102 idle","102 idle ","105 idle"]' || '["102 idle","102 films","105 idle","105 busy","105 down","105 films","105 off"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env: { SEED: "1", GITHUB_TOKEN: "${{ github.token }}" }
@@ -110,6 +113,7 @@ jobs:
         run: |
           sudo ls /srv/see/cfg/unmanic/.unmanic/plugins || true
           sudo tail -n 60 /srv/see/out/health.txt /srv/see/out/butler.log 2>/dev/null | cut -c1-700 || true
+          sudo bash see138/logs.sh || true
           sudo chmod -R a+rX /srv/see/out
       - uses: actions/upload-artifact@v4
         if: always()
