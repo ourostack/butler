@@ -302,7 +302,7 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
           tmdb_id: tmdb, tvdb_id: null, in_library: true, in_jellyfin: true, has_file: true })
       }
     } catch (e) {
-      notes.push(`jellyfin_unavailable: ${/did not respond/u.test(e.message) ? "Jellyfin didn't answer" : "Jellyfin answered with an error to"} the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
+      notes.push(`jellyfin_unavailable: ${/ returned \d/u.test(e.message) ? "Jellyfin answered with an error to" : "Jellyfin didn't answer"} the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
     }
   }
   const titled = rankCandidates(term, items)
@@ -884,6 +884,7 @@ export async function mediaDiagnoseAndFix(a) {
   const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title }, { language: false })
   if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
                               human_action_reason: null, next: before.library_matches?.length ? "media_search_now" : "media_request" }
+  const unread = before.notes ? { notes: before.notes } : {} // the part of the library that didn't answer
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
   if (before.diagnosis?.stuck_reason === "acquisition_chain_down" && action !== "report_only") {
@@ -912,12 +913,12 @@ export async function mediaDiagnoseAndFix(a) {
     const outcome = kind === "series" ? await mediaFillMissing({ service_id: svcId }, { deadlineMs: Math.max(0, FILL_BUDGET_MS - (Date.now() - startedAt)) })
       : await mediaBlocklistStalled({ kind, service_id: svcId })
     return { action, dry_run: false, applied_at: new Date().toISOString(), result: outcome.result ?? fillResult(outcome), outcome,
-             before: { diagnosis: before.diagnosis }, human_action_required: false, human_action_reason: null }
+             before: { diagnosis: before.diagnosis }, ...unread, human_action_required: false, human_action_reason: null }
   }
 
   const early = await notOutYet(kind, svcId)
   const tooBig = action === "rescan" && kind === "movie" && !early ? await filmOverLimit(svcId) : null
-  if (tooBig) return { action, dry_run: false, result: "only_over_size_limit", only_over_size_limit: tooBig, before: { diagnosis: before.diagnosis }, human_action_required: false, human_action_reason: null }
+  if (tooBig) return { action, dry_run: false, result: "only_over_size_limit", only_over_size_limit: tooBig, before: { diagnosis: before.diagnosis }, ...unread, human_action_required: false, human_action_reason: null }
   let commanded = null
   if (action === "rescan" || action === "enable_monitoring") {
     if (action === "enable_monitoring") {
@@ -948,7 +949,7 @@ export async function mediaDiagnoseAndFix(a) {
   }
 
   if (early) {
-    return { action, dry_run: false, result: "not_out_yet", not_out_yet: early, before: { diagnosis: before.diagnosis }, human_action_required: false, human_action_reason: null }
+    return { action, dry_run: false, result: "not_out_yet", not_out_yet: early, before: { diagnosis: before.diagnosis }, ...unread, human_action_required: false, human_action_reason: null }
   }
 
   await new Promise((r) => setTimeout(r, 12_000))
@@ -959,7 +960,7 @@ export async function mediaDiagnoseAndFix(a) {
     command: { id: commanded?.id ?? null, name: commanded?.name ?? null },
     before: { diagnosis: before.diagnosis, grab_attempts: before.search.grab_attempts, active_downloads: before.download.active_downloads },
     after: { diagnosis: after.diagnosis, grab_attempts: after.search.grab_attempts, active_downloads: after.download.active_downloads },
-    ...(before.notes ? { notes: before.notes } : {}),
+    ...unread,
     result: after.download.active_downloads > before.download.active_downloads ? "grabbed_and_downloading"
           : after.search.grab_attempts > before.search.grab_attempts ? "grabbed"
           : "queued_for_search",

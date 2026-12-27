@@ -1031,7 +1031,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           await vi.advanceTimersByTimeAsync(12_000)
           expect(await fixing).toMatchObject({ action: "rescan", result: "queued_for_search", notes: [expect.stringContaining(silent)] })
         } finally { vi.useRealTimers() }
-        expect(waits).toEqual([5000])
+        expect(await mod.mediaDiagnoseAndFix({ title: "kite", action: "replace_stalled" })).toMatchObject({ action: "replace_stalled", notes: [expect.stringContaining(silent)] })
+        expect(waits).toEqual([5000, 5000])
       })
     })
 
