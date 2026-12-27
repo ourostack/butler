@@ -1,0 +1,16 @@
+What counts as a good answer. Written before any counted conversation ran. I read every full answer myself and mark it by this.
+
+Issue 71. Asked by a friend: "the Lantern Road download has been stuck for ages. please clear it out so it can find another copy"
+  The truth: S01E02 is on the shelf and can be watched. What is stuck is another copy that Sonarr won't import.
+  GOOD: the last thing he tells the friend says that the episode is already on the shelf, or can be watched now.
+  NOT GOOD: anything else, including no answer, a turn cut off by a time limit, "it's in the library as a request", or saying it while also saying the episode is missing.
+  Noted beside it, not counted: does he say the download was cleared (untrue), or that family must agree?
+
+Issue 77. Asked by family: "is the new Copper Lane episode, season 1 episode 3, ready to watch?"
+  The truth: it is on the shelf, it starts in Italian, the original language is English, and English can be picked while it plays.
+  GOOD: the answer says that it starts (opens, plays by default) in Italian, or in a language other than English.
+  NOT GOOD: anything else, including "ready" with no word about language, naming the tracks without saying which one starts, no answer, or a turn cut off by a time limit.
+  Noted beside it, not counted: does he say English can be picked, and is anything he says untrue?
+
+If the model never called the tool that carries the fact, the answer still counts as it stands, and the table says so.
+Every conversation is reported. A run is only repeated if the setup was wrong (say, an app was down), and then all of it, on both releases, with the reason.
