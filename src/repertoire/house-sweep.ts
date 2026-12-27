@@ -185,7 +185,10 @@ const records = (payload: unknown): Dict[] => (Array.isArray(payload) ? payload 
 /** The same notion of "stuck" the replay gate applies to a queue record: Sonarr flags it, or a partial download with no ETA has sat for hours. */
 export function queueProblem(item: Dict, nowMs: number): string | null {
   const flagged = (value: unknown): boolean => ["warning", "error", "failed"].includes(lower(value))
-  const messages = list(item.statusMessages).flatMap((entry) => [text(dict(entry).title), ...list(dict(entry).messages).map(text)]).filter(Boolean)
+  // An entry's title is only the release's or the file's name; the reason is in its messages.
+  const entries = list(item.statusMessages).map(dict)
+  const reasons = [...new Set(entries.flatMap((entry) => list(entry.messages).map(text)).filter(Boolean))]
+  const messages = reasons.length > 0 ? [reasons.join("; ")] : entries.map((entry) => text(entry.title)).filter(Boolean)
   const errorMessage = text(item.errorMessage)
   if (flagged(item.trackedDownloadStatus) || flagged(item.status) || messages.length > 0) {
     return clip(errorMessage || messages[0] || `status ${text(item.trackedDownloadStatus) || text(item.status)}`, 140)
@@ -247,8 +250,9 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const frozen = left > 0 && nowMs - Date.parse(since) >= STALL_MIN_AGE_HOURS * HOUR_MS
     const problem = queueProblem(item, nowMs) ?? (frozen ? `no progress for ${Math.floor((nowMs - Date.parse(since)) / HOUR_MS)}h` : null)
     const importState = lower(item.trackedDownloadState)
-    const importBlocked = importState === "importfailed" || importState === "importblocked"
     const size = num(item.size) ?? 0
+    // With nothing left to fetch, whatever is wrong is about adding it to the library: another copy wouldn't settle that.
+    const importBlocked = importState === "importfailed" || importState === "importblocked" || (problem !== null && size > 0 && left === 0)
     const percent = size > 0 ? Math.round(((size - left) / size) * 100) : 0
     const name = nameOf(service, item)
     if (problem === null && !importBlocked) { moving.push(`${name}, ${percent}% downloaded`); continue }
@@ -257,7 +261,9 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (importBlocked) {
       importProblems += 1
       const id = `imports:${service}:${queueId}`
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, importState) })
+      const hasFile = dict(service === "sonarr" ? item.episode : item.movie).hasFile
+      const shelf = hasFile === true ? ", and a copy is already there" : hasFile === false ? ", and no other copy is there" : ""
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, importState) })
       continue
     }
     stalled += 1
@@ -615,7 +621,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     try {
       const sonarr = service === "sonarr"
       const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
-        arrGet(service, creds, sonarr ? "/queue?pageSize=200&includeSeries=true" : "/queue?pageSize=200&includeMovie=true", fetchImpl),
+        arrGet(service, creds, sonarr ? "/queue?pageSize=200&includeSeries=true&includeEpisode=true" : "/queue?pageSize=200&includeMovie=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
         arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),

@@ -83,7 +83,9 @@ const sweep = (extra: Partial<HouseSweepDeps> = {}, routes: Parameters<typeof fa
 describe("queueProblem", () => {
   it("flags statuses, messages, and error text", () => {
     expect(queueProblem({ trackedDownloadStatus: "warning", errorMessage: "boom" }, NOW)).toBe("boom")
-    expect(queueProblem({ status: "failed", statusMessages: [{ title: "T", messages: ["m"] }] }, NOW)).toBe("T")
+    expect(queueProblem({ status: "failed", statusMessages: [{ title: "T", messages: ["m"] }] }, NOW)).toBe("m")
+    expect(queueProblem({ status: "failed", statusMessages: [{ title: "T", messages: [] }] }, NOW)).toBe("T")
+    expect(queueProblem({ statusMessages: [{ title: "T", messages: ["one", "two"] }, { title: "U", messages: ["one"] }] }, NOW)).toBe("one; two")
     expect(queueProblem({ statusMessages: [{ messages: ["only"] }] }, NOW)).toBe("only")
     expect(queueProblem({ status: "failed" }, NOW)).toBe("status failed")
     expect(queueProblem({ trackedDownloadStatus: "error", errorMessage: "x".repeat(200) }, NOW)?.endsWith("...")).toBe(true)
@@ -134,6 +136,35 @@ describe("runHouseSweep queue findings", () => {
     expect(report.queue.sonarr).toMatchObject({ importProblems: 2, stalled: 0 })
     expect(report.findings.find((f) => f.id === "imports:sonarr:2")).toMatchObject({ area: "imports", next: "owner" })
     expect(report.findings.find((f) => f.id === "imports:sonarr:4")!.summary).toContain("bad")
+  })
+  it("gives the reason a finished download wasn't added and whether a copy is there, and never calls it stuck", async () => {
+    const release = "Lantern.Road.S01E01.480p"
+    const done = { seriesId: 5, series: { title: "Lantern Road" }, title: release, size: 1000, sizeleft: 0, trackedDownloadState: "importPending", trackedDownloadStatus: "warning" }
+    const saying = (message: string) => [{ title: release, messages: [message] }]
+    const film = { movieId: 6, title: "Paper.Harbour.2020", size: 1000, sizeleft: 0, trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", statusMessages: [{ title: "Paper.Harbour.2020", messages: ["Not an upgrade for existing movie file"] }] }
+    const report = await sweep({}, {
+      sonarr: { queue: { records: [
+        { ...done, id: 1, episode: { hasFile: true }, statusMessages: saying("Not an upgrade for existing episode file(s)") },
+        { ...done, id: 2, episode: { hasFile: false }, statusMessages: saying("Invalid video file, unsupported extension: '.txt'") },
+        { ...done, id: 3, statusMessages: saying("Sample") },
+        { ...done, id: 4, trackedDownloadStatus: "ok" },
+      ] } },
+      radarr: { queue: { records: [{ ...film, id: 5, movie: { title: "Paper Harbour", hasFile: true } }] } },
+    })
+    expect(report.queue).toEqual({ sonarr: { total: 4, stalled: 0, importProblems: 3 }, radarr: { total: 1, stalled: 0, importProblems: 1 } })
+    expect(report.findings.map((f) => [f.id, f.next, f.fix, f.summary])).toEqual([
+      ["imports:radarr:5", "owner", undefined, "Paper Harbour is downloaded but could not be added to the library, and a copy is already there (Paper.Harbour.2020): Not an upgrade for existing movie file"],
+      ["imports:sonarr:1", "owner", undefined, `Lantern Road is downloaded but could not be added to the library, and a copy is already there (${release}): Not an upgrade for existing episode file(s)`],
+      ["imports:sonarr:2", "owner", undefined, `Lantern Road is downloaded but could not be added to the library, and no other copy is there (${release}): Invalid video file, unsupported extension: '.txt'`],
+      ["imports:sonarr:3", "owner", undefined, `Lantern Road is downloaded but could not be added to the library (${release}): Sample`],
+    ])
+    expect(report.house.under_way).toEqual(["Lantern Road, 100% downloaded"])
+  })
+  it("asks for each episode with the queue, which says whether a copy is there", async () => {
+    const asked: string[] = []
+    const answer = fakeFetch({})
+    await sweep({ fetch: ((url: string, init?: RequestInit) => { asked.push(url); return answer(url, init) }) as typeof fetch })
+    expect(asked.find((url) => url.startsWith("http://sonarr") && url.includes("/queue?"))).toContain("includeEpisode=true")
   })
   it("detects a frozen download across sweeps and resets when it moves", async () => {
     const item = { id: 8, seriesId: 1, series: { title: "Slow" }, title: "Slow", size: 100, sizeleft: 60, timeleft: "01:00:00" }
