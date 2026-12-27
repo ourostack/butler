@@ -1,15 +1,17 @@
 // Stands between the Butler and an open model on this machine (llama.cpp's server, which speaks Anthropic's message format itself).
 // It passes everything on and writes everything down. It does three things Anthropic's own service does and llama.cpp's doesn't:
-//   - a tool marked defer_loading stays out of the prompt until find_tools has loaded it; what find_tools loaded is then listed as text
+//   - a tool marked defer_loading stays out of the prompt until find_tools has loaded it, and its description then appears at that point
+//     of the conversation, not at the top (see template.sh for the other half)
 //   - it takes any model name
 //   - it answers the one-token "are you there" check at once, so a busy model isn't taken for a dead one
+// The Butler's chores in the background (turns nobody asked for) go to the scripted stand-in, so they don't hold up the one model.
 import http from "node:http"; import fs from "node:fs"
 const UP = "http://127.0.0.1:8090", log = (o) => fs.appendFileSync("/brain/log.ndjson", JSON.stringify({ at: new Date().toISOString(), ...o }) + "\n")
 fs.mkdirSync("/brain/calls", { recursive: true }); let n = 0
 function plain(body) {
-  const loaded = new Set(); let deferred = 0
-  const messages = (body.messages ?? []).map((m) => Array.isArray(m.content) ? { ...m, content: m.content.map((b) => { if (b.type !== "tool_result" || !Array.isArray(b.content) || !b.content.some((x) => x.type === "tool_reference")) return b; const names = b.content.filter((x) => x.type === "tool_reference").map((x) => x.tool_name); names.forEach((x) => loaded.add(x)); return { ...b, content: `Loaded, and ready to call now: ${names.join(", ")}` } }) } : m)
-  const now = [], later = []; for (const t of body.tools ?? []) { const { defer_loading, ...x } = t; if (!defer_loading) now.push(x); else if (loaded.has(t.name)) later.push(x); else deferred++ }
+  const loaded = new Set(), byName = new Map((body.tools ?? []).map((t) => [t.name, t])); let deferred = 0
+  const messages = (body.messages ?? []).map((m) => Array.isArray(m.content) ? { ...m, content: m.content.map((b) => { if (b.type !== "tool_result" || !Array.isArray(b.content) || !b.content.some((x) => x.type === "tool_reference")) return b; const names = b.content.filter((x) => x.type === "tool_reference").map((x) => x.tool_name); names.forEach((x) => loaded.add(x)); return { ...b, content: `Loaded. You can call these functions now, in the same way as the others:\n<tools>\n${names.map((x) => byName.get(x)).filter(Boolean).map((t) => JSON.stringify({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } })).join("\n")}\n</tools>` } }) } : m)
+  const now = [], later = []; for (const t of body.tools ?? []) { const { defer_loading, ...x } = t; if (!defer_loading) now.push(x); else if (loaded.has(t.name)) later.push({ ...x, description: `[[below]] ${x.description}` }); else deferred++ }
   return { out: { ...body, model: "local", messages, ...(body.tools ? { tools: [...now, ...later] } : {}), max_tokens: Math.min(body.max_tokens ?? 4096, 4096) }, listed: now.length + later.length, loaded: [...loaded], deferred }
 }
 http.createServer((req, res) => {
@@ -19,6 +21,8 @@ http.createServer((req, res) => {
     if (req.method !== "POST" || !req.url.includes("/messages")) return json({ ok: true, data: [] })
     let body; try { body = JSON.parse(b) } catch { return json({ type: "error", error: { type: "invalid_request_error", message: "not JSON" } }, 400) }
     if (body.max_tokens === 1) return json({ id: "msg_ping", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: "pong" }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } })
+    const has = new Set((body.tools ?? []).map((t) => t.name))
+    if (has.has("rest") && !has.has("settle")) { const f = http.request("http://127.0.0.1:8788/v1/messages", { method: "POST", headers: { "Content-Type": "application/json" } }, (up) => { res.writeHead(up.statusCode, up.headers); up.pipe(res) }); f.on("error", (e) => json({ type: "error", error: { type: "api_error", message: e.message } }, 502)); return f.end(b) }
     const id = ++n, t0 = Date.now(), { out, listed, loaded, deferred } = plain(body), sys = JSON.stringify(body.system ?? "")
     const last = (body.messages ?? []).at(-1), rec = { id, stream: Boolean(body.stream), tools: listed, loaded, held_back: deferred, chars: { system: sys.length, tools: JSON.stringify(out.tools ?? []).length, messages: JSON.stringify(out.messages).length }, last: JSON.stringify(last?.content ?? "").slice(-300) }
     fs.writeFileSync(`/brain/calls/${id}.request.json`, JSON.stringify(out)); log({ ...rec, began: true })

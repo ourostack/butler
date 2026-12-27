@@ -3,7 +3,7 @@
 // plan: [{ when: "regex", steps: [{ name, args }], say: "text", wait: seconds before the first step }]
 import http from "node:http"; import fs from "node:fs"
 const flat = (c) => typeof c === "string" ? c : (c ?? []).map((b) => b.type === "text" ? b.text : b.type === "tool_result" ? "" : "").join("\n")
-const log = (o) => fs.appendFileSync("/brain/log.ndjson", JSON.stringify({ at: new Date().toISOString(), ...o }) + "\n")
+const log = (o) => fs.appendFileSync(`/brain/${process.env.LOG ?? "log"}.ndjson`, JSON.stringify({ at: new Date().toISOString(), ...o }) + "\n")
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let n = 0, refused = 0
 function decide(body) {
@@ -44,4 +44,4 @@ http.createServer((req, res) => {
     else { ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } }); ev("content_block_delta", { index: 0, delta: { type: "text_delta", text: d.say } }) }
     ev("content_block_stop", { index: 0 }); ev("message_delta", { delta: { stop_reason: msg.stop_reason, stop_sequence: null }, usage }); ev("message_stop", {}); res.end()
   })
-}).listen(8787, "127.0.0.1")
+}).listen(+(process.env.PORT ?? 8787), "127.0.0.1")

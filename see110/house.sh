@@ -11,6 +11,7 @@ mkdir -p /srv/see/out /srv/brain; echo '[]' > /srv/brain/plan.json
   docker run --rm --entrypoint node "$IMAGE" -p '"package.json in the image: "+require("/opt/ouro/package.json").version+", harness "+require("/opt/ouro/node_modules/@ouro.bot/cli/package.json").version'; } | tee /srv/see/out/which-copy.txt
 AGENT=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMAGE" | sed -n 's/.*"--package-managed-agent","\([^"]*\)".*/\1/p')
 docker run -d --name brain --network host -v "$HERE:/see110:ro" -v /srv/brain:/brain --entrypoint node --user 0:0 "$IMAGE" "/see110/${BRAIN:-brain.mjs}" >/dev/null
+[ "${BRAIN:-}" != bridge.mjs ] || docker run -d --name chores --network host -e PORT=8788 -e LOG=chores -v "$HERE:/see110:ro" -v /srv/brain:/brain --entrypoint node --user 0:0 "$IMAGE" /see110/brain.mjs >/dev/null
 install -d -m 0711 /mnt/user /mnt/user/appdata; install -d -m 0755 "$A"; install -d -m 0700 -o 10001 -g 10001 "$A/runtime" "$A/agent" "$RT" "$B" "$RT/bitwarden" "$A/vault"
 install -d -m 0755 "$A/trust" "$A/trust/sanctuary" /run/ouro-events /run/ouro-authority "$A/sync" "$A/bundle-backup"
 NOW=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
