@@ -3073,6 +3073,8 @@ def plan(streams):
     """What to change so an English title starts in English: the audio to keep, in order, the audio to drop, and the
     foreign subtitles to quieten. None when the file is right already, or has no English track to start in."""
     audio = [s for s in streams if s.get("codec_type") == "audio"]
+    if any(s.get("unsure") for s in audio):
+        return None # one of them may be a commentary, so every track stays
     english = [s for s in audio if language(s) in ENGLISH and not aside(s)]
     if not english:
         return None
@@ -3190,7 +3192,7 @@ def names_in_mp4(path):
                 return
             yield kind, data[at + head:at + size]
             at += size
-    names, end = {}, os.path.getsize(path)
+    names, end = None, os.path.getsize(path)
     with open(path, "rb") as film:
         at = 0
         while at + 8 <= end:
@@ -3203,6 +3205,7 @@ def names_in_mp4(path):
             if size < head:
                 break
             if kind == b"moov" and size < 1 << 28: # a damaged size must not read a whole film into memory
+                names = {}
                 for part, track in boxes(film.read(size - head)):
                     inside = dict(boxes(track)) if part == b"trak" else {}
                     name = dict(boxes(inside.get(b"udta", b""))).get(b"name", b"").decode("utf-8", "replace").strip("\0 ")
@@ -3210,6 +3213,8 @@ def names_in_mp4(path):
                         header = inside[b"tkhd"]
                         names[struct.unpack(">I", header[20:24] if header[0] else header[12:16])[0]] = name
             at += size
+    if names is None:
+        raise LookupError("no list of tracks")
     return names
 
 
@@ -3223,6 +3228,8 @@ def probe(path):
             names = names_in_mp4(path)
         except (struct.error, LookupError):
             names = {} # not laid out as an MP4 should be
+            for stream in found["streams"]:
+                stream["unsure"] = True
         for stream in found["streams"]:
             if stream.get("codec_type") == "subtitle":
                 stream["disposition"] = {}
@@ -3488,7 +3495,9 @@ def finish(data, cached, source):
             return
         try:
             english = made_in(source, data["library_id"]) == "English"
-            ours = english and (plan(streams) or plan(came))
+            # A dub goes only when every track is known to be one that came. Otherwise they all stay.
+            sure = pairs(came, streams) is not None and not any(s.get("unsure") for s in came)
+            ours = english and sure and (plan(streams) or plan(came))
             change = lambda now: (plan(now) if ours else arrived(came, now, english)) or renamed(now)
         except NoAnswer:
             change = renamed # needs no language

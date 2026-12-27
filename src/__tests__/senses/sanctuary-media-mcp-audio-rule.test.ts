@@ -637,6 +637,17 @@ right = came`)
   it("knows a commentary by the name some tools give an MP4's track", () => {
     expect(plan(audio(1, "ita", chosen), audio(2, "eng", { tags: { handler_name: "Director's commentary" } }))).toBeNull()
   })
+  it("drops no track when it can't tell which is which", () => {
+    // Another step gave the English track a different language and the Italian one another name.
+    const [, , made, moved] = reencode(`encoded = [streams[0], {**streams[1], "tags": {"language": "fre"}}, streams[2], streams[3]]\nrule.probe = lambda path: {"streams": streams if path == source else encoded, "format": {"duration": "60"}}\nsteps.others = [True]`)
+    expect(made).toEqual([])
+    expect(moved).toMatchObject({ copy_file: false, run_default_file_copy: true })
+    // An MP4 whose list of tracks can't be read.
+    expect(run(`answer = {"streams": [{"id": "0x1", "codec_type": "audio", "tags": {"language": "ita"}}, {"id": "0x2", "codec_type": "audio", "tags": {"language": "eng"}}]}
+rule.subprocess.run = lambda *a, **k: type("Done", (), {"stdout": json.dumps(answer)})
+open("a.mp4", "wb").write(b"not an MP4 at all")
+print(json.dumps([rule.plan(answer["streams"]) is None, rule.plan(rule.probe("a.mp4")["streams"])]))`)).toEqual([false, null])
+  })
   it("reads an MP4's own track names, which ffmpeg doesn't", () => {
     const [names, found, broken] = run(`import struct
 box = lambda kind, data: struct.pack(">I4s", 8 + len(data), kind) + data
