@@ -6,10 +6,11 @@ permissions:
   contents: read
 jobs:
   whole:
-    name: a whole new install, alpha.${{ matrix.v }}, ${{ matrix.installer }} installer
+    if: contains(github.event.head_commit.message, '[whole]')
+    name: a whole new install, alpha.${{ matrix.v }}, ${{ matrix.installer }} installer, take ${{ matrix.take }}
     strategy:
       fail-fast: false
-      matrix: { v: [110], installer: [changed] }
+      matrix: { v: [111], installer: [released], take: [1, 2, 3] }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -57,4 +58,35 @@ jobs:
           sudo chmod -R a+rX /srv/see/out
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "whole-${{ matrix.v }}-${{ matrix.installer }}", path: /srv/see/out }
+        with: { name: "whole-${{ matrix.v }}-${{ matrix.installer }}-${{ matrix.take }}", path: /srv/see/out }
+  note:
+    if: contains(github.event.head_commit.message, '[note]')
+    name: does alpha.${{ matrix.v }} mention a newer release
+    strategy:
+      fail-fast: false
+      matrix: { v: [109, 110, 111] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo install -d -m 0777 /srv/see /srv/see/out
+      # Four days pass for the whole machine, so an old release really is that far behind. Nothing of his is changed.
+      - run: |
+          curl -fsSL https://github.com/ourostack/butler/releases/latest/download/releases.json | head -c 600; echo
+          sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true; sudo timedatectl set-ntp false || true
+          sudo date -s '+4 days'
+      - run: |
+          sudo install -d /srv/brain; cp see138/note-plan.json /tmp/plan.json
+          sed -i "s#echo '\[\]' > /srv/brain/plan.json#cp /tmp/plan.json /srv/brain/plan.json#" see138/house.sh; grep -c 'cp /tmp/plan.json' see138/house.sh
+          sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.v }} | tail -30
+      - name: The daily note, then the days after
+        run: |
+          sent() { echo "== $1 ($(date -u +%F' '%T)): sent so far"; curl -sS http://127.0.0.1:8788/sent | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>JSON.parse(t).forEach(x=>console.log("  MESSAGE",JSON.stringify(x.text))))'; }
+          sleep 60; sent "after the install"
+          curl -sS -o /dev/null -d '{"text":"what is new in the newer version?"}' http://127.0.0.1:8788/say; sleep 30; sent "asked what is new"
+          for d in 1 1 7; do sudo date -s "+$d days" >/dev/null; sleep 150; sent "$d more days"; done
+          echo "== sweeps and digests"; sudo node see138/note-log.mjs
+      - if: always()
+        run: sudo date -s '-13 days'; sudo chmod -R a+rX /srv/see/out; tail -n 5 /srv/telegram.log

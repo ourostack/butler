@@ -1,0 +1,5 @@
+[
+ {"when":"await tick: house-care-sweep","steps":[{"name":"house_sweep","args":{}},{"name":"house_digest_send","args":{"finding_ids":"$IDS"}},{"name":"resolve_await","args":{"name":"house-care-sweep","verdict":"no","observation":"Done for today."}}],"say":"done"},
+ {"when":"what is new in the newer version","steps":[{"name":"house_sweep","args":{}}],"say":"$RESULT"},
+ {"when":"are you there","say":"Yes, here I am."},{"when":"and now","say":"Still here."}
+]
