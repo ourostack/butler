@@ -1,6 +1,7 @@
 // Asks the Butler the same thing in fresh conversations, each from a new person, and keeps every word and every tool result.
 // Usage: talk.mjs <label> <friend|family> <how many> <words>. Between conversations his whole folder goes back to how it was.
 import fs from "node:fs"; import { randomUUID } from "node:crypto"; import { execFileSync } from "node:child_process"
+import { carryOn } from "./carry.mjs"
 import { B, brainLog, card, person, say, send, session, sleep, trace, V } from "./houselib.mjs"
 const [label, trust, count, words] = process.argv.slice(2), run = (f, ...a) => execFileSync(f, a, { encoding: "utf8" }), keep = "/srv/see/as-it-was", out = []
 const up = async () => { for (let i = 0; i < 80; i++) { try { if ((await fetch(card)).ok) return } catch {} await sleep(2000) } throw new Error("the Butler didn't come back") }
@@ -17,5 +18,9 @@ for (let i = 0; i <= +count; i++) {
   console.log(`asked: ${i ? words : "(not counted) good evening, how are you?"}\nreply (${Math.round(sent)} s, code ${r.code}): ${r.text}\n${r.code ? r.err : ""}\nturn finished: ${done}, ${seconds} s`)
   for (const x of t) console.log("  he called", x.name, String(x.args).slice(0, 1500), "\n    came back:", String(x.result).slice(0, 1800))
   for (const x of calls.filter((x) => !x.began)) console.log("  model call", x.id, x.http ?? "", `first word ${x.first_word_s} s, all ${x.seconds} s`, JSON.stringify(x.usage ?? {}), x.stopped ?? "", x.gave_up ?? x.failed ?? x.error ?? "", (x.said ?? []).map((b) => `${b.type}${b.name ? ` ${b.name}` : ""} ${b.text?.length}`).join("; "))
-  out.push({ label, version: V, i, counted: i > 0, words: i ? words : "good evening, how are you?", trust, reply: r, done, seconds, trace: t, session: s, calls }); fs.writeFileSync(`/srv/see/out/talk-${label}.json`, JSON.stringify(out, null, 1))
+  let carried; const last = calls.filter((x) => x.began).at(-1)
+  if (i > 0 && !done && last && process.env.CARRY !== "no") { say(`${label}, alpha.${V}, conversation ${i}: carried on outside the Butler from request ${last.id}`); await idle(600); carried = await carryOn(who, words, last.id).catch((e) => ({ error: e.message, steps: [] }))
+    for (const x of carried.steps) { console.log(`  ${x.seconds} s ${JSON.stringify(x.usage)} ${x.stopped}`); for (const y of x.results) console.log("  it called", y.name, JSON.stringify(y.input).slice(0, 1500), "\n    came back:", JSON.stringify(y.content).slice(0, 1800)) }
+    console.log(`the model's answer to what this release told it (${carried.how ?? carried.error}, ${carried.seconds} s): ${carried.answer ?? ""}`) }
+  out.push({ label, version: V, i, counted: i > 0, words: i ? words : "good evening, how are you?", trust, reply: r, done, carried, seconds, trace: t, session: s, calls }); fs.writeFileSync(`/srv/see/out/talk-${label}.json`, JSON.stringify(out, null, 1))
 }

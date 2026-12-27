@@ -14,6 +14,21 @@ function plain(body) {
   const now = [], later = []; for (const t of body.tools ?? []) { const { defer_loading, ...x } = t; if (!defer_loading) now.push(x); else if (loaded.has(t.name)) later.push({ ...x, description: `[[below]] ${x.description}` }); else deferred++ }
   return { out: { ...body, model: "local", messages, ...(body.tools ? { tools: [...now, ...later] } : {}), max_tokens: Math.min(body.max_tokens ?? 4096, 4096) }, listed: now.length + later.length, loaded: [...loaded], deferred }
 }
+// A side conversation (carry.mjs): call one named tool, write down what the Butler gives back, and finish. No model is asked.
+function relay(body, res) {
+  const want = JSON.parse(fs.readFileSync("/brain/relay.json", "utf8")), all = new Map((body.tools ?? []).map((t) => [t.name, t])), { out } = plain(body)
+  const from = body.messages.findLastIndex((m) => m.role === "user" && (typeof m.content === "string" || m.content.some((b) => b.type === "text")) && !(Array.isArray(m.content) && m.content.some((b) => b.type === "tool_result")))
+  const uses = body.messages.slice(from).filter((m) => m.role === "assistant" && Array.isArray(m.content)).flatMap((m) => m.content.filter((b) => b.type === "tool_use")), mine = uses.find((u) => u.id.startsWith("relay_"))
+  let next = { id: `relay_${Date.now()}`, name: want.name, input: want.input }
+  if (mine) { const r = out.messages.flatMap((m) => Array.isArray(m.content) ? m.content : []).find((b) => b.type === "tool_result" && b.tool_use_id === mine.id)
+    if (!fs.existsSync("/brain/relay.done.json")) { const names = new Set(want.name === "find_tools" ? plain(body).loaded : []); fs.writeFileSync("/brain/relay.part", JSON.stringify({ content: r?.content ?? "", tools: (out.tools ?? []).filter((t) => names.has(t.name)) })); fs.renameSync("/brain/relay.part", "/brain/relay.done.json") }
+    next = { id: `end_${Date.now()}`, name: "settle", input: { answer: "Done.", intent: "complete" } } }
+  else if (all.get(want.name)?.defer_loading && !uses.some((u) => u.id.startsWith("load_"))) next = { id: `load_${Date.now()}`, name: "find_tools", input: { query: `select:${want.name}` } }
+  res.writeHead(200, { "Content-Type": "text/event-stream" }); const ev = (type, o) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`), usage = { input_tokens: 1, output_tokens: 1 }
+  if (uses.filter((u) => u.id.startsWith("end_")).length > 4) { ev("message_start", { message: { id: next.id, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage } }); ev("content_block_start", { index: 0, content_block: { type: "text", text: "" } }); ev("content_block_delta", { index: 0, delta: { type: "text_delta", text: "Done." } }); ev("content_block_stop", { index: 0 }); ev("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage }); ev("message_stop", {}); return res.end() }
+  ev("message_start", { message: { id: next.id, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage } }); ev("content_block_start", { index: 0, content_block: { type: "tool_use", id: next.id, name: next.name, input: {} } })
+  ev("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(next.input) } }); ev("content_block_stop", { index: 0 }); ev("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage }); ev("message_stop", {}); res.end()
+}
 http.createServer((req, res) => {
   let b = ""; req.on("data", (d) => b += d).on("end", async () => {
     const json = (o, c = 200) => { res.writeHead(c, { "Content-Type": "application/json" }); res.end(typeof o === "string" ? o : JSON.stringify(o)) }
@@ -23,6 +38,7 @@ http.createServer((req, res) => {
     if (body.max_tokens === 1) return json({ id: "msg_ping", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: "pong" }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } })
     const has = new Set((body.tools ?? []).map((t) => t.name))
     if (has.has("rest") && !has.has("settle")) { const f = http.request("http://127.0.0.1:8788/v1/messages", { method: "POST", headers: { "Content-Type": "application/json" } }, (up) => { res.writeHead(up.statusCode, up.headers); up.pipe(res) }); f.on("error", (e) => json({ type: "error", error: { type: "api_error", message: e.message } }, 502)); return f.end(b) }
+    if (fs.existsSync("/brain/relay.json")) return relay(body, res)
     const id = ++n, t0 = Date.now(), { out, listed, loaded, deferred } = plain(body), sys = JSON.stringify(body.system ?? "")
     const last = (body.messages ?? []).at(-1), rec = { id, stream: Boolean(body.stream), tools: listed, loaded, held_back: deferred, chars: { system: sys.length, tools: JSON.stringify(out.tools ?? []).length, messages: JSON.stringify(out.messages).length }, last: JSON.stringify(last?.content ?? "").slice(-300) }
     fs.writeFileSync(`/brain/calls/${id}.request.json`, JSON.stringify(out)); log({ ...rec, began: true })
