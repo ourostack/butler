@@ -41,6 +41,7 @@ const listSessionActivityMock = vi.fn(() => [
     activitySource: "friend-facing",
     lastInboundAt: "2026-03-21T17:36:03.760Z",
     lastOutboundAt: "2026-03-21T17:40:03.760Z",
+    lastReplyAt: "2026-03-21T17:40:03.760Z",
     unansweredInboundCount: 0,
   },
   {
@@ -54,6 +55,7 @@ const listSessionActivityMock = vi.fn(() => [
     activitySource: "friend-facing",
     lastInboundAt: "2026-03-21T19:36:03.760Z",
     lastOutboundAt: null,
+    lastReplyAt: null,
     unansweredInboundCount: 1,
   },
 ])
@@ -279,6 +281,7 @@ describe("query_active_work tool", () => {
         activitySource: "friend-facing",
         lastInboundAt: "2026-03-21T17:36:03.760Z",
         lastOutboundAt: "2026-03-21T17:40:03.760Z",
+        lastReplyAt: "2026-03-21T17:40:03.760Z",
         unansweredInboundCount: 0,
       },
       {
@@ -292,6 +295,7 @@ describe("query_active_work tool", () => {
         activitySource: "friend-facing",
         lastInboundAt: "2026-03-21T19:36:03.760Z",
         lastOutboundAt: null,
+        lastReplyAt: null,
         unansweredInboundCount: 1,
       },
     ])
@@ -387,7 +391,8 @@ describe("query_active_work tool", () => {
     expect(result).toContain("## live coding work")
     expect(result).toContain("codex coding-083")
     expect(result).toContain("## other active sessions")
-    expect(result).toContain("Rowan/bluebubbles/chat:any;-;owner@example.test")
+    expect(result).toContain("- Jordan/teams/thread-1: [active]")
+    expect(result).not.toContain("Rowan/bluebubbles/chat:any;-;owner@example.test")
     expect(result).not.toContain("coding-001")
   })
 
