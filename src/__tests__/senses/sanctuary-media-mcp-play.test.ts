@@ -71,7 +71,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
   it("a film or show only Jellyfin has plays, and he says its language wasn't checked", async () => {
     onJellyfin = [inJellyfin("j1", "Movie", "Glass Orchard", 55), inJellyfin("j2", "Series", "Salt Road", undefined, 4)]
-    const film = { playable: true, kind: "movie", title: "Glass Orchard", tmdb_id: 55, path: "/media/Glass Orchard", size_bytes: 500, starts_in: { not_known: expect.stringContaining("only Jellyfin does") } }
+    const film = { playable: true, kind: "movie", title: "Glass Orchard", tmdb_id: 55, path: "/media/Glass Orchard", size_bytes: 500, starts_in: { not_known: expect.stringContaining("read from Jellyfin and not Radarr") } }
     expect(await play({ title: "glass orchard" })).toMatchObject(film)
     expect(await play({ tmdb_id: 55 })).toMatchObject(film)
     expect(await play({ title: "salt road" })).toMatchObject({ playable: true, kind: "series", episodes_on_disk: 4, size_bytes: 200 })
