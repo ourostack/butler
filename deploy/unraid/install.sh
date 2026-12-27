@@ -443,6 +443,12 @@ if test -n "$UPDATE"; then
   fi
   install -d -m 0700 -o 0 -g 0 "$STAGE"
   stage_from_image "${UPGRADE_FILES[@]}"
+  # Up to 0.2.0-alpha.114, a release's own tool can't take him back to it from the release after it (#165). The running one's can, if it is newer.
+  can_go_back() { grep -q beginningLifecycle "$STAGE/sanctuary-butler-upgrade.mjs"; }
+  if ! can_go_back; then
+    IMAGE=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER") stage_from_image "${UPGRADE_FILES[@]}"
+    can_go_back || stage_from_image "${UPGRADE_FILES[@]}"
+  fi
   # The live checks need test accounts and model calls that only the maintainers' server has.
   LOG=/var/log/ouro-butler-update.log
   run_detached "$LOG" upgrade "$VERSION" --no-gate || die "the update did not finish; what happened is above and in $LOG"
