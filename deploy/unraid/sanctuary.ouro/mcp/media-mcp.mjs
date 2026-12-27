@@ -9,7 +9,8 @@
 //
 // Protocol: JSON-RPC 2.0 over stdio, newline framed, MCP 2024-11-05.
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { execFile } from "node:child_process"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { createHash, randomUUID } from "node:crypto"
@@ -351,6 +352,8 @@ async function resolutionOf(library, term, kind = "any") {
 // ------------------------------------------------------------- tool: search
 
 export async function mediaSearch(a) {
+  if (a.kind === "book") return bookSearch(a)
+  if (a.author) throw new ServiceError("bad_arguments", "author is for books. Pass kind: \"book\" with it.")
   const kind = a.kind ?? "any"
   const limit = Math.min(Math.max(a.limit ?? 12, 1), 20)
   const onShelf = a.on_shelf // true | false | undefined(any)
@@ -430,11 +433,14 @@ export async function mediaSearch(a) {
 // silently misses older ones and would file a duplicate.
 async function findExistingRequest(tmdbId, kind) {
   const kinds = kind ? [kind] : ["movie", "series"]
+  let silent = null
   for (const k of kinds) {
     let detail
     try {
       detail = await seerr(`/${k === "series" ? "tv" : "movie"}/${tmdbId}`)
-    } catch {
+    } catch (e) {
+      // It says 500, not 404, for an id TMDB doesn't have, such as a film's id asked for as a show.
+      if (/_unreachable$|_http_50[234]$/u.test(e.code ?? "")) silent = e
       continue
     }
     const info = detail?.mediaInfo
@@ -450,12 +456,16 @@ async function findExistingRequest(tmdbId, kind) {
       hasRequest: requests.length > 0,
     }
   }
+  if (silent) throw silent // no answer is not "no request"
   return null
 }
 
 const shelfOfTitle = async (kind, media) => shelfOf(await readLibrary(kind).catch(() => null), kind, media?.tmdbId, media?.tvdbId)
 
 export async function mediaRequest(a) {
+  if (a.kind === "book") return bookAdd(a)
+  const forBooks = ["author", "series", "series_index", "md5"].filter((k) => a[k] !== undefined)
+  if (forBooks.length) throw new ServiceError("bad_arguments", `${forBooks.join(" and ")} is for books. Pass kind: "book" with it. A film or series is requested without it. Nothing was requested.`)
   let tmdbId = a.tmdb_id
   let kind = a.kind ?? "movie"
   let resolvedTitle = a.title ?? null
@@ -510,6 +520,95 @@ export async function mediaRequest(a) {
     seasons_requested: seasons,
     note: "Submitted. The indexer hunt runs next; media_request_status will show whether a release was grabbed.",
   }
+}
+
+// ------------------------------------------------------------------- books
+// A house can bring a books command of its own, books/books in its bundle: `library find`, `search`, `get` and
+// `library add`, each printing one JSON object. It is run with an argument list, never through a shell.
+const BOOKS = join(BUNDLE_PATHS.bundleRoot, "books", "books")
+const BOOK_SEARCH_MS = 170_000
+const BOOK_ADD_MS = 570_000 // fetching one book can take minutes; the agent waits ten
+
+function booksUntil(deadline) {
+  if (!existsSync(BOOKS)) throw new ServiceError("no_books_command", "This house has no books command, so books can't be looked up or added here. Nothing was changed.")
+  return (...args) => new Promise((resolve, reject) => {
+    execFile(BOOKS, args, { timeout: Math.max(1, deadline - Date.now()), maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+      let said = null
+      try { said = JSON.parse(stdout) } catch { /* said nothing that can be read */ }
+      if (said?.ok === true) return resolve(said)
+      const why = said?.error ?? said?.results?.find((r) => r.ok === false)?.error ?? (error?.killed ? "it took too long and was stopped" : "it gave no answer that can be read")
+      reject(Object.assign(new ServiceError(error?.killed ? "books_too_slow" : "books_failed", `books ${args.slice(0, args[0] === "library" ? 2 : 1).join(" ")}: ${why}`), { answered: said !== null }))
+    })
+  })
+}
+
+// A title without the article, its number in a series or "A Novel". Any other subtitle can make another book: "Dune: House Atreides" isn't "Dune".
+const bookTitle = (title) => normalizeTitle(String(title ?? "").replace(/(?<=\S)\s*\([^)]*(?:#|\bbook )\s*[\d.]+[^)]*\)\s*$/iu, "").replace(/(?<=\S)\s*:\s*an? (?:\w+ )?(?:novel|memoir|novella|thriller|mystery)\s*$/iu, "")).replace(/^an? /, "")
+const beforeSubtitle = (title) => bookTitle(String(title ?? "").split(/(?<=\S)\s*[:(,;]/u)[0])
+const people = (author) => (/^[^,&]+,[^,&]+$/u.test(author ?? "") && !/\sand\s/iu.test(author) ? [author.split(",").reverse().join(" ")] : String(author ?? "").split(/\s+(?:and|with)\s+|[&;,]/iu))
+  .map((name) => normalizeTitle(name).split(" ").filter((w) => w && !/^(?:jr|sr|ii|iii|iv|phd|md)$/u.test(w))).filter((name) => name.length)
+// The same surname, and a first name that can be the same: "J. Quill" is "Jo Quill", "Bo Quill" isn't.
+const sameAuthor = (asked, has) => people(asked).some((one) => people(has).some((other) => one.at(-1) === other.at(-1) && (one.length === 1 || other.length === 1 || one[0][0] === other[0][0] && (one[0].length === 1 || other[0].length === 1 || one[0] === other[0]))))
+// "exact" is the book asked for. "close" may be it: a subtitle or an author that differs, for somebody to judge.
+function bookMatch(b, title, author) {
+  if (bookTitle(b.title) === bookTitle(title)) return !author || sameAuthor(author, b.authors) ? "exact" : "close"
+  return beforeSubtitle(title) === bookTitle(b.title) || beforeSubtitle(b.title) === bookTitle(title) ? "close" : "related"
+}
+// The library finds a run of letters as it is typed, so an accent, a hyphen or a subtitle hides a book: look by less of the title too, and by author.
+async function booksNamed(books, title, author) {
+  const words = title.split(/[^A-Za-z0-9]+/u).filter((w) => w.length > 2 && !/^(?:the|and)$/iu.test(w)).sort((x, y) => y.length - x.length)
+  const surname = String(author ?? "").includes(",") ? author.split(",")[0].trim() : people(author)[0]?.at(-1)
+  const rank = ["exact", "close", "related"], found = new Map()
+  for (const look of new Set([title, title.split(/[:(,;]/u)[0].trim(), ...words.slice(0, 2), surname].filter(Boolean))) {
+    for (const b of (await books("library", "find", "--", look)).results ?? []) found.set(b.id, { ...b, match: bookMatch(b, title, author) })
+    if ([...found.values()].some((b) => b.match === "exact")) break
+  }
+  const named = normalizeTitle(title).split(" ")
+  return [...found.values()].filter((b) => b.match !== "related" || named.some((w) => w.length > 2 && normalizeTitle(b.title).includes(w))).sort((x, y) => rank.indexOf(x.match) - rank.indexOf(y.match))
+}
+
+async function bookSearch(a) {
+  const other = ["genres", "keywords", "year_range", "on_shelf", "sort"].filter((k) => a[k] !== undefined)
+  if (!a.query || other.length) throw new ServiceError("bad_arguments", `A book is looked up by query, its title, with author when known.${other.length ? ` ${other.join(" and ")} can't be used with it.` : ""}`)
+  const books = booksUntil(Date.now() + BOOK_SEARCH_MS), limit = Math.min(Math.max(a.limit ?? 12, 1), 20), notes = []
+  const library = (await booksNamed(books, a.query, a.author).catch((e) => { notes.push(`book_library_unavailable: ${e.message}`); return [] }))
+    .map((b) => ({ kind: "book", ...b, in_library: true, has_file: true })).slice(0, limit)
+  const unread = notes.length > 0, best = library[0]?.match
+  const there = best === "exact" ? true : unread || best === "close" ? null : false
+  const editions = there ? [] : await books("search", "--", [a.query, a.author].filter(Boolean).join(" ")).then((r) => r.results ?? [], (e) => { notes.push(`book_search_unavailable: ${e.message}`); return [] })
+  return { source: "books", in_library: there, matched: library.length, items: unread ? [{ title: a.query, on_shelf: null }] : library.map(({ title }) => ({ title, on_shelf: true })),
+           library_matches: library, lookup_candidates: editions.slice(0, limit).map((e) => ({ kind: "book", ...e, not_in_library: there === false ? true : null })), notes,
+           note: there ? `It is in the book library, by ${library[0].authors || "an author it doesn't name"}.` : unread ? "The book library didn't answer, so say you couldn't check whether it is there."
+             : `${there === null ? "The book library has something close, with another subtitle or author: say which, and don't call it missing." : "It isn't in the book library."}${editions.length ? " lookup_candidates are copies that media_request with kind book can add; pass md5 to choose one." : ""}` }
+}
+
+async function bookAdd(a) {
+  if (!a.title || a.tmdb_id || a.season_number) throw new ServiceError("bad_arguments", "A book is added by title, with author when known, and has no tmdb_id or season_number. Nothing was changed.")
+  if (a.series && a.series_index === undefined) throw new ServiceError("bad_arguments", "series needs series_index, the book's number in it. Nothing was changed.")
+  if (a.md5 !== undefined && !/^[a-f0-9]{32}$/u.test(a.md5)) throw new ServiceError("bad_arguments", "md5 is 32 lowercase hex characters, from media_search with kind book. Nothing was changed.")
+  const books = booksUntil(Date.now() + BOOK_ADD_MS)
+  const there = (book) => ({ resolved: true, kind: "book", title: book.title ?? a.title, approval_state: "already_available", shelf_state: "available", book, changed: [], note: `It was in the book library already, by ${book.authors || "an author it doesn't name"}. Nothing was changed. If they meant another author's book of this name, call again with author.` })
+  const unchanged = (e) => { throw new ServiceError(e.code, `${e.message}. Nothing was added to the book library.`) }
+  const known = await booksNamed(books, a.title, a.author).catch(unchanged)
+  if (known[0]?.match === "exact") return there(known[0])
+  const close = known.filter((b) => b.match === "close")
+  if (close.length && !a.md5) {
+    return { resolved: false, kind: "book", reason: "which_book", candidates: close, changed: [], human_action_required: false,
+             note: "Nothing was added: the book library has these, with another subtitle or author, and one may be the book asked for. If none is, call again with the md5 of the copy to add, from media_search with kind book." }
+  }
+  // --name=value, so a title that starts with a dash is still a title.
+  const got = await books("get", `--title=${a.title}`, ...[["author", a.author], ["series", a.series], ["index", a.series && a.series_index], ["md5", a.md5]].filter(([, v]) => v !== undefined).map(([k, v]) => `--${k}=${v}`)).catch(unchanged)
+  const added = (await books("library", "add", "--", got.file).catch((e) => {
+    if (e.answered) unchanged(e)
+    throw new ServiceError(e.code, `${e.message}. The book may or may not have reached the book library: look with media_search, kind book, before trying again.`)
+  })).results[0]
+  if (added.already_in_library) return there(added.book)
+  // What the library itself says now, not what the command said it did.
+  const title = added.book.title ?? a.title
+  const seen = await booksNamed(books, title).then((list) => list.some((b) => b.id === added.book.id), () => false)
+  return { resolved: true, kind: "book", title, approval_state: "added", shelf_state: seen ? "available" : "unknown_library_unreadable", book: added.book, source: got.source ?? null,
+           changed: [`Added "${title}" to the book library.`],
+           note: `${seen ? "It is in the book library now." : "The library took it, but a look afterwards didn't show it. Look again with media_search, kind book."} It wasn't sent to anybody's reader.` }
 }
 
 // -------------------------------------------------- acquisition chain health
@@ -569,7 +668,7 @@ async function chainHealth() {
 
 async function resolveTarget(a, titled) {
   if (a.tmdb_id) {
-    const r = await findExistingRequest(a.tmdb_id, a.kind)
+    const r = await findExistingRequest(a.tmdb_id, a.kind).catch((e) => { if (!a.request_id && !a.title) throw e })
     if (r?.hasRequest) return r
   }
   if (a.request_id) {
@@ -600,20 +699,49 @@ async function resolveTarget(a, titled) {
 const once = (fn) => { let made; return () => (made ??= fn()) }
 
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
-export async function mediaRequestStatus(a, { language = true, titled = once(() => findLibraryCandidates(a.title)) } = {}) {
-  const request = await resolveTarget(a, titled)
+export async function mediaRequestStatus(a, { language = true, titled = once(() => findLibraryCandidates(a.title, a.kind)), requestedOnly = false } = {}) {
+  let silent = null
+  let request = await resolveTarget(a, titled).catch((e) => {
+    if (requestedOnly || (!a.title && !a.tmdb_id)) throw e
+    silent = e
+    return null
+  })
+  const notes = []
+  if (!requestedOnly && (a.title || a.tmdb_id) && !(a.request_id && request)) {
+    const tracked = await trackedAs(a, titled, notes)
+    // Jellyseerr's search also finds other titles, and a fix acts on what is found, so a request for one of those doesn't count.
+    const other = request && (a.tmdb_id ? request.media?.tmdbId !== a.tmdb_id : tracked.length && !tracked.some((c) => c.kind === (request.type === "tv" ? "series" : "movie")
+      && ((c.tmdb_id && c.tmdb_id === request.media?.tmdbId) || c.service_id === request.media?.externalServiceId)))
+    if (other) request = null
+    // With one of the two libraries silent, there may be a second title of this name.
+    if (!request && tracked.length === 1 && !notes.length) request = { ...asRequest(tracked[0]), unknown: Boolean(silent) }
+  }
+  if (!request && silent) throw silent
   if (!request) {
     const resolution = a.title ? await titled().then((library) => resolutionOf(library, a.title)).catch(() => null) : null
+    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, unread = notes.length > 0
     return { found: false, reason: "no_matching_request",
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
-             ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates,
-                                note: resolution.library_matches.length ? "Not requested through Jellyseerr, but these titles are already in the library. Use media_search_now with the service_id to act on one." : undefined,
-                                ...(resolution.notes.length ? { notes: resolution.notes } : {}) } : {}),
-             diagnosis: { stuck_stage: "request", stuck_reason: "never_requested",
-                          likely_fix: "Submit it with media_request.", human_action_required: false } }
+             ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates } : {}),
+             ...(some ? { note: "None of these is surely the one asked for. Call again with only the kind and tmdb_id of the one they mean, or use media_search_now with its service_id." } : {}),
+             ...(said.length ? { notes: said } : {}),
+             diagnosis: { stuck_stage: "request", stuck_reason: unread ? "library_unreadable" : "never_requested",
+                          likely_fix: some ? "Pick the one they mean from library_matches; if it is none of them, submit it with media_request." : unread ? "Try again when the library answers (see notes): it may be there already." : "Submit it with media_request.", human_action_required: false } }
   }
   return statusOf(request, { language, byTitle: a.title && !a.tmdb_id && !a.request_id ? titled : null })
 }
+
+// What Sonarr and Radarr have under the very title or id asked for, requested or not. `notes` gets whatever didn't answer.
+async function trackedAs(a, titled, notes) {
+  const library = once(() => readLibrary(a.kind).catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
+  const heard = []
+  const named = a.tmdb_id ? (await library()).filter((c) => c.tmdb_id === a.tmdb_id)
+    : (await libraryMatches({ title: a.title, kind: a.kind }, { library, titled, notes: heard }).catch((e) => { heard.push(`library_unavailable: ${e.message}`); return [] })).filter((c) => c.match === "exact")
+  notes.push(...(a.tmdb_id ? (await library()).notes : heard).filter((n) => n.startsWith("library_unavailable")))
+  return named.filter((c) => c.service_id)
+}
+// The shape of a request, for a title that has none.
+const asRequest = (c) => ({ type: c.kind === "series" ? "tv" : "movie", media: { tmdbId: c.tmdb_id, tvdbId: c.tvdb_id, externalServiceId: c.service_id } })
 
 // Every stage of one title. `request` is Jellyseerr's, or the same shape with no id for a title Sonarr or Radarr has that nobody requested.
 async function statusOf(request, { language = true, byTitle = null } = {}) {
@@ -628,7 +756,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       kind,
       tmdb_id: media.tmdbId ?? null,
       tvdb_id: media.tvdbId ?? null,
-      jellyseerr_status: request.id ? REQUEST_STATUS[request.status] ?? "unknown" : "never_requested",
+      jellyseerr_status: request.id ? REQUEST_STATUS[request.status] ?? "unknown" : request.unknown ? "unknown" : "never_requested",
       shelf_state: svcId ? "unknown_library_unreadable" : "not_on_shelf",
       submitted_at: request.createdAt,
       sonarr_id: kind === "series" ? svcId : null,
@@ -899,9 +1027,20 @@ function fillResult(outcome) {
 
 export async function mediaDiagnoseAndFix(a) {
   const startedAt = Date.now()
-  const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title }, { language: false })
+  const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false })
   if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
-                              human_action_reason: null, next: before.library_matches?.length ? "media_search_now" : "media_request" }
+                              human_action_reason: null, next: before.library_matches?.length ? "media_diagnose_and_fix" : before.diagnosis.stuck_reason === "library_unreadable" ? null : "media_request" }
+  const { title, kind: k } = before.request
+  // Reading about a title that only comes close does no harm. Changing it would.
+  const sure = a.tmdb_id || a.request_id || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title)))
+  if (!sure && a.action !== "report_only" && !a.dry_run) {
+    return { result: "which_title", title, kind: k, before, after: null, message: `Nothing was changed. "${a.title}" may mean "${title ?? "this request"}" or another title. Call again with only the kind and tmdb_id of the one they mean.`,
+             candidates: [{ title, kind: k, tmdb_id: before.request.tmdb_id }, ...(before.other_library_matches ?? [])], human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
+  }
+  return { title, kind: k, ...await fixTitle(a, before, startedAt) }
+}
+
+async function fixTitle(a, before, startedAt) {
   const unread = before.notes ? { notes: before.notes } : {} // the part of the library that didn't answer
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
@@ -972,7 +1111,8 @@ export async function mediaDiagnoseAndFix(a) {
 
   await new Promise((r) => setTimeout(r, 12_000))
   // By id: the title was looked up once already, and a slow Jellyfin needn't be waited for again.
-  const after = await mediaRequestStatus({ request_id: before.request.id }, { language: false })
+  const after = before.request.id ? await mediaRequestStatus({ request_id: before.request.id }, { language: false })
+    : await statusOf(asRequest({ kind, tmdb_id: before.request.tmdb_id, tvdb_id: before.request.tvdb_id, service_id: svcId }), { language: false })
   return {
     action, dry_run: false, applied_at: new Date().toISOString(),
     command: { id: commanded?.id ?? null, name: commanded?.name ?? null },
@@ -1147,7 +1287,7 @@ export async function mediaPlayOrResolve(a) {
              diagnosis: found.diagnosis ?? null, ...(others.length ? { other_library_matches: others } : {}), ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
   }
   const statusOfMatch = async (m) => {
-    const status = await statusOf({ type: m.kind === "series" ? "tv" : "movie", media: { tmdbId: m.tmdb_id, tvdbId: m.tvdb_id, externalServiceId: m.service_id } })
+    const status = await statusOf(asRequest(m))
     if (status.chain_error) notes.push(`library_unavailable: ${status.chain_error}`)
     return status
   }
@@ -1167,7 +1307,7 @@ export async function mediaPlayOrResolve(a) {
 
   const near = matches.filter((m) => m.match !== "exact" && onShelf(m))
   if (a.tmdb_id && a.title && !exact.length && near.length) return whichTitle(near, notes) // the id and the title disagree
-  let asked = await mediaRequestStatus(a, { titled }).catch((e) => {
+  let asked = await mediaRequestStatus(a, { titled, requestedOnly: true }).catch((e) => {
     if (a.request_id && !a.title && !a.tmdb_id) throw e
     notes.push(`requests_unavailable: ${e.message}`)
     return { found: false }
@@ -4290,11 +4430,13 @@ const TIMEOUT_META_KEY = "ouro.bot/timeoutMs"
 const TOOL_LIST = [
   {
     name: "media_search",
+    _meta: { [TIMEOUT_META_KEY]: 180_000 },
     annotations: { readOnlyHint: true },
-    description: "Search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
+    description: "For a book, pass kind 'book' with its title as query: in_library says whether the household's book library has it (null when nobody can say, and note says why), and when it doesn't, lookup_candidates are copies that can be added. For films and series: search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. A title is missing only when both library_matches and lookup_candidates are empty. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
     inputSchema: { type: "object", properties: {
       query: { type: "string", description: "Title or free text. Omit to browse by filters." },
-      kind: { type: "string", enum: ["movie", "series", "any"], description: "Default any." },
+      kind: { type: "string", enum: ["movie", "series", "any", "book"], description: "Default any, which is films and series. Books only with book." },
+      author: { type: "string", description: "Books only. Keep it out of query." },
       year_range: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: "[minYear, maxYear]" },
       genres: { type: "array", items: { type: "string" }, description: "TMDB genre names, e.g. ['Romance','Drama']." },
       keywords: { type: "array", items: { type: "string" }, description: "TMDB keywords, e.g. ['autumn','small town']. Best lever for mood/vibe requests." },
@@ -4305,31 +4447,38 @@ const TOOL_LIST = [
   },
   {
     name: "media_request",
-    description: "Request a film or series so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
+    _meta: { [TIMEOUT_META_KEY]: 600_000 },
+    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
     inputSchema: { type: "object", properties: {
       tmdb_id: { type: "number" },
       title: { type: "string" },
       year: { type: "number" },
-      kind: { type: "string", enum: ["movie", "series"] },
+      kind: { type: "string", enum: ["movie", "series", "book"] },
+      author: { type: "string", description: "Books only." },
+      series: { type: "string", description: "Books only: the series it belongs to, with series_index." },
+      series_index: { type: "number", description: "Books only: its number in the series." },
+      md5: { type: "string", description: "Books only: one copy, from media_search. Omit to take the best one." },
       season_number: { type: "number", description: "Series only. Omit to request all seasons." },
     } },
   },
   {
     name: "media_request_status",
     annotations: { readOnlyHint: true },
-    description: "One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check.",
+    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it (request.id is null then). One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string", description: "e.g. jellyseerr:42" },
       tmdb_id: { type: "number" },
       title: { type: "string" },
+      kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
     } },
   },
   {
     name: "media_diagnose_and_fix",
     _meta: { [TIMEOUT_META_KEY]: 240_000 },
-    description: "Act on a stuck request. Omit `action` to apply the fix that media_request_status already identified, including 'blocklist_and_research' for a release that has stalled at zero bytes and 'replace_stalled' for one stuck part way. For a finished download that Sonarr or Radarr left out of the library it changes nothing: the result is 'import_blocked', with the media_manual_import call to make in next. Returns 'rejected_fix_unsafe' without acting when the acquisition chain itself is down, because re-searching does nothing then. dry_run shows the fix without acting.",
+    description: "Fix a film or series that is stuck or missing, whether or not anybody requested it, and say what was done. Omit `action` to apply the fix that media_request_status already identified, including 'blocklist_and_research' for a release that has stalled at zero bytes and 'replace_stalled' for one stuck part way. For a finished download that Sonarr or Radarr left out of the library it changes nothing: the result is 'import_blocked', with the media_manual_import call to make in next. Returns 'rejected_fix_unsafe' without acting when the acquisition chain itself is down, because re-searching does nothing then. dry_run shows the fix without acting.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
+      kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
       action: { type: "string", enum: ["rescan", "enable_monitoring", "blocklist_and_research", "replace_stalled", "report_only"] },
       dry_run: { type: "boolean" },
     } },
@@ -4596,7 +4745,7 @@ async function handle(msg) {
   if (method === "tools/call") {
     const fn = HANDLERS[params?.name]
     if (!fn) return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: `Unknown tool: ${params?.name}` }] } })
-    if (credError) {
+    if (credError && params.arguments?.kind !== "book") { // books have their own
       const payload = { error: "credentials_unavailable", message: credError, human_action_required: true,
                         human_action_reason: credError }
       return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: JSON.stringify(payload, null, 1) }] } })
