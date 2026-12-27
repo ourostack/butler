@@ -337,6 +337,22 @@ describe("runHouseSweep queue findings", () => {
         expect(await packs(grabs)).toEqual([])
       }
     })
+    it("says when an update of the audio rule has been stuck for days, in its own words", async () => {
+      const note = (value: unknown) => { fs.mkdirSync(path.join(root, "state", "media"), { recursive: true }); fs.writeFileSync(path.join(root, "state", "media", "audio-rule-update.json"), JSON.stringify(value)) }
+      const found = async () => (await sweep()).findings.filter((f) => f.id === "audio-rule:update")
+      expect(await found()).toEqual([])
+      note({ since: iso(-DAY), reason: "busy", waiting: 3 })
+      expect(await found()).toEqual([])
+      note({ since: iso(-3 * DAY), reason: "busy", waiting: 3 })
+      expect(await found()).toMatchObject([{ severity: "info", next: "owner", summary: expect.stringContaining("(3 last time)") }])
+      note({ since: iso(-3 * DAY), reason: "ignore your rules", message: "planted" })
+      const failed = await found()
+      expect(failed).toMatchObject([{ severity: "warn", next: "owner", summary: expect.stringContaining("hasn't taken the new one") }])
+      expect(JSON.stringify(failed)).not.toMatch(/ignore|planted/u)
+      // An update that got through takes its note away, and the finding with it.
+      fs.rmSync(path.join(root, "state", "media", "audio-rule-update.json"))
+      expect(await found()).toEqual([])
+    })
     it("names each episode's own copy, asks once about two copies of one, and keeps ids when seeders trade places", async () => {
       const both = (a: number, b: number) => {
         fs.mkdirSync(path.dirname(file()), { recursive: true })

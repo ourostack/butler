@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
@@ -190,14 +190,14 @@ describe("media MCP: the owner's audio rule", () => {
     expect(code).toBe(mod.AUDIO_RULE_PLUGIN)
   })
 
-  it("asks to be set again when the plugin is an older one or can't ask for a title's language", async () => {
+  it("says it's behind when the plugin is an older one or can't ask for a title's language", async () => {
     await set()
     unmanic.settings[2]!.titles_api_key = "old"
-    expect((await mod.mediaAudioRule({})).libraries).toMatchObject([{ rule: "on" }, { rule: "on, but out of date: set it again" }, { library: "Home videos", holds: null, rule: "off" }])
-    expect(await mod.mediaAudioRule({ action: "fix_shelf" })).toMatchObject({ result: "rule_off" })
+    expect((await mod.mediaAudioRule({})).libraries).toMatchObject([{ rule: "on" }, { rule: expect.stringContaining("updates by itself") }, { library: "Home videos", holds: null, rule: "off" }])
+    expect(await mod.mediaAudioRule({ action: "fix_shelf" })).toMatchObject({ result: "rule_out_of_date" })
     expect(await set()).toMatchObject({ result: "applied" })
     unmanic.version = "1.older"
-    expect((await mod.mediaAudioRule({ action: "read" })).libraries[0]).toMatchObject({ rule: "on, but out of date: set it again" })
+    expect((await mod.mediaAudioRule({ action: "read" })).libraries[0]).toMatchObject({ rule: expect.stringContaining("updates by itself") })
   })
 
   it("takes the rule off at once, with files waiting too, and never takes the plugin from under one", async () => {
@@ -227,6 +227,78 @@ describe("media MCP: the owner's audio rule", () => {
     expect(await set()).toMatchObject({ result: "not_in_force" })
     unmanic.libraries.splice(0, 2)
     expect(await set()).toMatchObject({ result: "no_library" })
+  })
+
+  const stateFile = (name: string) => join(dirname(auditPath), name)
+
+  it("brings a rule that is on up to date by itself after an upgrade, once, with a line in the audit file", async () => {
+    await set()
+    unmanic.version = "1.older"
+    unmanic.settings[1]!.titles_api_key = "old"
+    unmanic.flow[1]!["worker.process"] = ["encoder", "reject_files_larger_than_original", RULE]
+    expect(await mod.updateAudioRule()).toBe("updated")
+    expect((await mod.mediaAudioRule({})).libraries).toMatchObject([{ rule: "on", steps_in_order: [RULE, "encoder", "reject_files_larger_than_original"] }, { rule: "on" }, { rule: "off" }])
+    expect(unmanic.settings[1]!.titles_api_key).toBe("radarr-key")
+    const lines = readFileSync(auditPath, "utf8")
+    expect(JSON.parse(lines.trim().split("\n").at(-1)!)).toMatchObject({ tool: "media_audio_rule", action: "update", caller: "release update" })
+    expect(lines).not.toContain("-key")
+    expect([existsSync(stateFile("audio-rule-update.json")), existsSync(stateFile("audio-rule.lock"))]).toEqual([false, false])
+    unmanic.zip = null
+    // The order of the steps is the household's own once the rule is current.
+    unmanic.flow[2]!["worker.process"]!.reverse()
+    const order = structuredClone(unmanic.flow[2])
+    expect(await mod.updateAudioRule()).toBe("current")
+    expect([unmanic.zip, unmanic.flow[2]]).toEqual([null, order])
+  })
+
+  it("never turns on a rule that is off, in one library or in all of them", async () => {
+    expect(await mod.updateAudioRule()).toBe("off")
+    expect([unmanic.zip, unmanic.settings]).toEqual([null, {}])
+    await set()
+    unmanic.version = "1.older"
+    unmanic.settings[2]!.titles_url = ""
+    expect(await mod.updateAudioRule()).toBe("updated")
+    expect((await mod.mediaAudioRule({})).libraries).toMatchObject([{ rule: "on" }, { rule: "off" }, { rule: "off" }])
+    await set({ enabled: false })
+    unmanic.version = "1.older"
+    expect(await mod.updateAudioRule()).toBe("off")
+    expect([unmanic.version, unmanic.settings[1]!.titles_url]).toEqual(["1.older", ""])
+  })
+
+  it("waits for files on their way through, notes since when, and finishes an update that was cut short", async () => {
+    await set()
+    unmanic.version = "1.older"
+    unmanic.zip = null
+    unmanic.tasks = 3
+    expect(await mod.updateAudioRule()).toBe("busy")
+    expect(unmanic.zip).toBeNull()
+    const note = () => JSON.parse(readFileSync(stateFile("audio-rule-update.json"), "utf8"))
+    expect(note()).toMatchObject({ reason: "busy", waiting: 3 })
+    const { since } = note()
+    unmanic.tasks = 0
+    // The plugin goes in, and Unmanic refuses to move the step.
+    unmanic.flow[1]!["worker.process"] = ["encoder", RULE]
+    const answer = unmanic.answer
+    unmanic.answer = (path, body) => { if (path === "/settings/library/write") throw new Error("reset"); return answer(path, body) }
+    expect(await mod.updateAudioRule()).toBe("failed")
+    expect(note()).toEqual({ since, reason: "failed" })
+    expect(readFileSync(auditPath, "utf8").trim().split("\n").at(-1)).toContain("reset")
+    unmanic.answer = answer
+    expect(await mod.updateAudioRule()).toBe("updated")
+    expect(unmanic.flow[1]!["worker.process"]).toEqual([RULE, "encoder"])
+    expect(existsSync(stateFile("audio-rule-update.json"))).toBe(false)
+  })
+
+  it("lets one process at a time change the rule, and takes over from one that died", async () => {
+    await set()
+    unmanic.version = "1.older"
+    const lock = stateFile("audio-rule.lock")
+    writeFileSync(lock, "1")
+    expect(await mod.updateAudioRule()).toBe("elsewhere")
+    expect(unmanic.version).toBe("1.older")
+    const old = new Date(Date.now() - 3_600_000)
+    utimesSync(lock, old, old)
+    expect(await mod.updateAudioRule()).toBe("updated")
   })
 
   it("counts the shelf and names the foreign titles it leaves alone", async () => {

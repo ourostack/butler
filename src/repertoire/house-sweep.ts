@@ -29,6 +29,8 @@ export const FAILED_HISTORY_DAYS = 3
 const GRAB_HISTORY_DAYS = 30
 /** A choice older than this was not found again by a later fill, which the daily sweep runs. */
 const CHOICE_MAX_AGE_DAYS = 2
+/** An audio rule update that waits this long isn't going to settle by itself soon. */
+const AUDIO_RULE_GRACE_DAYS = 2
 export const GRANT_WARNING_DAYS = 7
 export const REMIND_DAYS = 7
 export const STALL_FIX_DAYS = 7
@@ -433,6 +435,24 @@ function packsOverLimit(agentRoot: string, grabsPayload: unknown, historyPayload
   })
 }
 
+/**
+ * A release brings an audio rule that is on up to date by itself (media-mcp.mjs, updateAudioRule) and notes here what it
+ * still waits for. Only the reason and a count are read from the file; the words are ours.
+ */
+function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  const note = readJson(path.join(agentRoot, "state", "media", "audio-rule-update.json"))
+  if (!(nowMs - Date.parse(text(note.since)) > AUDIO_RULE_GRACE_DAYS * DAY_MS)) return []
+  const id = "audio-rule:update"
+  const busy = note.reason === "busy"
+  const waiting = num(note.waiting)
+  return [{
+    id, area: "downloads", severity: busy ? "info" : "warn", next: "owner", fingerprint: fingerprintOf(id, busy ? "busy" : "failed"),
+    summary: busy
+      ? `New films and shows still get an older version of your audio rule: Unmanic always had files on their way through${waiting === null ? "" : ` (${waiting} last time)`}, and the rule can't change under them. It updates by itself once they're done.`
+      : "New films and shows still get an older version of your audio rule: Unmanic hasn't taken the new one. I keep trying; Unmanic may need a restart.",
+  }]
+}
+
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
 
 function okData(result: unknown): Dict | null {
@@ -672,6 +692,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       unavailable("host", error instanceof Error ? error.message : String(error))
     }
   }
+  findings.push(...audioRuleBehind(deps.agentRoot, nowMs))
   const grantsStatus = await sweepGrants(deps.agentRoot, policy, nowMs, findings)
   if (grantsStatus !== "ok") unavailable("grants", grantsStatus)
 
