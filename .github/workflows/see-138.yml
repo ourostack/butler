@@ -1,0 +1,48 @@
+name: see-138
+on:
+  push:
+    branches: [slugger-mini-butler-138/see-138]
+permissions:
+  contents: read
+jobs:
+  folders:
+    if: contains(github.event.head_commit.message, '[folders]')
+    name: shared folders, ${{ matrix.path }}
+    strategy: { fail-fast: false, matrix: { path: ["99", "102", "99 101 102"] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          sudo install -d -m 0777 /srv/see /srv/see/out
+          curl -fsSLo /srv/see/Helpers.php https://raw.githubusercontent.com/unraid/webgui/7.2.3/emhttp/plugins/dynamix.docker.manager/include/Helpers.php
+          sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg php-cli php-xml >/dev/null
+      - run: sudo -E env "PATH=$PATH" bash see138/house.sh $(echo ${{ matrix.path }} | cut -d' ' -f1)
+      - run: sudo -E env "PATH=$PATH" node see138/folders.mjs ${{ matrix.path }}
+      - name: Logs
+        if: always()
+        run: |
+          sudo docker logs --tail 60 ouro-butler 2>&1 | cut -c1-400 || true
+          sudo tail -n 40 /srv/telegram.log /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
+          sudo chmod -R a+rX /srv/see/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "folders-${{ strategy.job-index }}", path: /srv/see/out }
+  sweep:
+    if: contains(github.event.head_commit.message, '[sweep]')
+    name: house sweep on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [98, 101, 102] } }
+    env: { LONG: "60" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see138/up.sh ${{ matrix.v }} sonarr radarr qbit
+      - run: sudo -E env "PATH=$PATH" node see138/sweep.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "sweep-${{ matrix.v }}", path: /srv/see/out }
