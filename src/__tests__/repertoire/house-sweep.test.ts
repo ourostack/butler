@@ -840,3 +840,92 @@ describe("the whole house in household words", () => {
     expect(under_way.at(-1)).toBe("and 3 more")
   })
 })
+
+describe("a newer Butler", () => {
+  const HOW = "How to update: github.com/ourostack/butler#updates"
+  const release = (n: number, hoursAgo: number, ...changes: string[]) => ({ version: `0.2.0-alpha.${n}`, at: iso(-hoursAgo * HOUR), changes })
+  const asked: string[] = []
+  const github = (releases: unknown, ok = true): typeof fetch => {
+    const house = fakeFetch({})
+    return (async (url: string, init?: RequestInit) => {
+      if (!url.startsWith("https://github.com/")) return house(url, init)
+      asked.push(url)
+      return { ok, status: ok ? 200 : 403, json: async () => releases }
+    }) as unknown as typeof fetch
+  }
+  const look = (releases: unknown, extra: Partial<HouseSweepDeps> = {}) => sweep({ fetch: github(releases), butlerVersion: "0.2.0-alpha.99", ...extra })
+  const line = (report: Awaited<ReturnType<typeof look>>) => report.findings.find((f) => f.id === "butler:release")
+  /** What house_digest_send records once the owner has been told. */
+  const tell = (report: Awaited<ReturnType<typeof look>>, at: number) => writeLedger(root, { ...readLedger(root), "butler:release": { fingerprint: line(report)!.fingerprint, reportedAt: new Date(at).toISOString() } })
+  const three = [release(102, 1, "The newest thing"), release(101, 50, "The middle thing"), release(100, 80, "The oldest thing"), release(99, 90, "What he already has")]
+  beforeEach(() => { asked.length = 0 })
+
+  it("says what changed and how to get it, in one line for the owner", async () => {
+    const report = await look(three)
+    expect(line(report)).toMatchObject({ area: "butler", severity: "info", next: "owner", alreadyReported: false, summary: `There's a newer version of me. Its latest change: "The newest thing", and 2 more (ask me). ${HOW}` })
+    expect(report.digest_due).toBe(true)
+    expect(report.house.waiting_on_owner).toEqual([line(report)!.summary])
+    expect(report.butler).toEqual({ running: "0.2.0-alpha.99", newest: "0.2.0-alpha.102", changes: ["The newest thing", "The middle thing", "The oldest thing"], more_changes: 0, how_to_update: "github.com/ourostack/butler#updates" })
+    expect(asked).toHaveLength(1)
+  })
+  it("orders releases by number, not by letter", async () => {
+    expect((await look([release(100, 80, "Hundred"), release(10, 190, "Ten"), release(9, 200, "Nine")], { butlerVersion: "0.2.0-alpha.9" })).butler).toMatchObject({ newest: "0.2.0-alpha.100", changes: ["Hundred", "Ten"] })
+    expect((await look([{ ...release(1, 100, "The finished one"), version: "0.2.0" }, release(99, 200, "His")])).butler).toMatchObject({ newest: "0.2.0", changes: ["The finished one"] })
+  })
+  it("keeps the way to update whole when a title is long", async () => {
+    const summary = line(await look([release(100, 80, "word ".repeat(60)), three[3]]))!.summary
+    expect(summary.length).toBeLessThanOrEqual(220)
+    expect(summary).toContain('..."')
+    expect(summary.endsWith(HOW)).toBe(true)
+  })
+  it("says nothing about a server that is kept up to date, but can answer when asked", async () => {
+    const report = await look([release(102, 1, "The newest thing"), release(100, 71, "The oldest thing"), three[3]])
+    expect(line(report)).toBeUndefined()
+    expect(report.digest_due).toBe(false)
+    expect(report.butler).toMatchObject({ changes: ["The newest thing", "The oldest thing"] })
+    expect((await look([three[3]])).butler).toMatchObject({ newest: "0.2.0-alpha.99", changes: [] })
+  })
+  it("doesn't count a release that changes nothing for the owner", async () => {
+    const report = await look([release(100, 80), three[3]])
+    expect(line(report)).toBeUndefined()
+    expect(report.butler).toMatchObject({ newest: "0.2.0-alpha.100", changes: [] })
+  })
+  it("speaks up once a week at most, and never twice about the same release", async () => {
+    tell(await look(three), NOW)
+    const more = [release(103, -20, "Newer still"), ...three]
+    const nextDay = await look(more, { now: () => NOW + DAY })
+    expect(line(nextDay)).toMatchObject({ alreadyReported: true })
+    expect(nextDay.digest_due).toBe(false)
+    const week = NOW + REMIND_DAYS * DAY
+    expect(line(await look(three, { now: () => week }))).toMatchObject({ alreadyReported: true })
+    expect(line(await look([release(103, -20), ...three], { now: () => week }))).toMatchObject({ alreadyReported: true })
+    const nextWeek = await look(more, { now: () => week })
+    expect(line(nextWeek)).toMatchObject({ alreadyReported: false })
+    expect(line(nextWeek)!.summary).toContain("Newer still")
+  })
+  it("remembers what it told him through weeks without GitHub", async () => {
+    tell(await look(three), NOW)
+    for (const day of [1, 9, 20]) await look([], { fetch: github([], false), now: () => NOW + day * DAY })
+    expect(line(await look(three, { now: () => NOW + 21 * DAY }))).toMatchObject({ alreadyReported: true })
+  })
+  it("counts what it doesn't list", async () => {
+    const report = await look(Array.from({ length: 100 }, (_, i) => release(300 - i, 1 + i, `Change ${300 - i}`)))
+    expect(line(report)!.summary).toContain("and 99 more")
+    expect(report.butler).toMatchObject({ more_changes: 80 })
+    expect(report.butler!.changes).toHaveLength(20)
+  })
+  it.each([
+    ["GitHub refuses", github([], false)],
+    ["GitHub can't be reached", github(null)],
+    ["GitHub breaks off", (async (url: string) => { if (url.startsWith("https://github.com/")) throw new Error("no route"); return fakeFetch({})(url) }) as unknown as typeof fetch],
+    ["nothing on the list is a release he can read", github([{ version: "nightly" }])],
+  ])("keeps quiet when %s", async (_what, fetch) => {
+    const report = await look([], { fetch })
+    expect(report.butler).toBeUndefined()
+    expect(report.findings).toEqual([])
+  })
+  it("doesn't ask on a build that isn't a release, or for a replay", async () => {
+    for (const extra of [{ butlerVersion: "0.2.0-alpha.0" }, { butlerVersion: "dev" }, { butlerVersion: undefined }, { replay: true }]) expect((await look(three, extra)).butler).toBeUndefined()
+    expect(asked).toEqual([])
+  })
+})

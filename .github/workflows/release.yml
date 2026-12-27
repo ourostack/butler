@@ -101,6 +101,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
       # A rerun of an old, failed release must not move a version that a later push has already released.
       - name: Nobody released this version meanwhile
         run: |
@@ -129,6 +130,9 @@ jobs:
       # Unraid's app store reads the template on main, which can't name a version, so it names this tag.
       - name: Point latest at this version
         run: docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
-      # https://ouroboros.bot/butler/install.sh and every installed template read these two from the latest release.
+      # https://ouroboros.bot/butler/install.sh and every installed template read the first two from the latest release, and
+      # every Butler the third, to tell his owner what he is missing.
       - name: Tag and release
-        run: gh release create "v$VERSION" deploy/unraid/install.sh deploy/unraid/sanctuary.xml --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes --latest
+        run: |
+          node scripts/release-list.mjs "$VERSION" > releases.json
+          gh release create "v$VERSION" deploy/unraid/install.sh deploy/unraid/sanctuary.xml releases.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes --latest

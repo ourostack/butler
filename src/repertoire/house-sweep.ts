@@ -9,6 +9,7 @@ import { readEscalationGrants } from "@ouro.bot/cli/a2a/escalation-grants"
 import { parseAwaitFile } from "@ouro.bot/cli/heart/awaiting/await-parser"
 import { openDatabase } from "@ouro.bot/cli/heart/sqlite"
 import type { ToolContext } from "@ouro.bot/cli/repertoire/tools-base"
+import { butlerPackageVersion } from "../products/butler-package"
 
 /**
  * The Butler's daily house-care sweep, gathered in one deterministic read so the model does not chain a dozen calls:
@@ -31,15 +32,19 @@ const GRAB_HISTORY_DAYS = 30
 const CHOICE_MAX_AGE_DAYS = 2
 /** An audio rule update that waits this long isn't going to settle by itself soon. */
 const AUDIO_RULE_GRACE_DAYS = 2
+/** A server whose oldest missing release is younger than this is being kept up to date, so its owner hears nothing. */
+export const RELEASE_GRACE_DAYS = 3
 export const GRANT_WARNING_DAYS = 7
 export const REMIND_DAYS = 7
 export const STALL_FIX_DAYS = 7
 export const STALE_MISSING_DAYS = 180
 export const LIST_CAP = 8
+/** The longest a finding's line may be. */
+const SUMMARY_MAX = 220
 const HOUR_MS = 3_600_000
 const DAY_MS = 86_400_000
 
-export type FindingArea = "downloads" | "imports" | "missing" | "disk" | "parity" | "containers" | "grants" | "sweep"
+export type FindingArea = "downloads" | "imports" | "missing" | "disk" | "parity" | "containers" | "grants" | "butler" | "sweep"
 export type FindingSeverity = "info" | "warn" | "critical"
 
 export interface Finding {
@@ -73,6 +78,8 @@ export interface HouseSweepReport {
   queue: Record<"sonarr" | "radarr", { total: number; stalled: number; importProblems: number } | { unavailable: string }>
   sources: Record<"sonarr" | "radarr" | "host" | "policy" | "grants", "ok" | string>
   host?: { array: string | null; arrayUsedPercent: number | null; parity: string | null; parityAgeDays: number | null; containers: number }
+  /** His own version, and what newer releases change; absent when he can't tell, such as on a build that isn't a release. */
+  butler?: ButlerVersion
   findings: Finding[]
   omitted: number
   fresh: string[]
@@ -89,6 +96,8 @@ export interface HouseSweepDeps {
   credentialsPath?: string
   /** A replay identity's sweep treats every finding as new and never touches the owner's "already told" ledger. */
   replay?: boolean
+  /** The version that is running. */
+  butlerVersion?: string
   /** Whose question this is; a watch he keeps for anyone else stays out of the picture. */
   askerFriendId?: string
 }
@@ -514,6 +523,71 @@ function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alrea
   }]
 }
 
+// ---- his own releases --------------------------------------------------------------------------------------------
+
+/** Made by scripts/release-list.mjs with each release. */
+const RELEASES_URL = "https://github.com/ourostack/butler/releases/latest/download/releases.json"
+/** Without "https://", which `safe` strips; Telegram still makes it a link. */
+const HOW_TO_UPDATE = "github.com/ourostack/butler#updates"
+const CHANGES_LISTED = 20
+const RELEASE_FINDING = "butler:release"
+
+export interface ButlerVersion { running: string; newest: string; changes: string[]; more_changes: number; how_to_update: string }
+
+/** Orders releases: 0.2.0-alpha.9 before 0.2.0-alpha.10 before 0.2.0. Null for anything else. */
+function releaseOrder(version: string): number[] | null {
+  const parts = /^v?(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?$/u.exec(version)
+  return parts ? [Number(parts[1]), Number(parts[2]), Number(parts[3]), parts[4] === undefined ? Infinity : Number(parts[4])] : null
+}
+const newerThan = (a: number[], b: number[]): boolean => {
+  const at = a.findIndex((part, i) => part !== b[i])
+  return at >= 0 && a[at]! > b[at]!
+}
+
+/**
+ * What changed for the owner between the version that is running and the newest release: the titles of the merged pull
+ * requests, which are written for him. Null when it can't be told: no answer, or this isn't a released build.
+ */
+async function newerReleases(running: string, fetchImpl: typeof fetch): Promise<{ version: ButlerVersion; news: string; oldestMissedAt: number } | null> {
+  const mine = releaseOrder(running)
+  if (!mine || mine[3] === 0) return null
+  try {
+    const response = await fetchImpl(RELEASES_URL, { signal: AbortSignal.timeout(10_000) })
+    if (!response.ok) return null
+    const releases = list(await response.json()).map(dict).flatMap((release) => {
+      const version = text(release.version)
+      const order = releaseOrder(version)
+      return order ? [{ version, order, at: Date.parse(text(release.at)), changes: list(release.changes).map(text).map(safe).filter(Boolean) }] : []
+    })
+    if (releases.length === 0) return null
+    const missed = releases.filter(({ order, changes }) => newerThan(order, mine) && changes.length > 0)
+    const changes = missed.flatMap((release) => release.changes)
+    return {
+      version: { running, newest: releases[0]!.version, changes: changes.slice(0, CHANGES_LISTED), more_changes: Math.max(0, changes.length - CHANGES_LISTED), how_to_update: HOW_TO_UPDATE },
+      news: missed[0]?.version ?? "",
+      oldestMissedAt: Math.min(...missed.map(({ at }) => at)),
+    }
+  } catch { return null }
+}
+
+/**
+ * One line, at most once every REMIND_DAYS: within that time a still newer release keeps the fingerprint the owner was
+ * told, so it isn't news yet. A release he was told about is never repeated.
+ */
+function newButlerFinding(found: Awaited<ReturnType<typeof newerReleases>>, told: LedgerEntry | undefined, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  if (!found || found.version.changes.length === 0 || nowMs - found.oldestMissedAt < RELEASE_GRACE_DAYS * DAY_MS) return []
+  const { changes, more_changes } = found.version
+  const others = changes.length + more_changes - 1
+  const line = (title: string): string => `There's a newer version of me. Its latest change: "${title}"${others > 0 ? `, and ${others} more (ask me)` : ""}. How to update: ${HOW_TO_UPDATE}`
+  const recently = told !== undefined && nowMs - Date.parse(told.reportedAt) < REMIND_DAYS * DAY_MS
+  return [{
+    id: RELEASE_FINDING, area: "butler", severity: "info", next: "owner",
+    // The title is cut, never the way to update behind it.
+    summary: line(clip(changes[0]!, SUMMARY_MAX - line("").length)),
+    fingerprint: recently ? told.fingerprint : fingerprintOf(RELEASE_FINDING, found.news),
+  }]
+}
+
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
 
 function okData(result: unknown): Dict | null {
@@ -703,6 +777,9 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     findings.push({ id: `sweep:${source}`, area: "sweep", severity: "warn", next: "owner", summary: `I could not check ${SOURCE_WORDS[source]} this time`, fingerprint: fingerprintOf(`sweep:${source}`, "unavailable") })
   }
 
+  // Read beside the house, so a slow answer holds nothing up. A replay asks about the house while a release is being tried,
+  // so whether an even newer one is out isn't its business.
+  const releasesRead = deps.replay ? null : newerReleases(deps.butlerVersion ?? butlerPackageVersion(), fetchImpl)
   const credentials = readCredentials(deps.credentialsPath ?? path.join(deps.agentRoot, "mcp", "media-credentials.json"))
   const progress = dict(readJson(progressPath(deps.agentRoot)).items)
   const nextProgress: Dict = {}
@@ -759,15 +836,18 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
 
   // What the owner has already been told. A replay sweep reads and writes none of it.
   const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
+  const releases = await releasesRead
+  findings.push(...newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs))
   const ordered = findings
-    .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), 220), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
+    .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id))
   if (!deps.replay) {
     // A finding gone for REMIND_DAYS in a row is forgotten, so it is told again if it comes back after that.
     // A brief disappearance (or an unreadable source) keeps the entry, so a flickering finding never returns as "new".
     const present = new Set(ordered.map((finding) => finding.id))
     const kept = Object.fromEntries(Object.entries(ledger).flatMap(([id, told]): [string, LedgerEntry][] => {
-      if (present.has(id)) return [[id, { fingerprint: told.fingerprint, reportedAt: told.reportedAt }]]
+      // What he was told about a release is never forgotten: he would hear it again after a week without GitHub.
+      if (present.has(id) || id === RELEASE_FINDING) return [[id, { fingerprint: told.fingerprint, reportedAt: told.reportedAt }]]
       if (sourcesFor(id).some((source) => sources[source] !== "ok")) return [[id, told]]
       const goneSince = told.goneSince ?? new Date(nowMs).toISOString()
       return nowMs - Date.parse(goneSince) < REMIND_DAYS * DAY_MS ? [[id, { ...told, goneSince }]] : []
@@ -786,6 +866,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     queue,
     sources,
     ...(host ? { host } : {}),
+    ...(releases ? { butler: releases.version } : {}),
     findings: shown,
     omitted: ordered.length - shown.length,
     fresh: fresh.filter((finding) => shownIds.has(finding.id)).map((finding) => finding.id),
