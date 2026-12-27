@@ -22,3 +22,10 @@ What stands between the Butler and the model (see110/bridge.mjs, template.sh), t
   - A tool that find_tools loaded is described at that point of the conversation, not at the top. Anthropic's own service does the same.
     The model sees the same tools with the same descriptions. The only added words are "Loaded. You can call these functions now, in the same way as the others:".
   - Before the counted conversations, one that isn't counted ("good evening, how are you?") lets the model read his instructions once.
+
+Added before any counted conversation, after the trials showed that no model here is both quick enough for the Butler's 10 minutes and good enough with his tools:
+  - The conversation starts in the Butler as before. If his 10 minutes run out, it is counted as OUT OF TIME for the Butler.
+  - The same model then carries on from the last request the Butler sent it, with no clock (see110/carry.mjs). A tool it asks for runs in the same
+    release, in a side conversation from the same person with the same words, and the real result goes back to it.
+  - What it then says is "the model's answer to what this release told it". It is marked by the rules above, in its own column. Nobody was sent it.
+  - "Finished turn with no answer" there means: it stopped without words, or took 30 steps without an answer.

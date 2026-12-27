@@ -210,12 +210,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        c: [[71, 106], [77, 106]]
+        c: [[71, 70], [71, 114], [77, 86], [77, 114]]
         m:
-          - { name: 4B, model: "unsloth/Qwen3.5-4B-GGUF e87f176479d0855a907a41277aca2f8ee7a09523 Qwen3.5-4B-Q4_0.gguf 298fcb5fe7a77ccc79745ae24751560c5ac56874caff4bb39b1f2055bd72b8bb", think: "--reasoning-budget 500" }
-          - { name: 9B without thinking, model: "unsloth/Qwen3.5-9B-GGUF 3885219b6810b007914f3a7950a8d1b469d598a5 Qwen3.5-9B-Q4_0.gguf 17670346b4260ddcb0173965145155885024f3c9a4a24389a3370751edbcde24", think: "--reasoning off" }
+          - { name: 9B, model: "unsloth/Qwen3.5-9B-GGUF 3885219b6810b007914f3a7950a8d1b469d598a5 Qwen3.5-9B-Q4_0.gguf 17670346b4260ddcb0173965145155885024f3c9a4a24389a3370751edbcde24", think: "--reasoning-budget 500" }
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 80
+    timeout-minutes: 120
     continue-on-error: true
     env: &model
       MODEL: ${{ matrix.m.model }}
@@ -226,11 +225,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - name: Talk
-        timeout-minutes: 65
+        timeout-minutes: 110
         continue-on-error: true
         run: |
           set -o pipefail
-          see110/count.sh ${{ matrix.c[0] }} ${{ matrix.c[1] }} 2 2>&1 | tee look.txt
+          see110/count.sh ${{ matrix.c[0] }} ${{ matrix.c[1] }} 1 2>&1 | tee look.txt
       - name: Numbers
         if: always()
         run: |
