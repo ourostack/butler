@@ -696,6 +696,47 @@ describe("butler-ship live baseline (2026-10-25: live 911 failed its own gate)",
     expect(h.out.some((l) => /^ {2}chef-question\s+pass\s+fail\s+BLOCKS$/.test(l))).toBe(true)
   })
 
+  describe("a case the new version keeps failing, that live has run once", () => {
+    const run = (status: string) => JSON.stringify({ id: "chef-question", status, checks: [{ name: "too slow", ok: status === "pass" }] })
+    const inDoubt = JSON.stringify({ id: "chef-question", status: "fail", runs: { failed: 4, of: 5 }, checksFailed: ["too slow"], verdict: "ask-live" })
+    const outcome = async (repeats: string[], more: string[] = [], started = ok("started\n")) => {
+      let live = [run("pass")]
+      let upgrades = 0
+      const h = await harness({ ssh: (cmd: string) => {
+        if (cmd.includes("--times 4")) { live = [...live, ...repeats]; return started }
+        if (cmd.includes("sanctuary-replay-gate.mjs run")) return ok("started\n")
+        if (cmd.includes("butler-upgrade.mjs upgrade")) { upgrades += 1; return ok("started\n") }
+        if (cmd.includes("cat /var/log/ouro-baseline-")) return ok(`${live.join("\n")}\n@@RUNNING:0\n`)
+        if (cmd.includes("cat /var/log/ouro-upgrade-")) return ok(`${upgrades > 1 ? upgradeLog([run("pass")], "GATE PASS") : upgradeLog([inDoubt, ...more], rolled.split("\n").at(-1)!)}\n@@RUNNING:0\n`)
+        return undefined as unknown as Res
+      } })
+      const result = await h.run()
+      return { h, result, upgrades, repeated: h.calls.filter((c) => c.includes("--times 4")) }
+    }
+
+    it("runs it as often on live, and ships again when live fails it as often", async () => {
+      const { result, upgrades, repeated } = await outcome([run("fail"), run("fail"), run("pass"), run("pass")])
+      expect(repeated).toHaveLength(1)
+      expect(repeated[0]).toContain(`sanctuary-replay-gate.mjs run --cases chef-question --times 4 >> ${result.result.baseline.log} `)
+      expect(upgrades).toBe(2)
+      expect(result.result.result).toBe("kept")
+    })
+
+    it("leaves the release out when live fails it less often, or can't run it", async () => {
+      const worse = await outcome([run("fail"), run("pass"), run("pass"), run("pass")])
+      expect([worse.upgrades, worse.result.result.result]).toEqual([1, "rolled_back"])
+      expect(worse.h.out.some((l) => l.includes("chef-question: the new version fails more often than live"))).toBe(true)
+      const unstarted = await outcome([], [], nok("", 127))
+      expect([unstarted.upgrades, unstarted.result.result.result]).toEqual([1, "rolled_back"])
+      expect(unstarted.h.out.some((l) => l.includes("WARN the live version could not run them (exit 127)"))).toBe(true)
+    })
+
+    it("doesn't ask live when something else kept the release out as well", async () => {
+      const { repeated, upgrades } = await outcome([], [line("no-telegram", "fail")])
+      expect([repeated.length, upgrades]).toEqual([0, 1])
+    })
+  })
+
   it("keeps the gate strict when the live run gives no usable results", async () => {
     const empty = await harness(withBaseline(kept, "replay gate could not run: the Butler's A2A card did not answer"))
     const r = await empty.run()

@@ -2,6 +2,7 @@
 // Nothing here touches the network or the host directly: every effect goes through `deps`.
 import semver from "semver"
 import { imageReference } from "../deploy/unraid/sanctuary-butler-upgrade.mjs"
+import { liveFailures, RUNS_TO_JUDGE, WORSE_BY } from "../deploy/unraid/sanctuary-replay-gate.mjs"
 
 export const REPO = "ourostack/ouroboros"
 export const BUTLER_REPO = "ourostack/butler"
@@ -55,6 +56,8 @@ export function baselineLogPath(version, attempt) {
 // The release's own gate, run against the live version before the upgrade, must finish inside the upgrade's own gate cap.
 export const BASELINE_RUN_SECONDS = 95 * 60
 export const FAILING_ON_LIVE_TOO = "failing-on-live-too"
+// Room for up to four more runs of the few cases in doubt, against the live version. Ours, 2026-12-27; a case takes 2 to 10 minutes.
+export const LIVE_REPEATS_SECONDS = 3 * 60 * 60
 
 export function parseShipArgs(argv, env = {}) {
   const usage = "Usage: butler-ship.mjs <version> [--host sanctuary] [--no-gate] [--no-baseline] [--plant <case>] [--dry-run]"
@@ -233,6 +236,17 @@ export function buildResult({ version, terminal, log, logText, verifyText, verif
 
 export class ShipError extends Error {}
 
+/** The cases that alone kept a release out and that live hasn't run often enough to compare with; none when something else blocked it too. */
+export function liveRunsWanted(result) {
+  const blocking = result?.result === "rolled_back" ? result.cases.filter((c) => c.status === "fail") : []
+  return blocking.every((c) => c.verdict === "ask-live") ? blocking.map((c) => c.id) : []
+}
+
+/** Which of those the new version still fails more often, now that live has run them as many times. */
+export function stillWorse(result, liveRuns) {
+  return result.cases.filter((c) => c.verdict === "ask-live" && c.runs.failed - liveFailures(c.checksFailed, liveRuns.filter((run) => run.id === c.id)).failed >= WORSE_BY).map((c) => c.id)
+}
+
 /**
  * Where this release stands on the host: "upgrading" or "baseline" (an earlier ship of it is at work, writing `log`),
  * "unfinished" (some release's upgrade died partway), "live" (healthy), "unpinned" (live, but it died before its template
@@ -263,7 +277,7 @@ export async function releaseState(version, host, deps) {
  */
 export async function ship(opts, deps, timing = {}) {
   const { version, host, noGate, noBaseline, plant, dryRun } = opts
-  const t = { poll: 30_000, coverage: 45 * 60_000, image: 30 * 60_000, baseline: 100 * 60_000, upgrade: 90 * 60_000, ...timing }
+  const t = { poll: 30_000, coverage: 45 * 60_000, image: 30 * 60_000, baseline: 100 * 60_000, upgrade: 270 * 60_000, repeats: LIVE_REPEATS_SECONDS * 1000, ...timing }
   const say = (m) => deps.log(`\n== ${m}`)
   const must = (r, what) => {
     if (r.code !== 0) throw new ShipError(`${what} failed (exit ${r.code}): ${String(r.stderr || r.stdout).trim().split("\n").slice(-3).join(" | ")}`)
@@ -383,6 +397,7 @@ export async function ship(opts, deps, timing = {}) {
   let refusedAgain = false
   const noLiveRun = noGate ? { skipped: "--no-gate" } : noBaseline ? { skipped: "--no-baseline" } : undefined
   let baseline = noLiveRun
+  let repeated = false
   for (;;) {
     const found = await releaseState(version, host, deps)
     // Work that refused a step either shows up now, or ended meanwhile and lets the next try through. If neither, stop.
@@ -419,6 +434,19 @@ export async function ship(opts, deps, timing = {}) {
       else if (baseline.skipped) deps.log(`  WARN no live baseline (${baseline.skipped}); every gate failure will block the release`)
       else deps.log(`  ok   live baseline: ${baseline.cases.filter((c) => c.status === "fail").length} of ${baseline.cases.length} cases fail on the live version too`)
     } else result = await upgrade(baseline)
+    // The new version kept failing a case that live has run only once, so live runs it as often before that counts against the release.
+    const inDoubt = repeated || !baseline?.cases ? [] : liveRunsWanted(result?.result)
+    if (inDoubt.length > 0) {
+      repeated = true
+      say(`the new version failed ${inDoubt.join(", ")} at least ${WORSE_BY} times in ${RUNS_TO_JUDGE}: run ${inDoubt.length === 1 ? "it" : "them"} as often on the live version`)
+      const started = await deps.ssh(host, `setsid nohup timeout -s KILL ${LIVE_REPEATS_SECONDS} ${REMOTE_NODE} ${gateScript} run --cases ${inDoubt.join(",")} --times ${RUNS_TO_JUDGE - 1} >> ${baseline.log} 2>&1 < /dev/null & echo started`)
+      const again = started.code === 0 ? await followBaseline(baseline.log, host, deps, { ...t, baseline: t.repeats }) : { skipped: `exit ${started.code}` }
+      const worse = again.runs ? stillWorse(result.result, again.runs) : inDoubt
+      if (again.runs && worse.length === 0) {
+        deps.log("  ok   the live version fails as often, so the release goes in again and is judged against both counts")
+        result = undefined
+      } else deps.log(again.runs ? `  ${worse.join(", ")}: the new version fails more often than live, so it stays out` : `  WARN the live version could not run them (${again.skipped ?? "it met other work"}), so the release stays out`)
+    }
     const wasRefused = refused
     refused = [result, baseline].includes(REFUSED)
     refusedAgain = wasRefused && refused
@@ -489,5 +517,5 @@ async function followBaseline(log, host, deps, t) {
   const { cases, summary } = parseCases(text)
   const usable = cases.filter((c) => typeof c.id === "string")
   if (usable.length === 0) return { skipped: `the live run wrote no case results to ${log}` }
-  return { log, cases: usable.map((c) => ({ id: c.id, status: c.status })), ...(summary ? { summary } : {}) }
+  return { log, runs: usable, cases: usable.map((c) => ({ id: c.id, status: c.status })), ...(summary ? { summary } : {}) }
 }
