@@ -23,8 +23,8 @@ jobs:
   pack:
     if: contains(github.event.head_commit.message, '[pack]')
     name: packs and a slow Jellyfin on alpha.${{ matrix.v }}
-    strategy: { fail-fast: false, matrix: { v: [102] } }
-    env: { LONG: "230" }
+    strategy: { fail-fast: false, matrix: { v: [104] } }
+    env: { LONG: "12" }
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
