@@ -8,13 +8,14 @@ const shows = [
   show(990003, 880003, "Strada Lontana", "ita", [[1, 1, "Il Ponte"], [1, 2, "La Riva"]]),
   // For issue 182: two shows with one name, years apart, and one that nobody has added.
   { ...show(990004, 880004, "Hollow Bay", "eng", [[1, 1, "Tide"]]), firstAired: "2005-01-01" }, { ...show(990005, 880005, "Hollow Bay (2021)", "eng", [[1, 1, "Ebb"]]), firstAired: "2021-01-01" },
-  show(990006, 880006, "Copper Lanes", "eng", [[1, 1, "One"]]),
+  { ...show(990007, 880007, "The Glass Ferry", "eng", [[1, 1, "Slip"]]), overview: "A show with a film's name." }, show(990006, 880006, "Copper Lanes", "eng", [[1, 1, "One"]]),
 ]
 const film = (id, title, lang, tmdbLang = lang) => ({ tmdbLang, TmdbId: id, ImdbId: null, Title: title, Overview: title, Tagline: "", OriginalTitle: title, OriginalLanguage: lang, TitleSlug: String(id), Runtime: 3, Popularity: 1, Year: 2024, InCinema: "2024-02-01T00:00:00Z", DigitalRelease: "2024-04-01T00:00:00Z", PhysicalRelease: null, Images: [], Ratings: [], MovieRatings: { Tmdb: { Count: 1, Value: 7, Type: "User" } }, Genres: ["Drama"], Keywords: [], Collection: null, Homepage: "", YoutubeTrailerId: "", AlternativeTitles: [], Translations: [], Studio: "None", Certifications: [], Credits: { Cast: [], Crew: [] }, Recommendations: [], Status: "Released" })
 const films = [film(770001, "The Paper Harbour", "en"), film(770002, "Quiet Orchard", "en"), film(770003, "Tin Compass", "en"), film(770004, "Il Faro Spento", "it"), film(770005, "The Glass Ferry", "en"), film(770006, "Blue Kite Hill", "en", "tl"), film(770007, "Amber Signal", "en"),
   // For issue 182.
   film(770008, "Amber Signals", "en"), film(770009, "Silver Mill", "en"), film(770010, "Silver Gate", "en"), film(770011, "Silver Oak", "en"), { ...film(770012, "Lost Weather", "en"), Overview: "A travelling theatre of marionettes crosses the mountains." }]
 const send = (res, code, body) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)) }
+shows.find((x) => x.tvdbId === 990002).overview = "Two sisters keep a repair shop."
 const handler = (port) => (req, res) => {
   const p = new URL(req.url, "http://x").pathname; let m
   console.log(port, req.method, req.headers.host, req.url)

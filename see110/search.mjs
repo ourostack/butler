@@ -35,6 +35,7 @@ for (const [id, tm, t, lang, year, files] of [
   [990001, 880001, "Lantern Road", "en", 2025, { "1x01": [["eng"]], "1x02": [["eng", "ita"]] }],
   [990002, 880002, "Copper Lane", "en", 2025, { "1x01": [["eng"]], "1x02": [["eng"]], "1x03": DUB }],
   [990003, 880003, "Strada Lontana", "it", 2025, { "1x01": [["ita", "eng"]] }],
+  [990007, 880007, "The Glass Ferry", "en", 2025, { "1x01": [["eng"]] }],
   [990004, 880004, "Hollow Bay", "en", 2005, { "1x01": [["fra", "eng"]] }], [990005, 880005, "Hollow Bay (2021)", "en", 2021, { "1x01": [["ita", "eng"]] }]]) {
   const s = show[t] = await addShow(id, t), dir = `${W}/media/tv${s.path.slice(3)}`; await until("episodes", async () => (await sonarr(`/episode?seriesId=${s.id}`)).length)
   seerr[`tv/${tm}`] = { title: t.replace(/ \(\d+\)$/, ""), lang, year, svc: s.id, tvdb: id, ...(t === "Copper Lane" ? { also: ["Via del Rame"] } : {}) }
@@ -85,7 +86,7 @@ await step("asked", async () => {
 })
 await step("more ways of asking", async () => {
   for (const [l, a] of [["lower case", { query: "copper lane" }], ["kind series", { query: "Copper Lane", kind: "series" }], ["kind movie", { query: "Copper Lane", kind: "movie" }], ["part of the name", { query: "copper" }], ["a typing slip", { query: "Coper Lane" }], ["with its year", { query: "Copper Lane (2025)" }], ["with a wrong year", { query: "Copper Lane (1999)" }], ["its other name", { query: "Via del Rame" }], ["season and episode in the words", { query: "Copper Lane season 1 episode 3" }], ["years that fit", { query: "Copper Lane", year_range: [2020, 2026] }], ["years that don't", { query: "Copper Lane", year_range: [1990, 2000] }], ["on_shelf false", { query: "Copper Lane", on_shelf: false }], ["genre and name", { query: "Copper Lane", genres: ["Drama"] }], ["limit 1", { query: "Copper Lane", limit: 1 }],
-    ["two shows, one name", { query: "Hollow Bay" }], ["two shows, one name, with a year", { query: "Hollow Bay (2021)" }], ["three films it could be", { query: "silver" }], ["found by its description", { query: "marionettes theatre documentary" }], ["only Jellyfin has it", { query: "Paper Moth" }], ["first track has no language", { query: "The Paper Harbour" }], ["original language not certain", { query: "Blue Kite Hill" }], ["no English in the file", { query: "The Glass Ferry" }], ["an Italian film in Italian", { query: "Il Faro Spento" }], ["nothing like it anywhere", { query: "Zebra Umbrella" }]]) await ask(l, a)
+    ["two shows, one name", { query: "Hollow Bay" }], ["two shows, one name, with a year", { query: "Hollow Bay (2021)" }], ["three films it could be", { query: "silver" }], ["found by its description", { query: "marionettes theatre documentary" }], ["only Jellyfin has it", { query: "Paper Moth" }], ["first track has no language", { query: "The Paper Harbour" }], ["original language not certain", { query: "Blue Kite Hill" }], ["a film in a dub and a show in English with one name; no English in the film", { query: "The Glass Ferry" }], ["an Italian film in Italian", { query: "Il Faro Spento" }], ["nothing like it anywhere", { query: "Zebra Umbrella" }]]) await ask(l, a)
   await ask("status, original language not certain", { title: "Blue Kite Hill" }, "media_request_status"); await ask("status, first track has no language", { title: "The Paper Harbour" }, "media_request_status")
 })
 // ---- how much Jellyfin is asked, and what happens when it is slow or fails
@@ -95,6 +96,9 @@ await step("counted", async () => {
   await ask("7 browse by genre", { genres: ["Drama"] }); await ask("7b browse by genre, on_shelf true", { genres: ["Drama"], on_shelf: true }); await ask("7c browse by year, series", { kind: "series", year_range: [2020, 2026] })
   await ask("counted: title not here", { query: "Zebra Umbrella" }); await ask("counted: title 1", { query: "Copper Lane" }); await ask("counted: three films it could be", { query: "silver" })
   for (const [l, r] of [["each Jellyfin answer 2 s late", [{ port: 5082, match: ".", late: 2000 }]], ["each Jellyfin answer 6 s late", [{ port: 5082, match: ".", late: 6000 }]], ["Jellyfin answers with errors", [{ port: 5082, match: ".", status: 500 }]], ["Jellyfin's users can't be read", [{ port: 5082, match: "/Users", status: 500 }]], ["Sonarr's page for the show never comes", [{ port: 5081, match: "/series/\\d", late: 120000 }]], ["Sonarr's list of files never comes", [{ port: 5081, match: "/episodefile", late: 120000 }]]]) { rules(r); await ask(l, { query: "Copper Lane" }) }
+  await ask("status: Sonarr's list of files never comes", { title: "Copper Lane" }, "media_request_status")
+  const never = { port: 5082, match: ".", late: 120000 }
+  for (const [l, r] of [["each Sonarr answer 7 s late, Jellyfin never answers", [{ port: 5081, match: ".", late: 7000 }, never]], ["Sonarr's list of shows 14 s late, its page for the show 7 s, Jellyfin never answers", [{ port: 5081, match: "/series\\?|/series$", late: 14000 }, { port: 5081, match: "/series/\\d", late: 7000 }, never]]]) { rules(r); await ask(l, { query: "Copper Lane" }) }
   rules([]); await ask("all well again", { query: "Copper Lane" })
 })
 await begin(real)
