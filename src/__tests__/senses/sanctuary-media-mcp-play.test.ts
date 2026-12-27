@@ -16,7 +16,7 @@ describe("media MCP: playing what is on the shelf", () => {
   let down: string[]
   const show = (id: number, title: string, files: number, over = {}) => ({ id, title, tmdbId: 1000 + id, tvdbId: 2000 + id, path: `/media/tv/${title}`, monitored: true, statistics: { episodeFileCount: files, episodeCount: 3, sizeOnDisk: files * 100 }, ...over })
   const film = (id: number, title: string, hasFile: boolean, over = {}) => ({ id, title, tmdbId: 3000 + id, path: `/media/movies/${title}`, monitored: true, isAvailable: true, hasFile, sizeOnDisk: hasFile ? 700 : 0, ...over })
-  const inJellyfin = (Id: string, Type: string, Name: string, Tmdb?: number, files = 1) => ({ Id, Type, Name, files, ProviderIds: Tmdb ? { Tmdb: String(Tmdb) } : {}, Path: `/media/${Name}`, MediaSources: [{ Size: 500 }] })
+  const inJellyfin = (Id: string, Type: string, Name: string, Tmdb?: number, files = 1, ProductionYear?: number) => ({ Id, Type, Name, files, ProductionYear, ProviderIds: Tmdb ? { Tmdb: String(Tmdb) } : {}, Path: `/media/${Name}`, MediaSources: [{ Size: 500 }] })
 
   beforeEach(async () => {
     shows = []; films = []; onJellyfin = []; requests = []; down = []
@@ -31,10 +31,12 @@ describe("media MCP: playing what is on the shelf", () => {
       const at = pathname.replace(/^\/api\/v\d/u, "")
       if (host === "jellyfin") {
         if (at !== "/Items") return json([])
-        if (asked.has("Ids")) return json({ Items: onJellyfin.filter((j) => j.Id === asked.get("Ids")) })
+        // As Jellyfin does: these come only when asked for.
+        const given = ({ ProviderIds, Path, MediaSources, ...j }: any) => Object.assign(j, ...Object.entries({ ProviderIds, Path, MediaSources }).filter(([k]) => asked.get("Fields")?.split(",").includes(k)).map(([k, v]) => ({ [k]: v })))
+        if (asked.has("Ids")) return json({ Items: onJellyfin.filter((j) => j.Id === asked.get("Ids")).map(given) })
         if (asked.has("ParentId")) return json({ Items: Array.from({ length: onJellyfin.find((j) => j.Id === asked.get("ParentId")).files }, (_, n) => ({ Id: `e${n}`, Path: `/e${n}.mkv`, MediaSources: [{ Size: 50 }] })) })
         const words = (asked.get("searchTerm") ?? "").toLowerCase()
-        return json({ Items: onJellyfin.filter((j) => asked.get("IncludeItemTypes")!.includes(j.Type) && j.Name.toLowerCase().includes(words)) })
+        return json({ Items: onJellyfin.filter((j) => asked.get("IncludeItemTypes")!.includes(j.Type) && j.Name.toLowerCase().includes(words)).map(given) })
       }
       if (host === "seerr") {
         if (at === "/search") return json({ results: requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })) })
@@ -120,9 +122,45 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await play({ tmdb_id: 3007 })).toMatchObject({ playable: false, reason: "not_on_shelf", tmdb_id: 3007 })
   })
 
-  it("a match on what a film is about is offered, not played", async () => {
+  it("without an id in Jellyfin the years tell two films of one name apart, and jellyfin_id settles which", async () => {
+    films = [film(7, "Glass Orchard", false, { year: 2021 })]
+    onJellyfin = [inJellyfin("old", "Movie", "Glass Orchard", undefined, 1, 1984)]
+    expect(await play({ title: "glass orchard" })).toMatchObject({ playable: true, tmdb_id: null, path: "/media/Glass Orchard" })
+    expect(await play({ title: "glass orchard", tmdb_id: 3007 })).toMatchObject({ playable: false, reason: "not_on_shelf", tmdb_id: 3007 })
+    onJellyfin.push(inJellyfin("older", "Movie", "Glass Orchard", undefined, 1, 1950))
+    expect((await play({ title: "glass orchard" })).candidates.map((c: any) => c.jellyfin_id)).toEqual(["old", "older"])
+    expect(await play({ jellyfin_id: "older" })).toMatchObject({ playable: true, kind: "movie", title: "Glass Orchard" })
+  })
+
+  it("a requested film that hasn't come doesn't hide one of the same name that's on the shelf", async () => {
+    films = [film(7, "Glass Orchard", false, { year: 2021 }), film(8, "Glass Orchard", true, { year: 1984 })]
+    requests = [{ id: 9, status: 2, type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } }]
+    expect(await play({ title: "glass orchard" })).toMatchObject({ playable: true, tmdb_id: 3008 })
+  })
+
+  it("a request Jellyseerr never linked to Radarr plays from Radarr's own copy", async () => {
+    films = [film(7, "Glass Orchard", true)]
+    requests = [{ id: 9, status: 1, type: "movie", media: { tmdbId: 3007 } }]
+    for (const ask of [{ title: "glass orchard" }, { request_id: "jellyseerr:9" }]) expect(await play(ask)).toMatchObject({ playable: true, title: "Glass Orchard", size_bytes: 700 })
+  })
+
+  it("a title that only comes close, or fits by what it is about, is offered and not played", async () => {
     films = [film(7, "Glass Orchard", true, { overview: "A lighthouse keeper grows apples." })]
-    expect(await play({ title: "that lighthouse film" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Glass Orchard", match: "subject" }] })
+    for (const [title, match] of [["orchard", "token"], ["glass orchrad", "fuzzy"], ["that lighthouse film", "subject"]]) expect(await play({ title }), title).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Glass Orchard", match }] })
+    films = [film(7, "Glass Orchard (2020)", true)]
+    expect(await play({ title: "glass orchard" })).toMatchObject({ playable: true })
+  })
+
+  it("a title Jellyseerr knows by another name plays through its request", async () => {
+    films = [film(7, "Glass Orchard", true)]
+    requests = [{ id: 9, status: 2, type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } }]
+    expect(await play({ title: "le verger de verre" })).toMatchObject({ playable: true, title: "Glass Orchard" })
+  })
+
+  it("a film and a show with one id are told apart by the title", async () => {
+    shows = [show(1, "Paper Lantern", 2, { tmdbId: 77 })]
+    films = [film(7, "Glass Orchard", true, { tmdbId: 77 })]
+    expect(await play({ title: "paper lantern", tmdb_id: 77 })).toMatchObject({ playable: true, kind: "series" })
   })
 
   it("says it couldn't check when a library didn't answer, and still plays what the others have", async () => {
@@ -130,18 +168,25 @@ describe("media MCP: playing what is on the shelf", () => {
     onJellyfin = [inJellyfin("j1", "Movie", "Glass Orchard", 55)]
     expect(await play({ title: "glass orchard" })).toMatchObject({ playable: true, notes: [expect.stringContaining("library_unavailable")] })
     expect(await play({ title: "salt road" })).toMatchObject({ playable: false, reason: "unknown_library_unreadable", next: null })
+    requests = [{ id: 9, status: 1, type: "movie", media: { tmdbId: 3007 } }]
+    expect(await play({ request_id: "jellyseerr:9" })).toMatchObject({ playable: false, reason: "unknown_library_unreadable" })
     down = ["jellyfin"]
+    requests = []
     shows = [show(1, "Paper Lantern", 3)]
+    films = [film(7, "Glass Orchard", false)]
     expect(await play({ title: "paper lantern" })).toMatchObject({ playable: true })
-    expect(await play({ title: "salt road" })).toMatchObject({ playable: false, reason: "unknown_library_unreadable" })
-    expect(await play({ tmdb_id: 4 })).toMatchObject({ playable: false, reason: "unknown_library_unreadable" })
+    for (const ask of [{ title: "salt road" }, { tmdb_id: 4 }, { title: "glass orchard" }]) expect(await play(ask), JSON.stringify(ask)).toMatchObject({ playable: false, reason: "unknown_library_unreadable" })
   })
 
-  it("plays with Jellyseerr down, unless a request id is all there is", async () => {
+  it("plays with Jellyseerr down, and with only a request id says it is down, not that nothing was requested", async () => {
     down = ["seerr"]
     shows = [show(1, "Paper Lantern", 3)]
-    expect(await play({ title: "paper lantern" })).toMatchObject({ playable: true, notes: [expect.stringContaining("requests_unavailable")] })
+    expect(await play({ title: "paper lantern" })).toMatchObject({ playable: true })
+    expect(await play({ title: "salt road" })).toMatchObject({ playable: false, reason: "not_on_shelf", notes: [expect.stringContaining("requests_unavailable")] })
+    await expect(play({ request_id: "jellyseerr:9" })).rejects.toThrow("jellyseerr returned 503")
+    down = []
     expect(await play({ request_id: "jellyseerr:9" })).toMatchObject({ playable: false, reason: "no_matching_request" })
+    expect(await play({ request_id: "jellyseerr:9", title: "paper lantern" })).toMatchObject({ playable: true })
   })
 
   it("a title none of them has is not on the shelf", async () => {
