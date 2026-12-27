@@ -80,11 +80,11 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
     silent("sonarr", "PUT")
     const hung = (await call(mod.mediaMonitor, monitor)).payload
     expect(hung).toMatchObject({ error: "sonarr_unreachable", retryable: false })
-    expect(hung.message).toContain("A change was sent before this and may be made already")
+    expect(hung.message).toContain("A change may have been made already")
     cutOff("sonarr", "PUT")
     const half = (await call(mod.mediaMonitor, monitor)).payload
     expect(half).toMatchObject({ error: "sonarr_reply_cut_short", retryable: false })
-    expect(half.message).toContain("A change was sent before this and may be made already")
+    expect(half.message).toContain("A change may have been made already")
   })
 
   it("a change that breaks off with no answer isn't offered again, and one that was refused is", async () => {
@@ -97,7 +97,7 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
   it("a question that fails after a change was made isn't a reason to make the change again", async () => {
     trouble = (_app, method, path, res) => { if (method !== "POST" || path !== "/api/v3/command") return false; res.statusCode = 503; res.end("{}"); return true }
     const { payload } = await call(async (a) => { await mod.mediaMonitor(a); return mod.mediaSearchNow({ kind: "series", service_id: 1 }) }, { ...monitor, search: false })
-    expect(payload).toMatchObject({ error: "sonarr_http_503", retryable: false, message: expect.stringContaining("A change was sent before this") })
+    expect(payload).toMatchObject({ error: "sonarr_http_503", retryable: false, message: expect.stringContaining("A change may have been made already") })
   })
 
   it("starts no change once it has said that nothing was changed, and answers once", async () => {

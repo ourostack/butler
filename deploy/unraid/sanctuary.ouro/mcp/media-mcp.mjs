@@ -4788,7 +4788,7 @@ export async function answerCall(fn, args, ms, reply) {
   const call = newCall()
   const answer = (body, isError) => { if (!call.over) reply({ ...(isError ? { isError } : {}), content: [{ type: "text", text: JSON.stringify(body, null, 1) }] }) }
   const fail = (e) => answer({ error: e.code ?? "tool_failed", retryable: !call.writes && /_(?:unreachable|slow|http_(?:429|5\d\d))$/u.test(e.code ?? ""),
-    message: call.writes ? `${e.message.replace(/\.$/u, "")}. A change was sent before this and may be made already, so look before asking for it again.` : e.message }, true)
+    message: call.writes ? `${e.message.replace(/\.$/u, "")}. A change may have been made already, so look before asking for it again.` : e.message }, true)
   const timer = setTimeout(() => { fail(outOfTime(call, ms)); call.over = true }, ms)
   try { answer(await calls.run(call, () => fn(args))) } catch (e) { fail(e) } finally { clearTimeout(timer) }
 }
