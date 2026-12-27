@@ -10,7 +10,7 @@ const { statSync, readFileSync, existsSync, homedir, execFileSync } = vi.hoisted
 
 const harness = vi.hoisted(() => ({ root: "/opt/ouro" }))
 
-const started = vi.hoisted(() => ({ pid: vi.fn() }))
+const started = vi.hoisted(() => ({ read: vi.fn() }))
 
 const packageManagement = vi.hoisted(() => ({
   resolve: vi.fn(),
@@ -31,11 +31,11 @@ vi.mock("../../../heart/daemon/sanctuary-bundle-migration", () => ({
 
 import { runContainerHealthcheck, runContainerHealthcheckMain } from "../../../heart/daemon/container-healthcheck"
 
-vi.mock("../../../products/telegram-started", () => ({ telegramStartedPid: started.pid }))
+vi.mock("../../../products/telegram-started", () => ({ telegramStarted: started.read }))
 
-/** What `ps` prints for these command lines: process 100 onwards, each up for a minute. */
-function ps(commands: string, telegram = "101 60"): string {
-  return commands.split("\n").filter(Boolean).map((args, index) => `  ${args.includes("telegram-entry") ? telegram : `${200 + index} 60`} ${args}\n`).join("")
+/** What `ps` prints for these command lines; his Telegram is process 101. */
+function ps(commands: string): string {
+  return commands.split("\n").filter(Boolean).map((args, index) => `  ${args.includes("telegram-entry") ? 101 : 200 + index} ${args}\n`).join("")
 }
 
 const NOW = 1_800_000_000_000
@@ -63,7 +63,7 @@ describe("container healthcheck", () => {
     readFileSync.mockReset().mockReturnValue(JSON.stringify(healthyState()))
     existsSync.mockReset().mockImplementation((value: string) => value !== "/home/ouro/AgentBundles/butler.ouro")
     execFileSync.mockReset().mockReturnValue(ps(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`))
-    started.pid.mockReset().mockReturnValue("101")
+    started.read.mockReset().mockReturnValue({ pid: "101", at: NOW - 60_000 })
     packageManagement.resolve.mockReset().mockReturnValue({ kind: "active", packageRoot: "/opt/ouro/deploy/unraid/sanctuary.ouro", agentRoot: "/home/ouro/AgentBundles/sanctuary.ouro", runtimePackageVersion: "0.1.0-alpha.798" })
     packageManagement.inspect.mockReset().mockReturnValue({ ok: true, data: { runtimePackageVersion: "0.1.0-alpha.798", packagedBundleVersion: "0.1.0-alpha.798", liveBundleVersion: "0.1.0-alpha.798", parity: "exact", mismatchCodes: [], journalState: "absent", ready: true, repair: { actor: "none", action: "none" } } })
     process.exitCode = undefined
@@ -81,7 +81,7 @@ describe("container healthcheck", () => {
 
   it("passes only for a fresh healthy PID-1 daemon with one managed Telegram and scheduler process", () => {
     expect(() => run()).not.toThrow()
-    expect(execFileSync).toHaveBeenCalledWith("ps", ["-eo", "pid=,etimes=,args="], { encoding: "utf8", timeout: 2_000 })
+    expect(execFileSync).toHaveBeenCalledWith("ps", ["-eo", "pid=,args="], { encoding: "utf8", timeout: 2_000 })
     expect(process.exitCode).toBeUndefined()
   })
 
@@ -119,17 +119,16 @@ describe("container healthcheck", () => {
   })
 
   it.each([
-    ["hasn't asked for messages since the container started", null, "101 60"],
-    ["replaced one that had finished starting and then exited", "99", "101 60"],
-    ["asked for messages only just now", "101", "101 9"],
-  ])("isn't healthy when his Telegram %s", (_what, pid, telegram) => {
-    started.pid.mockReturnValue(pid)
-    execFileSync.mockReturnValue(ps(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`, telegram))
+    ["hasn't asked for messages since the container started", null],
+    ["replaced one that had finished starting and then exited", { pid: "99", at: NOW - 60_000 }],
+    ["asked for messages only just now", { pid: "101", at: NOW - 9_999 }],
+  ])("isn't healthy when his Telegram %s", (_what, noted) => {
+    started.read.mockReturnValue(noted)
     expect(() => run()).toThrow(expect.objectContaining({ message: "managed Telegram sense has not finished starting", code: "unhealthy" }))
   })
 
-  it("is healthy once his Telegram has asked for messages and lasted ten seconds", () => {
-    execFileSync.mockReturnValue(ps(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`, "101 10"))
+  it.each([["ten seconds ago", NOW - 10_000], ["before the clock was set back", NOW + 3_600_000]])("is healthy when his Telegram first asked for messages %s", (_when, at) => {
+    started.read.mockReturnValue({ pid: "101", at })
     expect(() => run()).not.toThrow()
   })
 

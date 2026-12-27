@@ -15,8 +15,13 @@ export function noteTelegramStarted(transport: ButlerGatewayTransport, file = ST
       request: (method, body, signal) => {
         if (method === "getUpdates" && !noted) {
           noted = true
-          fs.writeFileSync(file, String(process.pid), { mode: 0o600 })
-          emitNervesEvent({ component: "senses", event: "senses.butler_telegram_started", message: "the Butler's Telegram finished starting", meta: { pid: process.pid } })
+          try {
+            fs.writeFileSync(file, String(process.pid), { mode: 0o600 })
+            emitNervesEvent({ component: "senses", event: "senses.butler_telegram_started", message: "the Butler's Telegram finished starting", meta: { pid: process.pid } })
+          } catch (error) {
+            // His Telegram works without the note; only the health check misses it.
+            emitNervesEvent({ level: "error", component: "senses", event: "senses.butler_telegram_started_error", message: "the Butler's Telegram finished starting but couldn't note it, so his health check fails", meta: { error: String(error) } })
+          }
         }
         return api.request(method, body, signal)
       },
@@ -25,7 +30,7 @@ export function noteTelegramStarted(transport: ButlerGatewayTransport, file = ST
   }
 }
 
-/** The process that last noted it had started, or null when none has since the container did. */
-export function telegramStartedPid(file = STARTED_FILE): string | null {
-  try { return fs.readFileSync(file, "utf8") } catch { return null }
+/** The process that last noted it had started, and when; null when none has since the container did. */
+export function telegramStarted(file = STARTED_FILE): { pid: string; at: number } | null {
+  try { return { pid: fs.readFileSync(file, "utf8"), at: fs.statSync(file).mtimeMs } } catch { return null }
 }
