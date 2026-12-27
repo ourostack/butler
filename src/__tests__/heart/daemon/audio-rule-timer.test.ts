@@ -28,29 +28,38 @@ describe("the audio rule's timer", () => {
   it("looks a minute after he starts, every ten minutes until the rule is up to date or off, then every hour", async () => {
     vi.useFakeTimers()
     const answers = ["busy", "failed", "unread", "elsewhere", "updated", "current", "busy", "off", "no-credentials", "no-media-tools"]
-    const look = vi.fn(async (_agentRoot: string, _settled: boolean) => answers.shift() ?? "off")
+    const look = vi.fn(async (_agentRoot: string, _settled: boolean) => {
+      const answer = answers.shift() ?? "off"
+      if (answer === "failed") throw new Error("out of memory")
+      return answer
+    })
     keepAudioRuleCurrent("/bundles/butler.ouro", look)
     const seen: number[] = []
-    for (let minute = 1; minute <= 41 + 60 * 5 + 10; minute++) {
+    for (let minute = 1; minute <= 41 + 60 * 6 + 10; minute++) {
       const before = look.mock.calls.length
       await vi.advanceTimersByTimeAsync(MINUTE)
       if (look.mock.calls.length > before) seen.push(minute)
     }
-    expect(seen).toEqual([1, 11, 21, 31, 41, 101, 161, 171, 231, 291, 351])
+    expect(seen).toEqual([1, 11, 21, 31, 41, 101, 161, 171, 231, 291, 351, 411])
     // The keys are compared until a look has found the rule up to date or off.
-    expect(look.mock.calls.map(([, settled]) => settled)).toEqual([false, false, false, false, false, true, true, true, true, true, true])
+    expect(look.mock.calls.map(([, settled]) => settled)).toEqual([false, false, false, false, false, true, true, true, true, true, true, true])
     expect(look.mock.calls[0]![0]).toBe("/bundles/butler.ouro")
   })
 
   it("starts with him, once his files are this release's", async () => {
     vi.useFakeTimers()
-    fs.mkdirSync(path.join(root, "bundles", "butler.ouro"), { recursive: true })
+    const looked = path.join(root, "looked")
+    agent(`require("node:fs").writeFileSync(${JSON.stringify(looked)}, "")`)
     const startup = product.startup!({ mode: "production", argv: ["node", "daemon-entry.js", "--package-managed-agent", "butler"], managedAgents: ["butler"], bundlesRoot: path.join(root, "bundles") })
     startup.preflight()
     expect(vi.getTimerCount()).toBe(0)
     startup.prepareManagedBundle()
     expect(prepared).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(1)
+    // It is his own media tools that look, in the folder he lives in.
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    vi.useRealTimers()
+    await vi.waitFor(() => { expect(fs.existsSync(looked)).toBe(true) }, { timeout: 20_000 })
   })
 
   it("runs the program behind his media tools, with its settings", async () => {
@@ -59,11 +68,13 @@ describe("the audio rule's timer", () => {
     expect(await lookAtAudioRule(agentRoot, true)).toBe(`hello ${root} --update-audio-rule --settled`)
   })
 
-  it("says so when there are no media tools, or they fail, and never throws", async () => {
+  it("says so when there are no media tools, or they fail", async () => {
     expect(await lookAtAudioRule(path.join(root, "nowhere"), false)).toBe("failed")
     expect(await lookAtAudioRule(agent("process.exit(3)"), false)).toBe("failed")
     expect(await lookAtAudioRule(agent(""), false)).toBe("failed")
     expect(await lookAtAudioRule(agent("", { command: path.join(root, "no-such-program") }), false)).toBe("failed")
+    // Node refuses to start this one at all. The timer looks again after that too.
+    await expect(lookAtAudioRule(agent("", { command: "" }), false)).rejects.toThrow()
     fs.writeFileSync(path.join(root, "agent.json"), "{}")
     expect(await lookAtAudioRule(root, false)).toBe("no-media-tools")
   })
