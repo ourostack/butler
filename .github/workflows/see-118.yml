@@ -50,7 +50,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: 95, scans: "on", steps: as-reported, take: no-rule, norule: "1" }
+          - { v: 95, scans: "off", steps: as-reported, take: 3 }
+          - { v: 96, scans: "off", steps: as-reported, take: 1 }
+          - { v: 96, scans: "off", steps: as-reported, take: 2 }
+          - { v: 96, scans: "on", steps: as-reported, take: 1 }
+          - { v: 96, scans: "off", steps: encoder-last, take: 1 }
+          - { v: 95, next: 96, scans: "off", steps: as-reported, take: 1 }
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:

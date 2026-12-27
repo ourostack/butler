@@ -66,7 +66,7 @@ const cred = `${W}/bundle/mcp/media-credentials.json`; fs.writeFileSync(cred, JS
 // ---- Sonarr and Radarr
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies")
 const copper = await addShow(990002, "Copper Lane"), strada = await addShow(990003, "Strada Lontana"), lantern = await addShow(990001, "Lantern Road")
-const film = {}; for (const [id, t] of [[770003, "Tin Compass"], [770004, "Il Faro Spento"], [770005, "The Glass Ferry"], [770006, "Blue Kite Hill"], [770001, "The Paper Harbour"], [770002, "Quiet Orchard"], [770007, "Amber Signal"], [770008, "Lago Nero"], [770009, "Harvest Bell"], [770010, "Cobalt Pier"], [770011, "Silver Monsoon"], [770012, "Willow Gate"], [770013, "Marble Coast"], [770014, "Winter Ferryman"], [770015, "Little Beacon"], [770016, "Stone Lantern"], [770017, "Night Tram"], [770018, "Oak Whistle"], [770019, "Paper Moth"]]) film[t] = await addFilm(id, t)
+const film = {}; for (const [id, t] of [[770003, "Tin Compass"], [770004, "Il Faro Spento"], [770005, "The Glass Ferry"], [770006, "Blue Kite Hill"], [770001, "The Paper Harbour"], [770002, "Quiet Orchard"], [770007, "Amber Signal"], [770008, "Lago Nero"], [770009, "Harvest Bell"], [770010, "Cobalt Pier"], [770011, "Silver Monsoon"], [770012, "Willow Gate"], [770013, "Marble Coast"], [770014, "Winter Ferryman"], [770015, "Little Beacon"], [770016, "Stone Lantern"], [770017, "Night Tram"], [770018, "Oak Whistle"], [770019, "Paper Moth"], [770020, "Grey Heron"], [770021, "Red Kettle"], [770022, "Notte Lunga"], [770023, "Sera Quieta"]]) film[t] = await addFilm(id, t)
 await until("episodes", async () => (await sonarr(`/episode?seriesId=${copper.id}`)).length === 12 && (await sonarr(`/episode?seriesId=${strada.id}`)).length === 2)
 for (const [app] of [[sonarr], [radarr]]) { const c = await app("/config/mediamanagement"); await app(`/config/mediamanagement/${c.id}`, { method: "PUT", body: { ...c, setPermissionsLinux: true, chmodFolder: "777" } }) }
 const before = {}
@@ -139,6 +139,10 @@ const news = {
   "Night.Tram.2024.1080p.WEB-DL.H264-SEE": { codec: "libx264", audio: [["fra"], ["ita"], ["eng"]], subs: [["fra"], ["ita"], ["eng"]] }, // two dubs
   "Oak.Whistle.2024.1080p.WEB-DL.H264-SEE": { codec: "libx264", audio: [["ita"], ["eng"], ["eng", "Director commentary"]], subs: [["ita"], ["eng"]] }, // a dub and a commentary
   [L("12")]: { codec: "libx264", rate: "16M", audio: [["ita"], ["eng"]], subs: [["ita", true], ["eng"]] }, // an episode that comes out smaller
+  "Grey.Heron.2024.1080p.WEB-DL.H264-SEE": { codec: "libx264", audio: [["ita", "Main"], ["eng", "Commentary"]] }, // a commentary by its name alone, in an mkv
+  "Red.Kettle.2024.1080p.WEB-DL.H264-SEE": { codec: "libx264", audio: [["ita"], ["eng", "Notes one", true], ["eng", "Notes two", true]] }, // two commentaries, by their flags
+  "Notte.Lunga.2024.1080p.WEB-DL.H264-SEE": { codec: "libx264", audio: [["eng"], ["ita"]] }, // an Italian film that arrived with its dub first
+  "Sera.Quieta.2024.1080p.WEB-DL.H264-SEE": { codec: "libx264", audio: [["ita"], ["eng"]], subs: [["ita"], ["eng"]] }, // an Italian film whose subtitles nobody marked
   [BEACON]: { ext: "mp4", audio: [["ita", "Main"], ["eng", "Commentary"]], rate: "250k" }, // the same as an mp4, too small for a re-encode
   [FERRY]: { codec: "libx264", audio: [["ita"], ["eng", "Extra", true]] }, // its only English is a commentary by its flag alone, which the reorder step clears
   [COAST]: { ext: "mp4", codec: "libx264", audio: [["ita", "Main"], ["eng", "Commentary"]] }, // its only English is a commentary, and ffmpeg can't see that in an mp4
@@ -171,7 +175,7 @@ for (const i of await items()) { const m = (await http(`${J}/Items/${i.Id}/Playb
 console.log(label); console.table(list.sort((a, b) => a.file.localeCompare(b.file))); return list }
 out.jellyfin = await starts("as they came through")
 // ---- does Unmanic's next library scan bring back a re-encode that was thrown away?
-const SHOWN = [BEACON, FERRY, COAST, GATE, NERO, MONSOON, PIER, "Amber.Signal.2024.1080p.WEB-DL.H264-SEE", "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE", "Stone.Lantern.2024.1080p.WEB-DL.H264-SEE", "Night.Tram.2024.1080p.WEB-DL.H264-SEE", "Oak.Whistle.2024.1080p.WEB-DL.H264-SEE"]
+const SHOWN = [BEACON, FERRY, COAST, GATE, NERO, MONSOON, PIER, "Amber.Signal.2024.1080p.WEB-DL.H264-SEE", "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE", "Stone.Lantern.2024.1080p.WEB-DL.H264-SEE", "Night.Tram.2024.1080p.WEB-DL.H264-SEE", "Oak.Whistle.2024.1080p.WEB-DL.H264-SEE", "Grey.Heron.2024.1080p.WEB-DL.H264-SEE", "Red.Kettle.2024.1080p.WEB-DL.H264-SEE", "Notte.Lunga.2024.1080p.WEB-DL.H264-SEE", "Sera.Quieta.2024.1080p.WEB-DL.H264-SEE"]
 for (const l of (await U("/settings/libraries")).libraries) { const { library_config } = await U("/settings/library/read", { id: l.id }); await U("/settings/library/write", { library_config: { ...library_config, enable_scanner: true } }) }
 for (const nth of ["first", "second"]) {
   await U("/pending/rescan", {}); await sleep(30000); await idle(); compare(`H. the films after Unmanic's ${nth} library scan`, SHOWN)
