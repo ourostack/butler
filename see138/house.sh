@@ -22,6 +22,6 @@ curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh;
 curl -sS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8788/sent
 LOG=/srv/install.txt; : > $LOG
 answer() { while (($# > 0)); do for _ in $(seq 900); do ! grep -qF -- "$1" $LOG || break; sleep 0.5; done; sleep 0.4; [ "$1" != "send it any message" ] || { curl -sS -o /dev/null -d '{"text":"hello"}' http://127.0.0.1:8788/say; shift 2; continue; }; printf '%s\n' "$2"; shift 2; done; }
-answer "Your first name" Robin "call itself" Butler "household or server" "Lantern House" "Anthropic API key (" sk-ant-not-a-real-key "Telegram bot token (" 1:not-a-real-token "send it any message" - "Is that you" y \
+answer "Your first name" Robin "call itself" Butler "household or server" "Lantern House" "Anthropic API key (" sk-ant-not-a-real-key "Telegram bot token (" 1:not-a-real-token-only-a-stand-in "send it any message" - "Is that you" y \
   | env "PATH=/srv/shims:/usr/local/bin:$PATH" script -qfec "bash /tmp/ouro-butler-install.sh --version $V" /dev/null 2>&1 | tee $LOG
 grep -q 'is running. Say hello' $LOG
