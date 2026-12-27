@@ -207,13 +207,22 @@ describe("runHouseSweep queue findings", () => {
       row(2, "Holiday.Photos.zip", { trackedDownloadState: "downloading", statusMessages: [{ title: "x", messages: ["Download wasn't grabbed by Radarr and not in a category, Skipping."] }] }),
       row(3, "Some.Linux.iso", { trackedDownloadState: "downloading", sizeleft: 5, status: "warning", errorMessage: "stalled" }),
     ]
-    const report = await sweep({}, { radarr: { queue: [row(1, "Quiet.Orchard.2024.1080p", { trackedDownloadState: "importBlocked", ...mismatch }), ...theirs] }, sonarr: { queue: [row(4, "Lantern.Road.S01", { trackedDownloadState: "importFailed", ...mismatch }), ...theirs] } })
+    const report = await sweep({}, { radarr: { queue: [row(1, "Quiet.Orchard.2024.1080p", { trackedDownloadState: "importBlocked", ...mismatch }), ...theirs] }, sonarr: { queue: [row(4, "Lantern.Road.S01", { trackedDownloadState: "importBlocked", trackedDownloadStatus: "ok" }), ...theirs] } })
     expect(report.findings.map((f) => [f.id, f.next, f.fix, f.summary]).sort()).toEqual([
-      ["imports:radarr:1", "owner", undefined, "Quiet.Orchard.2024.1080p is downloaded, but no film in Radarr matches it, so it can't be added to the library"],
-      ["imports:sonarr:4", "owner", undefined, "Lantern.Road.S01 is downloaded, but no show in Sonarr matches it, so it can't be added to the library"],
+      ["imports:radarr:1", "owner", undefined, "Quiet.Orchard.2024.1080p is downloaded, but Radarr can't match it to a film it has, so it can't be added to the library: Movie title mismatch, automatic import is not possible. Manual Import required."],
+      ["imports:sonarr:4", "owner", undefined, "Lantern.Road.S01 is downloaded, but Sonarr can't match it to a show it has, so it can't be added to the library"],
     ])
     expect(report.queue).toEqual({ radarr: { total: 1, stalled: 0, importProblems: 1 }, sonarr: { total: 1, stalled: 0, importProblems: 1 } })
     expect(report.house.under_way).toEqual([])
+  })
+  it("puts many downloads that match nothing in one line, and tells it again only when they change", async () => {
+    const queue = (count: number) => Array.from({ length: count }, (_, i) => ({ id: i + 1, downloadId: `D${i}`, title: `Release.${i + 1}`, size: 10, sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked" }))
+    const lines = async (rows: object[]) => (await sweep({}, { radarr: { queue: rows } })).findings
+    expect(await lines(queue(3))).toHaveLength(3)
+    const five = await lines(queue(5))
+    expect(five.map((f) => [f.id, f.next, f.summary])).toEqual([["imports:radarr:unmatched", "owner", "5 finished downloads can't be added to the library, because Radarr can't match them to a film it has: Release.1, Release.2, Release.3 and 2 more"]])
+    expect((await lines(queue(5).reverse()))[0]!.fingerprint).toBe(five[0]!.fingerprint)
+    expect((await lines(queue(6)))[0]!.fingerprint).not.toBe(five[0]!.fingerprint)
   })
   it("asks Sonarr and Radarr for the downloads that match nothing they have", async () => {
     const asked: string[] = []

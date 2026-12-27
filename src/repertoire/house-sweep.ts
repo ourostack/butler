@@ -235,6 +235,9 @@ const subjectOf = (service: "sonarr" | "radarr", item: Dict): number | null => n
  */
 const leftBehind = (item: Dict): boolean => ["importblocked", "importfailed"].includes(lower(item.trackedDownloadState))
 
+/** Past this many of those, one line covers them all: an app that shares its download category with others can't match any of theirs. */
+const UNMATCHED_NAMED = 3
+
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
@@ -278,6 +281,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
   const testDownloads = testDownloadIds(grabsPayload)
   const toldDownloads = new Set<string>()
+  const unmatched: { id: string; refs: { service: "sonarr" | "radarr"; queueId: number }; release: string; problem: string | null }[] = []
   for (const item of items) {
     const queueId = num(item.id)
     if (queueId === null) continue
@@ -311,7 +315,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (importBlocked) {
       const id = `imports:${service}:${firstId}`
       if (subjectId === null) {
-        findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${release} is downloaded, but no ${service === "sonarr" ? "show in Sonarr" : "film in Radarr"} matches it, so it can't be added to the library`, fingerprint: fingerprintOf(id, "unmatched") })
+        unmatched.push({ id, refs, release, problem })
         continue
       }
       const shelf = shelfOf(rows, service, onShelf)
@@ -326,6 +330,14 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
       summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
     })
+  }
+  const [app, kind] = service === "sonarr" ? ["Sonarr", "show"] : ["Radarr", "film"]
+  if (unmatched.length <= UNMATCHED_NAMED) {
+    for (const { id, refs, release, problem } of unmatched) findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${release} is downloaded, but ${app} can't match it to a ${kind} it has, so it can't be added to the library${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, "unmatched") })
+  } else {
+    const id = `imports:${service}:unmatched`
+    const named = unmatched.slice(0, UNMATCHED_NAMED).map((one) => one.release).join(", ")
+    findings.push({ id, area: "imports", severity: "warn", next: "owner", refs: unmatched[0]!.refs, summary: `${unmatched.length} finished downloads can't be added to the library, because ${app} can't match them to a ${kind} it has: ${named} and ${unmatched.length - UNMATCHED_NAMED} more`, fingerprint: fingerprintOf(id, unmatched.map((one) => one.id).sort().join()) })
   }
 
   // Monitored but missing, and not already on its way.
