@@ -95,7 +95,7 @@ async function req(base, path, { key, header = "X-Api-Key", method = "GET", body
   if (res.status === 204) return null
   // Sonarr/Radarr answer some DELETEs with 200 and an empty body; that is success, not a parse failure.
   const raw = await res.text().catch((e) => {
-    // The app has already taken a change by now, so only a question is safe to ask again as it was.
+    // The app may have made the change already, so only a GET is offered again. Unmanic's questions are POSTs, and count as changes here.
     throw new ServiceError(`${serviceOf(base)}_${method === "GET" ? "unreachable" : "reply_cut_short"}`, `${serviceOf(base)} started to answer and didn't finish: ${reasonOf(e)}`)
   })
   return raw.trim() ? JSON.parse(raw) : null
