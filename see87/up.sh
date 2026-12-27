@@ -16,6 +16,7 @@ docker pull -q "$IMG"
 AGENT=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$IMG" | sed -n 's/.*"--package-managed-agent","\([^"]*\)".*/\1/p')
 docker create --name stage "$IMG" >/dev/null
 docker cp -q stage:/opt/ouro/deploy/unraid "$W/unraid"
+if [ "${COPY:-released}" = changed ]; then cp "$HERE/media-mcp.mjs" "$W/unraid/sanctuary.ouro/mcp/media-mcp.mjs"; echo "with the changed media-mcp.mjs: $(sha256sum "$HERE/media-mcp.mjs")" | tee -a "$W/out/which-copy.txt"; fi
 cp -r "$W/unraid/sanctuary.ouro" "$W/bundle"
 cat > "$W/bundle/mcp/media-credentials.json" <<J
 {"sonarr":{"url":"http://sonarr:8989","apiKey":"0123456789abcdef0123456789abcdef"},"radarr":{"url":"http://radarr:7878","apiKey":"0123456789abcdef0123456789abcdef"},"jellyseerr":{"url":"http://meta:5055","apiKey":"x"},"unmanic":{"url":"http://unmanic:8888"}}

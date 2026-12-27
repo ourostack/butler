@@ -1,7 +1,8 @@
 // Issue 80: a real Unmanic 0.4.0 set up as the report describes, with real Sonarr, Radarr and Jellyfin. MODE old: no rule to set.
 import fs from "node:fs"
 import { addFilm, addShow, ask, command, HERE, http, radarr, say, setupArr, sh, show, sleep, sonarr, until, W } from "./lib.mjs"
-const MODE = process.argv[2]
+const CHANGED = process.env.COPY === "changed", SCANS = process.env.SCANS === "on", LAST = process.env.STEPS === "encoder-last"
+console.log({ copy: process.env.COPY, scans: process.env.SCANS, steps: process.env.STEPS })
 const out = {}
 // ---- films and episodes with made-up tracks
 const D = 60, freq = { ita: 200, eng: 440, fra: 600, tgl: 700, und: 800 }
@@ -10,7 +11,7 @@ function make(file, { codec = "libx265", rate = "900k", audio, subs = [] }) {
   audio.forEach(([l]) => a.push("-f", "lavfi", "-i", `sine=f=${freq[l]}:d=${D}`))
   const srt = `${W}/files/s.srt`; fs.writeFileSync(srt, "1\n00:00:01,000 --> 00:00:05,000\nun cartello\n"); subs.forEach(() => a.push("-i", srt))
   for (let i = 0; i < 1 + audio.length + subs.length; i++) a.push("-map", String(i))
-  a.push("-c:v", codec, "-preset", "ultrafast", "-b:v", rate, "-c:a", "aac", "-b:a", "96k", "-c:s", "srt", "-disposition:a", "0")
+  a.push("-c:v", codec, "-preset", "ultrafast", "-b:v", rate, "-c:a", "aac", "-b:a", "96k", ...(subs.length ? ["-c:s", "srt"] : []), "-disposition:a", "0")
   audio.forEach(([l, title], i) => { if (l !== "und") a.push(`-metadata:s:a:${i}`, `language=${l}`); if (title) a.push(`-metadata:s:a:${i}`, `title=${title}`) })
   subs.forEach(([l, forced], i) => a.push(`-metadata:s:s:${i}`, `language=${l}`, `-disposition:s:${i}`, forced ? "forced" : "0"))
   sh("ffmpeg", [...a, file])
@@ -21,7 +22,7 @@ function tracks(file) {
   const md5 = sh("ffmpeg", ["-v", "error", "-i", file, "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"]).trim()
   return { size: fs.statSync(file).size, video: s.filter((x) => x.codec_type === "video").map((x) => x.codec_name).join(), video_md5: md5.slice(4, 16), audio: s.filter((x) => x.codec_type === "audio").map((x) => `${x.tags?.language ?? "untagged"}${x.tags?.title ? ` "${x.tags.title}"` : ""}${x.disposition.default ? " (default)" : ""}`), subtitles: s.filter((x) => x.codec_type === "subtitle").map((x) => `${x.tags?.language}${x.disposition.forced ? " forced" : ""}${x.disposition.default ? " default" : ""}`) }
 }
-const find = (dir, part) => { for (const e of fs.readdirSync(dir, { recursive: true })) if (e.includes(part) && e.endsWith(".mkv")) return `${dir}/${e}`; return null }
+const find = (dir, part) => { for (const e of fs.readdirSync(dir, { recursive: true })) if (e.includes(part) && /\.(mkv|mp4)$/.test(e)) return `${dir}/${e}`; return null }
 // ---- Unmanic, set up as in the report
 const U = (p, body) => http(`http://unmanic:8888/unmanic/api/v2${p}`, body === undefined ? {} : { method: "POST", body })
 await until("Unmanic", () => U("/version/read"), { tries: 80 }); console.log("Unmanic", (await U("/version/read")).version)
@@ -32,7 +33,7 @@ for (const id of PL) {
   const body = Buffer.concat([Buffer.from(`--see\r\nContent-Disposition: form-data; name="fileName"; filename="${f.name}"\r\nContent-Type: application/zip\r\n\r\n`), zip, Buffer.from("\r\n--see--\r\n")])
   await until(`plugin ${f.name}`, async () => { const r = await fetch("http://unmanic:8888/unmanic/api/v2/upload/plugin/file", { method: "POST", headers: { "Content-Type": "multipart/form-data" }, body }); console.log("plugin", f.name, r.status); return r.ok }, { tries: 10 })
 }
-const lib = async (id, name, path) => U("/settings/library/write", { library_config: { id, name, path, enable_scanner: false, enable_inotify: true, priority_score: 0, tags: [], locked: false, enable_remote_only: false }, plugins: { enabled_plugins: PL.map((plugin_id) => ({ library_id: id, plugin_id, name: plugin_id, description: "", icon: "", has_config: false })) } })
+const lib = async (id, name, path) => U("/settings/library/write", { library_config: { id, name, path, enable_scanner: SCANS, enable_inotify: true, priority_score: 0, tags: [], locked: false, enable_remote_only: false }, plugins: { enabled_plugins: PL.map((plugin_id) => ({ library_id: id, plugin_id, name: plugin_id, description: "", icon: "", has_config: false })) } })
 // Unmanic takes a moment to know a plugin it was just given
 const made = async () => (await U("/settings/libraries")).libraries.some((l) => l.name === "Movies")
 await until("the TV library", async () => { await lib(1, "TV Shows", "/library/tv"); return true }, { tries: 10 }); await until("the film library", async () => { if (!(await made())) await lib(0, "Movies", "/library/movies"); return made() }, { tries: 10 })
@@ -40,10 +41,10 @@ const libs = (await U("/settings/libraries")).libraries; console.log("libraries"
 const set = async (plugin_id, library_id, values) => { const { settings } = await U("/plugins/info", { plugin_id, library_id }); for (const s of settings) if (s.key in values) s.value = values[s.key]; await U("/plugins/settings/update", { plugin_id, library_id, settings }) }
 for (const { id } of libs) {
   await set("ignore_under_size", id, { minimum_file_size: "4MB" })
-  await set("video_transcoder", id, { video_codec: "hevc", video_encoder: "libx265", mode: "standard", preset: "ultrafast", constant_quality_scale: id === 1 ? "8" : "36" }) // episodes come out bigger, films smaller
+  await set("video_transcoder", id, { video_codec: "hevc", video_encoder: "libx265", mode: "standard", preset: "ultrafast", constant_quality_scale: id === 1 ? "8" : "36", ...(LAST && id !== 1 ? { keep_container: false, dest_container: "mkv" } : {}) }) // episodes come out bigger, films smaller
   await set("reorder_audio_streams_by_language", id, { "Search String": "eng" })
   await set("reject_files_larger_than_original", id, { if_end_result_file_is_still_larger_mark_as_ignore: true })
-  const order = { "library_management.file_test": PL, "worker.process": ["video_transcoder", "reorder_audio_streams_by_language", "reject_files_larger_than_original"], "postprocessor.file_move": ["reject_files_larger_than_original"] }
+  const order = { "library_management.file_test": PL, "worker.process": LAST ? ["reorder_audio_streams_by_language", "reject_files_larger_than_original", "video_transcoder"] : ["video_transcoder", "reorder_audio_streams_by_language", "reject_files_larger_than_original"], "postprocessor.file_move": ["reject_files_larger_than_original"] }
   for (const [plugin_type, want] of Object.entries(order)) {
     const { results } = await U("/plugins/flow", { library_id: id, plugin_type }); const by = Object.fromEntries(results.map((r) => [r.plugin_id, r]))
     const plugin_flow = want.filter((w) => by[w]).map((w) => by[w]); await U("/plugins/flow/save", { library_id: id, plugin_type, plugin_flow })
@@ -65,7 +66,7 @@ const cred = `${W}/bundle/mcp/media-credentials.json`; fs.writeFileSync(cred, JS
 // ---- Sonarr and Radarr
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies")
 const copper = await addShow(990002, "Copper Lane"), strada = await addShow(990003, "Strada Lontana"), lantern = await addShow(990001, "Lantern Road")
-const film = {}; for (const [id, t] of [[770003, "Tin Compass"], [770004, "Il Faro Spento"], [770005, "The Glass Ferry"], [770006, "Blue Kite Hill"], [770001, "The Paper Harbour"], [770002, "Quiet Orchard"], [770007, "Amber Signal"]]) film[t] = await addFilm(id, t)
+const film = {}; for (const [id, t] of [[770003, "Tin Compass"], [770004, "Il Faro Spento"], [770005, "The Glass Ferry"], [770006, "Blue Kite Hill"], [770001, "The Paper Harbour"], [770002, "Quiet Orchard"], [770007, "Amber Signal"], [770008, "Lago Nero"], [770009, "Harvest Bell"], [770010, "Cobalt Pier"]]) film[t] = await addFilm(id, t)
 await until("episodes", async () => (await sonarr(`/episode?seriesId=${copper.id}`)).length === 12 && (await sonarr(`/episode?seriesId=${strada.id}`)).length === 2)
 for (const [app] of [[sonarr], [radarr]]) { const c = await app("/config/mediamanagement"); await app(`/config/mediamanagement/${c.id}`, { method: "PUT", body: { ...c, setPermissionsLinux: true, chmodFolder: "777" } }) }
 const before = {}
@@ -74,7 +75,7 @@ const shelfFile = (name) => { const [dir] = spot(name); const ep = /S\d\dE\d\d/.
 // A new file arrives as it does at home: it lands in the downloads folder, and Sonarr or Radarr moves it onto the shelf.
 async function arrive(names) {
   for (const [name, spec] of Object.entries(names)) {
-    fs.mkdirSync(`${W}/downloads/${name}`, { recursive: true }); const f = `${W}/downloads/${name}/${name}.mkv`
+    fs.mkdirSync(`${W}/downloads/${name}`, { recursive: true }); const f = `${W}/downloads/${name}/${name}.${spec.ext ?? "mkv"}`
     make(f, spec); before[name] = tracks(f); sh("chmod", ["-R", "777", `${W}/downloads/${name}`])
     const [, app, cmd] = spot(name); await command(app, { name: cmd, path: `/downloads/${name}`, importMode: "Move" })
     const s = await until(`${name} on the shelf`, () => shelfFile(name), { tries: 20, soft: true }); console.log(`${name}: ${s ? "imported" : "NOT imported"}`)
@@ -99,6 +100,12 @@ compare("A. no rule: a large episode, a small one and a large film, Italian firs
 const h = await history(); if (h[0]) console.log((await log(h[h.length - 1])).split("\n").filter((l) => /reset|original|cache file|runner|stream|size/i.test(l)).slice(0, 40).join("\n"))
 console.log("Unmanic's marks:\n" + marks())
 
+// ---- a film that came while nobody watched the shelf: still H.264, so Unmanic would re-encode it if it looked
+const BELL = "Harvest.Bell.2024.1080p.WEB-DL.H264-SEE", NERO = "Lago.Nero.2024.1080p.WEB-DL.H264-SEE", PIER = "Cobalt.Pier.2024.1080p.WEB-DL.H264-SEE"
+const films = libs.find((l) => l.name === "Movies").id
+const watch = async (enable_inotify) => { const { library_config } = await U("/settings/library/read", { id: films }); await U("/settings/library/write", { library_config: { ...library_config, enable_inotify } }); await sleep(20000) }
+if (!SCANS) { await watch(false); await arrive({ [BELL]: { ...big, codec: "libx264" } }); await sleep(20000); await watch(true); await idle(); compare("A2. a film nobody looked at", [BELL]) }
+
 // ---- the Butler sets the rule
 say("B. the Butler's tool")
 const words = "strip the wrong audio and make English the default"
@@ -122,8 +129,11 @@ const news = {
   "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE": { ...big, codec: "libx264" }, // re-encoded smaller, and the audio as well
   "Amber.Signal.2024.1080p.WEB-DL.H264-SEE": { codec: "libx264", audio: [["eng"]], subs: [["ita"], ["eng"]] }, // audio already right; only a re-encode, and no subtitle marked
   "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE": { ...small, codec: "libx264" }, // small: its audio only, no re-encode
+  [NERO]: { ...big, codec: "libx264" }, // made in Italy, and due a re-encode
+  [PIER]: { ext: "mp4", codec: "libx264", audio: [["ita"], ["eng"]] }, // another kind of file, due a re-encode
 }
 await arrive(news); await sleep(15000); await idle()
+if (SCANS) for (const nth of [1, 2]) { await U("/pending/rescan", {}); await sleep(30000); await idle(); console.log("library scan", nth, "done") }
 compare(on ? "C. with the rule: new files" : "C. no rule could be set: new files", Object.keys(news)); const C = out[on ? "C. with the rule: new files" : "C. no rule could be set: new files"]
 for (const t of await history()) if (/S01E05|S01E06|Harbour|Orchard/.test(t.task_label)) console.log(`-- ${t.task_label}: ` + [...new Set((await log(t)).split("\n").filter((l) => /^(Resetting|  - (Original|Cache) File|ffmpeg )/.test(l)).map((l) => l.slice(0, 260)))].join("\n   ")); console.log("Unmanic's marks:\n" + marks())
 if (on) {
@@ -133,18 +143,22 @@ if (on) {
   await sleep(15000); await idle()
   compare("E. the first three after fix_shelf", [L("01"), L("02"), "Tin.Compass.2024.1080p.WEB-DL.x265-SEE"])
 }
+// ---- how often each file went through the encoder
+const encodes = {}; for (const t of await history()) { const l = await log(t); encodes[t.task_label] = (encodes[t.task_label] ?? 0) + (l.match(/ffmpeg [^\n]*libx265/g) ?? []).length }
+say("times each file was encoded"); show(encodes)
+if (on && !SCANS) compare("E2. the film nobody looked at, after fix_shelf", [BELL])
 // ---- what Jellyfin starts with, for a person with no language preference
 say("F. what Jellyfin starts with")
 const none = { EnableInternetProviders: false, TypeOptions: [] }
 for (const [n, t, p] of [["TV", "tvshows", "/media/tv"], ["Films", "movies", "/media/movies"]]) await http(`${J}/Library/VirtualFolders?name=${n}&collectionType=${t}&paths=${encodeURIComponent(p)}&refreshLibrary=true`, { method: "POST", body: { LibraryOptions: { ...none, PathInfos: [{ Path: p }] } }, headers: T })
 const items = async () => (await http(`${J}/Items?userId=${login.User.Id}&recursive=true&includeItemTypes=Episode,Movie&fields=Path,MediaStreams`, { headers: T })).Items
-await until("Jellyfin to read the files", async () => { const i = await items(); return i.length >= 19 && i.every((x) => x.MediaStreams?.length) }, { tries: 60, soft: true })
+await until("Jellyfin to read the files", async () => { const i = await items(); return i.length >= (SCANS ? 21 : 22) && i.every((x) => x.MediaStreams?.length) }, { tries: 60, soft: true })
 async function starts(label) { const list = []
 for (const i of await items()) { const m = (await http(`${J}/Items/${i.Id}/PlaybackInfo?userId=${login.User.Id}`, { method: "POST", body: {}, headers: T })).MediaSources[0]; const l = (n) => { const s = m.MediaStreams.find((x) => x.Index === n && x.Type !== "Video"); return s ? `${s.Language ?? "untagged"}${s.Title ? ` "${s.Title}"` : ""}${s.IsForced ? " forced" : ""}` : "none" }; list.push({ file: m.Path.split("/").pop(), audio: l(m.DefaultAudioStreamIndex), subtitle: l(m.DefaultSubtitleStreamIndex) }) }
 console.log(label); console.table(list.sort((a, b) => a.file.localeCompare(b.file))); return list }
 out.jellyfin = await starts("as they came through")
 // ---- does Unmanic's next library scan bring back a re-encode that was thrown away?
-const SHOWN = ["Amber.Signal.2024.1080p.WEB-DL.H264-SEE", "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE"]
+const SHOWN = [NERO, PIER, "Amber.Signal.2024.1080p.WEB-DL.H264-SEE", "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE"]
 for (const l of (await U("/settings/libraries")).libraries) { const { library_config } = await U("/settings/library/read", { id: l.id }); await U("/settings/library/write", { library_config: { ...library_config, enable_scanner: true } }) }
 for (const nth of ["first", "second"]) {
   await U("/pending/rescan", {}); await sleep(30000); await idle(); compare(`H. the films after Unmanic's ${nth} library scan`, SHOWN)
@@ -158,18 +172,32 @@ if (on) {
 fs.writeFileSync(`${W}/out/audio.json`, JSON.stringify(out, null, 1))
 
 // ---- what each release was expected to show; the run is red only when it shows something else
-const v = +(await import("./lib.mjs")).env.IMG.split(".").pop(), works = v >= 86
+const v = +(await import("./lib.mjs")).env.IMG.split(".").pop(), works = true
 const a1 = (n) => C[n]?.after.audio?.map((x) => x.replace(" (default)", "")).join(), j = (part) => { const x = out.jellyfin.find((f) => f.file.includes(part)); return `${x?.audio}/${x?.subtitle}` }, H = "The.Paper.Harbour.2024.1080p.WEB-DL.H264-SEE", Q = "Quiet.Orchard.2024.1080p.WEB-DL.H264-SEE", R = "Lantern.Road.S01E01.1080p.WEB-DL.x265-SEE"
 const saw = {
   "the Butler can set the rule": on,
   "large episode: English only": a1(L("03")) === "eng", "small episode": a1(L("04")) === "eng", "first file of a new show": a1(R) === "eng",
   "large film": a1(H) === "eng" && H in C, "small film, not re-encoded": a1(Q) === "eng" && C[Q].same_picture,
-  "Jellyfin starts them in English with no forced subtitle": ["S01E03", "S01E04", "Lantern", "Harbour", "Orchard"].every((x) => j(x) === "eng/none"),
+  "Jellyfin starts them in English with no forced subtitle": ["S01E03", "S01E04", "Lantern", "Orchard"].every((x) => j(x) === "eng/none"),
+}
+const inFilms = (t) => fs.readdirSync(`${W}/media/movies`, { recursive: true }).filter((e) => e.includes(t) && /\.(mkv|mp4|part|avi)$|-audio$/.test(e)), enc = (n) => Object.entries(encodes).filter(([k]) => k.includes(n)).reduce((x, [, c]) => x + c, 0)
+const AMBER = "Amber.Signal.2024.1080p.WEB-DL.H264-SEE", E2 = out["E2. the film nobody looked at, after fix_shelf"]?.[BELL]
+// What #116 and the rest of #80 are about: wrong on the released copy with scans off.
+const fixedNow = {
+  "116: the large film keeps its re-encode and is English only": C[H].after.video === "hevc" && a1(H) === "eng", "116: so does the mp4": C[PIER].after.video === "hevc" && a1(PIER) === "eng",
+  "116: the large film was encoded once": enc("Harbour") === 1,
+  "80: Jellyfin opens the re-encoded film with no subtitle": j("Amber") === "eng/none" && C[AMBER].after.video === "hevc",
+  "small files never went to the encoder": enc("Orchard") === 0 && enc("S01E03") === 0 && enc("S01E04") === 0,
 }
 const always = {
   "a re-encode that came out bigger is turned down": C[L("05")].same_picture && C[L("06")].same_picture, "commentary kept": C[L("07")].after.audio.some((x) => x.includes("commentary")),
   "untagged kept": C[L("08")].after.audio.length === 2 && C[L("09")].after.audio.includes("untagged"), "foreign, unclear and no-English titles untouched": Object.keys(C).filter((n) => /Strada|Faro|Ferry|Kite/.test(n)).every((n) => C[n].before.audio.length === C[n].after.audio.length && C[n].same_picture),
+  "an Italian film due a re-encode gets it and keeps its own audio": C[NERO].after.video === "hevc" && C[NERO].after.audio.length === 2 && j("Lago").startsWith("ita/"),
+  "one file per film": Object.keys(film).every((t) => inFilms(t.replace(/^The /, "")).length === 1 || (SCANS && t === "Harvest Bell")),
+  "every subtitle still there": [H, Q, AMBER, NERO, L("03"), L("05")].every((n) => C[n].after.subtitles?.length === C[n].before.subtitles?.length),
+  ...(E2 ? { "fix_shelf changed the audio only": E2.same_picture && E2.after.audio.length === 1 } : {}),
+  ...(CHANGED ? { "library scans change none of it": SHOWN.every((n) => out[`H. the films after Unmanic's second library scan`][n].after.video_md5 === C[n].after.video_md5) } : {}),
 }
 console.log("a different fault: the re-encode of the large film is", C[H].after.video === "hevc" ? "kept" : "thrown away")
-say(`alpha.${v}`); show({ ...saw, ...always }); const wrong = [...Object.entries(saw).filter(([, ok]) => ok !== works), ...Object.entries(always).filter(([, ok]) => !ok)]
+say(`alpha.${v}`); show({ ...saw, ...always, ...fixedNow }); const wrong = [...(CHANGED ? Object.entries(fixedNow).filter(([, ok]) => !ok) : SCANS || LAST ? [] : Object.values(fixedNow).some((ok) => ok) ? [["the released copy already does part of this", fixedNow]] : []), ...Object.entries(saw).filter(([, ok]) => ok !== works), ...Object.entries(always).filter(([, ok]) => !ok)]
 console.log(wrong.length ? `NOT AS EXPECTED: ${JSON.stringify(wrong)}` : "as expected for this release"); process.exitCode = wrong.length ? 1 : 0

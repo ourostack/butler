@@ -1,0 +1,39 @@
+name: try-116
+on:
+  push:
+    branches: [drift-remote-drain/try-116]
+permissions:
+  contents: read
+jobs:
+  audio:
+    name: ${{ matrix.copy }} copy, scans ${{ matrix.scans }}, ${{ matrix.steps }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { copy: released, scans: "off", steps: as-reported }
+          - { copy: released, scans: "on", steps: as-reported }
+          - { copy: changed, scans: "off", steps: as-reported }
+          - { copy: changed, scans: "on", steps: as-reported }
+          - { copy: changed, scans: "off", steps: encoder-last }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      COPY: ${{ matrix.copy }}
+      SCANS: ${{ matrix.scans }}
+      STEPS: ${{ matrix.steps }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see87/up.sh 91 sonarr radarr unmanic jellyfin
+      - name: Look
+        run: sudo -E env "PATH=$PATH" node see87/audio.mjs
+      - name: What the apps logged
+        if: always()
+        run: |
+          for c in unmanic sonarr radarr; do echo "== $c"; docker logs "$c" 2>&1 | grep -iE 'warn|error|exception|traceback' | tail -30; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.copy }}-${{ matrix.scans }}-${{ matrix.steps }}", path: /srv/see/out }
