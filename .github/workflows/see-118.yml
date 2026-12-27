@@ -1,0 +1,55 @@
+name: see-118
+on:
+  push:
+    branches: [slugger-mini-butler-118/see-118]
+permissions:
+  contents: read
+jobs:
+  queue:
+    if: contains(github.event.head_commit.message, '[queue]')
+    name: queue on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [91, 95] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see118/up.sh ${{ matrix.v }} sonarr radarr qbit
+      - run: sudo -E env "PATH=$PATH" node see118/queue.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "queue-${{ matrix.v }}", path: /srv/see/out }
+  audio:
+    if: contains(github.event.head_commit.message, '[audio]')
+    name: audio on alpha.${{ matrix.v }}${{ matrix.next && ' then ' }}${{ matrix.next }}, scans ${{ matrix.scans }}, ${{ matrix.steps }}, take ${{ matrix.take }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { v: 93, scans: "off", steps: as-reported, take: 1 }
+          - { v: 93, scans: "off", steps: as-reported, take: 2 }
+          - { v: 95, scans: "off", steps: as-reported, take: 1 }
+          - { v: 95, scans: "off", steps: as-reported, take: 2 }
+          - { v: 95, scans: "on", steps: as-reported, take: 1 }
+          - { v: 95, scans: "off", steps: encoder-last, take: 1 }
+          - { v: 93, next: 95, scans: "off", steps: as-reported, take: 1 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      SCANS: ${{ matrix.scans }}
+      STEPS: ${{ matrix.steps }}
+      NEXT: ${{ matrix.next }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see118/up.sh ${{ matrix.v }} sonarr radarr unmanic jellyfin
+      - run: sudo -E env "PATH=$PATH" node see118/audio.mjs
+      - name: What the apps logged
+        if: always()
+        run: for c in unmanic sonarr radarr; do echo "== $c"; docker logs "$c" 2>&1 | grep -iE 'warn|error|exception|traceback' | tail -30; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "audio-${{ matrix.v }}-${{ matrix.next }}-${{ matrix.scans }}-${{ matrix.steps }}-${{ matrix.take }}", path: /srv/see/out }

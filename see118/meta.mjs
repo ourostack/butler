@@ -1,0 +1,30 @@
+// Stand-in for the title catalogues (Sonarr's and Radarr's, and TMDB as Jellyseerr passes it on), and a file server for torrents.
+import http from "node:http"; import https from "node:https"; import fs from "node:fs"
+const eps = (show, list) => list.map(([s, e, t], i) => ({ tvdbShowId: show, tvdbId: show * 100 + i + 1, seasonNumber: s, episodeNumber: e, title: t, airDate: `2025-01-${String(i + 1).padStart(2, "0")}`, airDateUtc: `2025-01-${String(i + 1).padStart(2, "0")}T02:00:00Z`, runtime: 3, overview: "" }))
+const show = (id, tmdbId, title, lang, list) => ({ tvdbId: id, tmdbId, title, overview: title, slug: title.toLowerCase().replaceAll(" ", "-"), originalCountry: lang === "ita" ? "ita" : "usa", originalLanguage: lang, language: "eng", firstAired: "2025-01-01", lastAired: "2025-01-20", status: "Ended", runtime: 3, network: "None", genres: ["Drama"], rating: { count: 1, value: "7" }, alternativeTitles: [], actors: [], images: [], malIds: [], aniListIds: [], seasons: [...new Set(list.map((x) => x[0]))].map((seasonNumber) => ({ seasonNumber, images: [] })), episodes: eps(id, list) })
+const shows = [
+  show(990001, 880001, "Lantern Road", "eng", [[1, 1, "The Gate"], [1, 2, "The Frost"], [1, 3, "The Well"], [1, 4, "The Orchard Wall"], [1, 5, "The Ferry Bell"], [1, 6, "The Long Table"], [1, 7, "The Blue Door"], [1, 8, "The Last Lamp"], [2, 1, "The Return"], [2, 2, "The Quarry"]]),
+  show(990002, 880002, "Copper Lane", "eng", Array.from({ length: 12 }, (_, i) => [1, i + 1, `Chapter ${"ABCDEFGHIJKL"[i]}`])),
+  show(990003, 880003, "Strada Lontana", "ita", [[1, 1, "Il Ponte"], [1, 2, "La Riva"]]),
+]
+const film = (id, title, lang, tmdbLang = lang) => ({ tmdbLang, TmdbId: id, ImdbId: null, Title: title, Overview: title, Tagline: "", OriginalTitle: title, OriginalLanguage: lang, TitleSlug: String(id), Runtime: 3, Popularity: 1, Year: 2024, InCinema: "2024-02-01T00:00:00Z", DigitalRelease: "2024-04-01T00:00:00Z", PhysicalRelease: null, Images: [], Ratings: [], MovieRatings: { Tmdb: { Count: 1, Value: 7, Type: "User" } }, Genres: ["Drama"], Keywords: [], Collection: null, Homepage: "", YoutubeTrailerId: "", AlternativeTitles: [], Translations: [], Studio: "None", Certifications: [], Credits: { Cast: [], Crew: [] }, Recommendations: [], Status: "Released" })
+const films = [film(770001, "The Paper Harbour", "en"), film(770002, "Quiet Orchard", "en"), film(770003, "Tin Compass", "en"), film(770004, "Il Faro Spento", "it"), film(770005, "The Glass Ferry", "en"), film(770006, "Blue Kite Hill", "en", "tl"), film(770008, "Lago Nero", "it"), film(770009, "Harvest Bell", "en"), film(770010, "Cobalt Pier", "en"), film(770011, "Silver Monsoon", "en", "tl"), film(770012, "Willow Gate", "it"), film(770013, "Marble Coast", "en"), film(770014, "Winter Ferryman", "en"), film(770015, "Little Beacon", "en"), film(770007, "Amber Signal", "en"), film(770016, "Stone Lantern", "en"), film(770017, "Night Tram", "en"), film(770018, "Oak Whistle", "en"), film(770019, "Paper Moth", "en")]
+const send = (res, code, body) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)) }
+const handler = (port) => (req, res) => {
+  const p = new URL(req.url, "http://x").pathname; let m
+  console.log(port, req.method, req.headers.host, req.url)
+  if ((m = p.match(/^\/v1\/tvdb\/shows\/en\/(\d+)$/))) { const s = shows.find((x) => x.tvdbId === +m[1]); return s ? send(res, 200, s) : send(res, 404, {}) }
+  if (/\/v1\/movie\/bulk/.test(p)) { let b = ""; req.on("data", (d) => b += d).on("end", () => send(res, 200, films.filter((f) => JSON.parse(b || "[]").includes(f.TmdbId)))); return }
+  if ((m = p.match(/^\/v1\/movie\/(\d+)$/))) { const f = films.find((x) => x.TmdbId === +m[1]); return f ? send(res, 200, f) : send(res, 404, {}) }
+  if ((m = p.match(/^\/api\/v1\/movie\/(\d+)$/))) { const f = films.find((x) => x.TmdbId === +m[1]); return f ? send(res, 200, { id: f.TmdbId, title: f.Title, originalLanguage: f.tmdbLang }) : send(res, 404, {}) }
+  if ((m = p.match(/^\/api\/v1\/tv\/(\d+)$/))) { const s = shows.find((x) => x.tmdbId === +m[1]); return s ? send(res, 200, { id: s.tmdbId, name: s.title, originalLanguage: { eng: "en", ita: "it" }[s.originalLanguage] }) : send(res, 404, {}) }
+  if (/^\/api\/v1\/(search|request)/.test(p)) return send(res, 200, { page: 1, totalPages: 1, totalResults: 0, results: [], pageInfo: { pages: 1, results: 0 } })
+  if (p.startsWith("/files/")) {
+    const f = "/files/" + decodeURIComponent(p.slice(7)); if (f.includes("..") || !fs.existsSync(f)) return send(res, 404, {})
+    const size = fs.statSync(f).size; const r = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? ""); const a = r ? +r[1] : 0; const b = r && r[2] ? +r[2] : size - 1
+    res.writeHead(r ? 206 : 200, { "Content-Type": "application/octet-stream", "Content-Length": b - a + 1, "Accept-Ranges": "bytes", ...(r ? { "Content-Range": `bytes ${a}-${b}/${size}` } : {}) }); return fs.createReadStream(f, { start: a, end: b }).pipe(res)
+  }
+  send(res, 404, {})
+}
+https.createServer({ key: fs.readFileSync("/tls/key.pem"), cert: fs.readFileSync("/tls/cert.pem") }, handler(443)).listen(443)
+http.createServer(handler(5055)).listen(5055)
