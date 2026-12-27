@@ -375,7 +375,8 @@ describe("media MCP: the language a title starts in", () => {
 
     it.each(["The Kite Show S02E02", "the kite show s2e2", "The Kite Show 2x02", "The Kite Show season 2", "The Kite Show, season 2, episode 2", "The Kite Show season two episode two", "The Kite Show - S02",
       "episode 2 of The Kite Show", "season 2 episode 2 of the kite show", "The Kite Show 2019", "The Kite Show (2019) S02E02", "Kite Shwo S02E02",
-      "The Kite Show (S02E02)", "The Kite Show [S02E02]", "The Kite Show S02E02?", "The Kite Show [2019]", "2019 The Kite Show", "The.Kite.Show.S02E02"])("finds it for %s", async (query) => {
+      "The Kite Show (S02E02)", "The Kite Show [S02E02]", "The Kite Show S02E02?", "The Kite Show [2019]", "2019 The Kite Show", "The.Kite.Show.S02E02",
+      "The Kite Show second season", "2nd season of The Kite Show", "second episode of The Kite Show", "The Kite Show episodes 1 and 2", "The Kite Show from 2019", "The Kite Show '19", "The.Kite.Show.S02E02.1080p.WEB.h264"])("finds it for %s", async (query) => {
       const answer = await search(query)
       expect(answer.library_matches[0]).toMatchObject({ title: "The Kite Show", service_id: 191, has_file: true })
       expect(answer.before_saying_ready).toContain("S02E02 starts in Italian")
