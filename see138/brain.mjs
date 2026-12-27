@@ -29,11 +29,19 @@ function decide(body) {
   if (!have.has(step.name) && !calls.some((c) => c.name === "find_tools" && JSON.stringify(c.input).includes(step.name))) { if (have.has("find_tools")) return { name: "find_tools", args: { query: `select:${step.name}` }, why: plan.when }; if (!all.has(step.name)) return { ...end(`I have no tool ${step.name}.`), why: "no such tool" } }
   return { name: step.name, args: fill(step.args ?? {}), why: plan.when, wait: step.wait ?? (done.length === 0 ? plan.wait : 0) }
 }
+// A healthy Unraid server, so nothing about the server itself wakes him.
+const C = { containers: [{ id: "srv:1", names: ["/ouro-butler"], state: "RUNNING", status: "Up 2 hours", autoStart: true }] }
+const healthy = (q) => /SanctuaryStorage/.test(q) ? { vars: { id: "srv" }, array: { state: "STARTED", capacity: { kilobytes: { used: "4000000000", free: "6000000000", total: "10000000000" } } }, shares: [{ id: "srv:media", name: "media", used: 4000000000, free: 6000000000, size: 10000000000 }], docker: C }
+  : /SanctuaryDisks/.test(q) ? { disks: [{ id: "srv:disk1", name: "disk1", smartStatus: "PASSED", temperature: 34 }], array: { parityCheckStatus: { status: "COMPLETED", date: new Date(Date.now() - 5 * 864e5).toISOString(), duration: 40000, errors: 0, progress: 100, correcting: false, paused: false, running: false } } }
+  : /ParityHistory/.test(q) ? { parityHistory: [{ date: new Date(Date.now() - 5 * 864e5).toISOString(), errors: 0, status: "COMPLETED" }] }
+  : /SanctuaryNotifications/.test(q) ? { notifications: { list: [] } }
+  : /SanctuarySystem/.test(q) ? { vars: { id: "srv", name: "tower", version: "7.1.0" }, info: { time: new Date().toISOString(), os: { uptime: 864000 }, versions: { core: { unraid: "7.1.0", api: "4.0.0" } } }, array: { state: "STARTED" } }
+  : { docker: C }
 http.createServer((req, res) => {
   let b = ""; req.on("data", (d) => b += d).on("end", async () => {
     let body = {}; try { body = JSON.parse(b || "{}") } catch {}
     if (req.method !== "POST") { res.writeHead(200, { "Content-Type": "application/json" }); return res.end('{"ok":true,"data":[]}') }
-    if (req.url.includes("graphql")) { log({ graphql: String(b).slice(0, 300) }); res.writeHead(200, { "Content-Type": "application/json" }); return res.end('{"data":{"docker":{"containers":[{"id":"1","names":["/ouro-butler"],"state":"RUNNING","status":"Up"}]}}}') }
+    if (req.url.includes("graphql")) { log({ graphql: String(b).slice(0, 300) }); res.writeHead(200, { "Content-Type": "application/json" }); return res.end(JSON.stringify({ data: healthy(String(b)) })) }
     const id = ++n, d = body.stream ? decide(body) : { say: "pong" }
     if (body.stream) log({ id, model: body.model, tools: body.tools?.length, last: flat(body.messages?.filter((x) => x.role === "user" && flat(x.content).trim()).at(-1)?.content).slice(-160), got: (Array.isArray(body.messages?.at(-1)?.content) ? body.messages.at(-1).content : []).filter((x) => x.type === "tool_result").map((x) => JSON.stringify(x.content).slice(0, 700)), told_of_folders: JSON.stringify([body.system, body.messages]).includes("When Robin shares the TV and film folders") || JSON.stringify([body.system, body.messages]).includes("shares the TV and film folders with me"), does: d.name ?? "text", args: d.args, why: d.why })
     if (d.wait) await sleep(d.wait * 1000)

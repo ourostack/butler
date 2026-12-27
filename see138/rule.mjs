@@ -12,7 +12,7 @@ const finish = async () => { fs.writeFileSync(`${W}/out/rule.json`, JSON.stringi
 process.on("uncaughtException", async (e) => { console.error(e); await finish(); process.exit(1) })
 let q = 0
 async function owner(words, args) {
-  const mark = `Question ${++q}.`, n = (await sent()).length; fs.writeFileSync("/srv/brain/plan.json", JSON.stringify([{ when: mark.replace(".", "\\."), steps: [{ name: "media_audio_rule", args }], say: `Answer ${q}: $RESULT` }]))
+  const mark = `Question ${++q}.`, n = (await sent()).length; fs.writeFileSync("/srv/brain/plan.json", JSON.stringify([{ when: mark.replace(".", "\\."), steps: args ? [{ name: "media_audio_rule", args }] : [], say: args ? `Answer ${q}: $RESULT` : `Answer ${q}: Very well, thank you.` }]))
   await fetch("http://127.0.0.1:8788/say", { method: "POST", body: JSON.stringify({ text: `${mark} ${words}` }) })
   const m = await until("his answer", async () => (await sent()).slice(n).find((x) => x.text.includes(`Answer ${q}:`)), { tries: 80, soft: true }); return m?.text ?? `no answer: ${JSON.stringify((await sent()).slice(n)).slice(0, 500)}`
 }
@@ -57,7 +57,13 @@ if (how === "busy" || how === "down") {
   fact(`the rule changed while ${how === "busy" ? "the film was waiting" : "Unmanic was down"}`, await wait(12))
   if (how === "down") { sh("docker", ["start", "unmanic"]); await until("Unmanic's workers", async () => (await U("/workers/status")).workers_status.length > 0, { tries: 80 }) } else { for (const w of (await U("/workers/status")).workers_status) await U("/workers/worker/resume", { worker_id: w.id }).catch((e) => console.log(String(e))); await idle(); fact('"Night Tram", which was waiting, has', tracks(shelf("Night Tram"))) }
 }
-fact("the rule's files changed", await wait(how === "off" ? 13 : 25)); fact("the rule's files in Unmanic", stamp()); fact("Unmanic lists", await plugins()); fact("on in", await libs())
+if (how === "asked" || how === "quiet") {
+  // A film that comes soon after the update, before he has done anything.
+  await sleep(180000); fact("3 min after the update the rule's files are", stamp()); await through("3 min after the update", [["Little Beacon", ONLY]])
+  if (how === "asked") { const at = Date.now(); fact("the owner writes about something else, and he says", await owner("hello, how are you today?", null)); fact("the rule's files changed after that message", `${await wait(15)}; the message was ${Math.round((at - t0) / 60000)} min after the update`) }
+  else { fact("nobody writes to him, and the rule's files changed", await wait(75)); await through("after all that time", [["Red Kettle", ONLY]]) }
+}
+fact("the rule's files changed", await wait(how === "asked" || how === "quiet" ? 1 : how === "off" ? 13 : 25)); fact("the rule's files in Unmanic", stamp()); fact("Unmanic lists", await plugins()); fact("on in", await libs())
 fact("he says, when asked", await owner("is the audio rule on?", { action: "read" }))
 await through("after the update", [["Marble Coast", DUB], ["Grey Heron", ONLY]])
 const once = stamp(); sh("docker", ["restart", "ouro-butler"]); await sleep(5000); await healthy(); await sleep(60000); fact("still the same files after he restarts", String(stamp() === once))
