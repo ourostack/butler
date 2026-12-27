@@ -16,6 +16,15 @@ const films = [film(770001, "The Paper Harbour", "en"), film(770002, "Quiet Orch
   film(770008, "Amber Signals", "en"), film(770009, "Silver Mill", "en"), film(770010, "Silver Gate", "en"), film(770011, "Silver Oak", "en"), { ...film(770012, "Lost Weather", "en"), Overview: "A travelling theatre of marionettes crosses the mountains." }]
 const send = (res, code, body) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)) }
 shows.find((x) => x.tvdbId === 990002).overview = "Two sisters keep a repair shop."
+// For issues 185 to 192: titles that differ by country, by a word or a number, and episodes that haven't aired yet. eps: [season, episode, days from today].
+const day = (d) => new Date(Date.now() + d * 864e5).toISOString()
+const later = (id, tmdb, title, year, list) => { const s = show(id, tmdb, title, "eng", list.map(([a, b]) => [a, b, `Part ${a}.${b}`])); s.firstAired = `${year}-01-01`; s.status = "Continuing"; s.episodes.forEach((e, i) => { const d = list[i][2]; if (d !== undefined) { e.airDate = day(d).slice(0, 10); e.airDateUtc = day(d) } }); return s }
+shows.push(
+  later(990020, 880020, "Marble Street", 2025, [[1, 1], [1, 2], [1, 3], [1, 4], [1, 5], [1, 6], [1, 7], [1, 12, 7]]),
+  later(990021, 880021, "Bright Harbour (UK)", 2001, [[1, 1], [1, 2]]), later(990022, 880022, "Bright Harbour (US)", 2005, [[1, 1], [7, 1], [7, 2]]),
+  later(990023, 880023, "Comet Wars The Long Siege", 2008, [[1, 1], [1, 2]]), later(990024, 880024, "Winter Ferry", 2020, [[1, 1], [1, 2]]),
+  later(990025, 880025, "Ember Vale", 2019, [[1, 1], [1, 2]]), later(990026, 880026, "Answer 1988", 2015, [[1, 1], [1, 2]]), later(990027, 880027, "Answer", 2012, [[1, 1], [1, 2]]))
+films.push(film(770020, "Winter Season 2", "en"), film(770021, "Iron Race 2000", "en"), film(770022, "Paper Runner 2049", "en"), film(770023, "Paper Runner", "en"), film(770024, "Marble Streets", "en"), film(770025, "Ember Valley", "en"))
 const handler = (port) => (req, res) => {
   const p = new URL(req.url, "http://x").pathname; let m
   console.log(port, req.method, req.headers.host, req.url)

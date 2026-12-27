@@ -327,3 +327,34 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "search-${{ matrix.v }}", path: /srv/see/out }
+  episode:
+    if: contains(github.event.head_commit.message, '[episode]')
+    name: a title with an episode on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [125, 129]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see110/pull.sh node:22-bookworm-slim lscr.io/linuxserver/sonarr:latest lscr.io/linuxserver/radarr:latest jellyfin/jellyfin:10.11.11
+      - run: see87/up.sh ${{ matrix.v }} sonarr radarr jellyfin
+      - name: Look
+        timeout-minutes: 45
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see110/episode.mjs 2>&1 | tee look.txt
+      - name: Logs
+        if: always()
+        run: |
+          { echo "### alpha.${{ matrix.v }}"; echo '```'; cat /srv/see/out/which-copy.txt; grep -A400 '### In short' look.txt || tail -30 look.txt; echo '```'; } | cut -c1-1200 >> "$GITHUB_STEP_SUMMARY"
+          sudo cp look.txt /srv/see/out/ || true
+          docker logs extra 2>&1 | sudo tee /srv/see/out/requests.txt >/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "episode-${{ matrix.v }}", path: /srv/see/out }
