@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest"
 import { useRelationshipRoles } from "../test-helpers/relationship-roles"
 
 useRelationshipRoles()
@@ -174,6 +174,28 @@ describe("media MCP: the owner's audio rule", () => {
     await expect(mod.mediaAudioRule({ kind: "movie", service_id: 1 })).rejects.toThrow("reset")
   })
 
+  it("stops at five missing files in a row, asks for no rescans, and still says what it queued", async () => {
+    await set()
+    sessions = []
+    const shelf = films.splice(0, films.length, ...["A", "B", "C", "D", "E", "F"].map((name, n) => film(20 + n, `Film ${name}`, "ita/eng")))
+    unmanic.wants.add("/library/tv/Show/Season 1/e1.mkv")
+    for (const f of films) unmanic.gone.add(`/library/movies/${f.title}/${f.title}.mkv`)
+    onTestFinished(() => { films.splice(0, films.length, ...shelf) })
+    const fix = (more: object) => mod.mediaAudioRule({ action: "fix_shelf", owner_words: OWNER, ...more })
+    expect((await fix({})).message).not.toContain("queued")
+    const out = await fix({ dry_run: false })
+    expect(out).toMatchObject({ result: "shelf_not_seen", files: [{ file: "Show/Season 1/e1.mkv" }], not_looked_at: 1, message: expect.stringContaining("queued before that") })
+    expect(commands).toEqual([])
+    expect(readFileSync(auditPath, "utf8")).toContain("Show/Season 1/e1.mkv")
+  })
+
+  it("says so when Unmanic didn't move the step", async () => {
+    await set()
+    unmanic.flow[1]!["worker.process"] = ["encoder", "reorder", "reject_files_larger_than_original", RULE]
+    unmanic.ignoreWrite = true
+    expect(await set()).toMatchObject({ result: "not_in_force" })
+  })
+
   it("packs the plugin into a zip Python opens", async () => {
     await set()
     const path = join(mkdtempSync(join(tmpdir(), "zip-")), "p.zip")
@@ -289,6 +311,10 @@ describe("the audio plugin", () => {
     const dir = mkdtempSync(join(tmpdir(), "audio-plugin-"))
     mkdirSync(join(dir, "unmanic/libs/unplugins"), { recursive: true })
     writeFileSync(join(dir, "unmanic/libs/unplugins/settings.py"), "class PluginSettings:\n    def __init__(self, library_id=None): pass\n    def get_setting(self, key): return self.settings[key]\n    def get_profile_directory(self): return '.'\n")
+    writeFileSync(join(dir, "unmanic/libs/unplugins/__init__.py"), `reorder = {"Search String": "eng", "use_radarr": False, "use_sonarr": False}
+class PluginExecutor:
+    def get_plugin_settings(self, plugin_id, library_id=None): return reorder, {}
+`)
     // Unmanic's own way to run its steps. "others" is what each step after this plugin answers: True, False or nothing.
     writeFileSync(join(dir, "unmanic/libs/plugins.py"), `others = []
 reorders = False
@@ -297,6 +323,7 @@ size_step = lambda data: True
 class PluginsHandler:
     def get_enabled_plugin_modules_by_type(self, step, library_id=None):
         if step == "postprocessor.file_move": return [{"plugin_id": i} for i in movers]
+        if step == "worker.process": return [{"plugin_id": "reorder_audio_streams_by_language"}] if reorders else []
         assert step == "library_management.file_test"
         return [{"plugin_id": "household_audio_rule"}] + [{"plugin_id": i} for i in range(len(others))] + ([{"plugin_id": "reorder_audio_streams_by_language"}] if reorders else [])
     def exec_plugin_runner(self, data, plugin_id, step):
@@ -308,7 +335,7 @@ class PluginsHandler:
         return True
 `)
     writeFileSync(join(dir, "rule.py"), AUDIO_RULE_PLUGIN)
-    run = (code) => JSON.parse(execFileSync("python3", ["-c", `import json, os, rule, unmanic.libs.plugins as steps\n${code}`], { cwd: dir, encoding: "utf8" }))
+    run = (code) => JSON.parse(execFileSync("python3", ["-c", `import json, os, rule, unmanic.libs.plugins as steps\nimport unmanic.libs.unplugins; steps.unplugins = unmanic.libs.unplugins\n${code}`], { cwd: dir, encoding: "utf8" }))
   })
   const plan = (...streams: unknown[]) => run(`found = rule.plan(json.loads(r'''${JSON.stringify(streams)}'''))\nprint(json.dumps(found and {k: [s["index"] for s in v] for k, v in found.items()}))`)
 
@@ -377,10 +404,10 @@ for TMDB in ("tl", None):
     out.append(message("l/Film One/a.mkv"))
 rule.ask = lambda url, key: [{"path": "/x/Film One", "tmdbId": 0, "originalLanguage": {"name": "English"}}]
 out.append(message("l/Film One/a.mkv"))
-print(json.dumps(out))`)).toEqual([[true, ["Audio: keep eng; remove ita; foreign subtitles to quieten: 1"]], [false, ["Audio: left alone, original language Italian"]], [null, []],
+print(json.dumps(out))`)).toEqual([[true, ["Audio: keep eng; remove ita; foreign subtitles to quieten: 1"]], [null, ["Audio: left alone, original language Italian"]], [null, []],
       // Sonarr and Radarr say English when they don't know.
-      [false, ["Audio: left alone, original language unclear, TMDB says tl"]], [null, ["Audio: left alone, original language not known, a service didn't answer"]],
-      [false, ["Audio: left alone, original language unclear, not on TMDB"]]])
+      [null, ["Audio: left alone, original language unclear, TMDB says tl"]], [null, ["Audio: left alone, original language not known, a service didn't answer"]],
+      [null, ["Audio: left alone, original language unclear, not on TMDB"]]])
   })
 
   // What each way of handing the fixed file back does to the shelf file.
@@ -496,7 +523,8 @@ rule.subprocess.run = ffmpeg`],
     expect(left).toBe("the re-encoded film")
   })
   // An Italian film as it came, and as Unmanic's reorder step and encoder leave it.
-  const italian = `rule.ask = lambda url, key: [{"path": "/x/Film One", "originalLanguage": {"name": "Italian"}}]
+  const italian = `steps.reorders = True
+rule.ask = lambda url, key: [{"path": "/x/Film One", "originalLanguage": {"name": "Italian"}}]
 picture, ita, eng = streams[0], {**streams[1], "disposition": {}}, streams[2]
 sign, full = streams[3], {**streams[3], "index": 4, "tags": {"language": "eng"}, "disposition": {}}
 on = {"disposition": {"default": 1}}
@@ -523,6 +551,8 @@ rule.probe = lambda path: {"streams": came if path == source else right if "fixe
   })
   it.each([
     ["it came out as it came", "encoded = came"],
+    ["two of its tracks can't be told apart", "came = [picture, ita, {**ita, 'index': 5, 'tags': {'language': 'ita', 'title': 'Commento'}}, eng]\nencoded = [picture, eng, ita, {**ita, 'index': 5}]"],
+    ["the reorder step follows the original language", "steps.unplugins.reorder['use_radarr'] = True\ncame = [picture, {**eng, **on}, ita, full]\nencoded = [picture, {**ita, **on}, eng, full]"],
     ["a track was added", "encoded = encoded + [{**eng, 'index': 5}]"],
     ["a track changed language", "encoded[1] = {**eng, 'tags': {'language': 'fre'}}"],
     ["a subtitle was dropped", "encoded = encoded[:-1]"],
@@ -536,6 +566,32 @@ rule.probe = lambda path: {"streams": came if path == source else right if "fixe
     expect(reencode(`${foreign}\nsteps.others = [None]`)[0]).toBe(false)
     expect(reencode(foreign)[0]).toBeNull() // the encoder wants it too
     expect(reencode("steps.reorders = True")[0]).toBe(true)
+  })
+  it("tells tracks in one language apart by title, because the reorder step also looks for eng in titles", () => {
+    const [, , made, moved] = reencode(`${italian}
+titled = lambda track, index, title: {**track, "index": index, "tags": {**track["tags"], "title": title}}
+main, talk = titled(ita, 1, "Main"), titled(ita, 3, "Commentary by the sound engineer")
+came, encoded = [picture, {**main, **on}, eng, talk], [picture, {**eng, "index": 1, **on}, {**talk, "index": 2}, {**main, "index": 3}]
+right = came`)
+    expect(made[0].join(" ")).toContain("-map 0:3 -map 0:1 -map 0:2 -map 0:s?")
+    expect(moved.copy_file).toBe(true)
+  })
+  it("gives untagged tracks their order back by title", () => {
+    const [, , made] = reencode(`${italian}
+named = lambda index, title, **more: {**ita, "index": index, "tags": {"title": title}, **more}
+came, encoded = [picture, named(1, "Italian", **on), named(2, "English")], [picture, named(1, "English", **on), named(2, "Italian")]
+right = came`)
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
+  })
+  it("only switches the subtitle off where the reorder step follows the original language", () => {
+    const [, , made] = reencode(`${italian}\nsteps.unplugins.reorder["use_radarr"] = True\ncame, right = [picture, eng, ita, sign, full], [picture, {**ita, **on}, eng, sign, full]\nencoded = [picture, {**ita, **on, "index": 1}, {**eng, "index": 2}, {**sign, **on}, full]`)
+    expect(made[0].join(" ")).toContain("-map 0:1 -map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default -disposition:s:0 -default -default_mode")
+  })
+  it("doesn't let the reorder step alone take a file whose only English is a commentary", () => {
+    const commentary = `steps.reorders, steps.others = True, [None]\nstreams = [streams[0], streams[1], {**streams[2], "tags": {"language": "eng", "title": "Commentary"}}]\nrule.probe = lambda path: {"streams": streams, "format": {"duration": "60"}}`
+    expect(reencode(commentary)[0]).toBe(false)
+    expect(reencode(`${commentary}\nsteps.others = [True]`)[0]).toBeNull()
+    expect(reencode(`${commentary}\nsteps.unplugins.reorder["use_sonarr"] = True`)[0]).toBeNull()
   })
   it("asks Unmanic's own size step first, so a bigger re-encode is turned down and the original's audio is fixed", () => {
     // The step puts the original back over the bigger result; what is fixed then is that.
