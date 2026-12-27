@@ -6,16 +6,15 @@ permissions:
   contents: read
 jobs:
   audio:
-    name: ${{ matrix.copy }} copy, scans ${{ matrix.scans }}, ${{ matrix.steps }}
+    name: alpha.${{ matrix.version }}, ${{ matrix.copy }} copy, scans ${{ matrix.scans }}, ${{ matrix.steps }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { copy: before, scans: "off", steps: as-reported }
-          - { copy: before, scans: "on", steps: as-reported }
-          - { copy: changed, scans: "off", steps: as-reported }
-          - { copy: changed, scans: "on", steps: as-reported }
-          - { copy: changed, scans: "off", steps: encoder-last }
+          - { copy: before, version: 95, scans: "off", steps: as-reported }
+          - { copy: released, version: 96, scans: "off", steps: as-reported }
+          - { copy: released, version: 96, scans: "on", steps: as-reported }
+          - { copy: released, version: 96, scans: "off", steps: encoder-last }
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:

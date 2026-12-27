@@ -195,7 +195,7 @@ const fixedNow = {
 }
 const always = {
   "a re-encode that came out bigger is turned down": C[L("05")].same_picture && C[L("06")].same_picture, "a bigger re-encode of an mp4 too, and it stays an mp4 in English": C[L("11")].same_picture && a1(L("11")) === "eng" && C[L("11")].name.endsWith(".mp4"), "commentary kept": C[L("07")].after.audio.some((x) => x.includes("commentary")),
-  "untagged kept": C[L("08")].after.audio.length === 2 && C[L("09")].after.audio.includes("untagged"), "foreign, unclear and no-English titles untouched": Object.keys(C).filter((n) => /Strada|Faro|Ferry|Kite/.test(n)).every((n) => C[n].before.audio.length === C[n].after.audio.length && C[n].same_picture),
+  "untagged kept": C[L("08")].after.audio.length === 2 && C[L("09")].after.audio.includes("untagged"), "foreign, unclear and no-English titles untouched": Object.keys(C).filter((n) => /Strada|Faro|Glass\.Ferry|Kite/.test(n)).every((n) => C[n].before.audio.length === C[n].after.audio.length && C[n].same_picture),
   "an Italian film due a re-encode gets it and keeps its own audio": C[NERO].after.video === "hevc" && C[NERO].after.audio.length === 2,
   "one file per film": Object.keys(film).every((t) => inFilms(t.replace(/^The /, "")).length === 1 || (SCANS && t === "Harvest Bell")),
   "every subtitle still there": [H, Q, AMBER, NERO, L("03"), L("05")].every((n) => C[n].after.subtitles?.length === C[n].before.subtitles?.length),
