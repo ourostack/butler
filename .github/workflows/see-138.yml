@@ -46,3 +46,35 @@ jobs:
           sudo -E env "PATH=$PATH" bash see138/update.sh ${{ matrix.h.with == 'public' && '/tmp/public.sh' || '/tmp/old.sh' }} ${{ matrix.h.to }}
       - if: always()
         run: sudo tail -n 30 /var/log/ouro-butler-update.log | cut -c1-500 || true
+  back:
+    if: contains(github.event.head_commit.message, '[back]')
+    name: with the fix as 915, ${{ matrix.h.from }} to ${{ matrix.h.to }}
+    strategy:
+      fail-fast: false
+      matrix:
+        h:
+          - { from: 114, to: "915 114 915 114" }
+          - { from: 113, to: "114 915 113" }
+          - { from: 111, to: "915 112 915" }
+          - { from: 114, to: "915 stop-at-stop-114 stop-at-switch-114 stop-at-start-114 114" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: Build the fix as a release would, numbered 915
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/stamp-version.mjs 0.2.0-alpha.915
+          npm run build
+          docker build -q -f deploy/unraid/Dockerfile -t ghcr.io/ourostack/butler:0.2.0-alpha.915 .
+          sed 's|  docker pull "$IMAGE" >/dev/null|  docker image inspect "$IMAGE" >/dev/null 2>\&1 \|\| docker pull "$IMAGE" >/dev/null|' deploy/unraid/install.sh > /tmp/fixed.sh
+          diff deploy/unraid/install.sh /tmp/fixed.sh || true
+          bash -n /tmp/fixed.sh
+      - run: sudo install -d -m 0777 /srv/see /srv/see/out
+      - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.h.from }} | tail -n 12
+      - name: Update him
+        run: sudo -E env "PATH=$PATH" bash see138/update.sh /tmp/fixed.sh ${{ matrix.h.to }}
+      - if: always()
+        run: sudo tail -n 30 /var/log/ouro-butler-update.log | cut -c1-500 || true
