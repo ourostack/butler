@@ -48,7 +48,9 @@ for (const { id } of libs) {
     console.log(id, plugin_type, plugin_flow.map((x) => x.plugin_id).join(" > "))
   }
 }
-const groups = (await U("/settings/worker_groups")).worker_groups; for (const g of groups.slice(0, 1)) await U("/settings/worker_group/write", { ...g, number_of_workers: 1, worker_type: g.worker_type ?? "cpu" })
+const group = (await U("/settings/worker_groups")).worker_groups[0] ?? {} // a fresh Unmanic has none, and nothing runs without one
+await U("/settings/worker_group/write", { ...group, locked: false, name: group.name ?? "see", number_of_workers: 2, worker_event_schedules: [], tags: [], worker_type: "cpu" })
+await until("Unmanic's workers", async () => (await U("/workers/status")).workers_status.length > 0, { tries: 40 })
 show((await U("/plugins/info", { plugin_id: "video_transcoder", library_id: 1 })).settings.filter((s) => ["video_codec", "video_encoder", "constant_quality_scale", "mode"].includes(s.key)).map((s) => `${s.key}=${s.value}`))
 // ---- Sonarr and Radarr
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies")
@@ -70,7 +72,8 @@ async function arrive(names) {
 }
 async function idle() {
   let quiet = 0
-  await until("Unmanic to finish", async () => { const { recordsTotal } = await U("/pending/tasks", { start: 0, length: 10 }); const busy = (await U("/workers/status")).workers_status.some((w) => !w.idle); quiet = recordsTotal || busy ? 0 : quiet + 1; return quiet >= 10 }, { tries: 300, every: 3000 })
+  const ok = await until("Unmanic to finish", async () => { const p = await U("/pending/tasks", { start: 0, length: 10 }); const busy = (await U("/workers/status")).workers_status.some((w) => !w.idle); quiet = p.recordsTotal || busy ? 0 : quiet + 1; return quiet >= 10 }, { tries: 300, every: 3000, soft: true })
+  if (!ok) { show(await U("/pending/tasks", { start: 0, length: 10 })); show(await U("/workers/status")); console.log(sh("docker", ["logs", "--tail", "80", "unmanic"])); throw new Error("Unmanic did not finish") }
 }
 const compare = (label, names) => { say(label); const r = {}; for (const n of names) { const f = shelfFile(n); const b = before[n], a = f ? tracks(f) : { missing: true }; r[n] = { before: b, after: a, same_picture: a.video_md5 === b.video_md5, starts_with: a.audio?.[0] }; console.log(`${n}\n   before ${b.size} ${b.video} | ${b.audio.join(", ")} | ${b.subtitles.join(", ") || "no subtitles"}\n   after  ${a.size} ${a.video} | ${a.audio?.join(", ")} | ${a.subtitles?.join(", ") || "no subtitles"}\n   same picture: ${r[n].same_picture}`) } out[label] = r; return r }
 const history = async () => { const h = await U("/history/tasks", { start: 0, length: 50, search_value: "", status: "all", order_by: "finish_time", order_direction: "desc" }); console.log(h.results.map((t) => `${t.task_label} ${t.task_success ? "success" : "FAILED"}`).join("\n")); return h.results }

@@ -134,8 +134,9 @@ const saw = {
   "71: a film says it too": at(4).tools[3].result.queue.map((x) => x.finished?.on_shelf).sort().join() === "false,true",
   "70: a finished download alone is not asked about": !friend(3).runs,
   "70: with a stalled one of another show, that show is asked about": friend(5).asks?.includes("Copper Lane") === true,
+  "70: the same with only unfinished ones, and the check passes": friend(6).asks?.includes("Copper Lane") === true && friend(6).if_he_uses_his_tool.checks.every((c) => c.ok),
 }
 const wrong = Object.entries(saw).filter(([k, ok]) => ok !== (v >= (k.startsWith("71") ? 71 : 72)))
-const never = { "an unfinished download is never called finished": !row(4, "S01E05").finished && !row(4, "S01E07").finished, "a really stalled one alone is still asked about": friend(6).runs && friend(6).if_he_uses_his_tool.checks.every((c) => c.ok), "a new or moving one is not asked about": v < 72 || !friend(7).runs }
+const never = { "an unfinished download is never called finished": !row(4, "S01E05").finished && !row(4, "S01E07").finished, "a new or moving one is not asked about": v < 72 || !friend(7).runs }
 say(`alpha.${v}`); show({ ...saw, ...never }); for (const [k, ok] of Object.entries(never)) if (!ok) wrong.push([k, ok])
 console.log(wrong.length ? `NOT AS EXPECTED: ${JSON.stringify(wrong)}` : "as expected for this release"); process.exitCode = wrong.length ? 1 : 0
