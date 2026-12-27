@@ -1,0 +1,33 @@
+name: see-151
+on:
+  push:
+    branches: [slugger-mini-butler-137/see-151]
+permissions:
+  contents: read
+jobs:
+  cut:
+    name: replies cut short, ${{ matrix.copy }}
+    strategy: { fail-fast: false, matrix: { copy: [released, changed] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see138/up.sh 109 sonarr radarr unmanic jellyfin
+      - uses: actions/checkout@v4
+        if: matrix.copy == 'changed'
+        with: { ref: slugger-mini-butler-137/hang-names-the-app, path: fix }
+      - if: matrix.copy == 'changed'
+        run: |
+          sudo cp fix/deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /srv/see/bundle/mcp/media-mcp.mjs
+          sudo chmod a+r /srv/see/bundle/mcp/media-mcp.mjs
+      - run: |
+          (docker images --digests ghcr.io/ourostack/butler; [ -d fix ] && git -C fix log -1 --oneline; sudo sha256sum /srv/see/bundle/mcp/media-mcp.mjs) | sudo tee /srv/see/out/which-copy.txt
+      - run: sudo -E env "PATH=$PATH" node see138/cut.mjs | sudo tee /srv/see/out/said.txt
+      - if: always()
+        run: sudo chmod -R a+rX /srv/see/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "cut-${{ matrix.copy }}", path: /srv/see/out }
