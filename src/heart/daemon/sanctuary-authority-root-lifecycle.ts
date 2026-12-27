@@ -536,10 +536,10 @@ export class SanctuaryAuthorityRootLifecycle {
       return true
     } finally { authority.authorityTransport.api.stop() }
   }
-  async #wait(check: () => boolean | Promise<boolean>, timeoutMs = 120_000): Promise<void> {
+  async #wait(check: () => boolean | Promise<boolean>, timeoutMs = 120_000, why = (): string => ""): Promise<void> {
     const until = Date.now() + timeoutMs
     while (!await check()) {
-      if (Date.now() >= until) throw new Error("Sanctuary root lifecycle readback timed out")
+      if (Date.now() >= until) throw new Error(`Sanctuary root lifecycle readback timed out${why()}`)
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
   }
@@ -633,7 +633,7 @@ export class SanctuaryAuthorityRootLifecycle {
     if (!this.#configured() || !await this.#ready()) throw new Error("Sanctuary gateway must be ready before resident startup")
     if (this.#containers().some((container) => container.Name !== "/ouro-butler" && container.State.Running)) throw new Error("Sanctuary rollback resident is running")
     if (!this.#target().State.Running) this.#docker(["start", "ouro-butler"])
-    await this.#wait(() => this.#target().State.Running && this.#target().State.Health?.Status === "healthy")
+    await this.#wait(() => this.#target().State.Running && this.#target().State.Health?.Status === "healthy", RESIDENT_READY_TIMEOUT_MS, () => this.#residentErrorNote())
   }
   async #active(): Promise<boolean> {
     if (!fs.existsSync(this.#p(`${ROOT}/activation.json`))) return false
@@ -1113,12 +1113,17 @@ export class SanctuaryAuthorityRootLifecycle {
     await this.#wait(async () => {
       if (readyTimeoutMs === RESIDENT_READY_TIMEOUT_MS) this.#refuseCrashedStart()
       return this.#target().State.Running && this.#target().State.Health?.Status === "healthy" && await this.#ready()
-    }, readyTimeoutMs)
+    }, readyTimeoutMs, () => this.#residentErrorNote())
   }
 
   #refuseCrashedStart(): void {
     if (!this.#target().RestartCount) return
     throw new Error(`The new Butler exited while starting, so the wait for it ended. Its last error: ${this.#residentError()}`)
+  }
+
+  /** What a wait for the resident that ran out adds, so the log of an install or update says what kept him from starting. */
+  #residentErrorNote(): string {
+    return `: the Butler never got ready. His last error: ${this.#residentError()}`
   }
 
   /** The resident's last logged error on one line, with anything token-shaped masked. */
@@ -1130,7 +1135,9 @@ export class SanctuaryAuthorityRootLifecycle {
     } catch { return "its log could not be read" }
     // An entry runs until the next line that starts with a time; the tombstone's entry only repeats the error as JSON.
     const entries = log.replace(/\u001b\[[0-9;]*m/gu, "").split(/\n(?=\d{2}:\d{2}:\d{2} )/u)
-    const error = entries.filter((entry) => / ERROR /u.test(entry) && !entry.includes("daemon tombstone written")).at(-1)
+    const errors = entries.filter((entry) => / ERROR /u.test(entry) && !entry.includes("daemon tombstone written"))
+    // Why a part of him keeps exiting says more than what was logged since, such as an alert that follows from it.
+    const error = errors.filter((entry) => entry.includes(" stopped because of an error: ")).at(-1) ?? errors.at(-1)
     if (error === undefined) return "none in its log"
     return error.replace(/^\S+ ERROR \[[^\]]*\] /u, "").replace(/ \{"error":[\s\S]*$/u, "").replace(/[0-9]{5,}:[A-Za-z0-9_-]{20,}/gu, "[token]").split("\n").map((line) => line.trim()).filter(Boolean).join("; ")
   }
