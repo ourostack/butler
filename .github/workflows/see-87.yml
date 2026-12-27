@@ -48,7 +48,6 @@ jobs:
       - run: see87/up.sh ${{ matrix.v }} sonarr radarr unmanic jellyfin
       - name: Look
         id: look
-        continue-on-error: true
         run: sudo -E env "PATH=$PATH" node see87/audio.mjs
       - name: What the apps logged
         if: always()
