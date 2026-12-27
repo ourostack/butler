@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [74, 85, 86]
+        v: [74, 85, 87]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
