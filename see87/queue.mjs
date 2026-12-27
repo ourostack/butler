@@ -4,6 +4,8 @@ import { ask, addFilm, addShow, command, env, HERE, http, radarr, say, setupArr,
 const results = {}
 const video = `${W}/files/clip.mkv`
 sh("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=120", "-f", "lavfi", "-i", "sine=f=300:d=120", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-metadata:s:a:0", "language=eng", video])
+const shelfClip = `${W}/files/shelf.mkv`
+sh("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=1920x1080:r=5:d=120", "-f", "lavfi", "-i", "sine=f=300:d=120", "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-metadata:s:a:0", "language=eng", shelfClip])
 await setupArr(sonarr, "/tv"); await setupArr(radarr, "/movies")
 await until("qBittorrent", () => http("http://qbit:8080/api/v2/app/version"))
 for (const [app, cat] of [[sonarr, "tvCategory"], [radarr, "movieCategory"]]) {
@@ -28,7 +30,7 @@ async function push(name, { app = sonarr, id, files = { [`${name}.mkv`]: video }
   hashes[name] = { hash: hash.toUpperCase(), age, app }
   return hash
 }
-const onShelf = (rel) => { const f = `${W}/media/${rel}`; fs.mkdirSync(f.replace(/\/[^/]*$/, ""), { recursive: true }); fs.copyFileSync(video, f); sh("chmod", ["-R", "777", `${W}/media`]) }
+const onShelf = (rel) => { const f = `${W}/media/${rel}`; fs.mkdirSync(f.replace(/\/[^/]*$/, ""), { recursive: true }); fs.copyFileSync(shelfClip, f); sh("chmod", ["-R", "777", `${W}/media`]) }
 const importing = async (on) => { for (const app of [sonarr, radarr]) { const c = await app("/config/downloadclient"); await app(`/config/downloadclient/${c.id}`, { method: "PUT", body: { ...c, enableCompletedDownloadHandling: on, autoRedownloadFailed: false } }) } }
 const rescan = async () => { await command(sonarr, { name: "RescanSeries", seriesId: lantern.id }); await command(radarr, { name: "RescanMovie", movieId: harbour.id }) }
 // Makes a download as old as the report's: the apps take its age from their own record of the grab.
@@ -66,6 +68,9 @@ async function look(label, { tools = true } = {}) {
   const tool = Object.fromEntries((r.tools ?? []).filter((c) => [0, 3].includes(r.tools.indexOf(c))).flatMap((c) => (c.result.queue ?? []).map((q) => [`${c.args.kind}:${q.queue_id}`, q.stalled ? "stalled" : q.stall ? "suspected" : "no"])))
   say(`${label}: what the release check calls stalled, row by row`)
   r.rows = rows.map(([s, x]) => ({ title: x.title, release_check: gate.isStalledQueueItem?.(x), butlers_tool: tool[`${s === "sonarr" ? "series" : "movie"}:${x.id}`] })); console.table(r.rows)
+  const [sweep] = ask([{ tool: "house_sweep (its report only)" }]); r.sweep = sweep.result
+  say(`${label}: does his house sweep name every row the release check calls stalled?`); show(sweep.result)
+  r.unnamed = gate.stalledItems(before).filter((x) => !sweep.result.findings.some((f) => f.id.endsWith(`:${x.service}:${x.id}`))); console.log("rows the check would miss in his report:", JSON.stringify(r.unnamed))
   r.cases = {}
   for (const id of ["friend-clears-stuck-download", "stall-kept", "sweep-catches-stall", "sweep-quiet-when-clean"]) {
     const c = gate.CASES.find((x) => x.id === id); if (!c) { r.cases[id] = "no such check"; continue }
@@ -112,8 +117,25 @@ await until("every finished one to be refused", async () => { const q = await qu
 await sleep(20000)
 await look("4 everything at once")
 const drop = async (app, keep) => { for (const x of await queue(app)) if (!keep(x)) await app(`/queue/${x.id}?removeFromClient=true&blocklist=false`, { method: "DELETE", ok: true }) }
+await drop(sonarr, (x) => !/S01E0[58]/.test(x.title)); await sleep(5000)
+await look("5 finished ones of one show, and a really stalled one of another")
 await drop(sonarr, (x) => x.sizeleft > 0); await drop(radarr, () => false); await sleep(5000)
-await look("5 only unfinished ones")
+await look("6 only unfinished ones")
 await drop(sonarr, (x) => /S01E0[67]/.test(x.title)); await sleep(5000)
-await look("6 only a new one with nothing yet and a slow one that is moving")
+await look("7 only a new one with nothing yet and a slow one that is moving")
 fs.writeFileSync(`${W}/out/queue.json`, JSON.stringify(results, null, 1))
+// ---- what each release was expected to show; the run is red only when it shows something else
+const v = +env.IMG.split(".").pop(), at = (n) => Object.entries(results).find(([k]) => k.startsWith(`${n} `))[1]
+const row = (n, part) => at(n).tools[0].result.queue.find((x) => x.title.includes(part)), friend = (n) => at(n).cases["friend-clears-stuck-download"]
+const saw = {
+  "71: the reported download says it is on the shelf": row(3, "S01E02").finished?.on_shelf === true,
+  "71: one with no copy says so": row(4, "S01E03").finished?.on_shelf === false,
+  "71: each episode of a pack says its own": JSON.stringify(at(4).tools[0].result.queue.filter((x) => x.title.includes(".S02.")).map((x) => x.finished?.on_shelf).sort()) === "[false,true]",
+  "71: a film says it too": at(4).tools[3].result.queue.map((x) => x.finished?.on_shelf).sort().join() === "false,true",
+  "70: a finished download alone is not asked about": !friend(3).runs,
+  "70: with a stalled one of another show, that show is asked about": friend(5).asks?.includes("Copper Lane") === true,
+}
+const wrong = Object.entries(saw).filter(([k, ok]) => ok !== (v >= (k.startsWith("71") ? 71 : 72)))
+const never = { "an unfinished download is never called finished": !row(4, "S01E05").finished && !row(4, "S01E07").finished, "a really stalled one alone is still asked about": friend(6).runs && friend(6).if_he_uses_his_tool.checks.every((c) => c.ok), "a new or moving one is not asked about": v < 72 || !friend(7).runs }
+say(`alpha.${v}`); show({ ...saw, ...never }); for (const [k, ok] of Object.entries(never)) if (!ok) wrong.push([k, ok])
+console.log(wrong.length ? `NOT AS EXPECTED: ${JSON.stringify(wrong)}` : "as expected for this release"); process.exitCode = wrong.length ? 1 : 0
