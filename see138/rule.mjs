@@ -39,9 +39,9 @@ fs.writeFileSync(cred, JSON.stringify({ sonarr: { url: "http://127.0.0.1:8989", 
 sh("chown", ["10001:10001", cred]) // Unmanic has no question in the installer, so its address stays in this file; Sonarr and Radarr are connected as an owner does it.
 const media = spawnSync("bash", ["-c", `. /srv/see/run.sh; : > $LOG; answer "Sonarr address (" http://127.0.0.1:8989 "Sonarr API key" ${K} "Radarr address (" http://127.0.0.1:7878 "Radarr API key" ${K} "Prowlarr address (" "" "Jellyseerr address (" "" "Jellyfin address (" "" | env "PATH=/srv/shims:/usr/local/bin:$PATH" script -qfec "bash /tmp/ouro-butler-install.sh --media" /dev/null 2>&1 | tee $LOG`], { encoding: "utf8" }); console.log(media.stdout.slice(-2500)); await sleep(5000); await healthy(); await sleep(60000)
 fact("the rule before anybody asks", await owner("is the audio rule on?", { action: "read" }))
-const words = "strip the wrong audio and make English the default"
+const words = "please have Unmanic remove the foreign dubs and make English the default audio"
 fact("the owner asks for it", await owner(words, { action: "set", dry_run: false, owner_words: words }))
-if (how === "off") fact("the owner turns it off", await owner("stop doing that", { action: "set", enabled: false, dry_run: false, owner_words: "stop doing that" }))
+if (how === "off") fact("the owner turns it off", await owner("please turn the audio rule in Unmanic off", { action: "set", enabled: false, dry_run: false, owner_words: "please turn the audio rule in Unmanic off" }))
 if (how === "films") { // the owner takes it out of the TV library on Unmanic's own page
   const tv = (await U("/settings/libraries")).libraries.find((l) => /TV/.test(l.name)), x = await U("/settings/library/read", { id: tv.id }), keep = x.plugins.enabled_plugins.filter((p) => ["ignore_under_size", "video_transcoder", "reorder_audio_streams_by_language", "reject_files_larger_than_original"].includes(p.plugin_id)); await U("/settings/library/write", { library_config: x.library_config, plugins: { enabled_plugins: keep } }) }
 await sleep(5000); if (!stamp()) throw new Error("the rule never got into Unmanic, so this shows nothing")
