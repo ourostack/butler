@@ -1141,7 +1141,9 @@ export class SanctuaryAuthorityRootLifecycle {
   }
   #directAutostartDisabled(): boolean {
     const file = this.#p("/var/lib/docker/unraid-autostart")
-    const stat = fs.lstatSync(file)
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    // Unraid keeps this list only while some container is set to start by itself.
+    if (!stat) return true
     if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== this.#uid || stat.gid !== this.#gid || (stat.mode & 0o7777) !== 0o644) throw new Error("Sanctuary DockerMan autostart state is unsafe")
     return !fs.readFileSync(file, "utf8").split("\n").some((line) => /^ouro-butler(?:-rollback|-staging|-legacy-evidence)?(?:\s|$)/u.test(line))
   }
