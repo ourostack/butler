@@ -144,17 +144,20 @@ describe("runHouseSweep queue findings", () => {
     const film = { movieId: 6, title: "Paper.Harbour.2020", size: 1000, sizeleft: 0, trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", statusMessages: [{ title: "Paper.Harbour.2020", messages: ["Not an upgrade for existing movie file"] }] }
     const report = await sweep({}, {
       sonarr: { queue: { records: [
-        { ...done, id: 1, episode: { hasFile: true }, statusMessages: saying("Not an upgrade for existing episode file(s)") },
+        { ...done, id: 1, episode: { seasonNumber: 1, episodeNumber: 1, hasFile: true }, statusMessages: saying("Not an upgrade for existing episode file(s)") },
         { ...done, id: 2, episode: { hasFile: false }, statusMessages: saying("Invalid video file, unsupported extension: '.txt'") },
         { ...done, id: 3, statusMessages: saying("Sample") },
         { ...done, id: 4, trackedDownloadStatus: "ok" },
       ] } },
-      radarr: { queue: { records: [{ ...film, id: 5, movie: { title: "Paper Harbour", hasFile: true } }] } },
+      // Radarr 7.1.2's queue has movieFileId on the film, and no hasFile.
+      radarr: { queue: { records: [{ ...film, id: 5, movie: { title: "Paper Harbour", movieFileId: 3 } }, { ...film, id: 6, movie: { title: "Quiet Orchard", movieFileId: 0 } }, { ...film, id: 7, movie: { title: "Tin Compass" } }] } },
     })
-    expect(report.queue).toEqual({ sonarr: { total: 4, stalled: 0, importProblems: 3 }, radarr: { total: 1, stalled: 0, importProblems: 1 } })
+    expect(report.queue).toEqual({ sonarr: { total: 4, stalled: 0, importProblems: 3 }, radarr: { total: 3, stalled: 0, importProblems: 3 } })
     expect(report.findings.map((f) => [f.id, f.next, f.fix, f.summary])).toEqual([
       ["imports:radarr:5", "owner", undefined, "Paper Harbour is downloaded but could not be added to the library, and a copy is already there (Paper.Harbour.2020): Not an upgrade for existing movie file"],
-      ["imports:sonarr:1", "owner", undefined, `Lantern Road is downloaded but could not be added to the library, and a copy is already there (${release}): Not an upgrade for existing episode file(s)`],
+      ["imports:radarr:6", "owner", undefined, "Quiet Orchard is downloaded but could not be added to the library, and no other copy is there (Paper.Harbour.2020): Not an upgrade for existing movie file"],
+      ["imports:radarr:7", "owner", undefined, "Tin Compass is downloaded but could not be added to the library (Paper.Harbour.2020): Not an upgrade for existing movie file"],
+      ["imports:sonarr:1", "owner", undefined, `Lantern Road S01E01 is downloaded but could not be added to the library, and a copy is already there (${release}): Not an upgrade for existing episode file(s)`],
       ["imports:sonarr:2", "owner", undefined, `Lantern Road is downloaded but could not be added to the library, and no other copy is there (${release}): Invalid video file, unsupported extension: '.txt'`],
       ["imports:sonarr:3", "owner", undefined, `Lantern Road is downloaded but could not be added to the library (${release}): Sample`],
     ])

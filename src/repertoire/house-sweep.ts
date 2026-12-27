@@ -96,6 +96,7 @@ const dict = (value: unknown): Dict => (value && typeof value === "object" && !A
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
 const text = (value: unknown): string => (typeof value === "string" ? value : "")
 const num = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null)
+const pad = (value: unknown): string => String(num(value) ?? 0).padStart(2, "0")
 const lower = (value: unknown): string => text(value).toLowerCase()
 export const clip = (value: string, max: number): string => (value.length > max ? `${value.slice(0, max - 3)}...` : value)
 /** Names and messages come from outside (release titles, friend names): strip control characters, newlines and links before they can reach a digest. */
@@ -261,9 +262,13 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (importBlocked) {
       importProblems += 1
       const id = `imports:${service}:${queueId}`
-      const hasFile = dict(service === "sonarr" ? item.episode : item.movie).hasFile
+      // Inside its queue Radarr gives a film's file only as movieFileId (0 for none); hasFile isn't sent there.
+      const episode = dict(item.episode), fileId = num(dict(item.movie).movieFileId)
+      const hasFile = service === "sonarr" ? episode.hasFile : fileId === null ? undefined : fileId > 0
       const shelf = hasFile === true ? ", and a copy is already there" : hasFile === false ? ", and no other copy is there" : ""
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, importState) })
+      // A season pack is one row per episode, alike but for this.
+      const which = num(episode.episodeNumber) === null ? "" : ` S${pad(episode.seasonNumber)}E${pad(episode.episodeNumber)}`
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name}${which} is downloaded but could not be added to the library${shelf} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, importState) })
       continue
     }
     stalled += 1
@@ -369,7 +374,6 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
       // The copy with the most episodes speaks for them, then the best seeded: a second copy of the same ones is not a
       // second question, and seeders trading places between looks does not change which episodes are asked about together.
       for (const episode of wanted) { taken.add(num(episode.id)); chosen.add(num(episode.id)!) }
-      const pad = (value: unknown): string => String(num(value) ?? 0).padStart(2, "0")
       // Told once, whichever copy is best that day; told again when it covers other episodes, or when another copy of them was
       // ruled out since, as when the one the owner allowed failed too.
       const id = `choice:sonarr:${seriesId}:${Math.min(...wanted.map((episode) => num(episode.id)!))}`
