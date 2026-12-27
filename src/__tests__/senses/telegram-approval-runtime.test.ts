@@ -151,10 +151,11 @@ it("renders phone-clear Sanctuary approval prompts without internal names or JSO
   expect(formatTelegramApprovalPrompt("unraid_restart_container", { container: "calibre-web" }, "Restart <container>?")).toBe("Restart calibre-web?")
   for (const container of [undefined, 7, "", "x".repeat(129), "calibre-web\nand everything else"]) {
     expect(formatTelegramApprovalPrompt("unraid_restart_container", { container }, "Restart <container>?"))
-      .toBe(`Approve unraid_restart_container with exact arguments ${JSON.stringify({ container })}?`)
+      .toBe(`Allow unraid_restart_container?\n\ncontainer: ${String(container).replaceAll("\n", "\n  ")}`)
   }
   expect(formatTelegramApprovalPrompt("move", { from: "<to>", to: "b" }, "Move <from> to <to>?")).toBe("Move <to> to b?")
-  expect(formatTelegramApprovalPrompt("other_tool", { value: 1 })).toContain('Approve other_tool with exact arguments {"value":1}?')
+  expect(formatTelegramApprovalPrompt("other_tool", { value: 1 })).toContain("Allow other_tool?\n\nvalue: 1")
+  expect(formatTelegramApprovalPrompt("other_tool", {})).toBe("Allow other_tool?")
 })
 
 const baseRecord = {

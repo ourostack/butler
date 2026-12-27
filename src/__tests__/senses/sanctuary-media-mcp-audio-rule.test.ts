@@ -1,5 +1,7 @@
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -254,6 +256,41 @@ describe("media MCP: the owner's audio rule", () => {
     expect(await mod.updateAudioRule()).toBe("current")
     expect([unmanic.zip, unmanic.flow[2]]).toEqual([null, order])
   })
+
+  it("takes one look and ends when his daemon runs it for that, as it does from the moment he starts", async () => {
+    await set()
+    unmanic.version = "1.older"
+    const server = createServer((request, response) => {
+      const parts: Buffer[] = []
+      request.on("data", (part) => parts.push(part)).on("end", async () => {
+        const upload = request.url!.endsWith("/upload/plugin/file")
+        const raw = Buffer.concat(parts)
+        const answer = await fetch(`http://127.0.0.1:8888${request.url}`, { body: upload ? raw : raw.toString() } as any)
+        response.setHeader("content-type", "application/json").end(await answer.text())
+      })
+    })
+    await new Promise<void>((done) => { server.listen(0, "127.0.0.1", done) })
+    const credentials = process.env.SANCTUARY_MEDIA_CREDENTIALS!
+    const saved = JSON.parse(readFileSync(credentials, "utf8"))
+    writeFileSync(credentials, JSON.stringify({ ...saved, unmanic: { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` } }))
+    const look = (...more: string[]) => new Promise<string>((done, fail) => {
+      execFile(process.execPath, [join(import.meta.dirname, "../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs"), "--update-audio-rule", ...more], (error, stdout) => { if (error) fail(error); else done(stdout) })
+    })
+    try {
+      expect(await look()).toBe("updated")
+      expect((await mod.mediaAudioRule({})).libraries).toMatchObject([{ rule: "on" }, { rule: "on" }, { rule: "off" }])
+      // Once settled, another server's keys stay.
+      unmanic.settings[1]!.titles_api_key = "another server's"
+      expect(await look("--settled")).toBe("current")
+      expect(unmanic.settings[1]!.titles_api_key).toBe("another server's")
+      await set({ enabled: false })
+      unmanic.version = "1.older"
+      expect(await look()).toBe("off")
+      expect(unmanic.version).toBe("1.older")
+      rmSync(credentials)
+      expect(await look()).toBe("no-credentials")
+    } finally { server.close() }
+  }, 60_000)
 
   it("never turns on a rule that is off, in one library or in all of them", async () => {
     expect(await mod.updateAudioRule()).toBe("off")
