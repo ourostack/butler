@@ -61,7 +61,7 @@ describe("media MCP: books", () => {
   it("adds a book, and says what it changed from what the library then shows", () => {
     const out = add("Salt Road", { author: "Ada Quill", series: "Roads", series_index: 2, md5: MD5 })
     expect(out).toMatchObject({ kind: "book", approval_state: "added", shelf_state: "available", book: { id: 41 }, changed: ['Added "Salt Road" to the book library.'], note: expect.stringContaining("wasn't sent to anybody's reader") })
-    expect(calls()).toEqual([["library", "find", "--", "Salt Road"], ["get", "--title=Salt Road", "--author=Ada Quill", "--series=Roads", "--index=2", `--md5=${MD5}`], ["library", "add", "--", join(bundle, "books", "got.epub")], ["library", "find", "--", "Salt Road"]])
+    expect(calls().filter((c) => c[1] !== "find" || c[3] === "Salt Road")).toEqual([["library", "find", "--", "Salt Road"], ["get", "--title=Salt Road", "--author=Ada Quill", "--series=Roads", "--index=2", `--md5=${MD5}`], ["library", "add", "--", join(bundle, "books", "got.epub")], ["library", "find", "--", "Salt Road"]])
     expect(find("salt road").in_library).toBe(true)
     house({ loses: true })
     expect(add("Salt Road")).toMatchObject({ shelf_state: "unknown_library_unreadable", note: expect.stringContaining("didn't show it") })
@@ -95,6 +95,14 @@ describe("media MCP: books", () => {
     ["Salt Road", "Ada Quill and Bo Marsh", { title: "Salt Road", authors: "Bo Marsh & Ada Quill" }, true],
     ["Salt Road", "Bo Marsh Jr.", { title: "Salt Road (Roads, #2)", authors: "Marsh, Bo" }, true],
     ["Salt Road", "Quill, Ada", { title: "Salt Road", authors: "Ada Quill" }, true],
+    ["Salt Road", "A. Quill", { title: "Salt Road", authors: "Ada Quill" }, true],
+    ["Salt Road", "Bo Quill", { title: "Salt Road", authors: "Ada Quill" }, null],
+    ["Les Rivieres", undefined, { title: "Les Rivi\u00e8res", authors: "Ada Quill" }, true],
+    ["Reeds and Rivers", undefined, { title: "Reeds & Rivers", authors: "Ada Quill" }, true],
+    ["Ferry 22", undefined, { title: "Ferry-22", authors: "Ada Quill" }, true],
+    ["The Lantern", undefined, { title: "Lantern", authors: "Ada Quill" }, true],
+    ["The Lantern", undefined, { title: "The Lantern, or Home by Dark", authors: "Ada Quill" }, null],
+    ["Salt Road", undefined, { title: "Salt Road (Graphic Novel)", authors: "Ada Quill" }, null],
     ["Salt Road", "Cy Penn", { title: "Salt Road", authors: "Ada Quill" }, null],
   ])("%s by %s is found as the library spells it", (title, author, book, there) => {
     house({ books: [{ id: 3, ...book }] })

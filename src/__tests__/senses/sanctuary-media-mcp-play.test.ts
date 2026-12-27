@@ -43,7 +43,7 @@ describe("media MCP: playing what is on the shelf", () => {
         if (at === "/search") return json({ results: requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })).concat(alsoFound) })
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
-        if (!mine) return json({}, 404)
+        if (!mine) return json({}, type === "request" ? 404 : 500) // as Jellyseerr says it doesn't know an id
         return json(type === "request" ? mine : { mediaInfo: { ...mine.media, requests: [{ id: mine.id, status: 2 }] } })
       }
       if (at === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
@@ -253,6 +253,19 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaDiagnoseAndFix({ ...ask, action: "report_only" }), JSON.stringify(ask)).toMatchObject({ result: "reported", before: { request: { id: null, radarr_id: 7, jellyseerr_status: "never_requested" } } })
     }
     expect(await mod.mediaRequestStatus({ title: "orchard runner" })).toMatchObject({ found: true, request: { id: "jellyseerr:9", radarr_id: 8 } })
+  })
+
+  it("a fix by name changes nothing unless that is the title's name, and names what it is about", async () => {
+    films = [film(7, "Glass Orchard Runner", false)]
+    shows = [show(7, "Glass Orchard", 0)]
+    requests = [{ id: 9, status: 2, type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } }]
+    expect(await mod.mediaDiagnoseAndFix({ title: "glass orchard", action: "report_only" })).toMatchObject({ title: "Glass Orchard", kind: "series" })
+    down = ["sonarr"]
+    expect(await mod.mediaDiagnoseAndFix({ title: "glass orchard", action: "rescan" })).toMatchObject({ result: "which_title", candidates: [{ title: "Glass Orchard Runner", kind: "movie", tmdb_id: 3007 }], next: "media_diagnose_and_fix" })
+    down = []
+    films = [film(7, "Glass Orchard", false)]
+    expect(await mod.mediaDiagnoseAndFix({ title: "glass orchard", action: "rescan" })).toMatchObject({ result: "which_title", candidates: [{ kind: "movie" }, { kind: "series" }] })
+    expect(await mod.mediaDiagnoseAndFix({ tmdb_id: 4 })).toMatchObject({ result: "no_such_request", next: "media_request" })
   })
 
   it("a status doesn't call a title unrequested when Jellyseerr or the library didn't answer", async () => {

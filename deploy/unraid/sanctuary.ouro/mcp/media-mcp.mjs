@@ -439,7 +439,8 @@ async function findExistingRequest(tmdbId, kind) {
     try {
       detail = await seerr(`/${k === "series" ? "tv" : "movie"}/${tmdbId}`)
     } catch (e) {
-      if (e.code === "jellyseerr_unreachable" || /_http_5/u.test(e.code ?? "")) silent = e
+      // It says 500, not 404, for an id TMDB doesn't have, such as a film's id asked for as a show.
+      if (/_unreachable$|_http_50[234]$/u.test(e.code ?? "")) silent = e
       continue
     }
     const info = detail?.mediaInfo
@@ -541,27 +542,29 @@ function booksUntil(deadline) {
   })
 }
 
-// A title without its series in brackets or "A Novel". Any other subtitle can make another book: "Dune: House Atreides" isn't "Dune".
-const bookTitle = (title) => normalizeTitle(String(title ?? "").replace(/(?<=\S)\s*\([^)]*\)\s*$/u, "").replace(/(?<=\S)\s*:\s*an? (?:\w+ )?(?:novel|memoir|novella|thriller|mystery)\s*$/iu, ""))
-const beforeSubtitle = (title) => normalizeTitle(String(title ?? "").split(/(?<=\S)\s*[:(]/u)[0])
-const surnames = (author) => (/^[^,&]+,[^,&]+$/u.test(author) && !/\sand\s/iu.test(author) ? [author.split(",")[0]] : author.split(/\s+(?:and|with)\s+|[&;,]/iu))
-  .map((name) => normalizeTitle(name).split(" ").filter((w) => !/^(?:jr|sr|ii|iii|iv|phd|md)$/u.test(w)).at(-1)).filter(Boolean)
+// A title without the article, its number in a series or "A Novel". Any other subtitle can make another book: "Dune: House Atreides" isn't "Dune".
+const bookTitle = (title) => normalizeTitle(String(title ?? "").replace(/(?<=\S)\s*\([^)]*(?:#|\bbook )\s*[\d.]+[^)]*\)\s*$/iu, "").replace(/(?<=\S)\s*:\s*an? (?:\w+ )?(?:novel|memoir|novella|thriller|mystery)\s*$/iu, "")).replace(/^an? /, "")
+const beforeSubtitle = (title) => bookTitle(String(title ?? "").split(/(?<=\S)\s*[:(,;]/u)[0])
+const people = (author) => (/^[^,&]+,[^,&]+$/u.test(author ?? "") && !/\sand\s/iu.test(author) ? [author.split(",").reverse().join(" ")] : String(author ?? "").split(/\s+(?:and|with)\s+|[&;,]/iu))
+  .map((name) => normalizeTitle(name).split(" ").filter((w) => w && !/^(?:jr|sr|ii|iii|iv|phd|md)$/u.test(w))).filter((name) => name.length)
+// The same surname, and a first name that can be the same: "J. Quill" is "Jo Quill", "Bo Quill" isn't.
+const sameAuthor = (asked, has) => people(asked).some((one) => people(has).some((other) => one.at(-1) === other.at(-1) && (one.length === 1 || other.length === 1 || one[0][0] === other[0][0] && (one[0].length === 1 || other[0].length === 1 || one[0] === other[0]))))
 // "exact" is the book asked for. "close" may be it: a subtitle or an author that differs, for somebody to judge.
 function bookMatch(b, title, author) {
-  const by = normalizeTitle(b.authors).split(" ")
-  if (bookTitle(b.title) === bookTitle(title)) return !author || surnames(author).some((name) => by.includes(name)) ? "exact" : "close"
-  const [mine, theirs] = [title, b.title].map(beforeSubtitle)
-  return mine === bookTitle(b.title) || theirs === bookTitle(title) ? "close" : "related"
+  if (bookTitle(b.title) === bookTitle(title)) return !author || sameAuthor(author, b.authors) ? "exact" : "close"
+  return beforeSubtitle(title) === bookTitle(b.title) || beforeSubtitle(b.title) === bookTitle(title) ? "close" : "related"
 }
-// The library finds a run of letters as it is typed, so a subtitle or a curly apostrophe hides a book: look for less of the title too.
+// The library finds a run of letters as it is typed, so an accent, a hyphen or a subtitle hides a book: look by less of the title too, and by author.
 async function booksNamed(books, title, author) {
-  const pieces = title.split(/['\u2018\u2019:(]/u).map((x) => x.trim())
+  const words = title.split(/[^A-Za-z0-9]+/u).filter((w) => w.length > 2 && !/^(?:the|and)$/iu.test(w)).sort((x, y) => y.length - x.length)
+  const surname = String(author ?? "").includes(",") ? author.split(",")[0].trim() : people(author)[0]?.at(-1)
   const rank = ["exact", "close", "related"], found = new Map()
-  for (const look of new Set([title, pieces[0], pieces.reduce((a, b) => (b.length > a.length ? b : a))].filter((x) => x.length > 2 || x === title))) {
+  for (const look of new Set([title, title.split(/[:(,;]/u)[0].trim(), ...words.slice(0, 2), surname].filter(Boolean))) {
     for (const b of (await books("library", "find", "--", look)).results ?? []) found.set(b.id, { ...b, match: bookMatch(b, title, author) })
     if ([...found.values()].some((b) => b.match === "exact")) break
   }
-  return [...found.values()].sort((x, y) => rank.indexOf(x.match) - rank.indexOf(y.match))
+  const named = normalizeTitle(title).split(" ")
+  return [...found.values()].filter((b) => b.match !== "related" || named.some((w) => w.length > 2 && normalizeTitle(b.title).includes(w))).sort((x, y) => rank.indexOf(x.match) - rank.indexOf(y.match))
 }
 
 async function bookSearch(a) {
@@ -575,7 +578,7 @@ async function bookSearch(a) {
   const editions = there ? [] : await books("search", "--", [a.query, a.author].filter(Boolean).join(" ")).then((r) => r.results ?? [], (e) => { notes.push(`book_search_unavailable: ${e.message}`); return [] })
   return { source: "books", in_library: there, matched: library.length, items: unread ? [{ title: a.query, on_shelf: null }] : library.map(({ title }) => ({ title, on_shelf: true })),
            library_matches: library, lookup_candidates: editions.slice(0, limit).map((e) => ({ kind: "book", ...e, not_in_library: there === false ? true : null })), notes,
-           note: there ? "It is in the book library." : unread ? "The book library didn't answer, so say you couldn't check whether it is there."
+           note: there ? `It is in the book library, by ${library[0].authors || "an author it doesn't name"}.` : unread ? "The book library didn't answer, so say you couldn't check whether it is there."
              : `${there === null ? "The book library has something close, with another subtitle or author: say which, and don't call it missing." : "It isn't in the book library."}${editions.length ? " lookup_candidates are copies that media_request with kind book can add; pass md5 to choose one." : ""}` }
 }
 
@@ -584,7 +587,7 @@ async function bookAdd(a) {
   if (a.series && a.series_index === undefined) throw new ServiceError("bad_arguments", "series needs series_index, the book's number in it. Nothing was changed.")
   if (a.md5 !== undefined && !/^[a-f0-9]{32}$/u.test(a.md5)) throw new ServiceError("bad_arguments", "md5 is 32 lowercase hex characters, from media_search with kind book. Nothing was changed.")
   const books = booksUntil(Date.now() + BOOK_ADD_MS)
-  const there = (book) => ({ resolved: true, kind: "book", title: book.title ?? a.title, approval_state: "already_available", shelf_state: "available", book, changed: [], note: "It was in the book library already. Nothing was changed." })
+  const there = (book) => ({ resolved: true, kind: "book", title: book.title ?? a.title, approval_state: "already_available", shelf_state: "available", book, changed: [], note: `It was in the book library already, by ${book.authors || "an author it doesn't name"}. Nothing was changed. If they meant another author's book of this name, call again with author.` })
   const unchanged = (e) => { throw new ServiceError(e.code, `${e.message}. Nothing was added to the book library.`) }
   const known = await booksNamed(books, a.title, a.author).catch(unchanged)
   if (known[0]?.match === "exact") return there(known[0])
@@ -665,7 +668,7 @@ async function chainHealth() {
 
 async function resolveTarget(a, titled) {
   if (a.tmdb_id) {
-    const r = await findExistingRequest(a.tmdb_id, a.kind)
+    const r = await findExistingRequest(a.tmdb_id, a.kind).catch((e) => { if (!a.request_id && !a.title) throw e })
     if (r?.hasRequest) return r
   }
   if (a.request_id) {
@@ -707,7 +710,8 @@ export async function mediaRequestStatus(a, { language = true, titled = once(() 
   if (!requestedOnly && (a.title || a.tmdb_id) && !(a.request_id && request)) {
     const tracked = await trackedAs(a, titled, notes)
     // Jellyseerr's search also finds other titles, and a fix acts on what is found, so a request for one of those doesn't count.
-    const other = request && (a.tmdb_id ? request.media?.tmdbId !== a.tmdb_id : tracked.length && !tracked.some((c) => (c.tmdb_id && c.tmdb_id === request.media?.tmdbId) || c.service_id === request.media?.externalServiceId))
+    const other = request && (a.tmdb_id ? request.media?.tmdbId !== a.tmdb_id : tracked.length && !tracked.some((c) => c.kind === (request.type === "tv" ? "series" : "movie")
+      && ((c.tmdb_id && c.tmdb_id === request.media?.tmdbId) || c.service_id === request.media?.externalServiceId)))
     if (other) request = null
     // With one of the two libraries silent, there may be a second title of this name.
     if (!request && tracked.length === 1 && !notes.length) request = { ...asRequest(tracked[0]), unknown: Boolean(silent) }
@@ -1026,6 +1030,17 @@ export async function mediaDiagnoseAndFix(a) {
   const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false })
   if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
                               human_action_reason: null, next: before.library_matches?.length ? "media_diagnose_and_fix" : before.diagnosis.stuck_reason === "library_unreadable" ? null : "media_request" }
+  const { title, kind: k } = before.request
+  // Reading about a title that only comes close does no harm. Changing it would.
+  const sure = a.tmdb_id || a.request_id || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title)))
+  if (!sure && a.action !== "report_only" && !a.dry_run) {
+    return { result: "which_title", title, kind: k, before, after: null, message: `Nothing was changed. "${a.title}" may mean "${title ?? "this request"}" or another title. Call again with only the kind and tmdb_id of the one they mean.`,
+             candidates: [{ title, kind: k, tmdb_id: before.request.tmdb_id }, ...(before.other_library_matches ?? [])], human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
+  }
+  return { title, kind: k, ...await fixTitle(a, before, startedAt) }
+}
+
+async function fixTitle(a, before, startedAt) {
   const unread = before.notes ? { notes: before.notes } : {} // the part of the library that didn't answer
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
