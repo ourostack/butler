@@ -43,15 +43,15 @@ function round(name, cases) {
   })
 }
 const there = [
-  ["whole show in Sonarr, not requested", { title: "Fern Valley" }, yes], ["the same by TMDB id", { tmdb_id: 880005 }, yes], ["the same in small letters", { title: "fern valley" }, yes], ["the same with a typo", { title: "Fern Vally" }, yes],
+  ["whole show in Sonarr, not requested", { title: "Fern Valley" }, yes], ["the same by TMDB id", { tmdb_id: 880005 }, yes], ["the same in small letters", { title: "fern valley" }, yes], ["the same with a typo: asks which", { title: "Fern Vally" }, unsure],
   ["a show Jellyseerr's search misses", { title: "Slate Harbor" }, yes], ["part of a show", { title: "Lantern Road" }, yes],
   ["film in Radarr, not requested", { title: "Harvest Bell" }, yes], ["the same by TMDB id", { tmdb_id: 770009 }, yes], ["the same with its year", { title: "Harvest Bell (2024)" }, yes],
-  ["film only Jellyfin has", { title: "Cobalt Pier" }, yes], ["the same by TMDB id", { tmdb_id: 770010 }, yes], ["show only Jellyfin has", { title: "Twin Bells" }, yes],
+  ["film only Jellyfin has", { title: "Night Tram" }, yes], ["another one, by TMDB id", { tmdb_id: 770010 }, yes], ["show only Jellyfin has", { title: "Twin Bells" }, yes],
   ["requested film", { title: "The Paper Harbour" }, yes], ["the same without The", { title: "Paper Harbour" }, yes], ["the same by request", { request_id: "770001" }, yes],
 ]
 const absent = [["film Radarr has with no file", { title: "Quiet Orchard" }, no], ["the same by TMDB id", { tmdb_id: 770002 }, no], ["film nobody has", { title: "Marble Coast" }, no], ["a title that doesn't exist", { title: "Zephyr Umbrella Nine" }, no], ["like one that's there", { title: "Night Train Robbery" }, no]]
 round("everything answers", [...there, ...absent])
-sh("docker", ["stop", "jellyfin"]); round("Jellyfin is off", [there[0], there[6], ["film only Jellyfin has", { title: "Cobalt Pier" }, unsure], there[12], ["film Radarr has with no file", { title: "Quiet Orchard" }, unsure]])
+sh("docker", ["stop", "jellyfin"]); round("Jellyfin is off", [there[0], there[6], ["film only Jellyfin has", { title: "Night Tram" }, unsure], there[12], ["film Radarr has with no file", { title: "Quiet Orchard" }, unsure]])
 sh("docker", ["start", "jellyfin"]); await until("Jellyfin", () => http(`${J}/System/Info/Public`)); await sleep(10000)
 sh("docker", ["stop", "radarr"]); round("Radarr is off", [there[0], there[6], there[9], ["film nobody has", { title: "Marble Coast" }, unsure]])
 sh("docker", ["start", "radarr"]); await until("Radarr", () => radarr("/system/status"))
