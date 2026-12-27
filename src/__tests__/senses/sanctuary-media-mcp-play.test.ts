@@ -52,6 +52,7 @@ describe("media MCP: playing what is on the shelf", () => {
         return json(type === "request" ? mine : { mediaInfo: { ...mine.media, requests: [{ id: mine.id, status: 2 }] } })
       }
       if (at === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
+      if (at === "/applications") return json([{ name: "Sonarr", syncLevel: "fullSync" }]) // without one, nothing is ever changed
       if (at === "/queue") return json({ records: [], totalRecords: 0 })
       if (at === "/episode") return json(episodes)
       if (at === "/series") return json(shows)
@@ -512,7 +513,63 @@ describe("media MCP: playing what is on the shelf", () => {
       requests = [{ id: 9, type: "tv", status: 1, media: { tmdbId: 77 } }]
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => { const reply = await answers(url, init); return new URL(url).pathname.endsWith("/tv/77") ? json({ ...await reply.json(), name: "Kite" }) : reply })
-      expect((await status("Kite S01E03", { tmdb_id: 77 })).episode_asked).toBe("Nothing here lists S01E03 of Kite.")
+      for (const by of [{ tmdb_id: 77 }, { request_id: "jellyseerr:9" }]) expect((await status("Kite S01E03", by)).episode_asked).toBe("Nothing here lists S01E03 of Kite.")
+    })
+
+    describe("a request that isn't the one named", () => {
+      const hill = { id: 5, type: "tv", status: 2, media: { tmdbId: 1002, externalServiceId: 2, title: "Copper Hill" } }
+
+      it("an old request id never leads to changing another show", async () => {
+        requests = [hill]
+        vi.useFakeTimers()
+        const fix = async (a: Record<string, unknown>) => {
+          changed.length = 0
+          const answer = mod.mediaDiagnoseAndFix({ action: "enable_monitoring", ...a })
+          await vi.advanceTimersByTimeAsync(20_000)
+          return { answer: await answer, touched: changed.filter((c) => c.startsWith("PUT")).map((c) => c.split("/").pop()) }
+        }
+        try {
+          for (const lane of [[], [show(1, "Copper Lane", 2)]]) {
+            shows = [...lane, show(2, "Copper Hill", 1)]
+            expect((await fix({ request_id: "jellyseerr:5" })).touched).toEqual(["2"])
+            expect((await fix({ title: "Copper Lane S01E03", request_id: "5" })).touched).toEqual(["2"]) // the request itself was named
+            for (const more of [{}, { tmdb_id: 1001 }, { tmdb_id: 12 }]) {
+              for (const title of ["Copper Lane S01E03", "Copper Lane"]) {
+                expect((await fix({ title, request_id: "jellyseerr:404", ...more })).touched, JSON.stringify({ title, lane: lane.length, ...more })).not.toContain("2")
+              }
+            }
+          }
+          expect((await fix({ title: "Copper Lane", request_id: "jellyseerr:404", tmdb_id: 1001 })).touched).toEqual(["1"])
+        } finally { vi.useRealTimers() }
+        expect(await status("Copper Lane S01E02", { request_id: "jellyseerr:404" })).toMatchObject({ found: true, episode_asked: "S01E02 of Copper Lane is on the shelf." })
+      })
+
+      it("asks about a loose match instead of answering for it", async () => {
+        requests = [hill]
+        shows = [show(2, "Copper Hill", 1)]
+        expect(await play({ title: "Copper Lane S01E02" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ kind: "series", tmdb_id: 1002 }] })
+        expect(await status("Copper Lane S01E02")).toMatchObject({ found: false, library_matches: [{ kind: "series", tmdb_id: 1002 }] })
+      })
+
+      it("a requested film never plays for an episode", async () => {
+        requests = [{ id: 6, type: "movie", status: 2, media: { tmdbId: 3001, externalServiceId: 1 } }]
+        films = [film(1, "Paper Lantern", true)]
+        expect(await play({ title: "Paper Lantern S01E02" })).toMatchObject({ playable: true, kind: "series" })
+        shows = []
+        expect(await play({ title: "Paper Lantern S01E02" })).toMatchObject({ playable: false })
+      })
+    })
+
+    it("says only Jellyfin has it only when the others answered and have nothing", async () => {
+      onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 2)]
+      down = ["sonarr"]
+      expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "no_matching_request", diagnosis: { stuck_reason: "library_unreadable" } })
+      expect((await status("Paper Lantern S01E02")).reason).not.toBe("only_in_jellyfin")
+      down = ["seerr"]; shows = []
+      await expect(status(undefined as any, { tmdb_id: 1001 })).rejects.toThrow(/jellyseerr/iu)
+      down = []
+      requests = [{ id: 5, type: "tv", status: 1, media: { tmdbId: 1001 } }]
+      expect(await status("Paper Lantern S01E02")).toMatchObject({ found: true, request: { id: "jellyseerr:5" }, episode_asked: "S01E02 of Paper Lantern is on the shelf." })
     })
 
     it("reads the library once for a status with an id", async () => {
