@@ -163,3 +163,28 @@ jobs:
         run: sudo -E env "PATH=$PATH" bash see138/update.sh /tmp/fixed.sh ${{ matrix.h.to }}
       - if: always()
         run: sudo tail -n 30 /var/log/ouro-butler-update.log | cut -c1-500 || true
+  released:
+    if: contains(github.event.head_commit.message, '[released]')
+    name: released, public installer, ${{ matrix.h.from }} to ${{ matrix.h.to }}
+    strategy:
+      fail-fast: false
+      matrix:
+        h:
+          - { from: 117, to: "118 117 118" }
+          - { from: 114, to: "118 114 newest" }
+          - { from: 113, to: "114 118 113" }
+          - { from: 114, to: "118 cut-114 114" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo install -d -m 0777 /srv/see /srv/see/out
+      - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.h.from }} | tail -n 12
+      - name: Update him
+        run: |
+          curl -fsSLo /tmp/public.sh https://ouroboros.bot/butler/install.sh
+          sudo -E env "PATH=$PATH" bash see138/update.sh /tmp/public.sh ${{ matrix.h.to }}
+      - if: always()
+        run: sudo tail -n 30 /var/log/ouro-butler-update.log | cut -c1-500 || true
