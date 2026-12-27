@@ -1,4 +1,4 @@
-name: see-124
+name: see-128
 on:
   push:
     branches: [probe/butler-124]
@@ -6,30 +6,26 @@ permissions:
   contents: read
 jobs:
   look:
-    name: blocked packs and a slow Jellyfin, ${{ matrix.v }}
-    strategy:
-      fail-fast: false
-      matrix:
-        v: [released]
+    name: the audio rule after an upgrade
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    continue-on-error: true
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: see110/pull.sh node:22-bookworm-slim lscr.io/linuxserver/sonarr:latest lscr.io/linuxserver/radarr:latest lscr.io/linuxserver/qbittorrent:latest
-      - run: see87/up.sh "$(cat see124/release.txt)" sonarr radarr qbit
-      - name: Use the fixed tools file
-        if: matrix.v == 'fixed'
-        run: sudo cp see124/media-mcp.mjs /srv/see/bundle/mcp/media-mcp.mjs && sudo chown 10001:10001 /srv/see/bundle/mcp/media-mcp.mjs && sudo chmod a+r /srv/see/bundle/mcp/media-mcp.mjs
+      - run: see110/pull.sh node:22-bookworm-slim lscr.io/linuxserver/radarr:latest josh5/unmanic:0.4.0
+      - run: see87/up.sh 95 radarr unmanic
+      - name: The new release's tools file
+        run: |
+          V=$(cat see128/release.txt)
+          if [ "$V" = branch ]; then cp see128/media-mcp.mjs /srv/see/newer.mjs; else
+            see110/pull.sh "ghcr.io/ourostack/butler:0.2.0-alpha.$V"
+            docker create --name newer "ghcr.io/ourostack/butler:0.2.0-alpha.$V" >/dev/null
+            docker cp -q newer:/opt/ouro/deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /srv/see/newer.mjs
+          fi
+          sha256sum /srv/see/newer.mjs /srv/see/bundle/mcp/media-mcp.mjs
       - name: Look
-        run: |
-          set -o pipefail
-          sha256sum /srv/see/bundle/mcp/media-mcp.mjs
-          sudo -E env "PATH=$PATH" node see124/look.mjs 2>&1 | tee look.txt
-      - name: Summary
+        run: sudo -E env "PATH=$PATH" node see128/look.mjs
+      - name: What Unmanic logged
         if: always()
-        run: |
-          { echo "### ${{ matrix.v }}"; echo '```'; cat /srv/see/out/which-copy.txt; sha256sum /srv/see/bundle/mcp/media-mcp.mjs; grep -A400 '### In short' look.txt; echo '```'; } | cut -c1-1500 >> "$GITHUB_STEP_SUMMARY"
-          docker logs sonarr 2>&1 | grep -iE 'warn|error' | tail -15 | cut -c1-300
+        run: docker logs unmanic 2>&1 | grep -iE 'warn|error|exception|household' | tail -40 | cut -c1-300
