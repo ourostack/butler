@@ -450,7 +450,7 @@ export async function mediaSearch(a) {
   }
   if (onShelf !== undefined) items = items.filter((i) => i.on_shelf === onShelf)
   if (a.sort === "release_year") items.sort((x, y) => (y.year ?? 0) - (x.year ?? 0))
-  const language = resolution && onShelf !== false ? await languageOfFound(resolution.library_matches, items, library ?? []) : null
+  const language = resolution && onShelf !== false ? await languageOfFound(a, resolution, items, library ?? []) : null
 
   return {
     source,
@@ -467,22 +467,38 @@ export async function mediaSearch(a) {
 }
 
 // "On the shelf" sounds ready to watch, though the file can start in a dub (#182). So a title searched by name says which
-// language it starts in when that isn't the original. When several could be meant, it says where to look instead.
-async function languageOfFound(matches, items, library) {
-  const onShelf = matches.filter((m) => m.service_id && m.has_file && m.match !== "subject")
-  const exact = onShelf.filter((m) => m.match === "exact")
+// language it starts in when that isn't the original, or isn't certain. When it isn't clear which title they mean, it says
+// where to look instead.
+async function languageOfFound(a, resolution, items, library) {
+  if (!JELLYFIN.url || !JELLYFIN.apiKey) return null
+  const [lo, hi] = a.year_range ?? []
+  const inYears = (c) => !c.year || ((!lo || c.year >= lo) && (!hi || c.year <= hi))
+  const onShelf = (c) => c.has_file || c.in_jellyfin
+  const matches = resolution.library_matches.filter(inYears)
+  const titled = matches.filter((m) => m.match !== "subject")
+  // Sonarr names a remake with its year, "The Kite Show (2019)", and that is the same title.
+  const exact = titled.filter((m) => m.match === "exact" || bareTitle(m.title) === bareTitle(a.query))
   // Jellyseerr also finds a title by its other names, which the library doesn't know.
-  const otherwise = () => library.filter((c) => c.service_id && c.has_file && items.some((i) => i.on_shelf && i.kind === c.kind && ((i.tmdb_id && i.tmdb_id === c.tmdb_id) || (i.tvdb_id && i.tvdb_id === c.tvdb_id))))
-  const meant = exact.length ? exact : onShelf.length ? onShelf : otherwise()
-  if (!meant.length) return null
-  if (meant.length > 2) return "On the shelf doesn't say which language a title starts in. Once you know which one they mean, media_request_status does."
+  const isSame = (i, c) => i.kind === c.kind && ((i.tmdb_id && i.tmdb_id === c.tmdb_id) || (i.tvdb_id && i.tvdb_id === c.tvdb_id))
+  const otherNames = library.filter((c) => !titled.some((m) => candidateKey(m) === candidateKey(c)) && items.some((i) => i.on_shelf && isSame(i, c)))
+  const near = [...(titled.length ? titled : matches).filter((m) => !exact.includes(m)), ...otherNames].filter(onShelf)
+  const meant = exact.length ? exact.filter(onShelf) : near
+  if (!meant.length && !near.length) return null
+  // The very title they named isn't on the shelf, and another one is: a warning about that one would sound like an answer.
+  if (!meant.length || meant.length > 2) return "On the shelf doesn't say which language a title starts in. Once you know which one they mean, media_request_status does."
   const said = await Promise.all(meant.map(async (m) => {
-    const entity = await arrFor(m.kind)(`/${m.kind === "series" ? "series" : "movie"}/${m.service_id}`, { timeoutMs: STARTS_IN_MS }).catch(() => null)
-    const starts = entity ? await startsIn(m.kind, entity) : { not_known: "Which language it starts in couldn't be read." }
-    const say = [starts?.not_known, starts?.tell_them].filter(Boolean).join(" ")
-    return say && `${m.title}${m.year ? ` (${m.year})` : ""}: ${say}`
+    const say = await languageOf(m)
+    return say && `${m.title}${m.year && !m.title.includes(String(m.year)) ? ` (${m.year})` : ""}: ${say}`
   }))
   return said.filter(Boolean).join(" ") || null
+}
+
+async function languageOf(m) {
+  if (!m.service_id) return `${m.kind === "series" ? "Sonarr" : "Radarr"} doesn't have it, only Jellyfin does, so the language it starts in wasn't checked.`
+  const entity = await arrFor(m.kind)(`/${m.kind === "series" ? "series" : "movie"}/${m.service_id}`, { timeoutMs: STARTS_IN_MS }).catch(() => null)
+  if (!entity) return "Which language it starts in couldn't be read."
+  const { not_known, tell_them, not_certain } = await startsIn(m.kind, entity)
+  return [not_known, tell_them, not_certain].filter(Boolean).join(" ")
 }
 
 // ------------------------------------------------------------ tool: request
@@ -868,7 +884,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   if (language && result.file?.on_shelf) {
     const starts = await startsIn(kind, entity)
     if (starts) result.file.starts_in = starts
-    const say = [starts?.not_known, starts?.tell_them].filter(Boolean).join(" ")
+    const say = [starts?.not_known, starts?.tell_them, starts?.not_certain].filter(Boolean).join(" ")
     if (say && result.diagnosis?.summary) result.diagnosis.summary += ` ${say}`
   }
   // A title can match more than one tracked item: on 2026-11-19 "holmes" found the old Sherlock Holmes request while the
@@ -1303,9 +1319,18 @@ async function readStartsIn(kind, title, notKnown) {
       : w.original_in_file === null ? "Another audio track has no language label, so it may be the original." : `There is no ${original} audio in ${many ? "those files" : "the file"}.`
     return `${kind === "series" ? names(w.files) : "It"} ${many ? "start" : "starts"} in ${w.audio}${w.subtitle ? ` with ${w.subtitle} subtitles` : ""}${w.for === "everyone" ? "" : ` for ${w.for.join(", ")}`}, not ${original}, the original language. ${other}`
   })
+  // Nobody can call these right or wrong, and silence would sound like right.
+  const unsure = starts.filter((w) => w.is_original === null).map((w) => {
+    const many = w.files.length > 1
+    const which = kind === "series" ? names(w.files) : "It"
+    const whom = w.for === "everyone" ? "" : ` for ${w.for.join(", ")}`
+    return w.audio ? `${which} ${many ? "start" : "starts"} in ${w.audio}${whom}, and the original language isn't certain${original ? ` (${original})` : ""}.`
+      : `${which} ${many ? "start" : "starts"}${whom} with an audio track that has no language label.`
+  })
   return { original_language: original, files_checked: wanted.length - unread.length, ...(imported.length > wanted.length ? { newest_of: imported.length } : {}), starts,
     ...(unread.length ? { not_known: `Jellyfin hasn't read ${kind === "series" ? names(unread) : "the newest file"} yet, so it can't be played or checked there. Look again before saying it's ready.` } : {}),
-    ...(told.length ? { tell_them: `Say this before they press play: ${told.join(" ")}` } : {}) }
+    ...(told.length ? { tell_them: `Say this before they press play: ${told.join(" ")}` } : {}),
+    ...(unsure.length ? { not_certain: unsure.join(" ") } : {}) }
 }
 
 function howItStarts(source, original) {

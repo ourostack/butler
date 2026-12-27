@@ -77,6 +77,7 @@ describe("media MCP: the language a title starts in", () => {
       if (at === "/series") return json(shows)
       if (at === "/movie") return json(films)
       if (at === "/series/191") return json(show)
+      if (/^\/series\/\d+$/u.test(at)) return json(shows.find((x) => x.id === Number(at.split("/")[2])))
       if (at === "/episodefile") return json(imported.map((n) => ({ id: 100 + n, relativePath: `Season 02/${nameOf(n)}`, dateAdded: `2026-12-2${n}T00:00:00Z` })))
       if (at === "/episode") return json([1, 2, 3].map((n) => ({ id: n, seasonNumber: 2, episodeNumber: n, episodeFileId: 100 + n })))
       if (at === "/movie/7") return json(film)
@@ -277,5 +278,59 @@ describe("media MCP: the language a title starts in", () => {
       expect(answer.items[0].on_shelf).toBe(true)
       expect(answer.before_saying_ready).toMatch(/What it starts with couldn't be read/u)
     })
+
+    const HINT = /Once you know which one they mean, media_request_status does/u
+
+    it("checks both shows when a remake has the same name", async () => {
+      shows = [{ ...show, id: 190, year: 1978, tmdbId: 5, tvdbId: 5 }, { ...show, title: "The Kite Show (2019)" }]
+      jellyfinTitles = [{ Id: "j0", Name: "The Kite Show", ProductionYear: 1978, ProviderIds: { Tmdb: "5" } }, jellyfinTitles[1]]
+      const { before_saying_ready: said } = await find()
+      expect(said).toContain("The Kite Show (1978): ")
+      expect(said).toContain(`The Kite Show (2019): ${SAID}`)
+      expect(said).not.toContain("(2019) (2019)")
+    })
+
+    it("doesn't warn about another show when the one they named isn't on the shelf", async () => {
+      shows = [{ ...show, id: 190, title: "Kite", tmdbId: 5, tvdbId: 5, statistics: { episodeFileCount: 0 } }, show]
+      jellyfinTitles = []
+      expect((await find({ query: "kite" })).before_saying_ready).toMatch(HINT)
+    })
+
+    it("says a title only Jellyfin has wasn't checked", async () => {
+      jellyfinTitles = [{ Id: "j9", Type: "Series", Name: "Kite", ProviderIds: { Tmdb: "5" } }]
+      found = []
+      expect((await find({ query: "Kite" })).before_saying_ready).toBe("Kite: Sonarr doesn't have it, only Jellyfin does, so the language it starts in wasn't checked.")
+    })
+
+    it("a similar name doesn't hide the show they know by another name", async () => {
+      shows = [show, { ...show, id: 190, title: "Drachenserie Extra", tmdbId: 5, tvdbId: 5 }]
+      expect((await find({ query: "Drachenserie" })).before_saying_ready).toContain(`The Kite Show (2019): ${SAID}`)
+    })
+
+    it("says so when the original language isn't certain, or the first track has no label", async () => {
+      tmdb = null
+      expect((await find()).before_saying_ready).toContain("S02E02 starts in Italian, and the original language isn't certain (unclear, TMDB says no answer).")
+      tmdb = { originalLanguage: "en" }
+      filesFor = () => [1, 2].map((n) => episodeOf(n, [audio(1), audio(2, "eng")], 1))
+      expect((await find()).before_saying_ready).toBe("The Kite Show (2019): S02E02, S02E01 start with an audio track that has no language label.")
+    })
+
+    it("keeps to the years they asked for", async () => {
+      shows = [1, 2, 3].map((n) => ({ ...show, id: 188 + n, year: 1999 + 10 * (n - 1), tmdbId: n === 3 ? 83867 : n, tvdbId: n === 3 ? 11 : n + 100 }))
+      expect((await find({ year_range: [2015, 2024] })).before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
+      expect(await find({ year_range: [1950, 1960] })).not.toHaveProperty("before_saying_ready")
+    })
+
+    it("a Jellyfin that hangs costs the search 13 seconds, not the answer", async () => {
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://jellyfin/") ? new Promise((_, no) => init?.signal?.addEventListener("abort", () => no(new Error("aborted")))) : answers(url, init)))
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      try {
+        const asked = find()
+        await vi.advanceTimersByTimeAsync(5000)
+        await vi.advanceTimersByTimeAsync(8000)
+        expect((await asked).before_saying_ready).toMatch(/^The Kite Show \(2019\): (Jellyfin took too long|What it starts with couldn't be read)/u)
+      } finally { vi.useRealTimers() }
+    }, 20_000)
   })
 })
