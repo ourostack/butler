@@ -1,0 +1,41 @@
+name: see-install
+on:
+  push:
+    branches: [slugger-mini-butler-118/see-install]
+permissions:
+  contents: read
+jobs:
+  whole:
+    name: a whole new install, alpha.${{ matrix.v }}, ${{ matrix.installer }} installer
+    strategy:
+      fail-fast: false
+      matrix: { v: [106], installer: [released, changed] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: slugger-mini-butler-118/new-server-telegram, path: fix }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo install -d -m 0777 /srv/see /srv/see/out
+      - if: matrix.installer == 'changed'
+        run: echo "INSTALLER=$PWD/fix/deploy/unraid/install.sh" >> "$GITHUB_ENV"
+      - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.v }}
+      - name: What is there now
+        run: |
+          sudo docker ps --format '{{.Names}} {{.Image}} {{.Status}}'
+          sudo docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/ourostack/butler:0.2.0-alpha.${{ matrix.v }}
+          sudo ls -ld /boot/config/plugins/dockerMan/templates-user; sudo ls -l /boot/config/plugins/dockerMan/templates-user /var/lib/docker/unraid-autostart
+          sudo cat /var/lib/docker/unraid-autostart
+          curl -sS -o /dev/null -d '{"text":"are you there?"}' http://127.0.0.1:8788/say; sleep 45; curl -sS http://127.0.0.1:8788/sent | cut -c1-1500
+      - name: Logs
+        if: always()
+        run: |
+          sudo tail -n 40 /srv/see/out/health.txt 2>/dev/null | cut -c1-900 || true
+          sudo grep -E 'runtime/config|not ready' /srv/see/out/butler.log 2>/dev/null | cut -c1-400 | sort | uniq -c | head || true
+          sudo tail -n 60 /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
+          sudo chmod -R a+rX /srv/see/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "whole-${{ matrix.v }}-${{ matrix.installer }}", path: /srv/see/out }
