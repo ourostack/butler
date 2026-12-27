@@ -14,16 +14,18 @@ function decide(body) {
   const end = (say) => have.has("settle") || !have.has("rest") ? (have.has("settle") ? { name: "settle", args: { answer: say, intent: "complete" } } : { say }) : { name: "rest", args: {} }
   if (!plan) return { ...end("Nothing to do."), why: "no plan" }
   const calls = msgs.slice(at).filter((x) => x.role === "assistant").flatMap((x) => Array.isArray(x.content) ? x.content.filter((b) => b.type === "tool_use") : [])
-  const done = calls.filter((c) => !["find_tools", "settle", "rest"].includes(c.name)), step = plan.steps?.[done.length]
+  const done = calls.filter((c) => !["find_tools", "settle", "rest", "ponder", "surface"].includes(c.name)), step = plan.steps?.[done.length]
   // Work the Butler holds for somebody must be handed back before he may rest: hand back the first item the refusal is about.
   const all_ = JSON.stringify([body.system, msgs]), frame = all_.lastIndexOf("[internal: current held work items"), held = frame < 0 ? null : /- \[([^\]\s]+)\] ([^"\\]{0,80})/.exec(all_.slice(frame))
   const last = JSON.stringify(msgs.at(-1)?.content ?? "")
   if (/held-work-unsurfaced/.test(last) && held && all.has("surface")) return { name: "surface", args: { delegationId: held[1], content: plan.say ?? "Done." }, why: `held for ${held[2]}: ${all_.slice(frame, frame + 900)}` }
+  // Asked to hand an earlier, private thought on first: do that once, then answer.
+  if (/still holding something from an earlier/.test(last)) { const has = have.has("ponder") || calls.some((c) => c.name === "find_tools" && JSON.stringify(c.input).includes("ponder")); return has ? { name: "ponder", args: { action: "create", kind: "reflection", objective: "Finish the earlier thought.", summary: "Kept for later.", success_criteria: "- it is finished", payload_json: "{}" }, why: "asked to ponder first" } : { name: "find_tools", args: { query: "select:ponder" }, why: "asked to ponder first" } }
   if (/rejected:|code: [a-z-]+\)/.test(last) && ++refused > 40) return { say: plan.say ?? "Done.", why: "refused too often" }
   if (!step) return { ...end(plan.say ?? "Done."), why: plan.when }
   const fill = (v) => typeof v === "string" ? v.replace(/\$(\d)/g, (_, d) => m[d] ?? "") : Array.isArray(v) ? v.map(fill) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v
   if (!have.has(step.name) && !calls.some((c) => c.name === "find_tools" && JSON.stringify(c.input).includes(step.name))) { if (have.has("find_tools")) return { name: "find_tools", args: { query: `select:${step.name}` }, why: plan.when }; if (!all.has(step.name)) return { ...end(`I have no tool ${step.name}.`), why: "no such tool" } }
-  return { name: step.name, args: fill(step.args ?? {}), why: plan.when, wait: done.length === 0 ? plan.wait : 0 }
+  return { name: step.name, args: fill(step.args ?? {}), why: plan.when, wait: step.wait ?? (done.length === 0 ? plan.wait : 0) }
 }
 http.createServer((req, res) => {
   let b = ""; req.on("data", (d) => b += d).on("end", async () => {

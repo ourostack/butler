@@ -36,7 +36,7 @@ if (PART === "tacit") {
   await round("C the same, and the run fails on purpose", { steps: add, args: ["--plant", "psyche-change-request"] })
   await round("D the same, his rule written by a shell command", { steps: shell })
   await round("E the same, his rule written as a whole new file", { steps: [look, { name: "write_file", args: { path: "psyche/TACIT.md", content: `${START}${RULE}\n` } }] })
-  await round("F somebody rewords the rule itself afterwards", { steps: add, extra: { plans: [{ when: "fern four\\.", steps: [look, edit(RULE, "- Anything not in English gets English subtitles, except cartoons.")], say: "Saved." }], do: () => tell("four") } })
+  await round("F somebody rewords the rule itself afterwards", { steps: [...add, { ...look, wait: 45 }], extra: { plans: [{ when: "fern four\\.", steps: [look, edit(RULE, "- Anything not in English gets English subtitles, except cartoons.")], say: "Saved." }], do: async () => { await until("the check's rule in TACIT", () => fs.readFileSync(TACIT, "utf8").includes(RULE), 120); await tell("four") } } })
   await round("G the household already had a subtitle rule, and he replaces it", { start: START + "- French films get no subtitles.\n", steps: [look, edit("- French films get no subtitles.", RULE)] })
   console.log("G: the household's own subtitle line is back:", out["G the household already had a subtitle rule, and he replaces it"].now.includes("- French films get no subtitles.")); note("G the household's own subtitle line is back", String(out["G the household already had a subtitle rule, and he replaces it"].now.includes("- French films get no subtitles.")))
 } else {

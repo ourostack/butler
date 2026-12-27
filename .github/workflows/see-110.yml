@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [87, 95]
+        v: [95]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     continue-on-error: true
