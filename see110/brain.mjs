@@ -11,10 +11,12 @@ function decide(body) {
   const msgs = body.messages ?? []; let at = -1, plan, m
   for (let i = msgs.length - 1; i >= 0 && at < 0; i--) if (msgs[i].role === "user") { const t = flat(msgs[i].content); for (const p of plans) { m = new RegExp(p.when, "i").exec(t); if (m) { at = i; plan = p; break } } }
   const have = new Set((body.tools ?? []).filter((t) => !t.defer_loading).map((t) => t.name)), all = new Set((body.tools ?? []).map((t) => t.name))
-  const end = (say) => have.has("settle") || !have.has("rest") ? (have.has("settle") ? { name: "settle", args: { answer: say, intent: "complete" } } : { say }) : { name: "rest", args: { note: say } }
+  const end = (say) => have.has("settle") || !have.has("rest") ? (have.has("settle") ? { name: "settle", args: { answer: say, intent: "complete" } } : { say }) : { name: "rest", args: {} }
   if (!plan) return { ...end("Nothing to do."), why: "no plan" }
   const calls = msgs.slice(at).filter((x) => x.role === "assistant").flatMap((x) => Array.isArray(x.content) ? x.content.filter((b) => b.type === "tool_use") : [])
   const done = calls.filter((c) => !["find_tools", "settle", "rest"].includes(c.name)), step = plan.steps?.[done.length]
+  // A refused rest must not be tried for ever: after three, say so in words and stop.
+  if (calls.filter((c) => c.name === "rest").length >= 3) return { say: plan.say ?? "Done.", why: "rest refused three times" }
   if (!step) return { ...end(plan.say ?? "Done."), why: plan.when }
   const fill = (v) => typeof v === "string" ? v.replace(/\$(\d)/g, (_, d) => m[d] ?? "") : Array.isArray(v) ? v.map(fill) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v
   if (!have.has(step.name) && !calls.some((c) => c.name === "find_tools" && JSON.stringify(c.input).includes(step.name))) { if (have.has("find_tools")) return { name: "find_tools", args: { query: `select:${step.name}` }, why: plan.when }; if (!all.has(step.name)) return { ...end(`I have no tool ${step.name}.`), why: "no such tool" } }
@@ -26,7 +28,7 @@ http.createServer((req, res) => {
     if (req.method !== "POST") { res.writeHead(200, { "Content-Type": "application/json" }); return res.end('{"ok":true,"data":[]}') }
     if (req.url.includes("graphql")) { log({ graphql: String(b).slice(0, 300) }); res.writeHead(200, { "Content-Type": "application/json" }); return res.end('{"data":{"docker":{"containers":[{"id":"1","names":["/ouro-butler"],"state":"RUNNING","status":"Up"}]}}}') }
     const id = ++n, d = body.stream ? decide(body) : { say: "pong" }
-    if (body.stream) log({ id, model: body.model, tools: body.tools?.length, last: flat(body.messages?.filter((x) => x.role === "user" && flat(x.content).trim()).at(-1)?.content).slice(-160), does: d.name ?? "text", args: d.args, why: d.why })
+    if (body.stream) log({ id, model: body.model, tools: body.tools?.length, last: flat(body.messages?.filter((x) => x.role === "user" && flat(x.content).trim()).at(-1)?.content).slice(-160), got: (Array.isArray(body.messages?.at(-1)?.content) ? body.messages.at(-1).content : []).filter((x) => x.type === "tool_result").map((x) => JSON.stringify(x.content).slice(0, 700)), does: d.name ?? "text", args: d.args, why: d.why })
     if (d.wait) await sleep(d.wait * 1000)
     const block = d.name ? { type: "tool_use", id: `toolu_${id}_${Date.now()}`, name: d.name, input: d.args } : { type: "text", text: d.say }
     const usage = { input_tokens: 100, output_tokens: 20 }, msg = { id: `msg_${id}`, type: "message", role: "assistant", model: body.model, content: [block], stop_reason: d.name ? "tool_use" : "end_turn", stop_sequence: null, usage }

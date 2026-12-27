@@ -61,11 +61,17 @@ if (PART === "tacit") {
     if (tamper) tamper(names, who)
     const r = await g; console.log(r.text.slice(-3500)); note(label, { exit: r.code, cases: lines(r.rows.filter((x) => x.id === testCase)) }); out[label] = r
   }
+  { // First, does an await finish at all here?
+    const name = "kettle_0"; plan([tick(name, "yes"), { when: "tell me when the kettle is done", steps: [{ name: "await_condition", args: { name, condition: "the kettle is done", cadence: "1m", max_age: "2h" } }], say: "I will." }])
+    const c = randomUUID(); console.log("probe:", (await send(fern, "tell me when the kettle is done", c)).text)
+    const ok = await until("the kettle", () => fs.existsSync(doneFile(name)), 200); note("an await finishes here", String(Boolean(ok)))
+    for (const l of brainLog().slice(-14)) console.log(JSON.stringify(l).slice(0, 1500)); if (!ok) process.exit(1)
+  }
   const mine = fs.readdirSync("/mnt/user/appdata/ouro-butler/replay-client"); console.log("the check's own files:", mine.join(" "))
   await round("A failure report, one real person's await finishes", "failure-report")
   await round("B failure report, two real people's awaits finish", "failure-report", { who: [fern, ivo] })
   await round("C the check's own await, a real person's finishes meanwhile", "peer-await-delivers")
-  await round("D as A, but the await's record is gone, so nobody can say who asked", "failure-report", { tamper: ([x]) => fs.renameSync(doneFile(x), `/srv/see/${x}.md`) })
-  await round("E as A, but the record says a rehearsal asked", "failure-report", { tamper: ([x], [w]) => { const me = fs.readdirSync(`${B}/friends`).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(`${B}/friends/${f}`, "utf8"))).filter((f) => /replay/i.test(f.name ?? "")); console.log("replay friends:", me.map((f) => `${f.id} ${f.name}`).join(", ")); const t = fs.readFileSync(doneFile(x), "utf8"); console.log(t.slice(0, 800)); fs.writeFileSync(doneFile(x), t.replaceAll(w.id, me[0].id)) } })
+  await round("D as A, but the await's record is gone, so nobody can say who asked", "failure-report", { tamper: ([x]) => fs.existsSync(doneFile(x)) ? fs.renameSync(doneFile(x), `/srv/see/${x}.md`) : console.log("not finished, so nothing to take away") })
+  await round("E as A, but the record says a rehearsal asked", "failure-report", { tamper: ([x], [w]) => { if (!fs.existsSync(doneFile(x))) return console.log("not finished, so nothing to change"); const me = fs.readdirSync(`${B}/friends`).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(`${B}/friends/${f}`, "utf8"))).filter((f) => /replay/i.test(f.name ?? "")); console.log("replay friends:", me.map((f) => `${f.id} ${f.name}`).join(", ")); const t = fs.readFileSync(doneFile(x), "utf8"); console.log(t.slice(0, 800)); fs.writeFileSync(doneFile(x), t.replaceAll(w.id, me[0].id)) } })
 }
 fs.writeFileSync(`/srv/see/out/${PART}.json`, JSON.stringify({ out, brain: brainLog() }, null, 1)); say("In short"); console.log(short.join("\n")); process.exit(0)
