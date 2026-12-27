@@ -281,12 +281,15 @@ function subjectMatches(term, items, titled) {
 // Every library item whose title matches, best first. Sonarr and Radarr are the
 // source of truth for what is tracked; Jellyfin (when configured) adds what is
 // on the shelf and marks items it shares with them.
-export async function findLibraryCandidates(term, kind = "any", library) {
+// Jellyfin gets a short wait: the agent stops waiting for the whole tool after 30 seconds, and Sonarr and Radarr have answered.
+const JELLYFIN_TITLE_MS = 5000
+
+export async function findLibraryCandidates(term, kind = "any", library, { askJellyfin = true } = {}) {
   const tracked = library ?? await readLibrary(kind)
   const items = [...tracked], notes = [...tracked.notes]
-  if (JELLYFIN.url && JELLYFIN.apiKey) {
+  if (askJellyfin && JELLYFIN.url && JELLYFIN.apiKey) {
     try {
-      const body = await req(JELLYFIN.url, "/Items", { key: JELLYFIN.apiKey, header: "X-Emby-Token",
+      const body = await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS,
         query: { searchTerm: term, IncludeItemTypes: kind === "series" ? "Series" : kind === "movie" ? "Movie" : "Series,Movie", Recursive: true, Limit: 25 } })
       for (const j of body?.Items ?? []) {
         const k = j.Type === "Series" ? "series" : "movie"
@@ -297,7 +300,7 @@ export async function findLibraryCandidates(term, kind = "any", library) {
           tmdb_id: tmdb, tvdb_id: null, in_library: true, in_jellyfin: true, has_file: true })
       }
     } catch (e) {
-      notes.push(`jellyfin_unavailable: ${e.message}`)
+      notes.push(`jellyfin_unavailable: Jellyfin didn't answer the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
     }
   }
   const titled = rankCandidates(term, items)
@@ -319,10 +322,14 @@ export async function lookupCandidates(term, kind = "any") {
 
 // In-library candidates first; the lookup fallback only when there are none.
 export async function resolveTitle(term, kind = "any", tracked) {
-  const library = await findLibraryCandidates(term, kind, tracked)
+  return resolutionOf(await findLibraryCandidates(term, kind, tracked), term, kind)
+}
+
+async function resolutionOf(library, term, kind = "any") {
   if (library.length) return { library_matches: library, lookup_candidates: [], not_in_library: false, notes: library.notes ?? [] }
   const lookup = (await lookupCandidates(term, kind)).filter((c) => !c.in_library).map((c) => ({ ...c, not_in_library: true }))
-  return { library_matches: [], lookup_candidates: lookup, not_in_library: true, notes: [] }
+  // With a part of the library unread, nobody can say the title isn't in it.
+  return { library_matches: [], lookup_candidates: lookup, not_in_library: library.notes ? null : true, notes: library.notes ?? [] }
 }
 
 // ------------------------------------------------------------- tool: search
@@ -395,7 +402,7 @@ export async function mediaSearch(a) {
     applied_filters: { kind, year_range: a.year_range ?? null, genres: a.genres ?? [], keywords: a.keywords ?? [], on_shelf: onShelf ?? "any" },
     // So the agent never claims something is missing when the filter caused it:
     note: resolution?.library_matches.length ? "library_matches lists items already tracked in Sonarr/Radarr (or on the Jellyfin shelf) whose titles match, best first, then any whose overview names what was asked. match: subject means the overview matched (matched_overview), not the title."
-      : items.length === 0 && resolution?.lookup_candidates.length ? "Nothing in the library matches; lookup_candidates are TVDB/TMDB titles that are not in the library."
+      : items.length === 0 && resolution?.lookup_candidates.length ? `Nothing in ${resolution.notes.length ? "the part of the library that answered (see notes)" : "the library"} matches; lookup_candidates are TVDB/TMDB titles that ${resolution.notes.length ? "may not be" : "are not"} in the library.`
       : items.length === 0 ? "No matches for these filters; looser year_range, genres or keywords may find more." : null,
   }
 }
@@ -544,7 +551,7 @@ async function chainHealth() {
 
 // --------------------------------------------------- tool: request status
 
-async function resolveTarget(a) {
+async function resolveTarget(a, titled) {
   if (a.tmdb_id) {
     const r = await findExistingRequest(a.tmdb_id, a.kind)
     if (r?.hasRequest) return r
@@ -564,7 +571,7 @@ async function resolveTarget(a) {
     }
     // Jellyseerr's own search missed it: try the partial/typo-tolerant library
     // match, and follow its best candidate back to a request by TMDB id.
-    const best = (await findLibraryCandidates(a.title).catch(() => [])).find((c) => c.tmdb_id)
+    const best = (await titled().catch(() => [])).find((c) => c.tmdb_id)
     if (best) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
       if (found?.hasRequest) return found
@@ -574,13 +581,17 @@ async function resolveTarget(a) {
 }
 
 export async function mediaRequestStatus(a, { language = true } = {}) {
-  const request = await resolveTarget(a)
+  // One title search for the whole answer: a slow Jellyfin is waited for once.
+  let search
+  const titled = () => (search ??= findLibraryCandidates(a.title))
+  const request = await resolveTarget(a, titled)
   if (!request) {
-    const resolution = a.title ? await resolveTitle(a.title).catch(() => null) : null
+    const resolution = a.title ? await titled().then((library) => resolutionOf(library, a.title)).catch(() => null) : null
     return { found: false, reason: "no_matching_request",
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
              ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates,
-                                note: resolution.library_matches.length ? "Not requested through Jellyseerr, but these titles are already in the library. Use media_search_now with the service_id to act on one." : undefined } : {}),
+                                note: resolution.library_matches.length ? "Not requested through Jellyseerr, but these titles are already in the library. Use media_search_now with the service_id to act on one." : undefined,
+                                ...(resolution.notes.length ? { notes: resolution.notes } : {}) } : {}),
              diagnosis: { stuck_stage: "request", stuck_reason: "never_requested",
                           likely_fix: "Submit it with media_request.", human_action_required: false } }
   }
@@ -645,6 +656,7 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   const chain = await chainHealth()
   result.chain = chain
   result.diagnosis = diagnose({ result, chain, entity, kind })
+  const byTitle = a.title && !a.tmdb_id && !a.request_id ? titled().catch(() => []) : null
   if (language && result.file?.on_shelf) {
     const starts = await startsIn(kind, entity)
     if (starts) result.file.starts_in = starts
@@ -653,8 +665,10 @@ export async function mediaRequestStatus(a, { language = true } = {}) {
   }
   // A title can match more than one tracked item: on 2026-11-19 "holmes" found the old Sherlock Holmes request while the
   // person meant the Elizabeth Holmes documentary Radarr was waiting on. Name the other matches so the answer can too.
-  if (a.title && !a.tmdb_id && !a.request_id) {
-    const others = (await findLibraryCandidates(a.title).catch(() => []))
+  if (byTitle) {
+    const library = await byTitle
+    if (library.notes) result.notes = library.notes
+    const others = library
       .filter((c) => !(c.kind === kind && ((c.tmdb_id && c.tmdb_id === result.request.tmdb_id) || (svcId && c.service_id === svcId))))
       .slice(0, 5)
     if (others.length) {
@@ -935,7 +949,8 @@ export async function mediaDiagnoseAndFix(a) {
   }
 
   await new Promise((r) => setTimeout(r, 12_000))
-  const after = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title }, { language: false })
+  // By id: the title was looked up once already, and the agent's 30 seconds are running out.
+  const after = await mediaRequestStatus({ request_id: before.request.id }, { language: false })
   return {
     action, dry_run: false, applied_at: new Date().toISOString(),
     command: { id: commanded?.id ?? null, name: commanded?.name ?? null },
@@ -1087,7 +1102,7 @@ function howItStarts(source, original) {
 export async function mediaPlayOrResolve(a) {
   const status = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title })
   if (!status.found || !status.file) {
-    return { playable: false, reason: "not_on_shelf", diagnosis: status.diagnosis ?? null,
+    return { playable: false, reason: "not_on_shelf", diagnosis: status.diagnosis ?? null, ...(status.notes ? { notes: status.notes } : {}),
              human_action_required: false, next: status.found ? "media_diagnose_and_fix" : status.library_matches?.length ? "media_search_now" : "media_request" }
   }
   const onShelf = status.request.kind === "series" ? (status.file.episodes_on_disk ?? 0) > 0 : status.file.on_shelf
@@ -1136,7 +1151,8 @@ async function resolveLibraryItem(a) {
     if (hit.length === 1) return { item: { id: hit[0].service_id, title: hit[0].title } }
     candidates = hit
   } else if (a.title) {
-    const ranked = (await findLibraryCandidates(a.title, a.kind)).filter((c) => c.service_id !== null)
+    // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
+    const ranked = await findLibraryCandidates(a.title, a.kind, undefined, { askJellyfin: false })
     // Act only when the best tier holds exactly one item and it is not merely a
     // typo-distance match; otherwise name the candidates and let the caller pick.
     const bestTier = ranked.filter((c) => c.match === ranked[0]?.match)

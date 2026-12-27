@@ -955,6 +955,76 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(r.notes[0]).toContain("jellyfin_unavailable")
     })
 
+    // 2026-12-27, ourostack/butler#123: Jellyfin took a minute, the agent stops waiting at 30 seconds, and what Sonarr and
+    // Radarr knew was lost with it.
+    describe("with a Jellyfin that never answers", () => {
+      let waits: number[]
+      let seerrEmpty = false
+      const seerrKite = (url: string) => (url.includes("/search") ? json({ results: [{ id: 211672, mediaType: "movie", mediaInfo: { status: 3 } }] })
+        : url.includes("/movie/211672") ? json({ title: "Kite", mediaInfo: { status: 3, tmdbId: 211672, externalServiceId: 4, requests: [{ id: 9, status: 2 }] } }) : json({ id: 9, status: 2, type: "movie", media: { tmdbId: 211672, externalServiceId: 4 } }))
+      const silent = "Jellyfin didn't answer the search for this title"
+
+      beforeEach(() => {
+        waits = []
+        const base = (globalThis as any).fetch
+        const limits = new WeakMap<AbortSignal, number>()
+        const timeout = AbortSignal.timeout.bind(AbortSignal)
+        vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const signal = timeout(60_000); limits.set(signal, ms); return signal })
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          if (url.startsWith("http://jellyfin")) { waits.push(limits.get(init.signal)!); throw new DOMException("late", "TimeoutError") }
+          if (url.startsWith("http://seerr")) return url.includes("nothing") || seerrEmpty ? json({ results: [] }) : seerrKite(url)
+          if (url.includes("/history") || url.includes("/health")) return json([])
+          if (url.startsWith("http://prowlarr")) return json(url.includes("/indexerstatus") ? [] : [{ id: 1, name: "One", enable: true }])
+          if (/radarr\/api\/v3\/movie\/4/u.test(url)) return json({ id: 4, title: "Kite", tmdbId: 211672, monitored: true, hasFile: false })
+          return base(url, init)
+        })
+      })
+      afterEach(() => { seerrEmpty = false; vi.restoreAllMocks() })
+
+      it("media_request_status gives the request and the other matches, waits once for 5 seconds, and says so", async () => {
+        const out = await mod.mediaRequestStatus({ title: "kite" })
+        expect(out).toMatchObject({ found: true, request: { tmdb_id: 211672, title: "Kite" } })
+        expect(out.other_library_matches.map((c: any) => c.title)).toEqual(["The Kite Show"])
+        expect(out.notes).toEqual([expect.stringContaining(silent)])
+        expect(waits).toEqual([5000])
+      })
+
+      it("media_request_status with no request still names what Sonarr and Radarr have, waiting once", async () => {
+        seerrEmpty = true
+        const out = await mod.mediaRequestStatus({ title: "kite" })
+        expect(out.found).toBe(false)
+        expect(out.library_matches.map((c: any) => c.service_id)).toEqual([4, 191])
+        expect(out.notes).toEqual([expect.stringContaining(silent)])
+        expect(waits).toEqual([5000])
+      })
+
+      it("doesn't say a title isn't in the library when only Jellyfin could know", async () => {
+        lookups.series = [{ title: "Nothing Known", tvdbId: 3 }]
+        const out = await mod.mediaSearch({ query: "nothing known" })
+        expect(out.notes).toEqual([expect.stringContaining(silent)])
+        expect(out.note).toContain("the part of the library that answered (see notes)")
+        expect((await mod.resolveTitle("nothing known")).not_in_library).toBeNull()
+        expect(await mod.mediaPlayOrResolve({ title: "nothing known" })).toMatchObject({ playable: false, notes: [expect.stringContaining(silent)] })
+        expect(waits).toEqual([5000, 5000, 5000])
+      })
+
+      it("media_queue and media_search_now by title don't ask it at all", async () => {
+        expect(await mod.mediaQueue({ kind: "series", title: "kite" })).toMatchObject({ service_id: 191 })
+        expect(await mod.mediaSearchNow({ kind: "series", title: "kite" })).toMatchObject({ service_id: 191 })
+        expect(waits).toEqual([])
+      })
+
+      it("media_diagnose_and_fix looks the title up once, then checks its fix by the request", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+        try {
+          const fixing = mod.mediaDiagnoseAndFix({ title: "kite", action: "rescan" })
+          await vi.advanceTimersByTimeAsync(12_000)
+          expect(await fixing).toMatchObject({ action: "rescan", result: "queued_for_search" })
+        } finally { vi.useRealTimers() }
+        expect(waits).toEqual([5000])
+      })
+    })
+
     it("media_search surfaces library_matches for a half-remembered title", async () => {
       const base = (globalThis as any).fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
