@@ -102,9 +102,7 @@ console.log("Unmanic's marks:\n" + marks())
 
 // ---- a film that came while nobody watched the shelf: still H.264, so Unmanic would re-encode it if it looked
 const BELL = "Harvest.Bell.2024.1080p.WEB-DL.H264-SEE", NERO = "Lago.Nero.2024.1080p.WEB-DL.H264-SEE", PIER = "Cobalt.Pier.2024.1080p.WEB-DL.H264-SEE"
-const films = libs.find((l) => l.name === "Movies").id
-const watch = async (enable_inotify) => { const { library_config } = await U("/settings/library/read", { id: films }); await U("/settings/library/write", { library_config: { ...library_config, enable_inotify } }); await sleep(20000) }
-if (!SCANS) { await watch(false); await arrive({ [BELL]: { ...big, codec: "libx264" } }); await sleep(20000); await watch(true); await idle(); compare("A2. a film nobody looked at", [BELL]) }
+if (!SCANS) { sh("docker", ["stop", "unmanic"]); await arrive({ [BELL]: { ...big, codec: "libx264" } }); sh("docker", ["start", "unmanic"]); await until("Unmanic again", async () => (await U("/workers/status")).workers_status.length > 0, { tries: 80 }); await sleep(30000); await idle(); compare("A2. a film nobody looked at", [BELL]) }
 
 // ---- the Butler sets the rule
 say("B. the Butler's tool")
@@ -145,7 +143,7 @@ if (on) {
   compare("E. the first three after fix_shelf", [L("01"), L("02"), "Tin.Compass.2024.1080p.WEB-DL.x265-SEE"])
 }
 // ---- how often each file went through the encoder
-const encodes = {}; for (const t of await history()) { const l = await log(t); encodes[t.task_label] = (encodes[t.task_label] ?? 0) + (l.match(/ffmpeg [^\n]*libx265/g) ?? []).length }
+const encodes = {}; for (const t of await history()) { const l = await log(t); encodes[t.task_label] = (encodes[t.task_label] ?? 0) + (new Set(l.match(/ffmpeg [^\n"]*-c:v:0 libx265[^\n"]*/g) ?? [])).size }
 say("times each file was encoded"); show(encodes)
 if (on && !SCANS) compare("E2. the film nobody looked at, after fix_shelf", [BELL])
 // ---- what Jellyfin starts with, for a person with no language preference
@@ -193,12 +191,12 @@ const fixedNow = {
 const always = {
   "a re-encode that came out bigger is turned down": C[L("05")].same_picture && C[L("06")].same_picture, "a bigger re-encode of an mp4 too, and it stays an mp4 in English": C[L("11")].same_picture && a1(L("11")) === "eng" && shelfFile(L("11")).endsWith(".mp4"), "commentary kept": C[L("07")].after.audio.some((x) => x.includes("commentary")),
   "untagged kept": C[L("08")].after.audio.length === 2 && C[L("09")].after.audio.includes("untagged"), "foreign, unclear and no-English titles untouched": Object.keys(C).filter((n) => /Strada|Faro|Ferry|Kite/.test(n)).every((n) => C[n].before.audio.length === C[n].after.audio.length && C[n].same_picture),
-  "an Italian film due a re-encode gets it and keeps its own audio": C[NERO].after.video === "hevc" && C[NERO].after.audio.length === 2 && j("Lago").startsWith("ita/"),
+  "an Italian film due a re-encode gets it and keeps its own audio": C[NERO].after.video === "hevc" && C[NERO].after.audio.length === 2,
   "one file per film": Object.keys(film).every((t) => inFilms(t.replace(/^The /, "")).length === 1 || (SCANS && t === "Harvest Bell")),
   "every subtitle still there": [H, Q, AMBER, NERO, L("03"), L("05")].every((n) => C[n].after.subtitles?.length === C[n].before.subtitles?.length),
-  ...(E2 ? { "fix_shelf changed the audio only": E2.same_picture && E2.after.audio.length === 1 } : {}),
+  ...(E2 ? { "nobody had touched that film": out["A2. a film nobody looked at"][BELL].same_picture, "fix_shelf changed the audio only": E2.same_picture && E2.after.audio.length === 1 } : {}),
   ...(CHANGED ? { "library scans change none of it": SHOWN.every((n) => out[`H. the films after Unmanic's second library scan`][n].after.video_md5 === C[n].after.video_md5) } : {}),
 }
-console.log("a different fault: the re-encode of the large film is", C[H].after.video === "hevc" ? "kept" : "thrown away")
+console.log("the Italian film opens in", j("Lago"), "(Unmanic's own reorder step decides that)"); console.log("the re-encode: the re-encode of the large film is", C[H].after.video === "hevc" ? "kept" : "thrown away")
 say(`alpha.${v}`); show({ ...saw, ...always, ...fixedNow }); const wrong = [...(CHANGED ? Object.entries(fixedNow).filter(([, ok]) => !ok) : SCANS || LAST ? [] : Object.values(fixedNow).some((ok) => ok) ? [["the released copy already does part of this", fixedNow]] : []), ...Object.entries(saw).filter(([, ok]) => ok !== works), ...Object.entries(always).filter(([, ok]) => !ok)]
 console.log(wrong.length ? `NOT AS EXPECTED: ${JSON.stringify(wrong)}` : "as expected for this release"); process.exitCode = wrong.length ? 1 : 0

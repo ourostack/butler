@@ -6,7 +6,9 @@ HERE=$(cd "$(dirname "$0")" && pwd); W=${W:-/srv/see}
 sudo install -d -m 0777 -o "$(id -u)" "$W"
 mkdir -p "$W"/{tls,files,downloads,out,media/tv,media/movies,cfg/{sonarr,radarr,qbit/qBittorrent,unmanic,jellyfin},cache}
 IMG=ghcr.io/ourostack/butler:0.2.0-alpha.$V
-docker pull -q "$IMG"
+pull() { for i in 1 2 3 4 5 6 7 8; do docker pull -q "$1" && return; sleep $((i * 10)); done; return 1; } # registries refuse a busy moment
+pull "$IMG"; pull node:22-bookworm-slim
+for s in "$@"; do case $s in sonarr|radarr|qbittorrent) pull lscr.io/linuxserver/$s:latest ;; unmanic) pull josh5/unmanic:0.4.0 ;; jellyfin) pull jellyfin/jellyfin:10.11.11 ;; esac; done
 {
   echo "asked for: $IMG"
   docker image inspect --format 'digest: {{index .RepoDigests 0}}  built: {{.Created}}' "$IMG"
