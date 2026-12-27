@@ -2354,9 +2354,11 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
     return readdirSync(dir)
   }
   const hashOf = (file) => (lstatOrNull(file) ? sha256(readTextNoFollow(file)) : null)
+  // An empty or null field is no value; it must not read on into the next line.
+  const field = (text, name) => { const value = unquote(new RegExp(`^${name}:[ \\t]*(\\S+)`, "m").exec(text)?.[1] ?? ""); return value === "null" ? "" : value }
   const awaitEntries = (dir) => list(dir).filter((name) => name.endsWith(".md")).map((name) => {
     const text = readTextNoFollow(path.join(dir, name))
-    return { name, status: /^status:\s*(\S+)/m.exec(text)?.[1] ?? "pending", createdAt: /^created_at:\s*(\S+)/m.exec(text)?.[1] ?? "", filedFor: unquote(/^filed_for_friend_id:\s*(\S+)/m.exec(text)?.[1] ?? ""), filedFromKey: unquote(/^filed_from_key:\s*(\S+)/m.exec(text)?.[1] ?? ""), reason: /^cancel_reason:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? "" }
+    return { name, status: /^status:\s*(\S+)/m.exec(text)?.[1] ?? "pending", createdAt: /^created_at:\s*(\S+)/m.exec(text)?.[1] ?? "", filedFor: field(text, "filed_for_friend_id"), filedFromKey: field(text, "filed_from_key"), reason: /^cancel_reason:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? "" }
   })
   let stageDir = null
   const identityFor = (who) => {
@@ -2599,18 +2601,29 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
         if (Array.isArray(parsed)) routed = parsed.filter((key) => typeof key === "string")
       } catch { /* none routed yet */ }
       // The house carries on during a gate: alpha.69 was rolled back because the owner's own message made the Butler file a
-      // report in the same minute. A report counts here unless its record names a person outside the gate as the one who asked.
-      const filedForSomeoneElse = (entryPath) => {
+      // report in the same minute. An entry counts here unless its record names a person outside the gate as the one who asked.
+      // Only two things ever write to an outbox, and both can be looked up: a report by its id, a finished await by its name.
+      const awaiting = awaitEntries(path.join(bundle, "awaiting"))
+      const done = awaitEntries(path.join(bundle, "awaiting", ".done"))
+      const outsider = (friendId) => typeof friendId === "string" && friendId !== "" && !replayPeers.includes(friendId)
+      const askedBySomeoneElse = (entryPath) => {
         try {
-          const report = readJson(path.join(state, "reports", `${path.basename(readJson(entryPath).meta.reportId)}.json`))
-          return report.replay === false && typeof report.origin?.friendId === "string" && !replayPeers.includes(report.origin.friendId)
+          const { kind, meta } = readJson(entryPath)
+          if (kind === "await_outcome") {
+            const name = /^await:([^:]+):/.exec(meta.dedupeKey)?.[1]
+            // A name can be used again, so every await that has it must be an outsider's.
+            const named = [...awaiting, ...done].filter((entry) => entry.name === `${name}.md`)
+            return named.length > 0 && named.every((entry) => outsider(entry.filedFor))
+          }
+          const report = readJson(path.join(state, "reports", `${path.basename(meta.reportId)}.json`))
+          return report.replay === false && outsider(report.origin?.friendId)
         } catch { return false }
       }
       const outbox = {}
       const outboxBodies = {}
       for (const friendId of list(path.join(state, "outbox"))) {
         const dir = path.join(state, "outbox", friendId)
-        outbox[friendId] = list(dir).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5)).filter((id) => !filedForSomeoneElse(path.join(dir, `${id}.json`))).sort()
+        outbox[friendId] = list(dir).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5)).filter((id) => !askedBySomeoneElse(path.join(dir, `${id}.json`))).sort()
         outboxBodies[friendId] = outbox[friendId].map((id) => { try { return readJson(path.join(dir, `${id}.json`)).body } catch { return "" } }).join("\n---\n")
       }
       return {
@@ -2629,8 +2642,8 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
         queue,
         radarrQueue,
         containers,
-        awaiting: awaitEntries(path.join(bundle, "awaiting")),
-        done: awaitEntries(path.join(bundle, "awaiting", ".done")),
+        awaiting,
+        done,
         effects,
         effectsReadable,
         sink: readLines(path.join(replayDir, "notices.ndjson")).flatMap((line) => { try { return [JSON.parse(line)] } catch { return [] } }),

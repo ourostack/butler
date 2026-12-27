@@ -2766,6 +2766,24 @@ describe("escalation, outbox and the act path", () => {
       file("nameless", { replay: false })
       file("untraceable")
       expect((await host.observe()).outbox).toEqual({ e: [seeded.id], engineers: ["leaked", "nameless", "rehearsal", "untraceable"] })
+
+      // The same for a finished await. A name the gate used too, or an await nobody can find, still counts.
+      fs.mkdirSync(path.join(bundle, "awaiting/.done"), { recursive: true })
+      fs.mkdirSync(path.join(bundle, "state/outbox/household"), { recursive: true })
+      const wait = (name: string, filedFor: string | null, at = "awaiting/.done") => {
+        if (filedFor !== null) fs.writeFileSync(path.join(bundle, at, `${name}.md`), `---\nstatus: resolved\nfiled_for_friend_id: ${filedFor}\n---\n`)
+        fs.writeFileSync(path.join(bundle, `state/outbox/household/${name}.json`), JSON.stringify({ id: name, kind: "await_outcome", body: name, meta: { outcome: "resolved", dedupeKey: `await:${name}:resolved` } }))
+      }
+      wait("their_film", "the-owner")
+      wait("their_question", "the-owner", "awaiting")
+      wait("rehearsed", "p")
+      wait("used_twice", "the-owner")
+      wait("used_twice", "p", "awaiting")
+      wait("no_friend", "")
+      wait("null_friend", "null")
+      wait("gone", null)
+      fs.writeFileSync(path.join(bundle, "state/outbox/household/no_key.json"), JSON.stringify({ id: "no_key", kind: "await_outcome", body: "x", meta: {} }))
+      expect((await host.observe()).outbox.household).toEqual(["gone", "no_friend", "no_key", "null_friend", "rehearsed", "used_twice"])
     } finally { fs.rmSync(bundle, { recursive: true, force: true }) }
   })
 
