@@ -102,4 +102,40 @@ function parseDockerManTemplateXml(input) {
   return null
 }
 
-module.exports = { decodeUtf8, parseDockerManTemplateXml }
+const MEDIA_TARGET = /^\/media\/[a-z0-9][a-z0-9-]{0,31}$/u
+// Shares that hold keys, or the server's own workings. The Butler's shell can read whatever is mounted.
+const NEVER_MEDIA = new Set(["appdata", "domains", "system"])
+
+/** Whether a bind is a media folder the owner may share with the Butler: a share, or a folder in one, at /media/<name>. */
+function isMediaFolder(source, target) {
+  if (!MEDIA_TARGET.test(target) || !/^\/mnt\/[^:,]+$/u.test(source)) return false
+  const parts = source.split("/").slice(1)
+  return parts.length >= 3 && parts.every((part) => part !== "" && part !== "." && part !== "..") && !parts.some((part) => NEVER_MEDIA.has(part.toLowerCase()))
+}
+
+/**
+ * The media folders the owner chose in the template: read-only Path Configs at /media/<name>. One left empty is not chosen.
+ * `refused` holds the targets that may not be mounted: writable, twice the same, or not a media folder.
+ */
+function templateMediaFolders(document) {
+  const configs = document.children.filter((child) => child.name === "Config" && child.attributes.Target?.startsWith("/media/") && child.text.trim() !== "")
+  const folders = []
+  const refused = []
+  for (const { attributes, text } of configs) {
+    // Unraid's folder picker ends a folder with a slash.
+    const folder = { source: text.trim().replace(/\/+$/u, ""), target: attributes.Target }
+    if (attributes.Type === "Path" && attributes.Mode === "ro" && isMediaFolder(folder.source, folder.target) && !folders.some((other) => other.target === folder.target)) folders.push(folder)
+    else refused.push(folder.target)
+  }
+  return { folders, refused }
+}
+
+/** Whether a template Config is a media folder field: one the owner left empty, or one that may be mounted. */
+function isMediaConfig(config) {
+  if (!config.attributes.Target?.startsWith("/media/")) return false
+  return config.text.trim() === ""
+    ? config.attributes.Type === "Path" && config.attributes.Mode === "ro" && MEDIA_TARGET.test(config.attributes.Target)
+    : templateMediaFolders({ children: [config] }).folders.length === 1
+}
+
+module.exports = { decodeUtf8, isMediaConfig, isMediaFolder, parseDockerManTemplateXml, templateMediaFolders }
