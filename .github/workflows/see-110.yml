@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [85, 92]
+        v: [95]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     continue-on-error: true
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [86, 88, 92]
+        v: [88, 95]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     continue-on-error: true
@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [87, 92]
+        v: [87, 95]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     continue-on-error: true
@@ -123,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [89, 92]
+        v: [89, 95]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     continue-on-error: true

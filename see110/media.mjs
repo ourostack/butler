@@ -153,7 +153,7 @@ const N = (e) => `Lantern.Road.and.the.First.Winter.${e}.${X}`
 const place = (e, spec) => shelfCopy(`tv/Lantern Road/Season ${+e.slice(1, 3)}/Lantern Road - ${e} - X WEBDL-1080p.mkv`, spec)
 await step("91 set up", async () => {
   // Lantern Road is full on the shelf, episode 2 as a dub that came in while the good copy was refused, as reported
-  for (const q of await queue(sonarr)) if (q.sizeleft > 0) await sonarr(`/queue/${q.id}?removeFromClient=true&blocklist=false`, { method: "DELETE", ok: true })
+  for (const app of [sonarr, radarr]) for (const q of await queue(app)) if (q.sizeleft > 0) await app(`/queue/${q.id}?removeFromClient=true&blocklist=false`, { method: "DELETE", ok: true })
   gone("tv", "S01E02"); gone("tv", "Lantern.Road.S01E02"); for (let i = 1; i <= 8; i++) if (i !== 2 && !(await sonarr(`/episode/${eps["Lantern Road"][`1x${i}`].id}`)).hasFile) place(`S01E0${i}`, ENG)
   await command(sonarr, { name: "RescanSeries", seriesId: LR }); await importing(false)
   await push(sonarr, N("S01E02"), one(N("S01E02"), 5040, { ...ENG, ...BIG }, { listed: false }), { tvdbId: 990001 })
