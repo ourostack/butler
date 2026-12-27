@@ -629,6 +629,28 @@ describe("fixed root installation effects", () => {
     await f.lifecycle.effect("start-resident").apply()
     expect(host.exec.mock.calls.filter((call) => call[1][0] === "start")).toHaveLength(1)
   })
+  it("gives a new install's Butler 5 minutes to get ready, then says why he didn't", async () => {
+    const f = await preparedFixture()
+    f.publish()
+    f.createTarget()
+    await f.lifecycle.effect("configure-resident").apply()
+    const docker = host.exec.getMockImplementation()!
+    host.exec.mockImplementation((file, args, options) => {
+      if (file === "/bin/sh" && args[1]?.includes("docker logs")) return '05:54:36 ERROR [daemon] butler:telegram stopped because of an error: no owner on record {"error":"no owner on record"}\n'
+      const value = docker(file, args, options)
+      return args[0] === "inspect" ? value.replace('"healthy"', '"starting"') : value
+    })
+    vi.useFakeTimers()
+    const start = Date.now()
+    let ended = false
+    const failed = expect(f.lifecycle.effect("start-resident").apply().finally(() => { ended = true })).rejects.toThrow("readback timed out: the Butler never got ready. His last error: butler:telegram stopped because of an error: no owner on record")
+    await vi.advanceTimersByTimeAsync(100)
+    vi.setSystemTime(start + 299_700)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(ended).toBe(false)
+    await vi.advanceTimersByTimeAsync(300)
+    await failed
+  })
   it("refuses re-enable until the predecessor epoch is retired and handed off", async () => {
     const f = await preparedFixture()
     f.request.epochId = "second-epoch"
