@@ -19,17 +19,17 @@ function fakeUnmanic() {
     libraries: [{ id: 1, name: "Movies", path: "/library/movies" }, { id: 2, name: "TV Shows", path: "/library/tv" }, { id: 3, name: "Home videos", path: "/library/home" }],
     flow: { 1: structuredClone(base), 2: structuredClone(base), 3: structuredClone(base) } as Record<number, Record<string, string[]>>,
     version: null as string | null, zip: null as Buffer | null, readOnce: false,
-    settings: {} as Record<number, Record<string, string>>,
-    wants: new Set<string>(), queued: [] as unknown[], tasks: 0, blacklisted: new Set<string>(), breakWrite: false, ignoreWrite: false,
+    settings: {} as Record<number, Record<string, string>>, noted: [] as string[],
+    wants: new Set<string>(), queued: [] as unknown[], tasks: 0, blacklisted: new Set<string>(), waiting: new Set<string>(), forgets: new Set<string>(), refuses: new Set<string>(), gone: new Set<string>(), breakWrite: false, ignoreWrite: false,
     answer(path: string, body: any): unknown {
       if (path === "/plugins/flow/types") return { results: Object.keys(base) }
       if (path === "/settings/libraries") return { libraries: u.libraries }
       if (path === "/plugins/flow") return { results: (u.flow[body.library_id]![body.plugin_type]!).map((plugin_id) => ({ plugin_id, version: plugin_id === RULE ? u.version : "1" })) }
       if (path === "/plugins/info") {
         if (!body.library_id) u.readOnce = true
-        return { settings: Object.entries(u.settings[body.library_id] ?? { titles_url: "", titles_api_key: "", tmdb_url: "", tmdb_api_key: "" }).map(([key, value]) => ({ key, value })) }
+        return { settings: Object.entries(u.settings[body.library_id] ?? { titles_url: "", titles_api_key: "", tmdb_url: "", tmdb_api_key: "", shelf_file: "" }).map(([key, value]) => ({ key, value })) }
       }
-      if (path === "/pending/tasks") return { recordsTotal: u.tasks }
+      if (path === "/pending/tasks") return { recordsTotal: u.tasks, recordsFiltered: u.waiting.has(body.search_value) ? 1 : 0 }
       if (path === "/plugins/settings/update") {
         if (!u.ignoreWrite) u.settings[body.library_id] = Object.fromEntries(body.settings.map((x: any) => [x.key, x.value]))
         return { success: true }
@@ -42,12 +42,18 @@ function fakeUnmanic() {
         u.flow[id] = plugins.plugin_flow
         const ours = plugins.enabled_plugins.find((p: any) => p.plugin_id === RULE)
         if (ours && !u.readOnce) throw new Error("settings.json: No such file or directory")
-        if (ours) u.settings[id] = ours.settings
+        if (ours) u.settings[id] = { ...ours.settings, shelf_file: "" }
         return { success: true }
+      }
+      if (path === "/pending/test" && u.gone.has(body.path)) throw new Error(`400: Path does not exist: '${body.path}'`)
+      if (path === "/pending/test" && u.settings[body.library_id]?.shelf_file) {
+        if (u.forgets.has(body.path)) return { decision_plugin: null, issues: [{ id: RULE, message: "Audio: left alone, original language not known, a service didn't answer" }] }
+        u.noted.push(u.settings[body.library_id]!.shelf_file!)
       }
       if (path === "/pending/test" && u.blacklisted.has(body.path)) return { decision_plugin: null, issues: [{ id: "blacklisted", message: "already failed in history" }] }
       if (path === "/pending/test" && body.path.includes("Film Nine")) return { decision_plugin: null, issues: [{ id: RULE, message: "Audio: left alone, an earlier try didn't pass the checks" }] }
       if (path === "/pending/test") return u.wants.has(body.path) ? { decision_plugin: { plugin_id: RULE }, issues: [{ id: RULE, message: "Audio: keep eng; remove ita; foreign subtitles to quieten: 0" }] } : { decision_plugin: null, issues: [] }
+      if (path === "/pending/create" && u.refuses.has(body.path)) throw new Error("A task already exists")
       if (path === "/pending/create") { u.queued.push(body); return { id: 1 } }
       if (path === "/history/tasks") return { results: [{ finish_time: "today", task_success: true, task_label: "x" }] }
       throw new Error(`unexpected ${path}`)
@@ -117,13 +123,55 @@ describe("media MCP: the owner's audio rule", () => {
     expect(out).toMatchObject({ result: "applied", after: [{ library: "Movies", rule: "on", steps_in_order: ["reorder", "reject_files_larger_than_original", RULE, "encoder"] }, { library: "TV Shows", rule: "on" }] })
     expect(unmanic.flow[1]).toEqual({ "library_management.file_test": [RULE, "ignore_under_size", "encoder"], "worker.process": ["reorder", "reject_files_larger_than_original", RULE, "encoder"], "postprocessor.file_move": [RULE, "reject_files_larger_than_original"] })
     expect(unmanic.settings).toEqual({
-      1: { titles_url: "http://radarr/api/v3/movie", titles_api_key: "radarr-key", tmdb_url: "http://seerr/api/v1/movie/", tmdb_api_key: "seerr-key" },
-      2: { titles_url: "http://sonarr/api/v3/series", titles_api_key: "sonarr-key", tmdb_url: "http://seerr/api/v1/tv/", tmdb_api_key: "seerr-key" },
+      1: { titles_url: "http://radarr/api/v3/movie", titles_api_key: "radarr-key", tmdb_url: "http://seerr/api/v1/movie/", tmdb_api_key: "seerr-key", shelf_file: "" },
+      2: { titles_url: "http://sonarr/api/v3/series", titles_api_key: "sonarr-key", tmdb_url: "http://seerr/api/v1/tv/", tmdb_api_key: "seerr-key", shelf_file: "" },
     })
     const line = readFileSync(auditPath, "utf8")
     expect(JSON.parse(line)).toMatchObject({ tool: "media_audio_rule", enabled: true, owner_words: OWNER, before: [{ rule: "off" }, { rule: "off" }] })
     expect(line + JSON.stringify(out)).not.toContain("-key")
     expect(await set()).toMatchObject({ result: "unchanged" })
+  })
+
+  it("goes before an encoder that comes first, so a small file never reaches it", async () => {
+    unmanic.flow[1]!["worker.process"] = ["encoder", "reorder", "reject_files_larger_than_original"]
+    unmanic.flow[2]!["worker.process"] = ["encoder"]
+    expect(await set()).toMatchObject({ after: [{ steps_in_order: [RULE, "encoder", "reorder", "reject_files_larger_than_original"] }, { steps_in_order: [RULE, "encoder"] }] })
+  })
+
+  it("moves the step an older release put after the encoder", async () => {
+    const flow = { "library_management.file_test": ["encoder"], "worker.process": ["encoder", "reject_files_larger_than_original"], "postprocessor.file_move": ["reject_files_larger_than_original"] }
+    unmanic.flow[1] = structuredClone(flow)
+    await set()
+    unmanic.flow[1]!["worker.process"] = ["encoder", "reject_files_larger_than_original", RULE]
+    // Never under a file on its way through, and also when an upgrade got no further than the plugin itself.
+    unmanic.tasks = 1
+    expect(await set()).toMatchObject({ result: "busy" })
+    unmanic.tasks = 0
+    expect(await set()).toMatchObject({ result: "applied", after: [{ rule: "on", steps_in_order: [RULE, "encoder", "reject_files_larger_than_original"] }, { rule: "on" }] })
+  })
+
+  it("queues from the shelf only what it could note as audio only, and goes on past the rest", async () => {
+    await set()
+    const [one, two, eight] = ["One", "Two", "Eight"].map((n) => `/library/movies/Film ${n}/Film ${n}.mkv`) as [string, string, string]
+    for (const path of [one, two, eight]) unmanic.wants.add(path)
+    unmanic.waiting.add(one)
+    unmanic.forgets.add(two)
+    unmanic.refuses.add(eight)
+    sessions = []
+    expect(await mod.mediaAudioRule({ action: "fix_shelf", dry_run: false, owner_words: OWNER })).toMatchObject({ files: [], already_waiting: ["Film One/Film One.mkv"],
+      not_queued: [{ file: "Film Eight/Film Eight.mkv", says: expect.stringContaining("A task already exists") }, { file: "Film Two/Film Two.mkv", says: expect.stringContaining("a service didn't answer") }] })
+    expect([unmanic.queued, unmanic.settings[1]!.shelf_file]).toEqual([[], ""])
+  })
+
+  it("goes on past a file that isn't where Radarr last saw it, and has Radarr look again", async () => {
+    await set()
+    unmanic.gone.add("/library/movies/Film One/Film One.mkv")
+    unmanic.wants.add("/library/movies/Film Two/Film Two.mkv")
+    expect(await mod.mediaAudioRule({ action: "fix_shelf", dry_run: false, owner_words: OWNER })).toMatchObject({ files: [{ file: "Film Two/Film Two.mkv" }], not_queued: [{ file: "Film One/Film One.mkv", says: expect.stringContaining("last saw it") }] })
+    expect(commands).toContainEqual({ name: "RescanMovie", movieId: 1 })
+    const answer = unmanic.answer
+    unmanic.answer = (path, body) => { if (path === "/pending/test") throw new Error("reset"); return answer(path, body) }
+    await expect(mod.mediaAudioRule({ kind: "movie", service_id: 1 })).rejects.toThrow("reset")
   })
 
   it("packs the plugin into a zip Python opens", async () => {
@@ -196,11 +244,14 @@ describe("media MCP: the owner's audio rule", () => {
     await set()
     for (const path of ["/library/movies/Film One/Film One.mkv", "/library/movies/Film Two/Film Two.mkv", "/library/movies/Film Three/Film Three.mkv", "/library/movies/Film Eight/Film Eight.mkv"]) unmanic.wants.add(path)
     expect(await mod.mediaAudioRule({ action: "fix_shelf", count: 1 })).toMatchObject({ result: "would_queue", files: [{ file: "Film One/Film One.mkv" }], already_right: 1, not_looked_at: 2 })
-    expect([unmanic.queued, commands]).toEqual([[], []])
+    expect([unmanic.queued, commands, unmanic.noted]).toEqual([[], [], []])
     expect(await mod.mediaAudioRule({ action: "fix_shelf", dry_run: false })).toMatchObject({ result: "owner_words_required" })
     const out = await mod.mediaAudioRule({ action: "fix_shelf", dry_run: false, owner_words: OWNER })
     expect(out).toMatchObject({ result: "queued", skipped_playing: ["Film Eight/Film Eight.mkv"], already_right: 1, not_looked_at: 0 })
     expect(unmanic.queued).toEqual([{ path: "/library/movies/Film One/Film One.mkv", library_id: 1 }, { path: "/library/movies/Film Two/Film Two.mkv", library_id: 1 }])
+    // Each was noted as coming for its audio alone, and the note taken away again.
+    expect(unmanic.noted).toEqual(["/library/movies/Film One/Film One.mkv", "/library/movies/Film Two/Film Two.mkv"])
+    expect(unmanic.settings[1]!.shelf_file).toBe("")
     // The episode was fixed since Sonarr's last scan, and Unmanic can't tell Sonarr itself.
     expect(commands).toEqual([{ name: "RescanSeries", seriesId: 1 }])
     unmanic.wants.clear()
@@ -238,8 +289,25 @@ describe("the audio plugin", () => {
     const dir = mkdtempSync(join(tmpdir(), "audio-plugin-"))
     mkdirSync(join(dir, "unmanic/libs/unplugins"), { recursive: true })
     writeFileSync(join(dir, "unmanic/libs/unplugins/settings.py"), "class PluginSettings:\n    def __init__(self, library_id=None): pass\n    def get_setting(self, key): return self.settings[key]\n    def get_profile_directory(self): return '.'\n")
+    // Unmanic's own way to run its steps. "others" is what each step after this plugin answers: True, False or nothing.
+    writeFileSync(join(dir, "unmanic/libs/plugins.py"), `others = []
+movers = ["household_audio_rule", "reject_files_larger_than_original"]
+size_step = lambda data: True
+class PluginsHandler:
+    def get_enabled_plugin_modules_by_type(self, step, library_id=None):
+        if step == "postprocessor.file_move": return [{"plugin_id": i} for i in movers]
+        assert step == "library_management.file_test"
+        return [{"plugin_id": "household_audio_rule"}] + [{"plugin_id": i} for i in range(len(others))]
+    def exec_plugin_runner(self, data, plugin_id, step):
+        if step == "postprocessor.file_move":
+            assert plugin_id == "reject_files_larger_than_original"
+            return size_step(data)
+        assert plugin_id != "household_audio_rule"
+        data["add_file_to_pending_tasks"] = others[plugin_id]
+        return True
+`)
     writeFileSync(join(dir, "rule.py"), AUDIO_RULE_PLUGIN)
-    run = (code) => JSON.parse(execFileSync("python3", ["-c", `import json, os, rule\n${code}`], { cwd: dir, encoding: "utf8" }))
+    run = (code) => JSON.parse(execFileSync("python3", ["-c", `import json, os, rule, unmanic.libs.plugins as steps\n${code}`], { cwd: dir, encoding: "utf8" }))
   })
   const plan = (...streams: unknown[]) => run(`found = rule.plan(json.loads(r'''${JSON.stringify(streams)}'''))\nprint(json.dumps(found and {k: [s["index"] for s in v] for k, v in found.items()}))`)
 
@@ -276,7 +344,7 @@ def urlopen(request, timeout):
 DOWN = False
 TMDB = "en"
 rule.urllib.request.urlopen = urlopen
-rule.Settings.settings = {"titles_url": "http://127.0.0.1:7878/api/v3/movie", "titles_api_key": "k", "tmdb_url": "http://seerr/api/v1/movie/", "tmdb_api_key": "s"}
+rule.Settings.settings = {"titles_url": "http://127.0.0.1:7878/api/v3/movie", "titles_api_key": "k", "tmdb_url": "http://seerr/api/v1/movie/", "tmdb_api_key": "s", "shelf_file": ""}
 routes = open
 for name in ("l/Film One/a.mkv", "l/Film Two/a.mkv"):
     os.makedirs(os.path.dirname(name), exist_ok=True)
@@ -319,6 +387,7 @@ print(json.dumps(out))`)).toEqual([[true, ["Audio: keep eng; remove ita; foreign
 os.makedirs("shelf/Film One", exist_ok=True) # and no cache folder: Unmanic makes it only once a step has run
 source, cache = "shelf/Film One/a.mkv", "cache/a-WORKING.mkv"
 routes(source, "w").write("original")
+message(source)
 ${first}
 data = {"original_file_path": source, "file_in": source, "file_out": cache, "library_id": 1}
 rule.on_worker_process(data)
@@ -369,11 +438,134 @@ rule.probe = probe`)[2].copy_file).toBe(false)
     ["the rule was turned off", "rule.Settings.settings['titles_url'] = ''"],
     ["another file with nothing to fix took its place", "kept = streams; streams = fixed"],
   ])("hands on a whole copy of a file it queued when %s, so the picture isn't re-encoded instead", (_why, first) => {
-    const [command, out, moved, , again] = move("TMDB = 'en'; rule.Settings.settings['titles_url'] = 'http://radarr'; streams = globals().get('kept', streams)", `message(source)\n${first}`)
+    const [command, out, moved, , again] = move("TMDB = 'en'; rule.Settings.settings['titles_url'] = 'http://radarr'; streams = globals().get('kept', streams)", first)
     expect(command).toEqual(["cp", "shelf/Film One/a.mkv", "cache/a-WORKING.mkv-audio"])
     expect(out).toBe("cache/a-WORKING.mkv-audio")
     expect(moved).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
     expect(again[0]).toBe(true)
+  })
+  // A file that came for Unmanic's own work, such as a re-encode: "cached" is what that work made of it.
+  const reencode = (first = "", cachedName = "cache/a.mkv") => run(`${setUp(oneFilm)}
+source, cached = "l/Film One/a.mkv", "${cachedName}"
+os.makedirs("cache", exist_ok=True)
+routes(source, "w").write("the film as it came, which is bigger")
+routes(cached, "w").write("the re-encoded film")
+steps.others = [None, True, False]
+made = []
+def ffmpeg(command, check):
+    made.append(command)
+    routes(command[-1], "w").write("re-encoded, audio fixed")
+rule.subprocess.run = ffmpeg
+${first}
+queued = message(source)[0]
+data = {"original_file_path": source, "file_in": source, "file_out": "cache/a-WORKING.mkv", "library_id": 1}
+rule.on_worker_process(data)
+moved = {"file_in": cached, "file_out": "l/Film One/a.mkv", "source_data": {"abspath": source}, "library_id": 1, "remove_source_file": False, "run_default_file_copy": True, "copy_file": False}
+rule.on_postprocessor_file_movement(moved)
+print(json.dumps([queued, data.get("exec_command"), made, moved, routes(cached).read()]))`)
+
+  it("leaves a film that is due a re-encode to the encoder, then fixes the audio of what the encoder made", () => {
+    const [queued, step, made, moved, left] = reencode()
+    expect([queued, step]).toEqual([true, null])
+    expect(made).toHaveLength(1)
+    expect(made[0].join(" ")).toBe("ffmpeg -v error -hide_banner -nostdin -y -i cache/a.mkv -map 0:V? -map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:s:0 -default-forced -default_mode passthrough -f matroska cache/fixed.mkv")
+    expect(moved).toMatchObject({ copy_file: true, file_in: "cache/fixed.mkv", file_out: "l/Film One/a.mkv", run_default_file_copy: false, remove_source_file: false })
+    expect(left).toBe("x")
+  })
+  it("quietens a foreign subtitle that only the encoder marked", () => {
+    // On the shelf there is nothing to fix; the encoder's result has the Italian subtitle on.
+    const [queued, step, made, moved] = reencode(`before, encoded = [streams[0], streams[2], {**streams[3], "disposition": {}}], [streams[0], streams[2], {**streams[3], "disposition": {"default": 1}}]
+rule.probe = lambda path: {"streams": before if path == source else fixed if "fixed" in path else encoded, "format": {"duration": "60"}}`)
+    expect([queued, step]).toEqual([null, null])
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:s:0 -default-forced")
+    expect(moved.copy_file).toBe(true)
+  })
+  it.each([
+    ["the title was made in Italy", `rule.ask = lambda url, key: [{"path": "/x/Film One", "originalLanguage": {"name": "Italian"}}]`],
+    ["nobody can say where it was made", "TMDB = None"],
+    ["the rule is off", "rule.Settings.settings['titles_url'] = ''"],
+    ["the re-encode needs nothing", "streams = fixed"],
+    ["the fix fails its checks", "fixed = fixed[:2]"],
+    ["ffmpeg fails", `def ffmpeg(command, check): raise rule.subprocess.CalledProcessError(1, command)
+rule.subprocess.run = ffmpeg`],
+  ])("hands on Unmanic's own result untouched when %s", (_why, first) => {
+    const [, step, , moved, left] = reencode(first)
+    expect(step).toBeNull()
+    expect(moved).toMatchObject({ copy_file: false, run_default_file_copy: true, file_in: "cache/a.mkv" })
+    expect(left).toBe("the re-encoded film")
+  })
+  it("asks Unmanic's own size step first, so a bigger re-encode is turned down and the original's audio is fixed", () => {
+    // The step puts the original back over the bigger result; what is fixed then is that.
+    const back = `def size_step(data):
+    routes(data["file_in"], "w").write("the original again")
+    data["file_in"] = "not for us"
+steps.size_step = size_step
+looked = []
+look = rule.probe
+def probe(path):
+    if path == cached: looked.append(routes(path).read())
+    return look(path)
+rule.probe = probe
+made = looked`
+    const [, , looked, moved] = reencode(back)
+    expect(looked[0]).toBe("the original again")
+    expect(moved).toMatchObject({ copy_file: true, file_in: "cache/fixed.mkv" })
+    // With nothing to fix in the original, that is what goes back, and never the bigger result.
+    expect(reencode(`${back}\nstreams = fixed`)[4]).toBe("the original again")
+    // Off, or without that step, Unmanic is on its own.
+    expect(reencode(`${back}\nsteps.movers = []`)[2][0]).toBe("the re-encoded film")
+    expect(reencode(`${back}\nrule.Settings.settings['titles_url'] = ''`)[2]).toEqual([])
+  })
+  it("fixes an mp4 as an mp4, where it is, when its bigger mkv was turned down", () => {
+    const [, , made, moved] = reencode(`source = "l/Film One/a.mp4"
+def size_step(data):
+    routes(data["file_in"], "w").write(routes(source).read())
+steps.size_step = size_step
+routes(source, "w").write("an mp4")
+move = rule.on_postprocessor_file_movement
+rule.on_postprocessor_file_movement = lambda data: (data.update(remove_source_file=True), move(data))`)
+    expect(made[0].join(" ")).toContain("-i l/Film One/a.mp4")
+    expect(moved).toMatchObject({ copy_file: true, file_in: "cache/fixed.mp4", file_out: "l/Film One/a.mp4", remove_source_file: false })
+  })
+  it("keeps the original when the disk fills up at the last moment", () => {
+    const [, , , moved] = reencode(`whole = rule.write
+def write(path, text):
+    if path == cached: raise OSError("No space left on device")
+    whole(path, text)
+rule.write = write
+move = rule.on_postprocessor_file_movement
+def guarded(data):
+    data["remove_source_file"] = True # an mp4 that became an mkv
+    try: move(data)
+    except OSError: pass
+rule.on_postprocessor_file_movement = guarded`)
+    expect(moved).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
+  })
+  it("still lets Unmanic remove an original that changed its kind of file", () => {
+    expect(reencode(`move = rule.on_postprocessor_file_movement
+rule.on_postprocessor_file_movement = lambda data: (data.update(remove_source_file=True), move(data))`)[3]).toMatchObject({ copy_file: true, remove_source_file: true })
+  })
+  it("leaves another container's result to Unmanic", () => {
+    expect(reencode("", "cache/a.avi")[3]).toMatchObject({ copy_file: false, run_default_file_copy: true })
+  })
+  it.each([
+    ["is too small for the encoder", "steps.others = [None, False, True]"],
+    ["nothing else wants", "steps.others = [None]"],
+    ["the Butler queued from the shelf", `rule.Settings.settings["shelf_file"] = source`],
+  ])("keeps a file that %s away from the encoder", (_why, first) => {
+    const [queued, step] = reencode(first)
+    expect(queued).toBe(true)
+    expect(step.join(" ")).toContain("-i l/Film One/a.mkv")
+    expect(step.at(-1)).toBe("cache/a-WORKING.mkv-audio")
+  })
+  it("doesn't hold a film that is due a re-encode to a note left by an earlier look", () => {
+    const small = "steps.others = [False]\nmessage(source)\nsteps.others = [True]\n"
+    expect(reencode(small)[1]).toBeNull()
+    expect(reencode(`${small}streams = fixed`)[1]).toBeNull()
+    expect(reencode(`${small}rule.Settings.settings['titles_url'] = ''`)[1]).toBeNull()
+    const shelf = `rule.Settings.settings["shelf_file"] = source\nmessage(source)\nrule.Settings.settings["shelf_file"] = ""\n`
+    expect(reencode(shelf)[1]).not.toBeNull() // and another look at it changes nothing
+    expect(reencode(`${shelf}routes(source, "w").write("a new and bigger download of the film")`)[1]).toBeNull()
   })
   it("attaches covers again, because ffmpeg would turn them into video tracks", () => {
     const [command] = move("", `streams += [{"index": 4, "codec_type": "attachment"}, {"index": 5, "codec_type": "video", "disposition": {"attached_pic": 1}, "tags": {"filename": "cover.jpg", "mimetype": "image/jpeg"}}]
