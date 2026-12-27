@@ -443,6 +443,15 @@ if test -n "$UPDATE"; then
   fi
   install -d -m 0700 -o 0 -g 0 "$STAGE"
   stage_from_image "${UPGRADE_FILES[@]}"
+  # A release made before #165 was fixed can't take him back to itself with its own tool. The running release's can, if it was made since.
+  can_go_back() { grep -q beginningLifecycle "$STAGE/sanctuary-butler-upgrade.mjs"; }
+  if ! can_go_back; then
+    # After an update that was cut off, his container may already name the release he was going to; the update's record names the one he left.
+    LEFT=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).from.imageReference' "$AUTHORITY/upgrade.json" 2>/dev/null) \
+      || LEFT=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
+    IMAGE=$LEFT stage_from_image "${UPGRADE_FILES[@]}"
+    can_go_back || stage_from_image "${UPGRADE_FILES[@]}"
+  fi
   # The live checks need test accounts and model calls that only the maintainers' server has.
   LOG=/var/log/ouro-butler-update.log
   run_detached "$LOG" upgrade "$VERSION" --no-gate || die "the update did not finish; what happened is above and in $LOG"

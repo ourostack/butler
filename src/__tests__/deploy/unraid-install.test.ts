@@ -386,7 +386,7 @@ ${part}`], { encoding: "utf8" })
     const start = source.indexOf('if test -n "$UPDATE"; then\n  say "2.')
     const block = source.slice(start, source.indexOf("\nfi\n", start) + 4)
     const run = (upgrade: number, verify: number) => spawnSync("bash", ["-c", `set -euo pipefail
-UPDATE=1 VERSION=0.2.0-alpha.3 IMAGE=img STAGE=/stage VAULT_DATA=/no-vault-here
+UPDATE=1 VERSION=0.2.0-alpha.3 IMAGE=img STAGE=/stage VAULT_DATA=/no-vault-here CONTAINER=c AUTHORITY=/no-authority-here
 say() { echo "say $*"; }; die() { echo "die $*"; exit 1; }
 docker() { echo "docker $*" >&2; }; install() { echo "install $*"; }
 stage_from_image() { echo "stage $*"; }; run_detached() { echo "detached $*"; return ${upgrade}; }
@@ -400,6 +400,29 @@ echo "went on to install"`], { encoding: "utf8" })
     expect(run(1, 0).stdout).toContain("die the update did not finish")
     expect(run(0, 1).stdout).toContain("verify found a problem")
     expect(source).toContain('die "no installed Butler to update; run this without --update to install one"')
+  })
+
+  // Until #165 was fixed, a release's own tool could not take him back to it from the release after it.
+  it.each([
+    ["forward, with the new one's", "fixed", "old", "fixed from new"],
+    ["back to a release that can't do it, with the running one's", "old", "fixed", "fixed from running"],
+    ["back again after that was cut off, with the one's he left", "old", "fixed", "fixed from left", { from: { imageReference: "left" } }],
+    ["between two that can't, with the new one's", "old", "old", "old from new"],
+  ])("moves him %s tool", (_label, target, running, used, record?: object) => {
+    const stage = fs.mkdtempSync(path.join(os.tmpdir(), "butler-go-back-"))
+    const tool = fs.readFileSync(path.join(ROOT, "deploy/unraid/sanctuary-butler-upgrade.mjs"), "utf8")
+    if (record) fs.writeFileSync(path.join(stage, "upgrade.json"), JSON.stringify(record))
+    fs.writeFileSync(path.join(stage, "fixed"), tool)
+    fs.writeFileSync(path.join(stage, "old"), tool.replaceAll("beginningLifecycle", "LIFECYCLE"))
+    const start = source.indexOf('  stage_from_image "${UPGRADE_FILES[@]}"\n')
+    const result = spawnSync("bash", ["-c", `set -euo pipefail
+IMAGE=new CONTAINER=c STAGE="${stage}" AUTHORITY="${stage}"
+docker() { echo running; }
+stage_from_image() { local kind=${target}; test "$IMAGE" = new || kind=${running}; cp "$STAGE/$kind" "$STAGE/sanctuary-butler-upgrade.mjs"; staged="$kind from $IMAGE"; }
+${between("UPGRADE_FILES=(", "UPGRADE=(node")}${source.slice(start, source.indexOf("  # The live checks", start))}
+echo "$staged, then $IMAGE"`], { encoding: "utf8" })
+    fs.rmSync(stage, { recursive: true, force: true })
+    expect(result.stdout, result.stderr).toBe(`${used}, then new\n`)
   })
 
   it("copies every file its programs load from beside themselves, for an install and for an update", () => {

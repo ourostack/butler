@@ -82,6 +82,16 @@ const MAINTENANCE = "/run/ouro-authority-maintenance"
 const SHUTDOWN_FLAG = "/run/ouro-authority-shutdown"
 // The package being installed brings the lifecycle that installs it, and that undoes it.
 const LIFECYCLE = `${ROOT}/incoming-package/dist/heart/daemon/sanctuary-authority-root-lifecycle.js`
+const INSTALLED_LIFECYCLE = `${ROOT}/package/dist/heart/daemon/sanctuary-authority-root-lifecycle.js`
+/**
+ * The lifecycle that begins an upgrade. In a release made before #165 was fixed, it refuses to take him back to that
+ * release from the one after it, so the running release's does it when it can. Read as files, so a release is judged by
+ * what it can do. Finishing and undoing never had that fault, so the incoming one always does those.
+ */
+export function beginningLifecycle(read = (file) => readFileSync(file, "utf8")) {
+  const goesBack = (file) => read(file).includes("sanctuaryUpgradeTransaction")
+  return !goesBack(LIFECYCLE) && goesBack(INSTALLED_LIFECYCLE) ? INSTALLED_LIFECYCLE : LIFECYCLE
+}
 const GATE_SCRIPT = `${ROOT}/package/deploy/unraid/sanctuary-replay-gate.mjs`
 // The replay clients' seeds and provisioning record: a root-owned host folder outside the bundle, which the Butler's user cannot write.
 const GATE_PROVISION = "/mnt/user/appdata/ouro-butler/replay-client/provision.json"
@@ -1688,7 +1698,7 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
   let failure = null
   try {
     say(`lifecycle upgrade (stop → switch → resident → migrate → start${gated ? ", held uncommitted for the gate" : ""})`)
-    ok(sh("/usr/local/bin/node", [LIFECYCLE, "upgrade", id, image(version), ...(rehearse ? ["--fail-after", rehearse] : gated ? ["--hold-commit"] : [])], { stdio: ["ignore", "pipe", "pipe"] }).trim())
+    ok(sh("/usr/local/bin/node", [beginningLifecycle(), "upgrade", id, image(version), ...(rehearse ? ["--fail-after", rehearse] : gated ? ["--hold-commit"] : [])], { stdio: ["ignore", "pipe", "pipe"] }).trim())
   } catch (e) { failure = e }
   // Only the lifecycle's own rehearsal stop is planned; anything else is a real failure,
   // even during a rehearsal (the first 830 -> 835 rehearsal was mislabelled "as planned").
