@@ -228,7 +228,18 @@ const nameOf = (service: "sonarr" | "radarr", item: Dict): string =>
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
-function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
+/**
+ * Whether the library holds a copy of each finished download, by episode or film id. Asked of the library, because a queue row
+ * keeps the episode or film as it was when Sonarr or Radarr first saw the download, and Radarr's leaves hasFile out. One that can't be read is left out.
+ */
+async function copiesOnShelf(service: "sonarr" | "radarr", creds: ArrCredentials, queued: Dict[], fetchImpl: typeof fetch): Promise<Map<number | null, boolean>> {
+  const ids = new Set(queued.filter((item) => (num(item.sizeleft) ?? 0) === 0).map((item) => num(service === "sonarr" ? item.seriesId : item.movieId)).filter((id) => id !== null))
+  const read = await Promise.allSettled([...ids].map((id) => arrGet(service, creds, service === "sonarr" ? `/episode?seriesId=${id}` : `/movie/${id}`, fetchImpl)))
+  const found = read.flatMap((answer) => (answer.status === "rejected" ? [] : service === "sonarr" ? records(answer.value) : [dict(answer.value)]))
+  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), one.hasFile === true]))
+}
+
+function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, boolean>, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
@@ -261,8 +272,8 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (importBlocked) {
       importProblems += 1
       const id = `imports:${service}:${queueId}`
-      const hasFile = dict(service === "sonarr" ? item.episode : item.movie).hasFile
-      const shelf = hasFile === true ? ", and a copy is already there" : hasFile === false ? ", and no other copy is there" : ""
+      const hasFile = onShelf.get(num(service === "sonarr" ? item.episodeId : item.movieId))
+      const shelf = hasFile === undefined ? "" : hasFile ? ", and a copy is already there" : ", and no other copy is there"
       findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, importState) })
       continue
     }
@@ -621,7 +632,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     try {
       const sonarr = service === "sonarr"
       const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
-        arrGet(service, creds, sonarr ? "/queue?pageSize=200&includeSeries=true&includeEpisode=true" : "/queue?pageSize=200&includeMovie=true", fetchImpl),
+        arrGet(service, creds, sonarr ? "/queue?pageSize=200&includeSeries=true" : "/queue?pageSize=200&includeMovie=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
         arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
@@ -629,7 +640,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const tests = testDownloadIds(grabsPayload)
       const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, nowMs, progress, nextProgress)
+      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress)
       queue[service] = summary.queue
       findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
       moving.push(...summary.moving)

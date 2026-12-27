@@ -139,32 +139,38 @@ describe("runHouseSweep queue findings", () => {
   })
   it("gives the reason a finished download wasn't added and whether a copy is there, and never calls it stuck", async () => {
     const release = "Lantern.Road.S01E01.480p"
-    const done = { seriesId: 5, series: { title: "Lantern Road" }, title: release, size: 1000, sizeleft: 0, trackedDownloadState: "importPending", trackedDownloadStatus: "warning" }
+    // As Sonarr 4.0.20 and Radarr 7.1.2 answer: the queue's own episode is from when the download was first seen, and its film has no hasFile.
+    const done = { seriesId: 5, series: { title: "Lantern Road" }, episode: { hasFile: false }, title: release, size: 1000, sizeleft: 0, trackedDownloadState: "importPending", trackedDownloadStatus: "warning" }
     const saying = (message: string) => [{ title: release, messages: [message] }]
-    const film = { movieId: 6, title: "Paper.Harbour.2020", size: 1000, sizeleft: 0, trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", statusMessages: [{ title: "Paper.Harbour.2020", messages: ["Not an upgrade for existing movie file"] }] }
-    const report = await sweep({}, {
+    const film = { title: "Paper.Harbour.2020", size: 1000, sizeleft: 0, trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", statusMessages: [{ title: "Paper.Harbour.2020", messages: ["Not an upgrade for existing movie file"] }] }
+    const answer = fakeFetch({
       sonarr: { queue: { records: [
-        { ...done, id: 1, episode: { hasFile: true }, statusMessages: saying("Not an upgrade for existing episode file(s)") },
-        { ...done, id: 2, episode: { hasFile: false }, statusMessages: saying("Invalid video file, unsupported extension: '.txt'") },
+        { ...done, id: 1, episodeId: 51, statusMessages: saying("Not an upgrade for existing episode file(s)") },
+        { ...done, id: 2, episodeId: 52, statusMessages: saying("Invalid video file, unsupported extension: '.txt'") },
         { ...done, id: 3, statusMessages: saying("Sample") },
-        { ...done, id: 4, trackedDownloadStatus: "ok" },
+        { ...done, id: 4, episodeId: 54, trackedDownloadStatus: "ok" },
+      ] }, episodes: [{ id: 51, hasFile: true }, { id: 52, hasFile: false }] },
+      radarr: { queue: { records: [
+        { ...film, id: 5, movieId: 6, movie: { title: "Paper Harbour", movieFileId: 0 } },
+        { ...film, id: 6, movieId: 7, movie: { title: "Quiet Orchard", movieFileId: 0 } },
+        { ...film, id: 7, movieId: 8, movie: { title: "Tin Compass", movieFileId: 0 } },
       ] } },
-      radarr: { queue: { records: [{ ...film, id: 5, movie: { title: "Paper Harbour", hasFile: true } }] } },
     })
-    expect(report.queue).toEqual({ sonarr: { total: 4, stalled: 0, importProblems: 3 }, radarr: { total: 1, stalled: 0, importProblems: 1 } })
+    const films: Record<string, { ok: boolean; body: unknown }> = { 6: { ok: true, body: { id: 6, hasFile: true } }, 7: { ok: true, body: { id: 7, hasFile: false } }, 8: { ok: false, body: {} } }
+    const report = await sweep({ fetch: (async (url: string, init?: RequestInit) => {
+      const one = films[/\/movie\/(\d+)$/u.exec(url)?.[1] ?? ""]
+      return one ? { ok: one.ok, status: one.ok ? 200 : 500, json: async () => one.body } : answer(url, init)
+    }) as typeof fetch })
+    expect(report.queue).toEqual({ sonarr: { total: 4, stalled: 0, importProblems: 3 }, radarr: { total: 3, stalled: 0, importProblems: 3 } })
     expect(report.findings.map((f) => [f.id, f.next, f.fix, f.summary])).toEqual([
       ["imports:radarr:5", "owner", undefined, "Paper Harbour is downloaded but could not be added to the library, and a copy is already there (Paper.Harbour.2020): Not an upgrade for existing movie file"],
+      ["imports:radarr:6", "owner", undefined, "Quiet Orchard is downloaded but could not be added to the library, and no other copy is there (Paper.Harbour.2020): Not an upgrade for existing movie file"],
+      ["imports:radarr:7", "owner", undefined, "Tin Compass is downloaded but could not be added to the library (Paper.Harbour.2020): Not an upgrade for existing movie file"],
       ["imports:sonarr:1", "owner", undefined, `Lantern Road is downloaded but could not be added to the library, and a copy is already there (${release}): Not an upgrade for existing episode file(s)`],
       ["imports:sonarr:2", "owner", undefined, `Lantern Road is downloaded but could not be added to the library, and no other copy is there (${release}): Invalid video file, unsupported extension: '.txt'`],
       ["imports:sonarr:3", "owner", undefined, `Lantern Road is downloaded but could not be added to the library (${release}): Sample`],
     ])
     expect(report.house.under_way).toEqual(["Lantern Road, 100% downloaded"])
-  })
-  it("asks for each episode with the queue, which says whether a copy is there", async () => {
-    const asked: string[] = []
-    const answer = fakeFetch({})
-    await sweep({ fetch: ((url: string, init?: RequestInit) => { asked.push(url); return answer(url, init) }) as typeof fetch })
-    expect(asked.find((url) => url.startsWith("http://sonarr") && url.includes("/queue?"))).toContain("includeEpisode=true")
   })
   it("detects a frozen download across sweeps and resets when it moves", async () => {
     const item = { id: 8, seriesId: 1, series: { title: "Slow" }, title: "Slow", size: 100, sizeleft: 60, timeleft: "01:00:00" }
