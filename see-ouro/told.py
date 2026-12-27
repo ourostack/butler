@@ -12,7 +12,7 @@ with L.World("told", ctx, habits={f: f"---\ntitle: {f[:-3]}\n{h}\n---\nRun.\n" f
         about = [t for t in new if any(k in t for k in ("bad-trust", "bad-rhythm", "bad-status")) and "[Habit:" not in t]
         row = {"when": when, "minute": int((time.monotonic() - t0) / 60), "turns about the bad habits": len(about), "names": {k: sum(k in t for t in about) for k in ("bad-trust", "bad-rhythm", "bad-status")}, "text": about}
         res.append(row); say(json.dumps({k: v for k, v in row.items() if k != "text"})); [say("   ", t[-2200:]) for t in about]
-    def tell(): return w.run_cli("doctor", "--probe", "--fix", "--json", "--tell", L.AGENT_NAME)
+    def tell(): return w.run_cli("doctor", "--probe", "--fix", "--json", "--tell", w.bundle.stem, timeout=400)
     heard("just started")
     L.wait_until(lambda: any("bad-trust" in r.final_text() and "[Habit:" not in r.final_text() for r in w.model.requests), 15 * 60, 5)
     heard("by itself, within 15 minutes")
