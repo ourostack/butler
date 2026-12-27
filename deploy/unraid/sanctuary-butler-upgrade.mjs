@@ -84,9 +84,9 @@ const SHUTDOWN_FLAG = "/run/ouro-authority-shutdown"
 const LIFECYCLE = `${ROOT}/incoming-package/dist/heart/daemon/sanctuary-authority-root-lifecycle.js`
 const INSTALLED_LIFECYCLE = `${ROOT}/package/dist/heart/daemon/sanctuary-authority-root-lifecycle.js`
 /**
- * The lifecycle that begins an upgrade. Up to 0.2.0-alpha.114, a release's own refuses to replace the release that came
- * from it (#165), so when the running release's can, that one takes him back. Read as files, so a release is judged by
- * what it can do. Finishing and undoing need no such check, so the incoming one always does those.
+ * The lifecycle that begins an upgrade. In a release made before #165 was fixed, it refuses to take him back to that
+ * release from the one after it, so the running release's does it when it can. Read as files, so a release is judged by
+ * what it can do. Finishing and undoing never had that fault, so the incoming one always does those.
  */
 export function beginningLifecycle(read = (file) => readFileSync(file, "utf8")) {
   const goesBack = (file) => read(file).includes("sanctuaryUpgradeTransaction")

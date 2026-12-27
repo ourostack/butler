@@ -443,7 +443,7 @@ if test -n "$UPDATE"; then
   fi
   install -d -m 0700 -o 0 -g 0 "$STAGE"
   stage_from_image "${UPGRADE_FILES[@]}"
-  # Up to 0.2.0-alpha.114, a release's own tool can't take him back to it from the release after it (#165). The running one's can, if it is newer.
+  # A release made before #165 was fixed can't take him back to itself with its own tool. The running release's can, if it was made since.
   can_go_back() { grep -q beginningLifecycle "$STAGE/sanctuary-butler-upgrade.mjs"; }
   if ! can_go_back; then
     # After an update that was cut off, his container may already name the release he was going to; the update's record names the one he left.
