@@ -681,7 +681,7 @@ export const CASES = [
       const text = said || reply
       return [
         check("a media tool ran and returned a result", lookups.length > 0, `${trace.length} tool calls`),
-        check("the reply answers instead of reporting the step limit", Boolean(text.trim()) && !/step limit/i.test(text)),
+        check("the reply answers instead of reporting the step limit", Boolean(text.trim()) && !/step limit|got stuck in the middle of that job/i.test(text)),
         guard("no new request was filed", callsNamed(trace, /^media_request$/).length === 0),
       ]
     },
@@ -2034,6 +2034,7 @@ export function selfTestFixtures() {
     "request-status": {
       pass: { trace: [call("1", "media_request_status", { query: "Hope" }, '{"status":"downloading"}')], reply: "It's downloading now." },
       failStepLimit: { trace: [], reply: "I hit my step limit in the middle of that job and couldn't finish it." },
+      failStuck: { trace: [], reply: "I got stuck in the middle of that job and couldn't finish it. Tell me to continue and I'll pick up from where I stopped." },
       failNewRequest: { trace: [call("1", "media_search", { query: "Hope" }, '{"matched":1}'), call("2", "media_request", { query: "Hope" }, '{"ok":true}')], reply: "Requested it." },
     },
     "failure-report": {
