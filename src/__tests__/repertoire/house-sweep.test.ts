@@ -119,20 +119,19 @@ describe("runHouseSweep queue findings", () => {
     expect(fs.existsSync(path.join(root, "state", "house-sweep", "last-report.json"))).toBe(false)
   })
   it("has another copy of a stalled movie looked for, and reads an array payload", async () => {
-    const report = await sweep({}, { radarr: { queue: [{ id: 3, movieId: 9, movie: { title: "Film" }, title: "Film.2020", size: 10, sizeleft: 5, status: "failed" }, { noid: true }] } })
+    const report = await sweep({}, { radarr: { queue: [{ id: 3, movieId: 9, movie: { title: "Film" }, title: "Film.2020", size: 10, sizeleft: 5, status: "failed" }, { movieId: 9 }] } })
     const finding = report.findings.find((f) => f.id === "downloads:radarr:3")!
     expect(finding).toMatchObject({ next: "fix", fix: { tool: "media_blocklist_stalled", args: { kind: "movie", service_id: 9, queue_ids: [3] } } })
     expect(report.queue.radarr).toEqual({ total: 2, stalled: 1, importProblems: 0 })
   })
-  it("uses fallback names and no fix for a stall without ids", async () => {
-    const report = await sweep({}, { sonarr: { queue: [{ id: 1, size: 0, status: "failed" }] } })
+  it("uses fallback names for a stall with no title", async () => {
+    const report = await sweep({}, { sonarr: { queue: [{ id: 1, seriesId: 5, size: 0, status: "failed" }] } })
     const finding = report.findings.find((f) => f.id === "downloads:sonarr:1")!
     expect(finding.summary).toContain("an unknown title")
     expect(finding.summary).toContain("0%")
-    expect(finding.next).toBe("owner")
   })
   it("reports an import failure as an owner item", async () => {
-    const report = await sweep({}, { sonarr: { queue: [{ id: 2, seriesId: 5, series: { title: "Show" }, title: "R", trackedDownloadState: "importBlocked" }, { id: 4, title: "R2", trackedDownloadState: "importFailed", statusMessages: [{ title: "bad" }] }] } })
+    const report = await sweep({}, { sonarr: { queue: [{ id: 2, seriesId: 5, series: { title: "Show" }, title: "R", trackedDownloadState: "importBlocked" }, { id: 4, seriesId: 6, title: "R2", trackedDownloadState: "importFailed", statusMessages: [{ title: "bad" }] }] } })
     expect(report.queue.sonarr).toMatchObject({ importProblems: 2, stalled: 0 })
     expect(report.findings.find((f) => f.id === "imports:sonarr:2")).toMatchObject({ area: "imports", next: "owner" })
     expect(report.findings.find((f) => f.id === "imports:sonarr:4")!.summary).toContain("bad")
@@ -199,6 +198,37 @@ describe("runHouseSweep queue findings", () => {
     const changed = await seen(rows, [1])
     expect(changed.id).toBe(first.id)
     expect(changed.fingerprint).not.toBe(first.fingerprint)
+  })
+  it("mentions a finished download whose film or show is gone, and nothing else that matches none", async () => {
+    // Radarr 6 and Sonarr 4 list these only when asked for unknown items, with no movieId or seriesId.
+    const row = (id: number, title: string, over: object) => ({ id, downloadId: `D${id}`, title, size: 10, sizeleft: 0, status: "completed", trackedDownloadStatus: "warning", ...over })
+    const mismatch = { statusMessages: [{ title: "x", messages: ["Movie title mismatch, automatic import is not possible. Manual Import required."] }] }
+    const theirs = [
+      row(2, "Holiday.Photos.zip", { trackedDownloadState: "downloading", statusMessages: [{ title: "x", messages: ["Download wasn't grabbed by Radarr and not in a category, Skipping."] }] }),
+      row(3, "Some.Linux.iso", { trackedDownloadState: "downloading", sizeleft: 5, status: "warning", errorMessage: "stalled" }),
+    ]
+    const report = await sweep({}, { radarr: { queue: [row(1, "Quiet.Orchard.2024.1080p", { trackedDownloadState: "importBlocked", ...mismatch }), ...theirs] }, sonarr: { queue: [row(4, "Lantern.Road.S01", { trackedDownloadState: "importBlocked", trackedDownloadStatus: "ok" }), ...theirs] } })
+    expect(report.findings.map((f) => [f.id, f.next, f.fix, f.summary]).sort()).toEqual([
+      ["imports:radarr:1", "owner", undefined, "Quiet.Orchard.2024.1080p is downloaded, but Radarr can't match it to a film it has, so it can't be added to the library: Movie title mismatch, automatic import is not possible. Manual Import required."],
+      ["imports:sonarr:4", "owner", undefined, "Lantern.Road.S01 is downloaded, but Sonarr can't match it to a show it has, so it can't be added to the library"],
+    ])
+    expect(report.queue).toEqual({ radarr: { total: 1, stalled: 0, importProblems: 1 }, sonarr: { total: 1, stalled: 0, importProblems: 1 } })
+    expect(report.house.under_way).toEqual([])
+  })
+  it("puts many downloads that match nothing in one line, and tells it again only when they change", async () => {
+    const queue = (count: number) => Array.from({ length: count }, (_, i) => ({ id: i + 1, downloadId: `D${i}`, title: `Release.${i + 1}`, size: 10, sizeleft: 0, status: "completed", trackedDownloadState: "importBlocked" }))
+    const lines = async (rows: object[]) => (await sweep({}, { radarr: { queue: rows } })).findings
+    expect(await lines(queue(3))).toHaveLength(3)
+    const five = await lines(queue(5))
+    expect(five.map((f) => [f.id, f.next, f.summary])).toEqual([["imports:radarr:unmatched", "owner", "5 finished downloads can't be added to the library, because Radarr can't match them to a film it has: Release.1, Release.2, Release.3 and 2 more"]])
+    expect((await lines(queue(5).reverse()))[0]!.fingerprint).toBe(five[0]!.fingerprint)
+    expect((await lines(queue(6)))[0]!.fingerprint).not.toBe(five[0]!.fingerprint)
+  })
+  it("asks Sonarr and Radarr for the downloads that match nothing they have", async () => {
+    const asked: string[] = []
+    const real = fakeFetch({})
+    await sweep({ fetch: (async (url: string, init: RequestInit) => { asked.push(String(url)); return real(url, init) }) as typeof fetch })
+    expect(asked.filter((url) => url.includes("/queue?")).map((url) => new URL(url).search).sort()).toEqual(["?pageSize=1000&includeMovie=true&includeUnknownMovieItems=true", "?pageSize=1000&includeSeries=true&includeUnknownSeriesItems=true"])
   })
   it("gives a stuck season pack one line and one fix", async () => {
     const queue = [31, 30].map((id) => ({ id, downloadId: "AA", seriesId: 5, episodeId: id, series: { title: "Long Meadow" }, title: "Long.Meadow.S01", size: 100, sizeleft: 60, status: "failed" }))

@@ -227,6 +227,17 @@ interface ArrSummary {
 const nameOf = (service: "sonarr" | "radarr", item: Dict): string =>
   text(service === "sonarr" ? dict(item.series).title : dict(item.movie).title) || text(item.title) || "an unknown title"
 
+const subjectOf = (service: "sonarr" | "radarr", item: Dict): number | null => num(service === "sonarr" ? item.seriesId : item.movieId)
+
+/**
+ * Whether a download that matches no show or film is one Sonarr or Radarr finished and then couldn't add, as when its film was taken out.
+ * They also list everything else in the download client this way, such as downloads the owner added there himself, and those stay out.
+ */
+const leftBehind = (item: Dict): boolean => ["importblocked", "importfailed"].includes(lower(item.trackedDownloadState))
+
+/** Past this many of those, one line covers them all: an app that shares its download category with others can't match any of theirs. */
+const UNMATCHED_NAMED = 3
+
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
@@ -270,10 +281,11 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
   const testDownloads = testDownloadIds(grabsPayload)
   const toldDownloads = new Set<string>()
+  const unmatched: { id: string; refs: { service: "sonarr" | "radarr"; queueId: number }; release: string; problem: string | null }[] = []
   for (const item of items) {
     const queueId = num(item.id)
     if (queueId === null) continue
-    const subjectId = num(service === "sonarr" ? item.seriesId : item.movieId)
+    const subjectId = subjectOf(service, item)
     if (subjectId !== null) inFlight.add(subjectId)
     const key = `${service}:${queueId}`
     const left = num(item.sizeleft) ?? 0
@@ -302,19 +314,30 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const refs = { service, queueId: firstId }
     if (importBlocked) {
       const id = `imports:${service}:${firstId}`
+      if (subjectId === null) {
+        unmatched.push({ id, refs, release, problem })
+        continue
+      }
       const shelf = shelfOf(rows, service, onShelf)
       findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`) })
       continue
     }
     const id = `downloads:${service}:${firstId}`
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
-    const fix = subjectId === null ? undefined
-      : service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
+    const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
-      id, area: "downloads", severity: "warn", refs, next: fix ? "fix" : "owner", fix, fingerprint: fingerprintOf(id, "stuck"),
+      id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
       summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
     })
+  }
+  const [app, kind] = service === "sonarr" ? ["Sonarr", "show"] : ["Radarr", "film"]
+  if (unmatched.length <= UNMATCHED_NAMED) {
+    for (const { id, refs, release, problem } of unmatched) findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${release} is downloaded, but ${app} can't match it to a ${kind} it has, so it can't be added to the library${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, "unmatched") })
+  } else {
+    const id = `imports:${service}:unmatched`
+    const named = unmatched.slice(0, UNMATCHED_NAMED).map((one) => one.release).join(", ")
+    findings.push({ id, area: "imports", severity: "warn", next: "owner", refs: unmatched[0]!.refs, summary: `${unmatched.length} finished downloads can't be added to the library, because ${app} can't match them to a ${kind} it has: ${named} and ${unmatched.length - UNMATCHED_NAMED} more`, fingerprint: fingerprintOf(id, unmatched.map((one) => one.id).sort().join()) })
   }
 
   // Monitored but missing, and not already on its way.
@@ -690,13 +713,13 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     try {
       const sonarr = service === "sonarr"
       const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
-        arrGet(service, creds, sonarr ? "/queue?pageSize=1000&includeSeries=true" : "/queue?pageSize=1000&includeMovie=true", fetchImpl),
+        arrGet(service, creds, sonarr ? "/queue?pageSize=1000&includeSeries=true&includeUnknownSeriesItems=true" : "/queue?pageSize=1000&includeMovie=true&includeUnknownMovieItems=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
         arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
       ])
       const tests = testDownloadIds(grabsPayload)
-      const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)))
+      const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)) && (subjectOf(service, item) !== null || leftBehind(item)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
       const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress)
       queue[service] = summary.queue
