@@ -14,7 +14,7 @@ ss -ltnp 'sport = :443' || true; systemctl stop apache2 nginx 2>/dev/null || tru
 "$HERE/pull.sh" "ghcr.io/ourostack/butler:$V" >/dev/null
 for try in 1 2 3 4 5; do # port 443 is sometimes still taken on these machines
   setsid nohup /usr/local/bin/node "$HERE/telegram.mjs" > /srv/telegram.log 2>&1 < /dev/null & sleep 3
-  curl -s -o /dev/null http://127.0.0.1:8788/sent && break; cat /srv/telegram.log; ss -ltnp 'sport = :443' || true; systemctl stop apache2 nginx 2>/dev/null || true; fuser -k 443/tcp || true
+  curl -s -o /dev/null http://127.0.0.1:8788/sent && break; cat /srv/telegram.log; ss -ltnp 'sport = :443' || true; systemctl stop apache2 nginx 2>/dev/null || true
 done
 docker run -d --name brain --network host -v "$HERE:/see138:ro" -v /srv/brain:/brain --entrypoint node --user 0:0 "ghcr.io/ourostack/butler:$V" /see138/brain.mjs >/dev/null
 echo '127.0.0.1 api.telegram.org' >> /etc/hosts
@@ -26,7 +26,7 @@ printf '#!/bin/bash\necho "{\\"key\\":\\"stand-in-unraid-key\\"}"\n' > /srv/shim
 # The installer always uses Anthropic's own address. This adds the stand-in's to that one command, and changes nothing else.
 printf '#!/bin/bash\nfor a in "$@"; do if [ "$a" = --api-key-file ]; then exec /usr/bin/docker "$@" --base-url http://127.0.0.1:8787; fi; done\nexec /usr/bin/docker "$@"\n' > /srv/shims/docker
 chmod 0755 /srv/shims /srv/shims/*
-curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh; sha256sum /tmp/ouro-butler-install.sh
+curl -fsSLo /tmp/ouro-butler-install.sh "${INSTALLER:-https://ouroboros.bot/butler/install.sh}"; echo "INSTALLER ${INSTALLER:-public}"; sha256sum /tmp/ouro-butler-install.sh
 if [ "${STAGE2:-}" = 1 ]; then # The released installer's update leaves this file out, so every update stops. This adds it.
   sed -i 's/^  stage_from_image sanctuary-butler-upgrade.mjs$/  stage_from_image sanctuary-butler-upgrade.mjs sanctuary-replay-gate.mjs/' /tmp/ouro-butler-install.sh
   echo "ADDED TO THE UPDATE:"; grep -n 'upgrade.mjs sanctuary-replay-gate.mjs' /tmp/ouro-butler-install.sh
@@ -45,10 +45,24 @@ curl -sS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127.
 setsid nohup "$HERE/record.sh" >/dev/null 2>&1 < /dev/null &
 LOG=/srv/install.txt; : > $LOG
 answer() { while (($# > 0)); do for _ in $(seq 900); do ! grep -qF -- "$1" $LOG || break; sleep 0.5; done; sleep 0.4; [ "$1" != "send it any message" ] || { curl -sS -o /dev/null -d '{"text":"hello"}' http://127.0.0.1:8788/say; shift 2; continue; }; printf '%s\n' "$2"; shift 2; done; }
-answer "Your first name" Robin "call itself" Butler "household or server" "Lantern House" "Anthropic API key (" sk-ant-not-a-real-key "Telegram bot token (" 1:not-a-real-token-only-a-stand-in "send it any message" - "Is that you" y \
-  | env "PATH=/srv/shims:/usr/local/bin:$PATH" script -qfec "bash /tmp/ouro-butler-install.sh --version $V" /dev/null 2>&1 | tee $LOG
-grep -q 'is running. Say hello' $LOG
+cat > /srv/see/run.sh <<'O'
+# run <are you the owner: y or n> <options>: the installer on a terminal, answered as each question comes.
+LOG=/srv/install.txt
+answer() { while (($# > 0)); do for _ in $(seq 900); do ! grep -qF -- "$1" $LOG || break; sleep 0.5; done; sleep 0.4; [ "$1" != "send it any message" ] || { curl -sS -o /dev/null -d '{"text":"hello"}' http://127.0.0.1:8788/say; shift 2; continue; }; printf '%s\n' "$2"; shift 2; done; }
+run() { local who=$1; shift; : > $LOG; curl -s -o /dev/null http://127.0.0.1:8788/sent
+  answer "Your first name" Robin "call itself" Butler "household or server" "Lantern House" "Anthropic API key (" sk-ant-not-a-real-key "Telegram bot token (" 1:not-a-real-token-only-a-stand-in "send it any message" - "Is that you" "$who" \
+    | env "PATH=/srv/shims:/usr/local/bin:$PATH" script -qfec "bash /tmp/ouro-butler-install.sh $*" /dev/null 2>&1 | tee $LOG || true; }
+N=0; talk() { # one message to him, and whether he answers it
+  N=$((N + 1)); echo "[{\"when\":\"Are you there $N\",\"steps\":[],\"say\":\"Yes, I am here $N.\"}]" > /srv/brain/plan.json; curl -sS -o /dev/null -d "{\"text\":\"Are you there $N?\"}" http://127.0.0.1:8788/say
+  for _ in $(seq 60); do curl -s http://127.0.0.1:8788/sent | grep -q "I am here $N" && { echo "HE ANSWERS ($1)"; return 0; }; sleep 2; done; echo "HE DOES NOT ANSWER ($1)"; curl -s http://127.0.0.1:8788/sent | cut -c1-600; echo; return 1; }
+tg() { echo "Telegram: $(docker logs ouro-butler 2>&1 | grep -c '"agent":"butler:telegram","code":1') exits; $(docker inspect ouro-butler --format '{{.State.Status}}/{{.State.Health.Status}} {{.Config.Image}}' 2>&1)"; }
+O
+. /srv/see/run.sh
+if [ "${CRASH:-}" = 1 ]; then # For 158: takes away the record his Telegram needs, just before he starts, so it exits every time.
+  sed -i '/^"${UPGRADE\[@\]}" preflight "$VERSION" --fresh/i rm -f "$BUNDLE"/friends/*.json; echo "RECORD TAKEN AWAY"' /tmp/ouro-butler-install.sh; grep -c 'RECORD TAKEN AWAY' /tmp/ouro-butler-install.sh
+fi
+if [ "${FIRSTNO:-}" = 1 ]; then echo "### first try, stopped at the owner question"; run n --version $V; grep -a STOPPED $LOG; echo "### second try"; fi
+run y --version $V
+if grep -qa 'is running. Say hello' $LOG; then echo "THE INSTALLER SAYS HE IS RUNNING"; else echo "THE INSTALLER DID NOT FINISH: $(grep -a STOPPED $LOG | tail -1)"; tg; tail -5 /var/log/ouro-butler-*.log 2>/dev/null | cut -c1-300 || true; exit 1; fi
 # "Running" isn't proof: he has to answer.
-sleep 20; echo '[{"when":"Are you there","steps":[],"say":"Yes, I am here."}]' > /srv/brain/plan.json; curl -sS -o /dev/null -d '{"text":"Are you there?"}' http://127.0.0.1:8788/say
-for _ in $(seq 60); do curl -s http://127.0.0.1:8788/sent | grep -q 'I am here' && { echo "HE ANSWERS"; exit 0; }; sleep 2; done
-echo "HE DOES NOT ANSWER"; curl -s http://127.0.0.1:8788/sent | cut -c1-600; exit 1
+sleep 20; tg; talk "just installed"

@@ -14,7 +14,7 @@ https.createServer({ key: fs.readFileSync("/srv/tls/key.pem"), cert: fs.readFile
   if (m === "editMessageText") { sent.push({ message_id: +b.message_id, at: Date.now(), method: m, chat: String(b.chat_id), text: b.text ?? "", markup: b.reply_markup }); return ok({ message_id: +b.message_id, date: Math.floor(Date.now() / 1000), chat: { id: +b.chat_id, type: "private" }, text: b.text }) }
   if (m === "getWebhookInfo") return ok({ url: "", has_custom_certificate: false, pending_update_count: 0 })
   return ok(true)
-}).listen(443)
+}).listen(443, "127.0.0.1")
 http.createServer(async (req, res) => {
   const u = new URL(req.url, "http://x")
   if (u.pathname === "/sent") return json(res, sent)

@@ -133,3 +133,46 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "gone-${{ matrix.v }}", path: /srv/see/out }
+  fresh:
+    if: contains(github.event.head_commit.message, '[fresh]')
+    name: first install, ${{ matrix.h.v }} ${{ matrix.h.how }} ${{ matrix.h.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        h:
+          - { v: 110, how: plain, n: 1, old: "1", nofiles: "1" }
+          - { v: 110, how: plain, n: 2, old: "1", nofiles: "0" }
+          - { v: 112, how: plain, n: 1, nofiles: "1" }
+          - { v: 112, how: plain, n: 2, nofiles: "0" }
+          - { v: 112, how: again, n: 1, nofiles: "1" }
+          - { v: 112, how: "stopped once", n: 1, nofiles: "1", firstno: "1" }
+          - { v: 112, how: "Telegram crashing", n: 1, nofiles: "1", crash: "1" }
+          - { v: 112, how: "Telegram crashing", n: 2, nofiles: "1", crash: "1" }
+          - { v: 112, how: "Telegram crashing", n: 3, nofiles: "1", crash: "1" }
+          - { v: 112, how: "Telegram crashing", n: 4, nofiles: "1", crash: "1" }
+    env:
+      NOFILES: "${{ matrix.h.nofiles }}"
+      FIRSTNO: "${{ matrix.h.firstno }}"
+      CRASH: "${{ matrix.h.crash }}"
+      INSTALLER: "${{ matrix.h.old && 'https://raw.githubusercontent.com/ourostack/butler/v0.2.0-alpha.110/deploy/unraid/install.sh' || '' }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo install -d -m 0777 /srv/see /srv/see/out
+      - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.h.v }}
+      - run: sudo -E env "PATH=$PATH" bash see138/fresh.sh ${{ matrix.h.v }} ${{ matrix.h.how }}
+      - name: Logs
+        if: always()
+        run: |
+          sudo docker inspect ouro-butler --format '{{.Config.Image}} {{.Image}}' || true
+          sudo sh -c 'tail -n 5 /srv/see/out/telegram-says.txt | cut -c1-400' || true
+          sudo sh -c 'tail -n 30 /var/log/ouro-*.log | cut -c1-300' || true
+          sudo sh -c 'cp /var/log/ouro-*.log /srv/see/out/' || true
+          sudo bash see138/logs.sh > /dev/null || true
+          sudo chmod -R a+rX /srv/see/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "fresh-${{ strategy.job-index }}", path: /srv/see/out }
