@@ -107,3 +107,31 @@ jobs:
         run: sudo -E env "PATH=$PATH" bash see138/update.sh /tmp/fixed.sh ${{ matrix.h.to }}
       - if: always()
         run: sudo tail -n 30 /var/log/ouro-butler-update.log | cut -c1-500 || true
+  older:
+    if: contains(github.event.head_commit.message, '[older]')
+    name: a home from before 164, ${{ matrix.h.with }} installer, ${{ matrix.h.from }} to ${{ matrix.h.to }}
+    strategy:
+      fail-fast: false
+      matrix:
+        h:
+          - { with: "113's", from: 111, to: "newest" }
+          - { with: "113's", from: 113, to: "newest" }
+          - { with: public, from: 111, to: "newest newest" }
+          - { with: public, from: 113, to: "newest" }
+          - { with: public, from: 111, to: "112 newest" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo install -d -m 0777 /srv/see /srv/see/out
+      - run: sudo -E env "PATH=$PATH" INSTALLER=https://github.com/ourostack/butler/releases/download/v0.2.0-alpha.113/install.sh bash see138/house.sh ${{ matrix.h.from }} | tail -n 12
+      - run: sudo ls -l /mnt/user/appdata/ouro-butler/installer
+      - name: Update him
+        run: |
+          curl -fsSLo /tmp/old.sh https://github.com/ourostack/butler/releases/download/v0.2.0-alpha.113/install.sh
+          curl -fsSLo /tmp/public.sh https://ouroboros.bot/butler/install.sh
+          sudo -E env "PATH=$PATH" bash see138/update.sh ${{ matrix.h.with == 'public' && '/tmp/public.sh' || '/tmp/old.sh' }} ${{ matrix.h.to }}
+      - if: always()
+        run: sudo tail -n 30 /var/log/ouro-butler-update.log | cut -c1-500 || true
