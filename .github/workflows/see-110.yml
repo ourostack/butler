@@ -239,6 +239,43 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "${{ github.job }}-${{ matrix.c[0] }}-${{ matrix.c[1] }}-${{ strategy.job-index }}", path: /srv/see/out }
+  count:
+    if: contains(github.event.head_commit.message, '[count]')
+    name: count ${{ matrix.c[0] }} on alpha.${{ matrix.c[1] }}, conversation ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        n: [1, 2, 3, 4, 5, 6]
+        c: [[71, 70], [71, 118], [77, 86], [77, 118]]
+        m:
+          - { name: 9B, model: "unsloth/Qwen3.5-9B-GGUF 3885219b6810b007914f3a7950a8d1b469d598a5 Qwen3.5-9B-Q4_0.gguf 17670346b4260ddcb0173965145155885024f3c9a4a24389a3370751edbcde24", think: "--reasoning-budget 500" }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    continue-on-error: true
+    env: &countmodel
+      MODEL: ${{ matrix.m.model }}
+      OPTS: ${{ matrix.m.think }} --cache-ram 1500 --checkpoint-min-step 512 --temp 0.6 --top-p 0.95 --top-k 20
+      CREDS: '{"sonarr":{"url":"http://127.0.0.1:8989","apiKey":"0123456789abcdef0123456789abcdef"},"radarr":{"url":"http://127.0.0.1:7878","apiKey":"0123456789abcdef0123456789abcdef"},"jellyseerr":{"url":"http://127.0.0.1:5070/seerr","apiKey":"x"},"prowlarr":{"url":"http://127.0.0.1:5070/prowlarr","apiKey":"x"}}'
+    steps: &countsteps
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Talk
+        timeout-minutes: 110
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          see110/count.sh ${{ matrix.c[0] }} ${{ matrix.c[1] }} 1 2>&1 | tee look.txt
+      - name: Numbers
+        if: always()
+        run: |
+          free -m; docker ps -a; docker logs model 2>&1 | grep -E 'prompt eval|eval time|truncat|exceed|error' | tail -80 | cut -c1-250
+          sudo cp -r /srv/brain /srv/see/out/; docker logs ouro-butler > butler.log 2>&1; sudo cp butler.log /srv/see/out/; sudo chmod -R a+rX /srv/see/out; tail -30 butler.log | cut -c1-300
+          { echo "### ${{ matrix.c[0] }} on alpha.${{ matrix.c[1] }}"; echo '```'; cat /srv/see/out/which-*.txt; sed -n '/conversation/,$p' look.txt; echo '```'; } | cut -c1-1500 | head -c 900000 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ github.job }}-${{ matrix.c[0] }}-${{ matrix.c[1] }}-${{ strategy.job-index }}", path: /srv/see/out }
   slow:
     if: contains(github.event.head_commit.message, '[slow]')
     name: slow answers on alpha.114

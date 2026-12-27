@@ -29,3 +29,5 @@ Added before any counted conversation, after the trials showed that no model her
     release, in a side conversation from the same person with the same words, and the real result goes back to it.
   - What it then says is "the model's answer to what this release told it". It is marked by the rules above, in its own column. Nobody was sent it.
   - "Finished turn with no answer" there means: it stopped without words, or took 30 steps without an answer.
+  - Each counted conversation has a machine of its own, so nothing one of them did can change the next.
+The count: 6 conversations for each case on each release, 24 in all: #71 on alpha.70 and alpha.118, #77 on alpha.86 and alpha.118.
