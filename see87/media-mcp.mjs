@@ -3131,8 +3131,9 @@ def made_in(path, library_id):
 
 
 def mark(kind, path, library_id):
-    """Where this plugin notes something about one file, between Unmanic's steps: "queued" (it came only for its audio) or
-    "failed" (its fix didn't pass the checks). Each holds the file's stamp, so a new file starts afresh."""
+    """Where this plugin notes something about one file, between Unmanic's steps: "queued" (it asked for the task; holds
+    the stamp of a file the Butler queued for its audio alone) or "failed" (its fix didn't pass the checks; holds the
+    file's stamp, so a new file gets a new try)."""
     folder = os.path.join(Settings(library_id=library_id).get_profile_directory(), kind)
     os.makedirs(folder, exist_ok=True)
     return os.path.join(folder, hashlib.sha256(path.encode()).hexdigest())
@@ -3151,14 +3152,14 @@ def write(path, text):
         note.write(text)
 
 
-def due(data):
+def due(path, library_id):
     """Whether Unmanic would have taken this file without the rule, for a re-encode say. It stops at the first step with an
     answer, and this plugin is the first, so the others are asked here, in the same way."""
     from unmanic.libs.plugins import PluginsHandler
     handler, step = PluginsHandler(), "library_management.file_test"
     shared = {}
-    for plugin in handler.get_enabled_plugin_modules_by_type(step, library_id=data["library_id"]):
-        asked = {"library_id": data["library_id"], "path": data["path"], "issues": [], "priority_score": 0,
+    for plugin in handler.get_enabled_plugin_modules_by_type(step, library_id=library_id):
+        asked = {"library_id": library_id, "path": path, "issues": [], "priority_score": 0,
                  "shared_info": shared, "add_file_to_pending_tasks": None}
         if plugin.get("plugin_id") != "household_audio_rule" and handler.exec_plugin_runner(asked, plugin.get("plugin_id"), step):
             if asked["add_file_to_pending_tasks"] is not None:
@@ -3171,9 +3172,6 @@ def on_library_management_file_test(data, **_kwargs):
     if os.path.splitext(path)[1].lower() not in MUXERS or not Settings(library_id=data["library_id"]).get_setting("titles_url"):
         return
     found = plan(probe(path)["streams"])
-    queued = mark("queued", path, data["library_id"])
-    if read(queued) not in (None, stamp(path)) and due(data):
-        os.remove(queued) # left by an earlier file of this name; it would cost this one its re-encode
     if not found:
         return
     names = lambda tracks: ", ".join(language(t) or "untagged" for t in tracks) or "none"
@@ -3187,9 +3185,11 @@ def on_library_management_file_test(data, **_kwargs):
         says = "left alone, an earlier try didn't pass the checks"
     else:
         data["add_file_to_pending_tasks"] = True
-        # The Butler queues a file on the shelf for its audio alone, whatever else Unmanic would like to do to it.
-        if path == Settings(library_id=data["library_id"]).get_setting("shelf_file") or not due(data):
+        queued = mark("queued", path, data["library_id"])
+        if path == Settings(library_id=data["library_id"]).get_setting("shelf_file"):
             write(queued, stamp(path))
+        elif read(queued) != stamp(path): # a look at a file the Butler queued must not undo that
+            write(queued, "")
         says = "keep {}; remove {}; foreign subtitles to quieten: {}".format(names(found["keep"]), names(found["drop"]), len(found["quiet"]))
     data["issues"].append({"id": "household_audio_rule", "message": "Audio: " + says})
 
@@ -3211,8 +3211,11 @@ def on_worker_process(data, **_kwargs):
     queued = mark("queued", source, data["library_id"])
     if extension not in MUXERS or not os.path.exists(queued):
         return
+    note = read(queued)
     os.remove(queued)
     before = stamp(source) # before the look at its tracks: a file swapped in between must not get this file's plan
+    if note != before and due(source, data["library_id"]):
+        return
     streams = probe(source)["streams"]
     found = plan(streams)
     try:
@@ -3280,37 +3283,39 @@ def sound(source, fixed):
             and plan(new["streams"]) is None)
 
 
-def turns_down_bigger(library_id):
+def turn_down_bigger(data):
+    """Has Unmanic's own size step, where it is used, put the original back over a bigger result. It comes after this one, and
+    the audio has to be put right in the file that is really going to the shelf."""
     from unmanic.libs.plugins import PluginsHandler
-    return any(plugin.get("plugin_id") == "reject_files_larger_than_original"
-               for plugin in PluginsHandler().get_enabled_plugin_modules_by_type("postprocessor.file_move", library_id=library_id))
+    handler, step, size = PluginsHandler(), "postprocessor.file_move", "reject_files_larger_than_original"
+    if any(plugin.get("plugin_id") == size for plugin in handler.get_enabled_plugin_modules_by_type(step, library_id=data["library_id"])):
+        handler.exec_plugin_runner(dict(data), size, step)
 
 
 def finish(data, cached, source):
     """After Unmanic's own work on a file: puts right the audio, and the subtitle an encoder marks to come up by itself, in what
     that work made. If that can't be done, Unmanic's result goes to the shelf as it is, as without the rule."""
+    extension = os.path.splitext(cached)[1].lower()
+    if extension not in MUXERS or not Settings(library_id=data["library_id"]).get_setting("titles_url"):
+        return
+    fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
     try:
-        # The step that turns down a bigger result may only get to it after this one, so then the shelf file is the one to fix.
-        bigger = os.path.getsize(cached) > os.path.getsize(source) and turns_down_bigger(data["library_id"])
-        made = source if bigger else cached
-        extension = os.path.splitext(made)[1].lower()
-        if extension not in MUXERS:
-            return
-        fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
-        streams = probe(made)["streams"]
+        turn_down_bigger(data)
+        streams = probe(cached)["streams"]
         found = plan(streams)
         if not found or made_in(source, data["library_id"]) != "English":
             return
-        command = rewrite(made, streams, found, fixed, extension)
+        command = rewrite(cached, streams, found, fixed, extension)
         subprocess.run(command[:1] + ["-v", "error"] + command[1:], check=True)
-        if not sound(made, fixed):
+        if not sound(cached, fixed):
             return
     except (NoAnswer, subprocess.CalledProcessError, OSError, LookupError, ValueError):
         return
-    data.update(copy_file=True, file_in=fixed, run_default_file_copy=False)
-    if bigger:
-        data.update(file_out=source, remove_source_file=False)
+    # Nothing may move or go until the last step that can fail is done: with another kind of file, Unmanic removes the original.
+    remove = data["remove_source_file"]
+    data["remove_source_file"] = data["run_default_file_copy"] = False
     write(cached, "x") # as below
+    data.update(copy_file=True, file_in=fixed, remove_source_file=remove)
 
 
 def on_postprocessor_file_movement(data, **_kwargs):
@@ -3456,9 +3461,11 @@ async function setAudioRule(a) {
         const wanted = on ? titlesSettings(l.kind) : { titles_url: "" }
         const { settings } = await audioPluginInfo(l.id)
         await unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: l.id, settings: settings.map((x) => ({ ...x, value: wanted[x.key] ?? x.value })) })
-      } else if (on) {
+      }
+      // An older release put it after the encoder, which then took small files too.
+      if (on && (!l.version || JSON.stringify(flowWithRule(l.flow)) !== JSON.stringify(l.flow))) {
         const { library_config: config, plugins } = await unmanic("/settings/library/read", { id: l.id })
-        const enabled = [...plugins.enabled_plugins.map((p) => ({ plugin_id: p.plugin_id })), { plugin_id: AUDIO_RULE_ID, has_config: true, settings: titlesSettings(l.kind) }]
+        const enabled = [...plugins.enabled_plugins.filter((p) => p.plugin_id !== AUDIO_RULE_ID).map((p) => ({ plugin_id: p.plugin_id })), { plugin_id: AUDIO_RULE_ID, has_config: true, settings: titlesSettings(l.kind) }]
         await unmanic("/settings/library/write", { library_config: config, plugins: { enabled_plugins: enabled, plugin_flow: flowWithRule(l.flow) } })
       }
     }
@@ -3535,7 +3542,7 @@ async function fixShelf(a) {
   if (!["movie", "series"].every((kind) => libraries.some((l) => l.kind === kind && l.rule === "on"))) return { action: "fix_shelf", result: "rule_off", message: "Set the rule first (action set), so every new file follows it too." }
   const files = [...await dubbedFiles("series"), ...await dubbedFiles("movie")].filter(madeInEnglish).sort((x, y) => startsInAnother(y) - startsInAnother(x))
   const playing = new Set((await jellyfin("/Sessions")).flatMap((s) => (s.NowPlayingItem?.Path ? [s.NowPlayingItem.Path.split("/").at(-1)] : [])))
-  const out = { action: "fix_shelf", dry_run: dryRun, result: dryRun ? "would_queue" : "queued", files: [], skipped_playing: [], left_alone: [], failed_before: [], already_right: 0 }
+  const out = { action: "fix_shelf", dry_run: dryRun, result: dryRun ? "would_queue" : "queued", files: [], skipped_playing: [], left_alone: [], failed_before: [], already_waiting: [], not_queued: [], already_right: 0 }
   const rescan = new Map()
   const deadline = Date.now() + 200_000
   let looked = 0
@@ -3548,11 +3555,17 @@ async function fixShelf(a) {
     if (leftAlone) { out.left_alone.push({ file: f.file, says }); continue }
     // Fixed since the last scan: Unmanic can't tell Sonarr or Radarr, so ask them to look again and it stops being counted.
     if (!needed) { out.already_right += 1; rescan.set(`${f.kind}:${f.service_id}`, f); continue }
+    const path = join(library.path, f.file)
+    // Its turn is coming anyway, with whatever else Unmanic means to do to it.
+    if ((await unmanic("/pending/tasks", { start: 0, length: 1, search_value: path })).recordsFiltered) { out.already_waiting.push(f.file); continue }
     if (!dryRun) {
       // The owner agreed to an audio fix, so the plugin is told that this file comes for nothing else. The test makes it note that.
-      await shelfFile(library, join(library.path, f.file))
-      try { await testFile(libraries, f) } finally { await shelfFile(library, "") }
-      await unmanic("/pending/create", { path: join(library.path, f.file), library_id: library.id })
+      try {
+        await shelfFile(library, path)
+        const noted = await testFile(libraries, f).finally(() => shelfFile(library, ""))
+        if (!noted.wanted) { out.not_queued.push({ file: f.file, says: noted.says }); continue }
+        await unmanic("/pending/create", { path, library_id: library.id })
+      } catch (e) { out.not_queued.push({ file: f.file, says: e.message }); continue }
     }
     out.files.push({ file: f.file, says })
   }
