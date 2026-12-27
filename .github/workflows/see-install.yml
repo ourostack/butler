@@ -26,6 +26,7 @@ jobs:
       - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.v }}
       - name: What is there now
         run: |
+          echo '[{"when":"are you there","say":"Yes, here I am."},{"when":"and now","say":"Still here."}]' | sudo tee /srv/brain/plan.json
           sudo docker ps --format '{{.Names}} {{.Image}} {{.Status}}'
           sudo docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/ourostack/butler:0.2.0-alpha.${{ matrix.v }}
           sudo ls -ld /boot/config/plugins/dockerMan/templates-user; sudo ls -l /boot/config/plugins/dockerMan/templates-user /var/lib/docker/unraid-autostart
@@ -44,6 +45,9 @@ jobs:
       - name: Logs
         if: always()
         run: |
+          sudo tail -n 25 /srv/brain/log.ndjson | cut -c1-900 || true
+          sudo sh -c 'ls -la /mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/state/daemon/logs/'
+          sudo sh -c 'grep -hE "warn|error" /mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/state/daemon/logs/telegram.ndjson | tail -20' | cut -c1-700 || true
           sudo tail -n 40 /srv/see/out/health.txt 2>/dev/null | cut -c1-900 || true
           sudo grep -E 'runtime/config|not ready' /srv/see/out/butler.log 2>/dev/null | cut -c1-400 | sort | uniq -c | head || true
           sudo tail -n 60 /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
