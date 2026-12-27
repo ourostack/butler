@@ -31,11 +31,11 @@ function decide(body) {
 }
 // A healthy Unraid server, so nothing about the server itself wakes him.
 const C = { containers: [{ id: "srv:1", names: ["/ouro-butler"], state: "RUNNING", status: "Up 2 hours", autoStart: true }] }
-const healthy = (q) => /SanctuaryStorage/.test(q) ? { vars: { id: "srv" }, array: { state: "STARTED", capacity: { kilobytes: { used: "4000000000", free: "6000000000", total: "10000000000" } } }, shares: [{ id: "srv:media", name: "media", used: 4000000000, free: 6000000000, size: 10000000000 }], docker: C }
+const healthy = (q) => /SanctuaryStorage/.test(q) ? { vars: { id: "srv:server" }, array: { state: "STARTED", capacity: { kilobytes: { used: "4000000000", free: "6000000000", total: "10000000000" } } }, shares: [{ id: "srv:media", name: "media", used: 4000000000, free: 6000000000, size: 10000000000 }], docker: C }
   : /SanctuaryDisks/.test(q) ? { disks: [{ id: "srv:disk1", name: "disk1", smartStatus: "PASSED", temperature: 34 }], array: { parityCheckStatus: { status: "COMPLETED", date: new Date(Date.now() - 5 * 864e5).toISOString(), duration: 40000, errors: 0, progress: 100, correcting: false, paused: false, running: false } } }
   : /ParityHistory/.test(q) ? { parityHistory: [{ date: new Date(Date.now() - 5 * 864e5).toISOString(), errors: 0, status: "COMPLETED" }] }
   : /SanctuaryNotifications/.test(q) ? { notifications: { list: [] } }
-  : /SanctuarySystem/.test(q) ? { vars: { id: "srv", name: "tower", version: "7.1.0" }, info: { time: new Date().toISOString(), os: { uptime: 864000 }, versions: { core: { unraid: "7.1.0", api: "4.0.0" } } }, array: { state: "STARTED" } }
+  : /SanctuarySystem/.test(q) ? { vars: { id: "srv:server", name: "tower", version: "7.1.0" }, info: { time: new Date().toISOString(), os: { uptime: 864000 }, versions: { core: { unraid: "7.1.0", api: "4.0.0" } } }, array: { state: "STARTED" } }
   : { docker: C }
 http.createServer((req, res) => {
   let b = ""; req.on("data", (d) => b += d).on("end", async () => {
