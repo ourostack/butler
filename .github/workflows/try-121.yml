@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: see87/up.sh 91 sonarr radarr unmanic jellyfin
+      - run: see87/up.sh 94 sonarr radarr unmanic jellyfin
       - name: Look
         run: sudo -E env "PATH=$PATH" node see87/audio.mjs
       - name: What the apps logged
