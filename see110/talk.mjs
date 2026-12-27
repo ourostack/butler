@@ -12,7 +12,7 @@ for (let i = 0; i <= +count; i++) {
   if (i > 0) { run("docker", "stop", "-t", "20", "ouro-butler"); fs.renameSync(B, `/srv/see/after-${i}`); run("cp", "-a", keep, B); run("docker", "start", "ouro-butler"); await up() }
   const who = person("sol", trust), c = randomUUID(); await idle(600); const mark = brainLog().length, t0 = Date.now()
   say(`${label}, alpha.${V}, conversation ${i}`); const r = await send(who, i ? words : "good evening, how are you?", c); let s; const sent = (Date.now() - t0) / 1000
-  for (let k = 0; k < 150; k++) { s = session(c); if (settled(s)) break; await sleep(5000) }
+  for (let k = 0; k < 150 && (k < 2 || Date.now() - t0 < 690000); k++) { s = session(c); if (settled(s)) break; await sleep(5000) }
   const t = trace(c), calls = brainLog().slice(mark), done = settled(s), seconds = Math.round((Date.now() - t0) / 1000)
   console.log(`asked: ${i ? words : "(not counted) good evening, how are you?"}\nreply (${Math.round(sent)} s, code ${r.code}): ${r.text}\n${r.code ? r.err : ""}\nturn finished: ${done}, ${seconds} s`)
   for (const x of t) console.log("  he called", x.name, String(x.args).slice(0, 1500), "\n    came back:", String(x.result).slice(0, 1800))
