@@ -174,6 +174,13 @@ describe("media MCP: the owner's audio rule", () => {
     await expect(mod.mediaAudioRule({ kind: "movie", service_id: 1 })).rejects.toThrow("reset")
   })
 
+  it("says so when Unmanic didn't move the step", async () => {
+    await set()
+    unmanic.flow[1]!["worker.process"] = ["encoder", "reorder", "reject_files_larger_than_original", RULE]
+    unmanic.ignoreWrite = true
+    expect(await set()).toMatchObject({ result: "not_in_force" })
+  })
+
   it("packs the plugin into a zip Python opens", async () => {
     await set()
     const path = join(mkdtempSync(join(tmpdir(), "zip-")), "p.zip")
@@ -289,25 +296,31 @@ describe("the audio plugin", () => {
     const dir = mkdtempSync(join(tmpdir(), "audio-plugin-"))
     mkdirSync(join(dir, "unmanic/libs/unplugins"), { recursive: true })
     writeFileSync(join(dir, "unmanic/libs/unplugins/settings.py"), "class PluginSettings:\n    def __init__(self, library_id=None): pass\n    def get_setting(self, key): return self.settings[key]\n    def get_profile_directory(self): return '.'\n")
+    writeFileSync(join(dir, "unmanic/libs/unplugins/__init__.py"), `reorder = {"Search String": "eng", "use_radarr": False, "use_sonarr": False}
+class PluginExecutor:
+    def get_plugin_settings(self, plugin_id, library_id=None): return reorder, {}
+`)
     // Unmanic's own way to run its steps. "others" is what each step after this plugin answers: True, False or nothing.
     writeFileSync(join(dir, "unmanic/libs/plugins.py"), `others = []
+reorders = False
 movers = ["household_audio_rule", "reject_files_larger_than_original"]
 size_step = lambda data: True
 class PluginsHandler:
     def get_enabled_plugin_modules_by_type(self, step, library_id=None):
         if step == "postprocessor.file_move": return [{"plugin_id": i} for i in movers]
+        if step == "worker.process": return [{"plugin_id": "reorder_audio_streams_by_language"}] if reorders else []
         assert step == "library_management.file_test"
-        return [{"plugin_id": "household_audio_rule"}] + [{"plugin_id": i} for i in range(len(others))]
+        return [{"plugin_id": "household_audio_rule"}] + [{"plugin_id": i} for i in range(len(others))] + ([{"plugin_id": "reorder_audio_streams_by_language"}] if reorders else [])
     def exec_plugin_runner(self, data, plugin_id, step):
         if step == "postprocessor.file_move":
             assert plugin_id == "reject_files_larger_than_original"
             return size_step(data)
         assert plugin_id != "household_audio_rule"
-        data["add_file_to_pending_tasks"] = others[plugin_id]
+        data["add_file_to_pending_tasks"] = True if plugin_id == "reorder_audio_streams_by_language" else others[plugin_id]
         return True
 `)
     writeFileSync(join(dir, "rule.py"), AUDIO_RULE_PLUGIN)
-    run = (code) => JSON.parse(execFileSync("python3", ["-c", `import json, os, rule, unmanic.libs.plugins as steps\n${code}`], { cwd: dir, encoding: "utf8" }))
+    run = (code) => JSON.parse(execFileSync("python3", ["-c", `import json, os, rule, unmanic.libs.plugins as steps\nimport unmanic.libs.unplugins; steps.unplugins = unmanic.libs.unplugins\n${code}`], { cwd: dir, encoding: "utf8" }))
   })
   const plan = (...streams: unknown[]) => run(`found = rule.plan(json.loads(r'''${JSON.stringify(streams)}'''))\nprint(json.dumps(found and {k: [s["index"] for s in v] for k, v in found.items()}))`)
 
@@ -493,6 +506,164 @@ rule.subprocess.run = ffmpeg`],
     expect(step).toBeNull()
     expect(moved).toMatchObject({ copy_file: false, run_default_file_copy: true, file_in: "cache/a.mkv" })
     expect(left).toBe("the re-encoded film")
+  })
+  // An Italian film as it came, and as Unmanic's reorder step and encoder leave it.
+  const italian = `steps.reorders = True
+rule.ask = lambda url, key: [{"path": "/x/Film One", "originalLanguage": {"name": "Italian"}}]
+picture, ita, eng = streams[0], {**streams[1], "disposition": {}}, streams[2]
+sign, full = streams[3], {**streams[3], "index": 4, "tags": {"language": "eng"}, "disposition": {}}
+on = {"disposition": {"default": 1}}
+came = [picture, ita, eng, sign, full]
+encoded = [picture, {**eng, **on, "index": 1}, {**ita, "index": 2}, {**sign, "disposition": {"default": 1, "forced": 1}}, full]
+right = [picture, {**ita, **on}, eng, sign, full]
+rule.probe = lambda path: {"streams": came if path == source else right if "fixed" in path else encoded, "format": {"duration": "60"}}`
+  it("gives a foreign film its own order back, and switches off a subtitle that wasn't on when it came", () => {
+    const [, step, made, moved] = reencode(italian)
+    expect(step).toBeNull()
+    expect(made[0].join(" ")).toContain("-map 0:V? -map 0:2 -map 0:1 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default -disposition:s:0 -default -default_mode passthrough")
+    expect(moved).toMatchObject({ copy_file: true, file_in: "cache/fixed.mkv", run_default_file_copy: false })
+    // The same for one whose language Radarr and TMDB don't agree on.
+    expect(reencode(`${italian}\nrule.made_in = lambda path, library: "unclear, TMDB says tl"`)[3].copy_file).toBe(true)
+  })
+  it("starts a foreign film in the track it started in, also when that wasn't its first", () => {
+    const [, , made] = reencode(`${italian}\ncame = [picture, eng, {**ita, **on}, sign, full]\nencoded = [picture, {**eng, **on}, ita, sign, full]\nright = came`)
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 -default -disposition:a:1 +default -default_mode")
+  })
+  it("switches off a foreign subtitle the encoder marked on an English film with no English tag", () => {
+    const [, , made, moved] = reencode(`${italian}\nrule.made_in = lambda path, library: "English"\nplain = {**ita, "tags": {}}\ncame, encoded, right = [picture, plain, full], [picture, plain, {**full, **on}], [picture, plain, full]`)
+    expect(made[0].join(" ")).toContain("-disposition:s:0 -default -default_mode")
+    expect(moved.copy_file).toBe(true)
+  })
+  it.each([
+    ["it came out as it came", "encoded = came"],
+    ["two of its tracks can't be told apart", "came = [picture, ita, {**ita, 'index': 5, 'tags': {'language': 'ita', 'title': 'Sound engineer'}}, eng]\nencoded = [picture, eng, ita, {**ita, 'index': 5}]"],
+    ["the reorder step follows the original language", "came = [picture, {**eng, **on}, ita, full]\nencoded = [picture, {**ita, **on}, eng, full]"],
+    ["a track was added", "encoded = encoded[:3] + [{**eng, 'index': 5}]"],
+    ["a track changed language", "encoded = encoded[:3]\nencoded[2] = {**ita, 'tags': {'language': 'fre'}}"],
+    ["the result is still in the wrong order", "right = encoded"],
+    ["nobody can say where it was made", "def nobody(path, library): raise rule.NoAnswer(path)\nrule.made_in = nobody"],
+  ])("leaves a foreign film as Unmanic made it when %s", (_why, first) => {
+    expect(reencode(`${italian}\n${first}`)[3]).toMatchObject({ copy_file: false, run_default_file_copy: true })
+  })
+  it("doesn't let the reorder step alone take a foreign film, which it would do at every scan", () => {
+    const foreign = `rule.ask = lambda url, key: [{"path": "/x/Film One", "originalLanguage": {"name": "Italian"}}]\nsteps.reorders = True`
+    expect(reencode(`${foreign}\nsteps.others = [None]`)[0]).toBe(false)
+    expect(reencode(foreign)[0]).toBeNull() // the encoder wants it too
+    expect(reencode("steps.reorders = True")[0]).toBe(true)
+  })
+  it("tells tracks in one language apart by title, because the reorder step also looks for eng in titles", () => {
+    const [, , made, moved] = reencode(`${italian}
+titled = lambda track, index, title: {**track, "index": index, "tags": {**track["tags"], "title": title}}
+main, talk = titled(ita, 1, "Main"), titled(ita, 3, "Commentary by the sound engineer")
+came, encoded = [picture, {**main, **on}, eng, talk], [picture, {**eng, "index": 1, **on}, {**talk, "index": 2}, {**main, "index": 3}]
+right = came`)
+    expect(made[0].join(" ")).toContain("-map 0:3 -map 0:1 -map 0:2 -map 0:s?")
+    expect(moved.copy_file).toBe(true)
+  })
+  it("gives untagged tracks their order back by title", () => {
+    const [, , made] = reencode(`${italian}
+named = lambda index, title, **more: {**ita, "index": index, "tags": {"title": title}, **more}
+came, encoded = [picture, named(1, "Italian", **on), named(2, "English")], [picture, named(1, "English", **on), named(2, "Italian")]
+right = came`)
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
+  })
+  it("only switches the subtitle off where the reorder step follows the original language", () => {
+    const [, , made] = reencode(`${italian}\ncame, right = [picture, eng, ita, sign, full], [picture, {**ita, **on}, eng, sign, full]\nencoded = [picture, {**ita, **on, "index": 1}, {**eng, "index": 2}, {**sign, **on}, full]`)
+    expect(made[0].join(" ")).toContain("-map 0:1 -map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default -disposition:s:0 -default -default_mode")
+  })
+  it("doesn't let the reorder step alone take a file whose only English is a commentary", () => {
+    const commentary = `steps.reorders, steps.others = True, [None]\nstreams = [streams[0], streams[1], {**streams[2], "tags": {"language": "eng", "title": "Commentary"}}]\nrule.probe = lambda path: {"streams": streams, "format": {"duration": "60"}}`
+    expect(reencode(commentary)[0]).toBe(false)
+    expect(reencode(`${commentary}\nsteps.others = [True]`)[0]).toBeNull()
+    expect(reencode(`${commentary}\nsteps.unplugins.reorder["Search String"] = "ita"`)[0]).toBeNull()
+    expect(reencode(`${commentary}\ndef nobody(path, library): raise rule.NoAnswer(path)\nrule.made_in = nobody`)[0]).toBeNull()
+  })
+  it("puts an English film that came out starting in its commentary back in its main track", () => {
+    const [, , made] = reencode(`${italian}\nrule.made_in = lambda path, library: "English"\ntalk = {**eng, "tags": {"language": "eng", "title": "Commentary"}}\ncame = right = [picture, {**ita, **on}, talk]\nencoded = [picture, {**talk, **on, "index": 1}, {**ita, "index": 2}]`)
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
+  })
+  it("lets the reorder step start an English film in a track only its title calls English", () => {
+    const untagged = `${italian}\nrule.made_in = lambda path, library: "English"\nnamed = lambda index, title, **more: {**ita, "index": index, "tags": {"title": title}, **more}\ncame, encoded = [picture, named(1, "Italian", **on), named(2, "English")], [picture, named(1, "English", **on), named(2, "Italian")]\nsteps.others = [None]`
+    const [queued, , made, moved] = reencode(untagged)
+    expect([queued, made, moved.copy_file]).toEqual([null, [], false])
+    expect(reencode(`${untagged}\nrule.made_in = lambda path, library: "Italian"`)[0]).toBe(false)
+  })
+  it("gives a foreign film its order back when an mp4 lost the titles, or a subtitle", () => {
+    const [, , made] = reencode(`${italian}\nmain, talk = [{**ita, "index": n, "tags": {"language": "ita", "title": t}} for n, t in ((1, "Main"), (5, "Commento"))]\ncame = [picture, main, eng, talk, sign, full]\nencoded = [picture, {**eng, **on, "index": 1}, {**ita, "index": 2}, {**ita, "index": 3}, {**sign, "index": 4}]\nright = [picture, {**ita, **on}, eng, ita, sign]`)
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:3 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default -disposition:a:2 -default+comment -metadata:s:a:0 title=Main -metadata:s:a:2 title=Commento -default_mode")
+  })
+  it("puts an English film back in its untagged main track when a title with eng in it went first", () => {
+    const [, , made] = reencode(`${italian}\nrule.made_in = lambda path, library: "English"\nplain, ben = {**ita, "tags": {}}, {**eng, "tags": {"language": "ben", "title": "Bengali"}}\ncame = right = [picture, {**plain, **on}, ben]\nencoded = [picture, {**ben, **on, "index": 1}, {**plain, "index": 2}]`)
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
+  })
+  it("still lets a reorder step that looks up languages choose between two foreign tracks", () => {
+    const three = `${italian}\nsteps.others = [None]\ncame = [picture, {**ita, "tags": {"language": "fre"}}, {**ita, "index": 5}, eng]`
+    expect(reencode(three)[0]).toBe(false)
+    expect(reencode(`${three}\nsteps.unplugins.reorder["use_radarr"] = True`)[0]).toBeNull()
+  })
+  // An mkv whose only English track is a commentary, turned into an mp4, which hides the titles.
+  const hidden = `${italian}\nrule.made_in = lambda path, library: "English"\ntalk = {**eng, "tags": {"language": "eng", "title": "Commentary"}}\ncame = right = [picture, {**ita, **on}, talk]\nencoded = [picture, {**eng, **on, "index": 1}, {**ita, "index": 2}]`
+  it("never keeps only the commentary when an mp4 hides which track that is", () => {
+    const [, , made, moved] = reencode(hidden, "cache/a.mp4")
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
+    expect(made[0].join(" ")).toContain("-metadata:s:a:1 title=Commentary")
+    expect(moved.copy_file).toBe(true)
+    // Not certain which is which: the film stays as it came, unless another step may have taken the commentary itself out.
+    const unsure = (tracks: string) => reencode(`${hidden}\nencoded = ${tracks}`, "cache/a.mp4")
+    expect(unsure('encoded + [{**eng, "index": 5}]')[3]).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
+    expect(unsure("[picture, {**eng, **on}]\ncame = [came[0], came[1], {**ita, 'index': 5, 'tags': {'language': 'fre'}}, talk]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: false })
+    expect(unsure("[picture, {**eng, **on}, ita]\ncame = [came[0], came[1], talk, {**talk, 'index': 5}]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: false })
+    expect(unsure("[picture, {**ita, **on}]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: true })
+  })
+  it("puts a commentary's name back when that is all a change from mp4 to mkv cost", () => {
+    const [, , made, moved] = reencode(`${hidden}\nencoded = [picture, {**ita, **on}, eng]`)
+    expect(made[0].join(" ")).toContain("-map 0:1 -map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default+comment -metadata:s:a:1 title=Commentary -default_mode")
+    expect(moved.copy_file).toBe(true)
+  })
+  // Unmanic's reorder step sets the flags of the track it puts first, so a commentary known by its flag alone loses it.
+  const unflagged = `${hidden}\ncame = right = [picture, {**ita, **on}, {**eng, "disposition": {"comment": 1}}]`
+  it("knows a commentary by the flag it came with", () => {
+    const [, , made, moved] = reencode(unflagged)
+    expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default -disposition:a:1 -default+comment")
+    expect(moved.copy_file).toBe(true)
+    const [, , three] = reencode(`${unflagged}\ncame = came + [{**eng, "index": 5}]\nencoded = [picture, {**eng, **on, "index": 1}, {**eng, "index": 2}, {**ita, "index": 3}]\nright = [picture, {**eng, **on}, {**eng, "disposition": {"comment": 1}}]`)
+    expect(three[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
+  })
+  it("marks the commentary again even when nobody can say where the film was made, or keeps the film as it came", () => {
+    const silent = `${unflagged}\ndef nobody(path, library): raise rule.NoAnswer(path)\nrule.made_in = nobody`
+    const [, , made, moved] = reencode(`${silent}\nright = [picture, {**eng, "disposition": {"comment": 1, "default": 1}}, ita]`)
+    expect(made[0].join(" ")).toContain("-map 0:1 -map 0:2 -map 0:s? -map 0:t? -c copy -strict -2 -max_muxing_queue_size 4096 -disposition:a:0 +default+comment -disposition:a:1 -default")
+    expect(moved.copy_file).toBe(true)
+    expect(reencode(`${silent}\nright = encoded[:2]`)[3]).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
+  })
+  it("knows a commentary by the name some tools give an MP4's track", () => {
+    expect(plan(audio(1, "ita", chosen), audio(2, "eng", { tags: { handler_name: "Director's commentary" } }))).toBeNull()
+  })
+  it("drops no track when it can't tell which is which", () => {
+    // Another step gave the English track a different language and the Italian one another name.
+    const [, , made, moved] = reencode(`encoded = [streams[0], {**streams[1], "tags": {"language": "fre"}}, streams[2], streams[3]]\nrule.probe = lambda path: {"streams": streams if path == source else encoded, "format": {"duration": "60"}}\nsteps.others = [True]`)
+    expect(made).toEqual([])
+    expect(moved).toMatchObject({ copy_file: false, run_default_file_copy: true })
+    // An MP4 whose list of tracks can't be read.
+    expect(run(`answer = {"streams": [{"id": "0x1", "codec_type": "audio", "tags": {"language": "ita"}}, {"id": "0x2", "codec_type": "audio", "tags": {"language": "eng"}}]}
+rule.subprocess.run = lambda *a, **k: type("Done", (), {"stdout": json.dumps(answer)})
+open("a.mp4", "wb").write(b"not an MP4 at all")
+print(json.dumps([rule.plan(answer["streams"]) is None, rule.plan(rule.probe("a.mp4")["streams"])]))`)).toEqual([false, null])
+  })
+  it("reads an MP4's own track names, which ffmpeg doesn't", () => {
+    const [names, found, broken] = run(`import struct
+box = lambda kind, data: struct.pack(">I4s", 8 + len(data), kind) + data
+track = lambda number, name, old: box(b"trak", box(b"tkhd", (bytes(12) if old else b"\\x01" + bytes(19)) + struct.pack(">I", number) + bytes(8)) + box(b"udta", box(b"name", name)))
+film = box(b"ftyp", b"isom") + struct.pack(">I4sQ", 1, b"mdat", 20) + bytes(4) + box(b"moov", box(b"mvhd", bytes(9)) + track(2, b"Main 2000", True) + track(3, b"Commentary\\0", False))
+open("a.mp4", "wb").write(film)
+answer = {"streams": [{"id": "0x2", "codec_type": "audio"}, {"id": "0x3", "codec_type": "audio", "tags": {"language": "eng"}}, {"codec_type": "subtitle", "disposition": {"default": 1}}]}
+rule.subprocess.run = lambda *a, **k: type("Done", (), {"stdout": json.dumps(answer)})
+found = rule.probe("a.mp4")["streams"]
+open("b.mp4", "wb").write(film[:-12] + b"\\0\\0\\0\\1name")
+print(json.dumps([rule.names_in_mp4("a.mp4"), found, len(rule.probe("b.mp4")["streams"])]))`)
+    expect(names).toEqual({ 2: "Main 2000", 3: "Commentary" })
+    expect(found).toMatchObject([{ tags: { title: "Main 2000" } }, { tags: { language: "eng", title: "Commentary" } }, { disposition: {} }])
+    expect(broken).toBe(3)
   })
   it("asks Unmanic's own size step first, so a bigger re-encode is turned down and the original's audio is fixed", () => {
     // The step puts the original back over the bigger result; what is fixed then is that.
