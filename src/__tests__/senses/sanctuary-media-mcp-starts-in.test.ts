@@ -325,10 +325,15 @@ describe("media MCP: the language a title starts in", () => {
       jellyfinTitles = []
       found = [{ id: 5, mediaType: "movie", title: "Kite", releaseDate: "2001-01-01" }]
       expect((await find({ query: "kite" })).before_saying_ready).toMatch(HINT)
+      const onlyOnShelf = await find({ query: "kite", on_shelf: true })
+      expect(onlyOnShelf.items).toEqual([])
+      expect(onlyOnShelf.before_saying_ready).toMatch(HINT)
     })
 
     it("a year they gave has to fit", async () => {
       shows = [{ ...show, id: 190, year: 1978, tmdbId: 5, tvdbId: 5, statistics: { episodeFileCount: 0 } }, show]
+      expect((await find({ query: "The Kite Show (1978)" })).before_saying_ready).toMatch(HINT)
+      shows = [show] // and when nobody has the 1978 one
       expect((await find({ query: "The Kite Show (1978)" })).before_saying_ready).toMatch(HINT)
       expect((await find({ query: "The Kite Show (2019)" })).before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
     })

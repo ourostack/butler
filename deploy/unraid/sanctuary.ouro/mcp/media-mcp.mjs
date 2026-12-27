@@ -448,9 +448,10 @@ export async function mediaSearch(a) {
     const [lo, hi] = a.year_range
     items = items.filter((i) => i.year && (!lo || i.year >= lo) && (!hi || i.year <= hi))
   }
+  // Before the shelf filter, which would hide that the title they named isn't there.
+  const language = resolution && onShelf !== false ? await languageOfFound(a, resolution, items, library ?? []) : null
   if (onShelf !== undefined) items = items.filter((i) => i.on_shelf === onShelf)
   if (a.sort === "release_year") items.sort((x, y) => (y.year ?? 0) - (x.year ?? 0))
-  const language = resolution && onShelf !== false ? await languageOfFound(a, resolution, items, library ?? []) : null
 
   return {
     source,
@@ -488,7 +489,7 @@ async function languageOfFound(a, resolution, items, library) {
   const near = [...titled, ...otherNames].filter((c) => onShelf(c) && !isExact(c))
   // The title they named may be one the library doesn't have at all.
   const elsewhere = !exact.length && items.some((i) => !i.on_shelf && named(i))
-  const meant = exact.length ? exact.filter(onShelf) : elsewhere ? [] : near
+  const meant = exact.length ? exact.filter(onShelf) : elsewhere ? [] : near.filter((c) => sameYear(c.year, year))
   // A title found only by its description is a guess, so it's never answered for.
   if (!meant.length && !near.length && !matches.some(onShelf)) return null
   // The very title they named isn't on the shelf, and another one is: a warning about that one would sound like an answer.
