@@ -6,15 +6,19 @@ permissions:
   contents: read
 jobs:
   folders:
-    name: shared folders, ${{ matrix.which }}
+    name: shared folders, ${{ matrix.which }}, to alpha.${{ matrix.to }}
     strategy:
       fail-fast: false
       matrix:
         which: [ampersand, accents, gone, refused, link, unreadable]
+        to: ["117"]
+        include:
+          - { which: ampersand, to: "115" }
+          - { which: gone, to: "115" }
     continue-on-error: true # a scratch run ends green; the verdict is in its log
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env: { FROM: "114", TO: "114" }
+    env: { FROM: "114", TO: "${{ matrix.to }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
