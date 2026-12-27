@@ -142,7 +142,10 @@ describe("media MCP: the owner's audio rule", () => {
     unmanic.flow[1] = structuredClone(flow)
     await set()
     unmanic.flow[1]!["worker.process"] = ["encoder", "reject_files_larger_than_original", RULE]
-    unmanic.version = "1.older"
+    // Never under a file on its way through, and also when an upgrade got no further than the plugin itself.
+    unmanic.tasks = 1
+    expect(await set()).toMatchObject({ result: "busy" })
+    unmanic.tasks = 0
     expect(await set()).toMatchObject({ result: "applied", after: [{ rule: "on", steps_in_order: [RULE, "encoder", "reject_files_larger_than_original"] }, { rule: "on" }] })
   })
 
@@ -500,6 +503,17 @@ made = looked`
     // Off, or without that step, Unmanic is on its own.
     expect(reencode(`${back}\nsteps.movers = []`)[2][0]).toBe("the re-encoded film")
     expect(reencode(`${back}\nrule.Settings.settings['titles_url'] = ''`)[2]).toEqual([])
+  })
+  it("fixes an mp4 as an mp4, where it is, when its bigger mkv was turned down", () => {
+    const [, , made, moved] = reencode(`source = "l/Film One/a.mp4"
+def size_step(data):
+    routes(data["file_in"], "w").write(routes(source).read())
+steps.size_step = size_step
+routes(source, "w").write("an mp4")
+move = rule.on_postprocessor_file_movement
+rule.on_postprocessor_file_movement = lambda data: (data.update(remove_source_file=True), move(data))`)
+    expect(made[0].join(" ")).toContain("-i l/Film One/a.mp4")
+    expect(moved).toMatchObject({ copy_file: true, file_in: "cache/fixed.mp4", file_out: "l/Film One/a.mp4", remove_source_file: false })
   })
   it("keeps the original when the disk fills up at the last moment", () => {
     const [, , , moved] = reencode(`whole = rule.write
