@@ -1,0 +1,60 @@
+# Throwaway: compares released Ouroboros engines, one release per machine, with made-up agents. Not for merging.
+name: see-ouro
+on:
+  push:
+    branches: ["slugger-mini-butler-138/see-138"]
+    paths: ["see-ouro/**", ".github/workflows/see-ouro.yml"]
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      m: ${{ steps.p.outputs.m }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: echo "m=$(python3 -c 'import json;print(json.dumps(json.load(open("see-ouro/plan.json"))))')" >> "$GITHUB_OUTPUT"
+  see:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.m) }}
+    name: ${{ matrix.what }} ${{ matrix.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ourostack/ouroboros
+          ref: v2-2.0.6
+          path: harness
+          sparse-checkout: engine
+      - name: Fetch the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          mkdir -p dl bin
+          gh release download "$TAG" -R ourostack/ouroboros -p '*x86_64-unknown-linux-gnu.tar.gz' -p SHA256SUMS.txt -D dl
+          (cd dl && sha256sum --ignore-missing -c SHA256SUMS.txt)
+          tar -xzf dl/*.tar.gz -C bin
+          find bin -type f | head -40
+          "$(find bin -name ouro-v2 -type f)" --version --json
+      - name: Try it
+        env:
+          WHAT: ${{ matrix.what }}
+          TAG: ${{ matrix.tag }}
+        run: |
+          mkdir -p out
+          D=$(dirname "$(find "$PWD/bin" -name ouro-v2 -type f)")
+          python3 -m pip install --quiet websockets
+          PYTHONPATH=harness/engine/tools/lived-in python3 see-ouro/"$WHAT".py "$D" "$TAG" out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.what }}-${{ matrix.tag }}
+          path: out
