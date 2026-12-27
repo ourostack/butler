@@ -296,3 +296,34 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: slow, path: /srv/see/out }
+  search:
+    if: contains(github.event.head_commit.message, '[search]')
+    name: what a search says about language on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [124, 125]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see110/pull.sh node:22-bookworm-slim lscr.io/linuxserver/sonarr:latest lscr.io/linuxserver/radarr:latest jellyfin/jellyfin:10.11.11
+      - run: see87/up.sh ${{ matrix.v }} sonarr radarr jellyfin
+      - name: Look
+        timeout-minutes: 30
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see110/search.mjs 2>&1 | tee look.txt
+      - name: Logs
+        if: always()
+        run: |
+          { echo "### alpha.${{ matrix.v }}"; echo '```'; cat /srv/see/out/which-copy.txt; grep -A400 '### In short' look.txt || tail -30 look.txt; echo '```'; } | cut -c1-900 >> "$GITHUB_STEP_SUMMARY"
+          sudo cp look.txt /srv/see/out/ || true
+          for c in sonarr radarr extra; do echo "== $c"; docker logs "$c" 2>&1 | tail -40 | cut -c1-250; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "search-${{ matrix.v }}", path: /srv/see/out }
