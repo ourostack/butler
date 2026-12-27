@@ -9,7 +9,7 @@ jobs:
     name: a whole new install, alpha.${{ matrix.v }}, ${{ matrix.installer }} installer
     strategy:
       fail-fast: false
-      matrix: { v: [106], installer: [changed] }
+      matrix: { v: [106], installer: [changed, seeded] }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -21,6 +21,8 @@ jobs:
       - run: sudo install -d -m 0777 /srv/see /srv/see/out
       - if: matrix.installer == 'changed'
         run: echo "INSTALLER=$PWD/fix/deploy/unraid/install.sh" >> "$GITHUB_ENV"
+      - if: matrix.installer == 'seeded'
+        run: echo "SEED=1" >> "$GITHUB_ENV"
       - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.v }}
       - name: What is there now
         run: |
@@ -35,6 +37,9 @@ jobs:
           sudo tail -n 40 /srv/see/out/health.txt 2>/dev/null | cut -c1-900 || true
           sudo grep -E 'runtime/config|not ready' /srv/see/out/butler.log 2>/dev/null | cut -c1-400 | sort | uniq -c | head || true
           sudo tail -n 60 /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
+          sudo grep -rlE 'entry_error|Telegram entrypoint' /mnt/user/appdata/ouro-butler --include='*.ndjson' --include='*.log' 2>/dev/null | head
+          sudo grep -rhE 'entry_error|Telegram entrypoint' /mnt/user/appdata/ouro-butler --include='*.ndjson' --include='*.log' 2>/dev/null | cut -c1-900 | tail -5 || true
+          sudo tail -n 20 /srv/telegram.log || true
           sudo chmod -R a+rX /srv/see/out
       - uses: actions/upload-artifact@v4
         if: always()
