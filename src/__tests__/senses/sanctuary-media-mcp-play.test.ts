@@ -381,6 +381,82 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status("Paper Lantern S01E02")).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
     })
 
+    it("a show Jellyseerr knows by another name is asked about in Sonarr", async () => {
+      shows = [show(1, "Money Heist", 2)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://seerr/") && url.includes("/search") ? Promise.resolve(json({ results: new URL(url).searchParams.get("query") === "La Casa de Papel" ? [{ id: 1001, mediaType: "tv", name: "La Casa de Papel", mediaInfo: { status: 4 } }] : [] })) : answers(url, init)))
+      for (const silent of [[], ["jellyfin"]]) {
+        down = silent
+        expect(await play({ title: "La Casa de Papel S01E02" })).toMatchObject({ playable: true, episode_asked: "S01E02 of Money Heist is on the shelf." })
+        expect((await mod.mediaSearch({ query: "La Casa de Papel S01E02" })).episode_asked).toBe("S01E02 of Money Heist is on the shelf.")
+      }
+      down = []
+      expect(await play({ title: "La Casa de Papel S01E03" })).toMatchObject({ playable: false, next: "media_search_now" })
+    })
+
+    it("with Sonarr down, only a yes from Jellyfin counts", async () => {
+      onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 2)]
+      down = ["sonarr"]
+      expect(await play({ title: "Paper Lantern S01E02" })).toMatchObject({ playable: true, episode_asked: "S01E02 of Paper Lantern is on the shelf." })
+      for (const title of ["Paper Lantern S01E03", "Paper Lantern season 7"]) {
+        const say = "Sonarr couldn't be asked. This is about Paper Lantern as a whole. It doesn't say whether the episode they named is on the shelf."
+        expect(await play({ title }), title).toMatchObject({ playable: true, episode_asked: say })
+        expect((await mod.mediaSearch({ query: title })).episode_asked).toBe(say)
+      }
+    })
+
+    it("after 'which one?', the id and the same title still check the episode", async () => {
+      shows = [show(1, "Paper Lantern: The Last Light", 2)]
+      const asked = await play({ title: "Paper Lantern S01E03" })
+      expect(asked.note).toContain("and the same title, so the episode is checked too")
+      expect((await status("Paper Lantern S01E03")).note).toContain("Call again with the same title and the kind and tmdb_id")
+      const { tmdb_id } = asked.candidates[0]
+      for (const more of [{}, { kind: "series" }]) {
+        expect(await play({ title: "Paper Lantern S01E03", tmdb_id, ...more })).toMatchObject({ playable: false, reason: "episode_not_on_shelf", episode_asked: "S01E03 of Paper Lantern: The Last Light isn't on the shelf." })
+        expect(await play({ title: "Paper Lantern season 1 episode 2", tmdb_id, ...more })).toMatchObject({ playable: true, episode_asked: "S01E02 of Paper Lantern: The Last Light is on the shelf." })
+        expect(await status("Paper Lantern S01E03", { tmdb_id, ...more })).toMatchObject({ found: true, episode_asked: "S01E03 of Paper Lantern: The Last Light isn't on the shelf." })
+      }
+      films = [film(1, "Star Wars: Episode I", true)]
+      const played = await play({ title: "Star Wars Episode 1", tmdb_id: 3001 })
+      expect(played).toMatchObject({ playable: true, title: "Star Wars: Episode I" })
+      expect(played).not.toHaveProperty("episode_asked")
+    })
+
+    it("keeps a bracket at the end of the name", async () => {
+      shows = [show(1, "Paper Lantern (US)", 2), show(2, "Paper Lantern", 1)]
+      expect((await play({ title: "Paper Lantern (US) S01E02" })).episode_asked).toBe("S01E02 of Paper Lantern (US) is on the shelf.")
+      shows = [show(1, "Ghosts (2021)", 2, { year: 2021 })]
+      expect((await play({ title: "Ghosts (2021) S01E02" })).episode_asked).toBe("S01E02 of Ghosts (2021) is on the shelf.")
+      expect((await status("Ghosts (2021) S01E02")).found).toBe(true)
+    })
+
+    it("a show only Jellyfin has isn't said to need requesting", async () => {
+      shows = []
+      onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 2)]
+      const answer = await status("Paper Lantern S01E02")
+      expect(answer).toMatchObject({ episode_asked: "S01E02 of Paper Lantern is on the shelf.", library_matches: [{ title: "Paper Lantern", in_jellyfin: true }] })
+      expect(answer.diagnosis.likely_fix).toMatch(/^Pick the one they mean/u)
+    })
+
+    it("when only films fit an episode with no season, lists them", async () => {
+      shows = []
+      films = [film(1, "Star Wars", true), film(2, "Star Wars: Episode I", true)]
+      expect(await play({ title: "Star Wars Episode 1" })).toMatchObject({ reason: "which_title", candidates: [{ kind: "movie" }, { kind: "movie" }] })
+      expect(await play({ title: "Star Wars S01E02" })).toMatchObject({ reason: "not_on_shelf" })
+    })
+
+    it("of two shows with one name, plays the one that's there", async () => {
+      shows.push(show(2, "Paper Lantern", 0))
+      expect(await play({ title: "Paper Lantern S01E02" })).toMatchObject({ playable: true, tmdb_id: 1001 })
+    })
+
+    it("reads the library once for a status", async () => {
+      const read: string[] = [], answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => { if (new URL(url).pathname.endsWith("/v3/series")) read.push(url); return answers(url, init) })
+      expect((await status("Paper Lantern S01E02")).found).toBe(true)
+      expect(read).toHaveLength(1)
+    })
+
     it("with Jellyseerr down, still finds what Sonarr has", async () => {
       down = ["seerr"]
       expect(await status("Paper Lantern S01E02")).toMatchObject({ found: true, episode_asked: "S01E02 of Paper Lantern is on the shelf." })
