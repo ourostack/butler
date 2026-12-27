@@ -108,6 +108,16 @@ for (const [l, t, part] of [["77 F film, dub first", "Tin Compass", "Tin.Compass
 await step("90 D nothing arrives yet", async () => { const l = "90 D nothing arrives yet"; await grab(l, "series", await pick(l, "series", LR, { season_number: 1 }, "S01E07"), ep("Lantern Road", "1x7")) })
 await step("90 E the same release again", async () => { const l = "90 E the same release again"; await grab(l, "series", await pick(l, "series", LR, { season_number: 1 }, "S01E07"), ep("Lantern Road", "1x7")) })
 
+// The same with importing on and nothing finished yet, as at home in the first seconds of a download
+await importing(true)
+one(`Copper.Lane.S01E11.${X}`, 5040, ENG, { full: false }); one(`Amber.Signal.2024.1080p.WEBRip.H264-SEE`, 2040, ENG, { full: false }); one(`The.Glass.Ferry.2024.${X}`, 2040, ENG, { full: false })
+for (const s of ["S01E03", "S01E04", "S01E05", "S01E06"]) one(`Lantern.Road.${s}.${X}`, 5040, ENG, { full: false })
+release(`Lantern.Road.S02.720p.WEB-DL.H264-SEE`, 5040, { [`Lantern.Road.S02E01.720p.WEB-DL.H264-SEE.mkv`]: ENG, [`Lantern.Road.S02E02.720p.WEB-DL.H264-SEE.mkv`]: ENG }, { full: false })
+const early = [["90 J episode still downloading", "series", CL, { episode_ids: [eps["Copper Lane"]["1x11"].id] }, "S01E11", {}], ["90 K film still downloading", "movie", film["Amber Signal"].id, {}, "WEBRip", {}], ["90 L season pack still downloading", "series", LR, { season_number: 2 }, "S02.720p", { season_number: 2 }],
+  ...["S01E03", "S01E04", "S01E05"].map((e, i) => [`90 M one after another ${i + 1}`, "series", LR, { episode_ids: [eps["Lantern Road"][`1x${i + 3}`].id] }, e, ep("Lantern Road", `1x${i + 3}`)])]
+for (const [l, k, id, more, part, how] of early) await step(l, async () => { await grab(l, k, await pick(l, k, id, more, part), how) })
+await step("90 N grabbed, taken out, grabbed again", async () => { const l = "90 N grabbed, taken out, grabbed again", r = () => pick(l, "movie", film["The Glass Ferry"].id, {}, "Glass.Ferry"); const a = await grab(l, "movie", await r()); await refresh(); const old = (await queue(radarr)).find((x) => x.title.includes("Glass.Ferry")); if (old) await radarr(`/queue/${old.id}?removeFromClient=true&blocklist=false`, { method: "DELETE", ok: true }); await sleep(5000); await grab(l, "movie", await r()); const [f1, f2] = out[l].filter((x) => x.tool === "media_release_grab"); note(l, { first: f1.result, second: f2.result, "history rows": (await radarr(`/history/movie?movieId=${film["The Glass Ferry"].id}`)).filter((h) => h.eventType === "grabbed").length }) })
+for (const app of [sonarr, radarr]) for (const q of await queue(app)) if (q.sizeleft > 0) await app(`/queue/${q.id}?removeFromClient=true&blocklist=false`, { method: "DELETE", ok: true })
 // ---- 2. onto the shelf, and what it starts with
 await importing(true); await refresh()
 await until("the imports", async () => { await refresh(); return (await queue(sonarr)).filter((x) => x.sizeleft === 0).length === 0 && (await queue(radarr)).filter((x) => x.sizeleft === 0).length === 0 }, { tries: 30, soft: true })
