@@ -446,7 +446,10 @@ if test -n "$UPDATE"; then
   # Up to 0.2.0-alpha.114, a release's own tool can't take him back to it from the release after it (#165). The running one's can, if it is newer.
   can_go_back() { grep -q beginningLifecycle "$STAGE/sanctuary-butler-upgrade.mjs"; }
   if ! can_go_back; then
-    IMAGE=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER") stage_from_image "${UPGRADE_FILES[@]}"
+    # After an update that was cut off, his container may already name the release he was going to; the update's record names the one he left.
+    LEFT=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).from.imageReference' "$AUTHORITY/upgrade.json" 2>/dev/null) \
+      || LEFT=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
+    IMAGE=$LEFT stage_from_image "${UPGRADE_FILES[@]}"
     can_go_back || stage_from_image "${UPGRADE_FILES[@]}"
   fi
   # The live checks need test accounts and model calls that only the maintainers' server has.

@@ -86,7 +86,7 @@ curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
 bash /tmp/ouro-butler-install.sh --update
 ```
 
-It moves the Butler to the newest [release](https://github.com/ourostack/butler/releases) and keeps his memory, vault and Telegram bot. If the new release doesn't start, it puts the old one back. Add `--version 0.2.0-alpha.N` to pick a release, for example to go back to the one you had before.
+It moves the Butler to the newest [release](https://github.com/ourostack/butler/releases) and keeps his memory, vault and Telegram bot. If the new release doesn't start, it puts the old one back. Add `--version 0.2.0-alpha.N` to pick a release.
 
 A Butler that was installed from `ghcr.io/ourostack/ouroboros-butler` moves here the same way. To go back to that image, choose 0.1.0-alpha.2679 or newer; earlier ones don't know this one. That uses the tool the update left on your server: `node /mnt/user/appdata/ouro-butler/installer/sanctuary-butler-upgrade.mjs`.
 
