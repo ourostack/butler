@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
-const APPS = ["jellyseerr", "sonarr", "radarr", "prowlarr", "jellyfin"] as const
+const APPS = ["jellyseerr", "sonarr", "radarr", "prowlarr", "jellyfin", "unmanic"] as const
 const series = { id: 1, title: "Slate Harbor", year: 2021, tvdbId: 4, tmdbId: 5, monitored: true, seasons: [{ seasonNumber: 1, monitored: false }] }
 const good: Record<string, unknown> = { "/api/v3/series": [series], "/api/v3/series/1": series, "/api/v3/movie": [], "/api/v3/qualityprofile": [], "/api/v3/qualitydefinition": [],
   "/api/v3/episode": [{ id: 9, seriesId: 1, seasonNumber: 1, episodeNumber: 1, monitored: false }], "/api/v3/queue": { records: [], totalRecords: 0 }, "/api/v3/command": { id: 3 } }
@@ -64,7 +64,7 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
       silent(app!, "GET", start)
       const { payload } = await call(mod.mediaQueue, { kind })
       expect(payload).toMatchObject({ error: `${app}_unreachable`, retryable: true })
-      expect(payload.message).toMatch(new RegExp(`^${app} took too long: .*Nothing was changed\\.$`, "u"))
+      expect(payload.message).toMatch(new RegExp(`^${app} did not respond: it was asked`, "u"))
     }
   })
 
@@ -80,11 +80,11 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
     silent("sonarr", "PUT")
     const hung = (await call(mod.mediaMonitor, monitor)).payload
     expect(hung).toMatchObject({ error: "sonarr_unreachable", retryable: false })
-    expect(hung.message).toContain("may have made the change already")
+    expect(hung.message).toContain("A change was sent before this and may be made already")
     cutOff("sonarr", "PUT")
     const half = (await call(mod.mediaMonitor, monitor)).payload
     expect(half).toMatchObject({ error: "sonarr_reply_cut_short", retryable: false })
-    expect(half.message).toContain("may have made the change already")
+    expect(half.message).toContain("A change was sent before this and may be made already")
   })
 
   it("a change that breaks off with no answer isn't offered again, and one that was refused is", async () => {
@@ -97,7 +97,7 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
   it("a question that fails after a change was made isn't a reason to make the change again", async () => {
     trouble = (_app, method, path, res) => { if (method !== "POST" || path !== "/api/v3/command") return false; res.statusCode = 503; res.end("{}"); return true }
     const { payload } = await call(async (a) => { await mod.mediaMonitor(a); return mod.mediaSearchNow({ kind: "series", service_id: 1 }) }, { ...monitor, search: false })
-    expect(payload).toMatchObject({ error: "sonarr_http_503", retryable: false })
+    expect(payload).toMatchObject({ error: "sonarr_http_503", retryable: false, message: expect.stringContaining("A change was sent before this") })
   })
 
   it("starts no change once it has said that nothing was changed, and answers once", async () => {
@@ -111,9 +111,33 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
     expect(replies).toHaveLength(1)
   })
 
-  it("names the app that took the time, not the one asked last", async () => {
-    trouble = (app, _method, _path, res) => { if (app !== "sonarr") return true; setTimeout(() => res.end("[]"), 300); return true }
-    const { payload } = await call(async () => { await mod.mediaEpisodes({ service_id: 1 }).catch(() => {}); return mod.mediaQueue({ kind: "movie" }) }, {})
-    expect(payload.error).toBe("sonarr_unreachable")
+  const slowThen = (ms: number, next: (args: any) => Promise<unknown>) => {
+    trouble = (app, _method, _path, res) => { if (app !== "sonarr") return true; setTimeout(() => res.end("[]"), ms); return true }
+    return call(async () => { await mod.mediaEpisodes({ service_id: 1 }); return next({ kind: "movie" }) }, {}, 600)
+  }
+  it("names an app it still waits for, but not one it only just asked", async () => {
+    expect((await slowThen(250, mod.mediaQueue)).payload.error).toBe("radarr_unreachable")
+    expect((await slowThen(520, mod.mediaQueue)).payload).toMatchObject({ error: "sonarr_slow", retryable: true })
+  })
+
+  it("blames no app when none was slow", async () => {
+    expect((await call(async () => { await mod.mediaEpisodes({ service_id: 1 }); return new Promise((done) => { setTimeout(done, 900) }) }, {})).payload).toMatchObject({ error: "took_too_long", retryable: false })
+  })
+
+  it("an empty reply isn't an empty queue", async () => {
+    cutOff("sonarr", "GET", "")
+    expect((await call(mod.mediaQueue, { kind: "series" })).payload).toMatchObject({ error: "sonarr_unreachable", message: "sonarr started to answer and didn't finish: the reply is empty" })
+  })
+
+  it("reading the audio rule changes nothing, though Unmanic takes its questions as POSTs", async () => {
+    trouble = (app, method, path, res) => {
+      if (app === "sonarr") { res.destroy(); return true }
+      if (app !== "unmanic") return false
+      const libraries = [{ id: 1, name: "TV", path: "/library/tv" }]
+      res.end(JSON.stringify(path.endsWith("/flow/types") ? { results: [] } : path.endsWith("/settings/libraries") ? { libraries } : path.endsWith("/library/read") ? { plugins: { enabled_plugins: [] } } : { results: [], recordsTotal: 0, success: method === "POST" }))
+      return true
+    }
+    const { payload } = await call(mod.mediaAudioRule, { action: "read" }, 3000)
+    expect(payload).toMatchObject({ error: "sonarr_unreachable", retryable: true })
   })
 })
