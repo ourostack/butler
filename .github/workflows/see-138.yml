@@ -1,178 +1,48 @@
-name: see-138
+name: see-165
 on:
   push:
-    branches: [slugger-mini-butler-138/see-138]
+    branches: [slugger-mini-butler-118/see-165]
 permissions:
   contents: read
 jobs:
-  folders:
-    if: contains(github.event.head_commit.message, '[folders]')
-    name: shared folders, ${{ matrix.path }}
-    strategy:
-      fail-fast: false
-      matrix:
-        path: ${{ fromJSON(contains(github.event.head_commit.message, '[one]') && '["105"]' || contains(github.event.head_commit.message, '[upd]') && '["99 114","111 114"]' || '["99","105","99 101 105"]') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env: { RING: "111 113 114" }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: |
-          sudo install -d -m 0777 /srv/see /srv/see/out
-          curl -fsSLo /srv/see/Helpers.php https://raw.githubusercontent.com/unraid/webgui/7.2.3/emhttp/plugins/dynamix.docker.manager/include/Helpers.php
-          sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg php-cli php-xml >/dev/null
-      - run: sudo -E env "PATH=$PATH" bash see138/house.sh $(echo ${{ matrix.path }} | cut -d' ' -f1)
-      - run: sudo -E env "PATH=$PATH" node see138/folders.mjs ${{ matrix.path }}
-      - name: Logs
-        if: always()
-        run: |
-          sudo docker logs --tail 60 ouro-butler 2>&1 | cut -c1-400 || true
-          sudo tail -n 60 /srv/see/out/health.txt /srv/see/out/butler.log /srv/see/out/gateway.log 2>/dev/null | cut -c1-900 || true
-          sudo tail -n 40 /srv/telegram.log /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
-          sudo bash see138/logs.sh || true
-          sudo chmod -R a+rX /srv/see/out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "folders-${{ strategy.job-index }}", path: /srv/see/out }
-  sweep:
-    if: contains(github.event.head_commit.message, '[sweep]')
-    name: house sweep on alpha.${{ matrix.v }}
-    strategy: { fail-fast: false, matrix: { v: [98, 101, 102] } }
-    env: { LONG: "60" }
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: see138/up.sh ${{ matrix.v }} sonarr radarr qbit
-      - run: sudo -E env "PATH=$PATH" node see138/sweep.mjs
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "sweep-${{ matrix.v }}", path: /srv/see/out }
   cut:
     if: contains(github.event.head_commit.message, '[cut]')
-    name: replies cut short on alpha.${{ matrix.v }}
-    strategy: { fail-fast: false, matrix: { v: [103, 104] } }
+    name: broken replies on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [112, 114] } }
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: see138/up.sh ${{ matrix.v }} sonarr radarr unmanic jellyfin
       - run: sudo -E env "PATH=$PATH" node see138/cut.mjs
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "cut-${{ matrix.v }}", path: /srv/see/out }
-  bare:
-    if: contains(github.event.head_commit.message, '[bare]')
-    name: a new install without Unraid's two files, on alpha.${{ matrix.v }}, vault item added ${{ matrix.seed }}, ${{ matrix.again }}
-    strategy: { fail-fast: false, matrix: { v: [106, 109], seed: ["1"], again: [1, 2, 3, 4, 5] } }
-    env: { SEED: "${{ matrix.seed }}", NOFILES: "1" }
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: sudo install -d -m 0777 /srv/see /srv/see/out
-      - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.v }}
-      - name: Logs
-        if: always()
-        run: |
-          sudo tail -n 60 /srv/see/out/health.txt 2>/dev/null | cut -c1-900 || true
-          sudo grep -E 'runtime/config|not ready' /srv/see/out/butler.log 2>/dev/null | cut -c1-400 | sort | uniq -c | head || true
-          sudo tail -n 40 /var/log/ouro-*.log 2>/dev/null | cut -c1-400 || true
-          sudo bash see138/logs.sh || true
-          sudo chmod -R a+rX /srv/see/out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "bare-${{ matrix.v }}-${{ matrix.seed }}-${{ matrix.again }}", path: /srv/see/out }
-  rule:
-    if: contains(github.event.head_commit.message, '[rule]')
-    name: audio rule, 95 to ${{ matrix.path }}
-    strategy:
-      fail-fast: false
-      matrix:
-        path: ${{ fromJSON(contains(github.event.head_commit.message, '[down]') && '["105 down"]' || contains(github.event.head_commit.message, '[first]') && '["102 idle","102 idle ","105 idle"]' || '["102 idle","102 films","105 idle","105 busy","105 down","105 films","105 off"]') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    env: { GITHUB_TOKEN: "${{ github.token }}" }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: see138/up.sh 95 sonarr radarr unmanic
-      - run: sudo -E env "PATH=$PATH" bash see138/house.sh 95
-      - run: sudo -E env "PATH=$PATH" node see138/rule.mjs 95 ${{ matrix.path }}
-      - name: Logs
-        if: always()
-        run: |
-          sudo ls /srv/see/cfg/unmanic/.unmanic/plugins || true
-          sudo tail -n 60 /srv/see/out/health.txt /srv/see/out/butler.log 2>/dev/null | cut -c1-700 || true
-          sudo bash see138/logs.sh || true
-          sudo chmod -R a+rX /srv/see/out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "rule-${{ strategy.job-index }}", path: /srv/see/out }
-  gone:
-    if: contains(github.event.head_commit.message, '[gone]')
-    name: a film or show left while its download waits, on alpha.${{ matrix.v }}
-    strategy: { fail-fast: false, matrix: { v: [107, 109] } }
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: see138/up.sh ${{ matrix.v }} sonarr radarr qbit
-      - run: sudo -E env "PATH=$PATH" node see138/gone.mjs
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "gone-${{ matrix.v }}", path: /srv/see/out }
-  fresh:
-    if: contains(github.event.head_commit.message, '[fresh]')
-    name: first install, ${{ matrix.h.v }} ${{ matrix.h.how }} ${{ matrix.h.n }}
+  update:
+    if: contains(github.event.head_commit.message, '[update]')
+    name: updating, ${{ matrix.h.with }} installer, ${{ matrix.h.from }} to ${{ matrix.h.to }}
     strategy:
       fail-fast: false
       matrix:
         h:
-          - { v: 110, how: plain, n: 1, old: "1", nofiles: "1" }
-          - { v: 110, how: plain, n: 2, old: "1", nofiles: "0" }
-          - { v: 112, how: plain, n: 1, nofiles: "1" }
-          - { v: 112, how: plain, n: 2, nofiles: "0" }
-          - { v: 112, how: again, n: 1, nofiles: "1" }
-          - { v: 112, how: "stopped once", n: 1, nofiles: "1", firstno: "1" }
-          - { v: 112, how: "Telegram crashing", n: 1, nofiles: "1", crash: "1" }
-          - { v: 112, how: "Telegram crashing", n: 2, nofiles: "1", crash: "1" }
-          - { v: 112, how: "Telegram crashing", n: 3, nofiles: "1", crash: "1" }
-          - { v: 112, how: "Telegram crashing", n: 4, nofiles: "1", crash: "1" }
-    env:
-      NOFILES: "${{ matrix.h.nofiles }}"
-      FIRSTNO: "${{ matrix.h.firstno }}"
-      CRASH: "${{ matrix.h.crash }}"
-      INSTALLER: "${{ matrix.h.old && 'https://raw.githubusercontent.com/ourostack/butler/v0.2.0-alpha.110/deploy/unraid/install.sh' || '' }}"
+          - { with: "113's", from: 111, to: "newest" }
+          - { with: "113's", from: 111, to: "113" }
+          - { with: public, from: 111, to: "newest newest" }
+          - { with: public, from: 113, to: "newest" }
+          - { with: public, from: 108, to: "112 newest" }
+          - { with: public, from: 113, to: "114 113 114" }
+          - { with: public, from: 111, to: "114 113" }
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: sudo install -d -m 0777 /srv/see /srv/see/out
-      - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.h.v }}
-      - run: sudo -E env "PATH=$PATH" bash see138/fresh.sh ${{ matrix.h.v }} ${{ matrix.h.how }}
-      - name: Logs
-        if: always()
+      - run: sudo -E env "PATH=$PATH" bash see138/house.sh ${{ matrix.h.from }} | tail -n 12
+      - name: Update him
         run: |
-          sudo docker inspect ouro-butler --format '{{.Config.Image}} {{.Image}}' || true
-          sudo sh -c 'tail -n 5 /srv/see/out/telegram-says.txt | cut -c1-400' || true
-          sudo sh -c 'tail -n 30 /var/log/ouro-*.log | cut -c1-300' || true
-          sudo sh -c 'cp /var/log/ouro-*.log /srv/see/out/' || true
-          sudo bash see138/logs.sh > /dev/null || true
-          sudo chmod -R a+rX /srv/see/out
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "fresh-${{ strategy.job-index }}", path: /srv/see/out }
+          curl -fsSLo /tmp/old.sh https://github.com/ourostack/butler/releases/download/v0.2.0-alpha.113/install.sh
+          curl -fsSLo /tmp/public.sh https://ouroboros.bot/butler/install.sh
+          sudo -E env "PATH=$PATH" bash see138/update.sh ${{ matrix.h.with == 'public' && '/tmp/public.sh' || '/tmp/old.sh' }} ${{ matrix.h.to }}
+      - if: always()
+        run: sudo tail -n 30 /var/log/ouro-butler-update.log | cut -c1-500 || true
