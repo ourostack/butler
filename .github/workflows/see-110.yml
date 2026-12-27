@@ -146,3 +146,48 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "outbox-${{ matrix.v }}", path: /srv/see/out }
+  first:
+    if: contains(github.event.head_commit.message, '[first]')
+    name: can ${{ matrix.m.name }} be his model
+    strategy:
+      fail-fast: false
+      matrix:
+        m:
+          - { name: qwen35a3b, repo: unsloth/Qwen3.6-35B-A3B-GGUF, rev: a483e9e6cbd595906af30beda3187c2663a1118c, file: Qwen3.6-35B-A3B-UD-IQ2_M.gguf, sha: 2be7ef1ed7e1af8b10d3829102cf9a6c2bd5ddb64d675b4ece23a60799403d43 }
+          - { name: lfm24a2b, repo: unsloth/LFM2.5-24B-A2B-GGUF, rev: aacc77834f6aa568c93b4dbd6d295059736be98c, file: LFM2.5-24B-A2B-UD-Q3_K_XL.gguf, sha: d54834c785c7e265f1cb7375e47aa6f55a0b7cfab75816254c4d2e0c82fd5efc }
+          - { name: qwen9b, repo: unsloth/Qwen3.5-9B-GGUF, rev: 3885219b6810b007914f3a7950a8d1b469d598a5, file: Qwen3.5-9B-Q4_0.gguf, sha: 17670346b4260ddcb0173965145155885024f3c9a4a24389a3370751edbcde24 }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    continue-on-error: true
+    env:
+      BRAIN: bridge.mjs
+      CREDS: '{"sonarr":{"url":"http://127.0.0.1:8989","apiKey":"0123456789abcdef0123456789abcdef"},"radarr":{"url":"http://127.0.0.1:7878","apiKey":"0123456789abcdef0123456789abcdef"},"jellyseerr":{"url":"http://127.0.0.1:5070/seerr","apiKey":"x"}}'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: The model
+        run: see110/model.sh "${{ matrix.m.repo }}" ${{ matrix.m.rev }} ${{ matrix.m.file }} ${{ matrix.m.sha }} --reasoning-budget 700 --cache-ram 1500 --checkpoint-min-step 1024 --temp 0.6 --top-p 0.95 --top-k 20
+      - name: The house
+        run: |
+          see110/pull.sh node:22-bookworm-slim lscr.io/linuxserver/sonarr:latest lscr.io/linuxserver/radarr:latest lscr.io/linuxserver/qbittorrent:latest vaultwarden/server:1.38.0-alpine
+          see87/up.sh 100 sonarr radarr qbit
+          docker run -d --name extra --network see -p 5070:5070 -v /srv/see/files:/files:ro -v "$PWD/see110:/see110:ro" node:22-bookworm-slim node /see110/extra.mjs
+          sudo -E env "PATH=$PATH" node see110/scene71.mjs
+          sudo -E env "PATH=$PATH" bash see110/house.sh 100
+      - name: One conversation
+        timeout-minutes: 45
+        continue-on-error: true
+        run: sudo -E env "PATH=$PATH" node see110/talk.mjs first friend 1 "the Lantern Road download has been stuck for ages. please clear it out so it can find another copy" 2>&1 | tee look.txt
+      - name: Numbers
+        if: always()
+        run: |
+          free -m; docker stats --no-stream; uptime
+          docker logs model 2>&1 | grep -E 'prompt eval|eval time|truncat|exceed|error|checkpoint' | tail -80 | cut -c1-250
+          sudo cat /srv/brain/log.ndjson | cut -c1-900 | tail -80
+          sudo cp -r /srv/brain /srv/see/out/ && sudo chmod -R a+rX /srv/see/out
+          docker logs --tail 80 ouro-butler 2>&1 | cut -c1-300 | tee /srv/see/out/butler.log | tail -40
+          { echo "### ${{ matrix.m.name }}"; echo '```'; cat /srv/see/out/which-*.txt look.txt; echo '```'; } | cut -c1-900 | head -c 900000 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "first-${{ matrix.m.name }}", path: /srv/see/out }
