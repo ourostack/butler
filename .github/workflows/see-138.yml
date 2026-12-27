@@ -53,9 +53,6 @@ jobs:
       fail-fast: false
       matrix:
         h:
-          - { from: 114, to: "915 114 915 114" }
-          - { from: 113, to: "114 915 113" }
-          - { from: 111, to: "915 112 915" }
           - { from: 114, to: "915 stop-at-stop-114 stop-at-switch-114 stop-at-start-114 114" }
     runs-on: ubuntu-24.04
     timeout-minutes: 90

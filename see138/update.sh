@@ -24,7 +24,7 @@ for to in "$@"; do
   # stop-at-<step>-N: the upgrade tool's own rehearsal, which stops after that step and has to put him back.
   if [[ $to = stop-at-* ]]; then
     n=$((n + 1)); rest=${to#stop-at-}; was=$(state); a=$(sent)
-    node /mnt/user/appdata/ouro-butler/installer/sanctuary-butler-upgrade.mjs upgrade "0.2.0-alpha.${rest#*-}" --rehearse "${rest%-*}" > /srv/update-$n.txt 2>&1; code=$?
+    env "PATH=/srv/shims:/usr/local/bin:$PATH" node /mnt/user/appdata/ouro-butler/installer/sanctuary-butler-upgrade.mjs upgrade "0.2.0-alpha.${rest#*-}" --rehearse "${rest%-*}" > /srv/update-$n.txt 2>&1; code=$?
     tail -n 25 /srv/update-$n.txt | cut -c1-420; sleep 30
     curl -sS -o /dev/null -d '{"text":"are you there?"}' http://127.0.0.1:8788/say
     for _ in $(seq 24); do b=$(sent); [ "$b" = "$a" ] || break; sleep 5; done
