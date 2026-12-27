@@ -430,6 +430,17 @@ describe("media MCP: playing what is on the shelf", () => {
       expect((await status("Ghosts (2021) S01E02")).found).toBe(true)
     })
 
+    it("a plain name that fits two versions of a show asks which, or plays the one that's there", async () => {
+      shows = [show(1, "Paper Lantern", 2, { year: 2001 }), show(2, "Paper Lantern (US)", 2, { year: 2005 })]
+      for (const title of ["Paper Lantern S01E02", "Paper Lantern S07E01"]) {
+        expect(await play({ title }), title).toMatchObject({ playable: false, reason: "which_title", candidates: [{ year: 2001 }, { year: 2005 }] })
+        expect(await status(title), title).toMatchObject({ found: false, library_matches: [{ year: 2001 }, { year: 2005 }] })
+      }
+      shows = [show(1, "Paper Lantern", 0, { year: 1963 }), show(2, "Paper Lantern (2005)", 2, { year: 2005 })]
+      expect(await play({ title: "Paper Lantern S01E02" })).toMatchObject({ playable: true, tmdb_id: 1002 })
+      expect(await status("Paper Lantern S01E02")).toMatchObject({ found: false })
+    })
+
     it("a show only Jellyfin has isn't said to need requesting", async () => {
       shows = []
       onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 2)]

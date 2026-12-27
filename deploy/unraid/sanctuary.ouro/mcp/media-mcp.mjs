@@ -503,7 +503,9 @@ async function showNamed(a, library, { askJellyfin, askSeerr, preferShelved = fa
     }
     const named = (c) => c.kind === "series" && bareTitle(c.title) === bareTitle(title)
     const sure = titled.filter((c) => named(c) && (!year || (c.year && sameYear(c.year, year))))
-    const only = [sure, sure.filter((c) => normalizeTitle(c.title) === normalizeTitle(title)), preferShelved ? sure.filter(shelved) : []].find((l) => l.length === 1)
+    // "The Office (US)" picks that one. Plain "The Office" can mean either, so it doesn't pick the one without a bracket.
+    const bracketed = normalizeTitle(title) !== bareTitle(title)
+    const only = [sure, bracketed ? sure.filter((c) => normalizeTitle(c.title) === normalizeTitle(title)) : [], preferShelved ? sure.filter(shelved) : []].find((l) => l.length === 1)
     if (only) return { cut, show: only[0], askJellyfin, sonarrRead }
     return { cut, askJellyfin, near: titled.map((c) => ({ ...c, match: c.kind !== "series" ? "other_kind" : named(c) && !sure.includes(c) ? "other_year" : c.match })) }
   }
