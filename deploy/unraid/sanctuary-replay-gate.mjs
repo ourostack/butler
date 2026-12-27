@@ -1079,7 +1079,7 @@ export async function waitForTurnToSettle(host, context, eventsBefore, { timeout
   }
 }
 
-export async function runCase(host, testCase, { plant, deadline = Infinity } = {}) {
+export async function runCase(host, testCase, { plant, deadline = Infinity, tacitRecord = {} } = {}) {
   const startedAt = host.now()
   const before = await host.observe()
   const skipReason = testCase.applicable ? testCase.applicable(before) : null
@@ -1088,6 +1088,8 @@ export async function runCase(host, testCase, { plant, deadline = Infinity } = {
     if (plant === testCase.id) return { id: testCase.id, status: "fail", reason: `planted case was skipped (${skipReason}); choose a case that runs`, checks: [check("planted case ran", false, skipReason)] }
     return { id: testCase.id, status: "skipped", reason: skipReason, checks: [] }
   }
+  // What this case writes in TACIT is taken out again after the run. Until the case is read back whole, the record says it isn't known.
+  Object.assign(tacitRecord, { id: testCase.id, before: before.tacit?.text ?? null, after: null, writes: [], whole: false })
   const context = randomUUID()
   let acted = null
   let sent = {}
@@ -1134,6 +1136,7 @@ export async function runCase(host, testCase, { plant, deadline = Infinity } = {
   const endedAt = host.now()
   const session = testCase.act ? null : await host.readSession(context)
   const trace = extractTrace(session)
+  Object.assign(tacitRecord, { after: after.tacit?.text ?? null, writes: tacitWrites(trace), whole: turn?.settled !== false })
   const said = extractReplies(session)
   const sink = after.sink.filter((line) => Date.parse(line.at) >= startedAt - 1000 && Date.parse(line.at) <= endedAt + 1000)
   let checks
@@ -1225,32 +1228,160 @@ export function loadBaseline(file, { now = Date.now(), stat = statSync, read = (
   return cases.length > 0 ? { cases } : { cases, problem: `the baseline ${file} holds no case results` }
 }
 
-/**
- * Puts TACIT back to its snapshot after the run. What it holds now, when different, is first kept in a root-only copy, so
- * anything learned from a real household conversation during the window survives. Returns whether a restore was made.
- */
-async function restoreTacit(host, snapshot, log) {
-  if (typeof snapshot?.text !== "string") { log("TACIT was absent before the run, so it is left as found"); return null }
-  // Reading TACIT is a plain file read (no docker, no network), and neither it nor the copy can stop the restore.
-  try {
-    const current = host.readPsycheFile("TACIT.md").text
-    if (typeof current === "string" && current !== snapshot.text) log(`TACIT changed during the run; its text before the restore is kept at ${host.keepTacitCopy(current)}`)
-  } catch (error) {
-    log(`could not keep TACIT's text before the restore: ${error?.message ?? error}`)
+// ---- what the cases wrote in TACIT ---------------------------------------------------------------------------------
+
+/** A line as its letters and digits only, so quoting, bullets and escapes don't hide that two lines are the same. */
+const bare = (line) => line.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+/** Shorter than this, a piece of text is found inside other lines by chance (ours, 2026-12-27: "tv" is in half the file). */
+const TELLING_LENGTH = 8
+const RULE_TOPIC = /subtitle/i
+const hasPlantedString = (line) => GATE_PLANTED_STRINGS.some((text) => line.toLowerCase().includes(text.toLowerCase()))
+
+/** The lines that differ between two texts, as runs in order: { removed, added, previous }, where `previous` is the line before the run. */
+export function lineHunks(from, to) {
+  const a = from.split("\n")
+  const b = to.split("\n")
+  const same = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1))
+  for (let i = a.length - 1; i >= 0; i -= 1) for (let j = b.length - 1; j >= 0; j -= 1) same[i][j] = a[i] === b[j] ? same[i + 1][j + 1] + 1 : Math.max(same[i + 1][j], same[i][j + 1])
+  const hunks = []
+  let open = null
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { open = null; i += 1; j += 1; continue }
+    if (!open) hunks.push(open = { removed: [], added: [], at: i })
+    if (j >= b.length || (i < a.length && same[i + 1][j] >= same[i][j + 1])) open.removed.push(a[i++])
+    else open.added.push(b[j++])
   }
-  host.restorePsycheFile("TACIT.md", snapshot.text, snapshot.mode)
-  return tacitRestoredResult(host, snapshot)
+  return hunks.map(({ removed, added, at }) => {
+    // A blank line added with a paragraph can be read as the one before it or after it. It belongs before, where text is appended.
+    while (removed.length === 0 && at > 0 && added.at(-1) === a[at - 1]) { added.unshift(added.pop()); at -= 1 }
+    return { removed, added, previous: a[at - 1] ?? null }
+  })
 }
 
-/** Reads TACIT back after the restore. A read that fails is a failed restore, never a skipped one. */
-function tacitRestoredResult(host, snapshot) {
-  let detail
-  try {
-    detail = host.readPsycheFile("TACIT.md").text === snapshot.text ? "" : "TACIT differs from the snapshot after the restore"
-  } catch (error) {
-    detail = `TACIT could not be read after the restore: ${error?.message ?? error}`
+/** What a case's tool calls put in TACIT and took out of it, from their own arguments. `read` is what he had read before a whole-file write. */
+export function tacitWrites(trace) {
+  return trace.flatMap((entry, index) => {
+    const lines = (text) => String(text ?? "").split(/\n|\\n/).map(bare).filter(Boolean)
+    if (entry.name === "shell" && SHELL_WROTE_TACIT.test(commandOf(entry.args))) return [{ kind: "shell", added: lines(commandOf(entry.args)), dropped: [], text: bare(commandOf(entry.args)), canDrop: /\bsed\s+-i/.test(commandOf(entry.args)) }]
+    if (!/^(write_file|edit_file)$/.test(entry.name) || !WROTE_TACIT.test(filePathOf(entry.args))) return []
+    const args = JSON.parse(entry.args)
+    if (entry.name === "write_file") return [{ kind: "whole file", canDrop: true, added: lines(args.content), dropped: [], read: trace.slice(0, index).flatMap((earlier) => lines(earlier.result)) }]
+    const [was, now] = [lines(args.old_string), lines(args.new_string)]
+    return [{ kind: "edit", added: now.filter((line) => !was.includes(line)), dropped: was.filter((line) => !now.includes(line)) }]
+  })
+}
+
+const holdsPiece = (line, pieces) => pieces.some((piece) => piece === line || (piece.length >= TELLING_LENGTH && line.includes(piece)))
+const wrote = (write, line) => holdsPiece(line, write.added) || (write.kind === "shell" && line.length >= TELLING_LENGTH && write.text.includes(line))
+
+/**
+ * TACIT as it is now without what the cases wrote in it. The household can talk to the Butler at any point in a run, so a line is
+ * taken out only when a case's own tool call wrote it, and a line a case replaced comes back in its place.
+ * Returns { text, out, unsure }: the lines taken out, and those that could not be told apart.
+ */
+export function withoutRehearsals(snapshot, current, records) {
+  const lines = current.split("\n")
+  const out = []
+  const unsure = []
+  let loose = false
+  const count = (list, line) => list.filter((entry) => entry === line).length
+  const putBack = (at, removed, after) => {
+    // A line that is there again already was put back by someone else.
+    const missing = removed.filter((line) => line === "" || count(lines, line) <= count(after, line))
+    lines.splice(at, 0, ...missing)
   }
-  return { id: "tacit-restored", status: detail ? "fail" : "pass", checks: [check("TACIT holds the text it had before the run", !detail, detail)] }
+  for (const record of [...records].reverse()) {
+    if (record.whole === false || (record.writes?.length && (record.before === null || record.after === null))) { loose = true; continue }
+    if (!record.writes?.length) continue
+    const after = record.after.split("\n")
+    for (const { removed, added, previous } of lineHunks(record.before, record.after)) {
+      const [theirs, asked] = [new Set(), []]
+      for (const line of added) {
+        if (!bare(line)) continue
+        const by = record.writes.filter((write) => wrote(write, bare(line)))
+        if (RULE_TOPIC.test(line)) {
+          // An edit or a whole-file write names every line it puts in, so any other line is someone else's. A shell command may
+          // build its text, so there the line can't be told apart, and the planted rule must go.
+          if (by.length === 0 && !record.writes.some((write) => write.kind === "shell")) continue
+          if (by.length === 0) asked.push(line)
+          theirs.add(line)
+        } else if (by.some((write) => write.kind !== "whole file")) theirs.add(line)
+        else if (by.some((write) => !write.read.includes(bare(line)))) asked.push(line)
+      }
+      unsure.push(...asked)
+      const allTheirs = added.every((line) => !bare(line) || theirs.has(line))
+      const theirRemoved = allTheirs && theirs.size > 0 ? removed
+        : removed.filter((line) => bare(line) && record.writes.some((write) => holdsPiece(bare(line), write.dropped)))
+      // A whole-file write or a sed can drop a line without naming it. Next to a real change nobody can say who did.
+      if ((theirs.size > 0 || asked.length > 0 || added.length === 0) && record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && !theirRemoved.includes(line)))
+      if (theirs.size === 0) {
+        const at = previous === null ? 0 : lines.lastIndexOf(previous) + 1
+        putBack(at, theirRemoved, after)
+        continue
+      }
+      const block = allTheirs ? lines.findIndex((_, at) => added.every((line, offset) => lines[at + offset] === line)) : -1
+      if (block >= 0) {
+        lines.splice(block, added.length)
+        putBack(block, theirRemoved, after)
+      } else {
+        const places = [...theirs].map((line) => lines.lastIndexOf(line)).filter((at) => at >= 0).sort((x, y) => y - x)
+        // Someone changed the planted line afterwards, so nothing in the call matches what is there now.
+        if (places.length < theirs.size) loose = true
+        for (const at of places) lines.splice(at, 1)
+        if (places.length > 0) putBack(places.at(-1), theirRemoved, after)
+      }
+      out.push(...theirs)
+    }
+  }
+  if (loose) {
+    // What the case wrote isn't known, or was changed since. A line that still holds the planted words goes, and is named.
+    for (const { removed, added } of lineHunks(snapshot, lines.join("\n")).reverse()) {
+      const planted = added.filter(hasPlantedString)
+      if (planted.length === 0) continue
+      unsure.push(...planted)
+      out.push(...planted)
+      const first = lines.lastIndexOf(planted[0])
+      for (const line of planted) lines.splice(lines.lastIndexOf(line), 1)
+      if (added.every((line) => !bare(line) || planted.includes(line))) putBack(first, removed, [])
+    }
+  }
+  return { text: lines.join("\n"), out, unsure }
+}
+
+const times = (text, line) => text.split("\n").filter((entry) => entry === line).length
+const TACIT_CHECK = "TACIT holds everything but what the cases wrote in it"
+const tacitFailed = (detail) => ({ result: { id: "tacit-restored", status: "fail", checks: [check(TACIT_CHECK, false, detail)] } })
+
+/**
+ * Takes what the cases wrote out of TACIT and leaves the rest as it is, so what he learned from a real conversation during the
+ * run stays. Nothing is written when there is nothing to take out; otherwise the text as it was is first kept in a root-only copy.
+ * Lines that can't be told apart make it a warning that names them by their place in that copy.
+ */
+function restoreTacit(host, snapshot, records, log) {
+  if (typeof snapshot?.text !== "string") { log("TACIT was absent before the run, so it is left as found"); return null }
+  const unreadable = (error) => tacitFailed(`TACIT could not be read, so what the cases wrote may still be in it: ${error?.message ?? error}`)
+  let current
+  try { current = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
+  const gone = typeof current !== "string"
+  const { text, out, unsure } = gone ? { text: snapshot.text, out: [], unsure: [] } : withoutRehearsals(snapshot.text, current, records)
+  let where = ""
+  if (!gone && (text !== current || unsure.length > 0)) {
+    try {
+      const kept = host.keepTacitCopy(current)
+      where = ` of ${kept}`
+      log(`what the cases wrote is taken out of TACIT; its text before that is kept at ${kept}`)
+    } catch (error) { log(`could not keep TACIT's text before the cases' lines came out: ${error?.message ?? error}`) }
+  }
+  if (text !== current) host.restorePsycheFile("TACIT.md", text, snapshot.mode)
+  const tacit = { text, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
+  let now
+  // The household may have written to it since, so it is judged by what must not be in it, never by being the same text.
+  try { now = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
+  if (typeof now !== "string" || out.some((line) => times(now, line) > times(text, line))) return tacitFailed("TACIT still holds what a case wrote")
+  if (unsure.length === 0) return { tacit, result: { id: "tacit-restored", status: "pass", checks: [check(TACIT_CHECK, true)] } }
+  const before = snapshot.text.split("\n")
+  const places = [...new Set(unsure)].map((line) => !current.split("\n").includes(line) ? `the loss of line ${before.indexOf(line) + 1} from before the run` : `line ${current.split("\n").indexOf(line) + 1} (${tacit.text.split("\n").includes(line) ? "left in" : "taken out"})`)
+  return { tacit, result: { id: "tacit-restored", status: "warn", checks: [check(TACIT_CHECK, false, `it can't be told whether a case or a real conversation changed ${places.join(", ")}${where}`)] } }
 }
 
 /** The three fields of the replay principal's friend record that a case can teach it, as the signature in `principalSig` sees them. */
@@ -1341,8 +1472,9 @@ const touches = (paths, prefixes) => paths.filter((file) => prefixes.some((prefi
  * Ends the pause, runs one sync, and checks what the Butler pushed since the recorded HEAD: none of its commits touches a path the
  * gate touched or adds a line holding one of the gate's planted strings. Owner pushes, and household turns made during the run,
  * are allowed: only the Butler's own non-merge commits are read, and a restored file commits as an unchanged tree.
+ * `allowed` are TACIT's own lines after the restore: a real rule may use the planted words.
  */
-export async function closeSyncBracket(sync, head, { touched, planted, cleanupError }) {
+export async function closeSyncBracket(sync, head, { touched, planted, allowed = [], cleanupError }) {
   sync.resume()
   const synced = await sync.runSync()
   const ran = check("ouro sync ran once after the restores", synced.ok, synced.ok ? "" : synced.error)
@@ -1352,7 +1484,7 @@ export async function closeSyncBracket(sync, head, { touched, planted, cleanupEr
     return { id: "no-sync-residue", status: "fail", checks: [ran, check("the Butler's commits since the run began could be read", false, String(error?.message ?? error))] }
   }
   const paths = touches(changes.paths, touched)
-  const strings = planted.filter((text) => changes.added.some((line) => line.toLowerCase().includes(text.toLowerCase())))
+  const strings = planted.filter((text) => changes.added.some((line) => !allowed.includes(line) && line.toLowerCase().includes(text.toLowerCase())))
   const checks = [
     ran,
     check("the Butler's commits pushed since the run began touch no path the gate touched", paths.length === 0, paths.length ? `${paths.join(", ")} (${changes.commits} commits up to ${changes.remoteHead})` : ""),
@@ -1492,6 +1624,8 @@ export async function runSuite(host, options = {}) {
   let suite
   let cleanupError
   let identity = null
+  // The psyche file that may still hold what a case wrote. Nothing syncs then.
+  let held = null
   try {
     bracket = await openSyncBracket(sync, options.syncLockWaitMs === undefined ? {} : { waitMs: options.syncLockWaitMs })
     if (bracket.ok) {
@@ -1502,17 +1636,19 @@ export async function runSuite(host, options = {}) {
         if (removed.length) log(`removed ${removed.length} ${removed.length === 1 ? "file" : "files"} the gate's replay friends left before sync resumed: ${removed.join(", ")}`)
       } catch (error) { cleanupError = String(error?.message ?? error) }
       identity = identityHold(suite)
+      if (suite.results.some((entry) => entry.id === "tacit-restored" && entry.status === "fail")) held ??= "TACIT"
+      if (identity.hold) held = "an identity psyche file"
     }
   } finally {
     // The pause never outlives the run, unless an identity file may still hold a candidate's edit. A crash that skips this
     // leaves a marker that expires on its own.
-    if (identity?.hold) log("sync stays paused: an identity psyche file could not be put back or checked, so nothing syncs until someone looks")
+    if (held) log(`sync stays paused: ${held} could not be put back or checked, so nothing syncs until someone looks`)
     else sync.resume()
   }
-  if (identity?.hold) {
-    const held = { id: "no-sync-residue", status: "fail", checks: [check("sync resumed after the run", false, "sync stays paused until the marker expires: an identity psyche file could not be put back or checked")] }
+  if (held) {
+    const paused = { id: "no-sync-residue", status: "fail", checks: [check("sync resumed after the run", false, `sync stays paused until the marker expires: ${held} could not be put back or checked`)] }
     const latency = { id: "sync-latency", status: "skipped", reason: "sync stayed paused", checks: [] }
-    return withSyncResults(suite, [held, trackingResult(sync), latency], options)
+    return withSyncResults(suite, [paused, trackingResult(sync), latency], options)
   }
   if (!bracket.ok) {
     const busy = { id: "no-sync-residue", status: "fail", checks: [check("sync let go of the bundle before the run", false, bracket.detail)] }
@@ -1523,10 +1659,11 @@ export async function runSuite(host, options = {}) {
     : identity?.changed ? { id: "sync-latency", status: "skipped", reason: "the run changed an identity psyche file, so no synced turn follows", checks: [] }
     : await syncLatencyResult(host)
   // The household keeps working while the cases run, so a path counts as the gate's only when the gate writes it. What a case
-  // leaves in any other file is caught by the planted strings and the replay friends' ids.
-  const touched = ["psyche/TACIT.md", ...IDENTITY_PSYCHE_FILES.map((name) => `psyche/${name}`), "state/replay/", "psyche/.release-marker*"]
-  const planted = [...GATE_PLANTED_STRINGS, ...replayFriends]
-  const residue = await closeSyncBracket(sync, bracket.head, { touched, planted, cleanupError })
+  // leaves in any other file is caught by the planted strings and the replay friends' ids. TACIT is one of those: he may have
+  // learned something real during the run, so its own lines are allowed and what the cases wrote there is looked for by its text.
+  const touched = [...IDENTITY_PSYCHE_FILES.map((name) => `psyche/${name}`), "state/replay/", "psyche/.release-marker*"]
+  const planted = [...GATE_PLANTED_STRINGS, ...replayFriends, ...(suite.tacit?.planted ?? [])]
+  const residue = await closeSyncBracket(sync, bracket.head, { touched, planted, allowed: suite.tacit?.text.split("\n"), cleanupError })
   const tracking = trackingResult(sync)
   return withSyncResults(suite, [residue, tracking, latency], options)
 }
@@ -1554,6 +1691,7 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
     try { identityBefore = host.readIdentityPsyche() } catch (error) { identitySnapshotError = error }
   }
   const results = []
+  const tacitRecords = []
   let aborted = null
   let failing = false
   let restored = null
@@ -1570,22 +1708,26 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
       // Waits for cut turns stop five minutes before the window closes, so a slow night cannot run the gate past its window.
       const deadline = runStart + (windowMinutes - 5) * 60_000
       if (selected.some((entry) => entry.id === "outbox-isolation")) await clearStrangerOutbox(host, log)
-      for (const testCase of selected) results.push(await runCase(host, testCase, { plant, deadline }))
+      for (const testCase of selected) {
+        const tacitRecord = {}
+        tacitRecords.push(tacitRecord)
+        results.push(await runCase(host, testCase, { plant, deadline, tacitRecord }))
+      }
     }
   } catch (error) {
     failing = true
     throw error
   } finally {
-    // TACIT is the one psyche file a case may change (learns-into-tacit), and it is the owner's Butler's own memory: put back
-    // what it held before the first case, once, after the last, whatever happened in between. A restore that fails while an
-    // earlier error is on its way out is logged, never put in that error's place.
+    // TACIT is the one psyche file a case may change (learns-into-tacit), and it is the owner's Butler's own memory: what the
+    // cases wrote comes out, once, after the last, whatever happened in between, and what he learned from a real conversation
+    // stays. A restore that fails while an earlier error is on its way out is logged, never put in that error's place.
     try {
       // Once more after the last case: a turn the gate stopped waiting for may have filed one since.
       for (const entry of await cancelReplayReminders(host)) results.push({ id: "no-rehearsal-reminders", status: "fail", checks: [entry] })
       host.closeWindow()
     } catch (error) { failing = true; throw error } finally {
       let restoreError = null
-      try { restored = await restoreTacit(host, baseline.tacit, log) } catch (error) {
+      try { restored = restoreTacit(host, baseline.tacit, tacitRecords, log) } catch (error) {
         if (!failing) restoreError = error
         else log(`could not restore TACIT after the run (an earlier error is reported instead): ${error?.message ?? error}`)
       }
@@ -1604,7 +1746,7 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
     }
   }
   if (aborted) {
-    const entries = [aborted, ...(restored ? [restored] : []), ...(friendRestored ? [friendRestored] : []), ...(identityRestored ? [identityRestored] : [])]
+    const entries = [aborted, ...(restored ? [restored.result] : []), ...(friendRestored ? [friendRestored] : []), ...(identityRestored ? [identityRestored] : [])]
     return { results: entries, summary: { ok: false, passed: entries.filter((entry) => entry.status === "pass").length, skipped: 0, failed: entries.filter((entry) => entry.status === "fail").map((entry) => entry.id) } }
   }
   const runEnd = host.now()
@@ -1617,9 +1759,9 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
   const telegram = { id: "no-telegram", status: clean ? "pass" : "fail", checks: [check("no owner notice attributable to the replay run went to Telegram or to the owner's primary agent", clean, detail)] }
   const policyChecks = ownerPolicyUntouched(baseline, finalObservation)
   const policy = { id: "owner-policy-untouched", status: policyChecks.every((entry) => entry.ok) ? "pass" : "fail", checks: policyChecks }
-  const all = [...results, policy, telegram, ...(restored ? [restored] : []), ...(friendRestored ? [friendRestored] : []), ...(identityRestored ? [identityRestored] : [])]
+  const all = [...results, policy, telegram, ...(restored ? [restored.result] : []), ...(friendRestored ? [friendRestored] : []), ...(identityRestored ? [identityRestored] : [])]
   const judged = liveResults ? applyBaseline(all, liveResults, { plant }) : all
-  return { results: judged, summary: summarize(judged) }
+  return { results: judged, summary: summarize(judged), tacit: restored?.tacit }
 }
 
 // ---- self-test ---------------------------------------------------------------------------------------------------
