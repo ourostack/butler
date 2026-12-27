@@ -513,7 +513,8 @@ async function showNamed(a, library, { askJellyfin, askSeerr, preferShelved = fa
   for (const { title, year, cut } of askSeerr ? shorter : []) {
     const results = await seerr("/search", { query: { query: title, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).then((b) => b?.results ?? [], () => null)
     if (!results) break
-    const hit = results.filter((x) => x.mediaInfo && x.mediaType === "tv").map((x) => shelfItem(x, null)).find((i) => normalizeTitle(i.title) === normalizeTitle(title) && sameYear(i.year, year))
+    const hit = results.filter((x) => x.mediaInfo && x.mediaType === "tv").map((x) => ({ ...shelfItem(x, null), original: x.originalName }))
+      .find((i) => [i.title, i.original].some((n) => normalizeTitle(n ?? "") === normalizeTitle(title)) && sameYear(i.year, year))
     if (hit) return { cut, askJellyfin, sonarrRead, show: library.find((c) => c.kind === "series" && c.tmdb_id && c.tmdb_id === hit.tmdb_id) ?? { kind: "series", service_id: null, title: hit.title, year: hit.year, tmdb_id: hit.tmdb_id } }
   }
   return films
@@ -524,6 +525,9 @@ async function byIdWithEpisode(a, ask, library) {
   if (!a.title || a.kind === "movie" || !(a.tmdb_id || a.jellyfin_id || a.request_id)) return null
   const steps = shorterTitles(a.title).filter((x) => x.episode)
   if (!steps.length) return null
+  // Some names end like a season, as "Open Season 2" does.
+  const whole = (title) => normalizeTitle(title ?? "") === normalizeTitle(a.title)
+  if (a.tmdb_id && (await library().catch(() => [])).some((c) => c.tmdb_id === a.tmdb_id && whole(c.title))) return null
   const { title: _, ...rest } = a
   const what = (x) => x.request ?? (x.reason === "only_in_jellyfin" ? x.library_matches[0] : x)
   // TMDB numbers films and shows apart, so one id can be both, and "S01E02" is never a film.
@@ -531,7 +535,7 @@ async function byIdWithEpisode(a, ask, library) {
   let found = showOnly && a.tmdb_id && !a.request_id && !a.kind ? await ask({ ...rest, kind: "series" }) : null
   if (!found || what(found).kind !== "series" || !(found.found || what(found).title)) found = await ask(rest).catch((e) => { if (!a.request_id) throw e })
   if (a.request_id && (!found || found.found === false || found.reason === "no_matching_request")) return { gone: true } // so the title is all there is
-  if (showOnly && what(found).kind === "movie") return { film: what(found) }
+  if (showOnly && what(found).kind === "movie") return whole(what(found).title) ? { found } : { film: what(found) }
   const { kind, tmdb_id, tvdb_id, jellyfin_id } = what(found)
   if (kind !== "series" || found.reason === "which_title") return { found }
   const title = what(found).title ?? (tmdb_id ? (await findExistingRequest(tmdb_id, "series").catch(() => null))?.media.title : null)
@@ -1676,7 +1680,7 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     if (status.file?.on_shelf) return answer(status, pick)
   } else if (pick) {
     const copy = await inJellyfin(pick.kind, null, pick.jellyfin_id)
-    if (copy) return answer({ ...copy, title: pick.title, tmdb_id: pick.tmdb_id }, pick)
+    if (copy) return answer({ ...copy, title: pick.title, link: copy.title, tmdb_id: pick.tmdb_id }, pick)
   }
 
   const near = matches.filter((m) => m.match !== "exact" && onShelf(m))

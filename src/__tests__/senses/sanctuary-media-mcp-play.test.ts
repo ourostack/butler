@@ -93,7 +93,7 @@ describe("media MCP: playing what is on the shelf", () => {
     films = [film(7, "Glass Orchard", false)]
     requests = [{ id: 9, status: 2, type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } }]
     onJellyfin = [inJellyfin("j1", "Movie", "Orchard of Glass", 3007)]
-    for (const ask of [{ title: "glass orchard" }, { tmdb_id: 3007 }, { request_id: "jellyseerr:9" }]) expect(await play(ask), JSON.stringify(ask)).toMatchObject({ playable: true, title: "Glass Orchard", size_bytes: 500 })
+    for (const ask of [{ title: "glass orchard" }, { tmdb_id: 3007 }, { request_id: "jellyseerr:9" }]) expect(await play(ask), JSON.stringify(ask)).toMatchObject({ playable: true, title: "Glass Orchard", size_bytes: 500, play_url: expect.stringContaining("Orchard%20of%20Glass") })
   })
 
   it("tracked but not downloaded isn't on the shelf, with the real reason and what to do next", async () => {
@@ -514,6 +514,22 @@ describe("media MCP: playing what is on the shelf", () => {
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => { const reply = await answers(url, init); return new URL(url).pathname.endsWith("/tv/77") ? json({ ...await reply.json(), name: "Kite" }) : reply })
       for (const by of [{ tmdb_id: 77 }, { request_id: "jellyseerr:9" }]) expect((await status("Kite S01E03", by)).episode_asked).toBe("Nothing here lists S01E03 of Kite.")
+    })
+
+    it("a film whose name ends like a season is still that film", async () => {
+      films = [film(1, "Open Season 2", true)]
+      requests = [{ id: 7, type: "movie", status: 2, media: { tmdbId: 3001, externalServiceId: 1 } }]
+      const askAll = async () => { for (const by of [{ tmdb_id: 3001 }, { request_id: "jellyseerr:7" }]) expect(await play({ title: "Open Season 2", ...by }), JSON.stringify(by)).toMatchObject({ playable: true, kind: "movie", title: "Open Season 2" }) }
+      await askAll()
+      shows = [{ ...show(1, "Paper Lantern", 2), tmdbId: 3001 }]
+      await askAll()
+    })
+
+    it("finds a requested show by its original name", async () => {
+      shows = [show(1, "Money Heist", 2)]
+      alsoFound = [{ id: 1001, mediaType: "tv", name: "Money Heist", originalName: "La Casa de Papel", mediaInfo: { status: 4 } }]
+      expect(await play({ title: "La Casa de Papel S01E02" })).toMatchObject({ playable: true, title: "Money Heist", episode_asked: "S01E02 of Money Heist is on the shelf." })
+      expect(await status("La Casa de Papel S01E02")).toMatchObject({ found: true, episode_asked: "S01E02 of Money Heist is on the shelf." })
     })
 
     describe("a request that isn't the one named", () => {
