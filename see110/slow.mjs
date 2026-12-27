@@ -1,9 +1,9 @@
-// What a sender sees when the Butler takes long. A scripted stand-in waits before it answers: 4, 6 and 11 minutes.
+// What a sender sees when the Butler takes long. A scripted stand-in takes a step every 90 seconds, for 4.5, 7.5 and 12 minutes.
 import { randomUUID } from "node:crypto"; import fs from "node:fs"; import { env, card, person, plan, say, send, session, sleep, trace, cli, B, V } from "./houselib.mjs"
 const pal = person("pal", "friend"), out = []
-plan([4, 6, 11].map((m) => ({ when: `slow question ${m}\\.`, steps: [{ name: "read_file", args: { path: "psyche/TACIT.md" }, wait: m * 60 }], say: `answer after ${m} minutes` })))
-for (const m of [4, 6, 11]) {
-  const c = randomUUID(), t0 = Date.now(), r = await send(pal, `slow question ${m}.`, c), s = Math.round((Date.now() - t0) / 1000)
+plan([4.5, 7.5, 12].map((m) => ({ when: `slow question ${m} please`, steps: Array.from({ length: m / 1.5 }, () => ({ name: "read_file", args: { path: "psyche/TACIT.md" }, wait: 90 })), say: `answer after ${m} minutes` })))
+for (const m of [4.5, 7.5, 12]) {
+  const c = randomUUID(), t0 = Date.now(), r = await send(pal, `slow question ${m} please`, c), s = Math.round((Date.now() - t0) / 1000)
   say(`${m} minutes on alpha.${V}`); console.log(`after ${s} s the sender's program ended with code ${r.code}; text: ${JSON.stringify(r.text)}; error: ${JSON.stringify(r.err)}`)
   await sleep(Math.max(0, m * 60000 + 60000 - (Date.now() - t0)))
   const e = session(c)?.events ?? []; console.log("in his own record of the conversation afterwards:", JSON.stringify(e.slice(-3)).slice(0, 1500))
