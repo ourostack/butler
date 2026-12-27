@@ -3513,7 +3513,12 @@ const madeInEnglish = (f) => f.made_in === "English"
 // What the plugin itself says of one file as it is now. Nothing is queued.
 async function testFile(libraries, f) {
   const library = libraries.find((l) => l.kind === f.kind)
-  const answer = await unmanic("/pending/test", { path: join(library.path, f.file), library_id: library.id })
+  const answer = await unmanic("/pending/test", { path: join(library.path, f.file), library_id: library.id }).catch((e) => {
+    // A re-encode can turn an mp4 into an mkv, and Sonarr and Radarr keep the old name until they look again.
+    if (/Path does not exist/u.test(e.message)) return null
+    throw e
+  })
+  if (!answer) return { library, gone: true, says: "Not where Sonarr or Radarr last saw it" }
   const says = answer.issues?.find((i) => i.id === AUDIO_RULE_ID)?.message
   const failed = answer.issues?.some((i) => i.id === "blacklisted")
   return { library, failed, leftAlone: says?.startsWith("Audio: left alone"), wanted: answer.decision_plugin?.plugin_id === AUDIO_RULE_ID, says: says ?? (failed ? "Unmanic failed on this file before and won't try it again" : "Audio: nothing to change") }
@@ -3560,7 +3565,8 @@ async function fixShelf(a) {
     if (out.files.length >= wanted || Date.now() > deadline) break
     looked += 1
     if (playing.has(f.file.split("/").at(-1))) { out.skipped_playing.push(f.file); continue }
-    const { library, wanted: needed, says, failed, leftAlone } = await testFile(libraries, f)
+    const { library, gone, wanted: needed, says, failed, leftAlone } = await testFile(libraries, f)
+    if (gone) { out.not_queued.push({ file: f.file, says }); rescan.set(`${f.kind}:${f.service_id}`, f); continue }
     if (failed) { out.failed_before.push(f.file); continue }
     if (leftAlone) { out.left_alone.push({ file: f.file, says }); continue }
     // Fixed since the last scan: Unmanic can't tell Sonarr or Radarr, so ask them to look again and it stops being counted.
