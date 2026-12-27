@@ -26,6 +26,9 @@ describe("media MCP: the language a title starts in", () => {
   let imported: number[]
   let listed: number[]
   let film: any
+  let shows: any[]
+  let films: any[]
+  let found: any[]
 
   beforeEach(async () => {
     calls = []
@@ -38,6 +41,9 @@ describe("media MCP: the language a title starts in", () => {
     imported = [1, 2]
     listed = [1, 2]
     film = { id: 7, title: "A Kite Film", year: 2020, tmdbId: 83867, hasFile: true, monitored: true, isAvailable: true, originalLanguage: { name: "French" }, movieFile: { relativePath: "film.mkv" } }
+    shows = [show]
+    films = []
+    found = [{ id: 83867, mediaType: "tv", name: "The Kite Show", mediaInfo: { tvdbId: 11 } }]
     jellyfinStatus = 200
     const path = join(mkdtempSync(join(tmpdir(), "media-starts-")), "c.json")
     const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
@@ -59,6 +65,7 @@ describe("media MCP: the language a title starts in", () => {
         return json({ Items: filesFor(at.split("/")[2]) })
       }
       if (host === "seerr") {
+        if (at === "/search" || at.startsWith("/discover")) return json({ results: found, totalPages: 1 })
         if (at.startsWith("/tv/") || at.startsWith("/movie/")) return tmdb ? json(tmdb) : json({}, 500)
         const movie = at.endsWith("/8")
         return json({ id: 9, status: 2, type: movie ? "movie" : "tv", createdAt: "2026-12-25T00:00:00Z", media: { tmdbId: 83867, externalServiceId: movie ? 7 : 191 } })
@@ -67,6 +74,8 @@ describe("media MCP: the language a title starts in", () => {
       if (at === "/applications") return json([{ name: "Sonarr", syncLevel: "fullSync" }])
       if (at === "/release") return json((init.method ?? "GET") === "GET" ? [release] : { approved: true })
       if (at === "/queue") return json({ records: [], totalRecords: 0 })
+      if (at === "/series") return json(shows)
+      if (at === "/movie") return json(films)
       if (at === "/series/191") return json(show)
       if (at === "/episodefile") return json(imported.map((n) => ({ id: 100 + n, relativePath: `Season 02/${nameOf(n)}`, dateAdded: `2026-12-2${n}T00:00:00Z` })))
       if (at === "/episode") return json([1, 2, 3].map((n) => ({ id: n, seasonNumber: 2, episodeNumber: n, episodeFileId: 100 + n })))
@@ -213,5 +222,60 @@ describe("media MCP: the language a title starts in", () => {
     show.statistics.episodeFileCount = 0
     expect((await status()).file.starts_in).toBeUndefined()
     expect(calls.some((url) => url.startsWith("http://jellyfin/Users"))).toBe(false)
+  })
+
+  describe("searching for a title by name (#182)", () => {
+    const find = (a: Record<string, unknown> = {}) => mod.mediaSearch({ query: "the kite show", ...a })
+    const SAID = "Say this before they press play: S02E02 starts in Italian with Italian (forced) subtitles, not English, the original language. They can pick English under Audio while it plays."
+
+    it("says it starts in a dub, and not only that it's on the shelf", async () => {
+      const answer = await find()
+      expect(answer.items[0]).toMatchObject({ title: "The Kite Show", on_shelf: true })
+      expect(answer.before_saying_ready).toBe(`The Kite Show (2019): ${SAID}`)
+    })
+
+    it("says it for a title found by another of its names", async () => {
+      const answer = await find({ query: "Drachenserie" })
+      expect(answer.library_matches).toEqual([])
+      expect(answer.before_saying_ready).toContain(SAID)
+    })
+
+    it("says it for a film", async () => {
+      jellyfinTitles = [{ Id: "f1", Name: "A Kite Film", ProviderIds: { Tmdb: "83867" } }]
+      films = [film]
+      shows = []
+      found = []
+      filesFor = () => [{ Id: "f1", MediaSources: [{ Path: "/data/films/film.mkv", MediaStreams: [audio(1, "eng"), audio(2, "fre")], DefaultAudioStreamIndex: 1, DefaultSubtitleStreamIndex: -1 }] }]
+      expect((await find({ query: "a kite film" })).before_saying_ready).toBe("A Kite Film (2020): Say this before they press play: It starts in English, not French, the original language. They can pick French under Audio while it plays.")
+    })
+
+    it("adds nothing when it starts in the original language", async () => {
+      filesFor = () => [1, 2].map((n) => episodeOf(n, [audio(1, "eng"), audio(2, "ita")], 1))
+      expect(await find()).not.toHaveProperty("before_saying_ready")
+    })
+
+    it("with several titles they could mean, says where to look and reads none of them", async () => {
+      shows = [1, 2, 3].map((n) => ({ ...show, id: 190 + n, tmdbId: 83866 + n, title: `Kite Story ${n}` }))
+      const answer = await find({ query: "kite" })
+      expect(answer.library_matches).toHaveLength(3)
+      expect(answer.before_saying_ready).toMatch(/Once you know which one they mean, media_request_status does/u)
+      expect(calls.some((url) => url.includes("/Users"))).toBe(false)
+    })
+
+    it("browsing, a title that isn't on the shelf, and a search for missing ones ask Jellyfin nothing about languages", async () => {
+      expect(await mod.mediaSearch({ genres: ["Drama"] })).not.toHaveProperty("before_saying_ready")
+      expect(await find({ on_shelf: false })).not.toHaveProperty("before_saying_ready")
+      show.statistics = { episodeFileCount: 0, episodeCount: 2 }
+      jellyfinTitles = []
+      expect(await find()).not.toHaveProperty("before_saying_ready")
+      expect(calls.some((url) => url.includes("/Users"))).toBe(false)
+    })
+
+    it("still answers when Jellyfin is down, and says the language wasn't read", async () => {
+      jellyfinStatus = 500
+      const answer = await find()
+      expect(answer.items[0].on_shelf).toBe(true)
+      expect(answer.before_saying_ready).toMatch(/What it starts with couldn't be read/u)
+    })
   })
 })
