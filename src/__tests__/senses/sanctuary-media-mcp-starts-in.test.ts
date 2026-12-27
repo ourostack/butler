@@ -76,6 +76,8 @@ describe("media MCP: the language a title starts in", () => {
     vi.resetModules()
     // @ts-expect-error - untyped hand-written module deployed verbatim
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+    // Its queue never shows a grab, so a grab looks once instead of waiting.
+    Object.assign(mod.GRAB_LOOK, { forMs: 0 })
   })
   afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE })
 

@@ -1208,6 +1208,7 @@ describe("media MCP — release numbering tools", () => {
 
   it("sends an empty language list when the search reported none", async () => {
     const bare = { ...pack, guid: "g-bare", languages: undefined }
+    Object.assign(mod.GRAB_LOOK, { forMs: 0 })
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const method = init.method ?? "GET"
       calls.push({ method, url, body: init.body ? JSON.parse(init.body) : undefined })
@@ -1438,6 +1439,8 @@ describe("media MCP — media_fill_missing", () => {
     })
     vi.resetModules()
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+    // Its queue never shows a grab, so a grab looks once instead of waiting.
+    Object.assign(mod.GRAB_LOOK, { forMs: 0 })
   })
   afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE })
 
