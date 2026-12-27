@@ -45,19 +45,19 @@ async function makeOlder() {
 }
 const queue = async (app) => (await app(`/queue?pageSize=200&${app === sonarr ? "includeSeries" : "includeMovie"}=true&includeUnknownSeriesItems=true`)).records
 const brief = (q) => q.map((r) => `${r.id} | ${r.title} | ${r.status}/${r.trackedDownloadState}/${r.trackedDownloadStatus} | left ${r.sizeleft} of ${r.size} | timeleft ${r.timeleft ?? "-"} | added ${r.added} | ${JSON.stringify((r.statusMessages ?? []).flatMap((m) => [m.title, ...m.messages]))} ${r.errorMessage ?? ""}`)
-const out = {}
+const out = {}, LONG = +(process.env.LONG || 110)
 const add = { slate: [990004, "Slate Harbor"], fern: [990005, "Fern Valley"], meadow: [990006, "Long Meadow"], birch: [990007, "Birch Point"], bells: [990008, "Twin Bells"] }, S = { lantern, copper }
 for (const [k, [id, t]] of Object.entries(add)) S[k] = await addShow(id, t)
-await until("all episodes", async () => (await sonarr(`/episode?seriesId=${S.meadow.id}`)).length === 110 && (await sonarr(`/episode?seriesId=${S.bells.id}`)).length === 2)
+await until("all episodes", async () => (await sonarr(`/episode?seriesId=${S.meadow.id}`)).length === LONG && (await sonarr(`/episode?seriesId=${S.bells.id}`)).length === 2)
 await importing(false)
 const two = (x) => String(x).padStart(2, "0")
 const shelf = (t, s, list) => { for (const e of list) onShelf(`tv/${t}/Season ${s}/${t} - S${two(s)}E${two(e)} - x WEBDL-1080p.mkv`) }
 const range = (n) => Array.from({ length: n }, (_, i) => i + 1)
-shelf("Lantern Road", 2, [1]); shelf("Copper Lane", 1, [2]); shelf("Slate Harbor", 1, [1, 2, 3]); shelf("Long Meadow", 1, range(109)); shelf("Birch Point", 1, [1]); shelf("Twin Bells", 1, [1])
+shelf("Lantern Road", 2, [1]); shelf("Copper Lane", 1, [2]); shelf("Slate Harbor", 1, [1, 2, 3]); shelf("Long Meadow", 1, range(LONG - 1)); shelf("Birch Point", 1, [1]); shelf("Twin Bells", 1, [1])
 for (const app of [sonarr, radarr]) await until("no size limits", async () => { const d = await app("/qualitydefinition"); if (d.every((x) => !x.minSize)) { await sleep(5000); return (await app("/qualitydefinition")).every((x) => !x.minSize) } await app("/qualitydefinition/update", { method: "PUT", body: d.map((x) => ({ ...x, minSize: 0 })) }); return false }, { tries: 20 })
 const pack = (title, extra, s, eps, tvdbId, clip = video) => { const b = `${title.replaceAll(" ", ".")}${extra}`; return push(`${b}.S${two(s)}.1080p.WEB-DL.H264-SEE`, { id: tvdbId ? { tvdbId } : {}, files: Object.fromEntries(eps.map((e) => [`${b}.S${two(s)}E${two(e)}.1080p.WEB-DL.H264-SEE.mkv`, clip])) }) }
 const X = ".and.the.First.Winter"
-await pack("Long Meadow", X, 1, range(110), 990006, shelfClip)
+await pack("Long Meadow", X, 1, range(LONG), 990006, shelfClip)
 await pack("Lantern Road", X, 2, [1, 2], 990001)
 await pack("Copper Lane", X, 1, [1, 2, 3, 4], 990002)
 await pack("Slate Harbor", X, 1, [1, 2, 3], 990004)
@@ -67,9 +67,9 @@ await push(`Twin.Bells${X}.S01E01E02.1080p.WEB-DL.H264-SEE`, { id: { tvdbId: 990
 await sleep(10000)
 for (const s of Object.values(S)) await command(sonarr, { name: "RescanSeries", seriesId: s.id })
 await importing(true); await command(sonarr, { name: "RefreshMonitoredDownloads" })
-await until("Sonarr to refuse them", async () => { const q = (await sonarr("/queue?pageSize=500")).records; return new Set(q.map((x) => x.downloadId)).size >= 6 && q.every((x) => x.sizeleft === 0 && x.trackedDownloadStatus === "warning") }, { soft: true, tries: 50 })
+await until("Sonarr to refuse them", async () => { const q = (await sonarr("/queue?pageSize=1000")).records; return new Set(q.map((x) => x.downloadId)).size >= 6 && q.every((x) => x.sizeleft === 0 && x.trackedDownloadStatus === "warning") }, { soft: true, tries: 50 })
 await sleep(15000)
-const rows = (await sonarr("/queue?pageSize=500&includeEpisode=true")).records
+const rows = (await sonarr("/queue?pageSize=1000&includeEpisode=true")).records
 say("the queue in Sonarr:", rows.length, "rows"); const packs = {}
 const names = Object.fromEntries(Object.values(S).map((s) => [s.id, s.title]))
 const now = {}; for (const s of Object.values(S)) now[s.title] = Object.fromEntries((await sonarr(`/episode?seriesId=${s.id}`)).map((e) => [`S${two(e.seasonNumber)}E${two(e.episodeNumber)}`, e.hasFile]))
@@ -86,6 +86,7 @@ kept.push({ show: "(all)", ...timed("family", "media_queue", { kind: "series" })
 for (const a of kept) { say(a.show, a.tool, JSON.stringify(a.args), `${a.ms} ms`); console.log(JSON.stringify(a.result).slice(0, 2500)) }
 fs.writeFileSync(`${W}/out/pack.json`, JSON.stringify(out, null, 1))
 
+if (process.env.PACKS_ONLY) process.exit(0)
 // ---- 123: a real Jellyfin behind something that makes it late
 const J = "http://jellyfin:8096", A = (t) => ({ Authorization: `MediaBrowser Client="see", Device="see", DeviceId="see", Version="1"${t ? `, Token="${t}"` : ""}` })
 fs.mkdirSync(`${W}/media/movies/Old Kiln (2020)`, { recursive: true }); fs.copyFileSync(shelfClip, `${W}/media/movies/Old Kiln (2020)/Old Kiln (2020).mkv`); onShelf("movies/The Paper Harbour (2024)/The Paper Harbour (2024) WEBDL-1080p.mkv")

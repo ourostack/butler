@@ -8,7 +8,7 @@ const shows = [
   show(990002, 880002, "Copper Lane", "eng", Array.from({ length: 12 }, (_, i) => [1, i + 1, `Chapter ${"ABCDEFGHIJKL"[i]}`])),
   show(990004, 880004, "Slate Harbor", "eng", [[1, 1, "The Slip"], [1, 2, "The Mooring"], [1, 3, "The Tide Table"]]),
   show(990005, 880005, "Fern Valley", "eng", [[1, 1, "The Path"], [1, 2, "The Brook"]]),
-  show(990006, 880006, "Long Meadow", "eng", Array.from({ length: 110 }, (_, i) => [1, i + 1, `Day ${i + 1}`])),
+  show(990006, 880006, "Long Meadow", "eng", Array.from({ length: +(process.env.LONG || 110) }, (_, i) => [1, i + 1, `Day ${i + 1}`])),
   show(990007, 880007, "Birch Point", "eng", [[1, 1, "The Cabin"], [1, 2, "The Jetty"]]),
   show(990008, 880008, "Twin Bells", "eng", [[1, 1, "The First Bell"], [1, 2, "The Second Bell"]]),
   show(990003, 880003, "Strada Lontana", "ita", [[1, 1, "Il Ponte"], [1, 2, "La Riva"]]),
