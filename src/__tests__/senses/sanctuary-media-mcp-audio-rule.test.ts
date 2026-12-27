@@ -608,9 +608,10 @@ right = came`)
     expect(made[0].join(" ")).toContain("-map 0:2 -map 0:1 -map 0:s?")
     expect(made[0].join(" ")).toContain("-metadata:s:a:1 title=Commentary")
     expect(moved.copy_file).toBe(true)
-    // Not certain which is which: the film stays as it came. With a track fewer, another step took one out, and that stands.
+    // Not certain which is which: the film stays as it came, unless another step may have taken the commentary itself out.
     const unsure = (tracks: string) => reencode(`${hidden}\nencoded = ${tracks}`, "cache/a.mp4")
     expect(unsure('encoded + [{**eng, "index": 5}]')[3]).toMatchObject({ copy_file: false, run_default_file_copy: false, remove_source_file: false })
+    expect(unsure("[picture, {**eng, **on}]\ncame = [came[0], came[1], {**ita, 'index': 5, 'tags': {'language': 'fre'}}, talk]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: false })
     expect(unsure("[picture, {**ita, **on}]")[3]).toMatchObject({ copy_file: false, run_default_file_copy: true })
   })
   it("puts a commentary's name back when that is all a change from mp4 to mkv cost", () => {
