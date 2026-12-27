@@ -3083,6 +3083,31 @@ def plan(streams):
     return {"keep": keep, "drop": [s for s in audio if s not in keep], "quiet": quiet}
 
 
+def arrived(came, now):
+    """What puts back the audio order, the track it starts in and the subtitles that come up by themselves, as they were when
+    the file came: in the form of a plan for the file as it is now. None when nothing differs, or the tracks aren't the same."""
+    of = lambda streams, kind: [s for s in streams if s.get("codec_type") == kind]
+    code = lambda s: "" if language(s) in UNTAGGED else language(s)
+    audio, subtitles = of(now, "audio"), of(now, "subtitle")
+    left, keep = list(audio), []
+    for track in of(came, "audio"):
+        same = next((s for s in left if code(s) == code(track)), None) # Unmanic keeps the order within one language
+        if same is None:
+            return None
+        left.remove(same)
+        keep.append(same)
+    if left or not keep or [code(s) for s in subtitles] != [code(s) for s in of(came, "subtitle")]:
+        return None
+    start = lambda tracks: next((n for n, s in enumerate(tracks) if flagged(s, "default")), 0)
+    first = keep[start(of(came, "audio"))]
+    marks = [(s, "".join("-" + name for name in ("default", "forced") if flagged(s, name) and not flagged(old, name)))
+             for s, old in zip(subtitles, of(came, "subtitle"))]
+    marks = [(s, off) for s, off in marks if off]
+    if keep == audio and audio[start(audio)] is first and not marks:
+        return None
+    return {"keep": keep, "drop": [], "quiet": [], "first": first, "marks": marks}
+
+
 def probe(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", path],
                          capture_output=True, check=True).stdout
@@ -3153,16 +3178,16 @@ def write(path, text):
         note.write(text)
 
 
-def due(path, library_id):
+def due(path, library_id, besides=None):
     """Whether Unmanic would have taken this file without the rule, for a re-encode say. It stops at the first step with an
-    answer, and this plugin is the first, so the others are asked here, in the same way."""
+    answer, and this plugin is the first, so the others are asked here, in the same way. Not the one named "besides"."""
     from unmanic.libs.plugins import PluginsHandler
     handler, step = PluginsHandler(), "library_management.file_test"
     shared = {}
     for plugin in handler.get_enabled_plugin_modules_by_type(step, library_id=library_id):
         asked = {"library_id": library_id, "path": path, "issues": [], "priority_score": 0,
                  "shared_info": shared, "add_file_to_pending_tasks": None}
-        if plugin.get("plugin_id") != "household_audio_rule" and handler.exec_plugin_runner(asked, plugin.get("plugin_id"), step):
+        if plugin.get("plugin_id") not in ("household_audio_rule", besides) and handler.exec_plugin_runner(asked, plugin.get("plugin_id"), step):
             if asked["add_file_to_pending_tasks"] is not None:
                 return asked["add_file_to_pending_tasks"]
     return False
@@ -3176,12 +3201,15 @@ def on_library_management_file_test(data, **_kwargs):
     if not found:
         return
     names = lambda tracks: ", ".join(language(t) or "untagged" for t in tracks) or "none"
+    answered = True
     try:
         made = made_in(path, data["library_id"])
     except NoAnswer:
-        made = "not known, a service didn't answer"
+        made, answered = "not known, a service didn't answer", False
     if made != "English":
         says = "left alone, original language {}".format(made or "not known")
+        if answered and not due(path, data["library_id"], besides="reorder_audio_streams_by_language"):
+            data["add_file_to_pending_tasks"] = False # that step would only put the English dub first, at every scan again
     elif read(mark("failed", path, data["library_id"])) == stamp(path):
         says = "left alone, an earlier try didn't pass the checks"
     else:
@@ -3239,11 +3267,12 @@ def rewrite(source, streams, found, out, extension):
     for track in found["keep"]:
         command += ["-map", "0:{}".format(track["index"])]
     command += ["-map", "0:s?", "-map", "0:t?", "-c", "copy", "-strict", "-2", "-max_muxing_queue_size", "4096"]
-    for position in range(len(found["keep"])):
-        command += ["-disposition:a:{}".format(position), "-default" if position else "+default"]
+    first = found.get("first", found["keep"][0])
+    for position, track in enumerate(found["keep"]):
+        command += ["-disposition:a:{}".format(position), "+default" if track is first else "-default"]
     subtitles = [s for s in streams if s.get("codec_type") == "subtitle"]
-    for track in found["quiet"]:
-        command += ["-disposition:s:{}".format(subtitles.index(track)), "-default-forced"]
+    for track, off in found.get("marks") or [(s, "-default-forced") for s in found["quiet"]]:
+        command += ["-disposition:s:{}".format(subtitles.index(track)), off]
     if matroska:
         command += ["-default_mode", "passthrough"]
         # ffmpeg reads an attached cover as a video track and would write it back as one, so covers are attached again.
@@ -3266,11 +3295,12 @@ def seconds(stream):
     return float(stream.get("duration") or 0)
 
 
-def sound(source, fixed):
+def sound(source, fixed, came=None):
     """Whether the fixed file may replace the source: same picture, covers, subtitles, attachments, chapters and length, exactly the
-    audio that was meant to stay, and it starts in English."""
+    audio that was meant to stay, and it starts in English, or as it came where "came" holds the tracks it came with."""
     old, new = probe(source), probe(fixed)
-    meant = plan(old["streams"])
+    change = (lambda streams: arrived(came, streams)) if came else plan
+    meant = change(old["streams"])
     count = lambda found: [len(found.get("chapters", [])), len(pictures(found["streams"]))] + [
         sum(s.get("codec_type") == kind for s in found["streams"]) for kind in ("video", "subtitle", "attachment")]
     track = lambda s: ("" if language(s) in UNTAGGED else language(s), s.get("codec_name"), s.get("channels"))
@@ -3281,7 +3311,7 @@ def sound(source, fixed):
     return (meant is not None and count(old) == count(new)
             and [track(s) for s in meant["keep"]] == [track(s) for s in new["streams"] if s.get("codec_type") == "audio"]
             and abs(length - float(new["format"]["duration"])) < 2
-            and plan(new["streams"]) is None)
+            and change(new["streams"]) is None)
 
 
 def turn_down_bigger(data):
@@ -3295,7 +3325,8 @@ def turn_down_bigger(data):
 
 def finish(data, cached, source):
     """After Unmanic's own work on a file: puts right the audio, and the subtitle an encoder marks to come up by itself, in what
-    that work made. If that can't be done, Unmanic's result goes to the shelf as it is, as without the rule."""
+    that work made. A title the rule leaves alone gets its own order back, because Unmanic's reorder step puts English first in any
+    title. If that can't be done, Unmanic's result goes to the shelf as it is, as without the rule."""
     if not Settings(library_id=data["library_id"]).get_setting("titles_url"):
         return
     try:
@@ -3308,12 +3339,19 @@ def finish(data, cached, source):
             return
         fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
         streams = probe(made)["streams"]
-        found = plan(streams)
-        if not found or made_in(source, data["library_id"]) != "English":
+        found, came = plan(streams), probe(source)["streams"]
+        before = arrived(came, streams)
+        if not found and not before:
+            return
+        if made_in(source, data["library_id"]) == "English" and (found or plan(came)):
+            came = None
+        else:
+            found = before
+        if not found:
             return
         command = rewrite(made, streams, found, fixed, extension)
         subprocess.run(command[:1] + ["-v", "error"] + command[1:], check=True)
-        if not sound(made, fixed):
+        if not sound(made, fixed, came):
             return
     except (NoAnswer, subprocess.CalledProcessError, OSError, LookupError, ValueError):
         return
@@ -3448,7 +3486,7 @@ async function setAudioRule(a) {
   if (!libraries.length) return { action: "set", result: "no_library", message: "Unmanic has no library whose name says it holds films or TV shows, so there is nowhere to set the rule." }
   const before = libraries.map(libraryView)
   if (libraries.every((l) => l.rule === (on ? "on" : null) && (!on || inPlace(l)))) return { action: "set", dry_run: dryRun, result: "unchanged", libraries: before }
-  const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, and never re-encodes for it: a file Unmanic re-encodes anyway gets this done to the result. Titles made in another language or where TMDB disagrees, untagged tracks and files with no English stay as they are. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule at once, files already waiting included; only one being rewritten this minute still finishes. The step stays in its list and does nothing. Dubs already removed don't come back."
+  const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, and never re-encodes for it: a file Unmanic re-encodes anyway gets this done to the result. Titles made in another language or where TMDB disagrees, untagged tracks and files with no English stay as they are, and in the order they came. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule at once, files already waiting included; only one being rewritten this minute still finishes. The step stays in its list and does nothing. Dubs already removed don't come back."
   if (dryRun) return { action: "set", dry_run: true, result: "would_apply", does, before, after: libraries.map((l) => libraryView({ ...l, rule: on ? "on" : null, flow: on ? flowWithRule(l.flow) : l.flow })) }
   const current = libraries.find((l) => l.version)?.version
   const install = on && current !== AUDIO_RULE_VERSION
@@ -3521,7 +3559,7 @@ async function testFile(libraries, f) {
   if (!answer) return { library, gone: true, says: "Not where Sonarr or Radarr last saw it" }
   const says = answer.issues?.find((i) => i.id === AUDIO_RULE_ID)?.message
   const failed = answer.issues?.some((i) => i.id === "blacklisted")
-  return { library, failed, leftAlone: says?.startsWith("Audio: left alone"), wanted: answer.decision_plugin?.plugin_id === AUDIO_RULE_ID, says: says ?? (failed ? "Unmanic failed on this file before and won't try it again" : "Audio: nothing to change") }
+  return { library, failed, leftAlone: says?.startsWith("Audio: left alone"), wanted: answer.decision_plugin?.plugin_id === AUDIO_RULE_ID && !says?.startsWith("Audio: left alone"), says: says ?? (failed ? "Unmanic failed on this file before and won't try it again" : "Audio: nothing to change") }
 }
 
 async function readAudioRule(a) {
