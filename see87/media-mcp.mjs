@@ -3084,29 +3084,44 @@ def plan(streams):
     return {"keep": keep, "drop": [s for s in audio if s not in keep], "quiet": quiet}
 
 
-def arrived(came, now, order=True):
-    """What puts back the audio order, the track it starts in and the subtitles that come up by themselves, as they were when
-    the file came: in the form of a plan for the file as it is now. Without "order" the audio stays as it is now. None when
-    nothing differs, or when it isn't certain which track is which."""
+def begins(streams):
+    """The audio track a player starts in."""
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    return next((s for s in audio if flagged(s, "default")), audio[0] if audio else None)
+
+
+def like_english(stream):
+    """Whether Unmanic's reorder step, set to "eng", moves this track to the front. It looks in titles too, "engineer" included."""
+    return language(stream) in ENGLISH or "eng" in (stream.get("tags") or {}).get("title", "").lower()
+
+
+def arrived(came, now, english):
+    """For a file the rule itself has nothing to do to: a plan that undoes what Unmanic's work did to where it starts. A foreign
+    title that now starts in English, or an English one that now starts in a commentary, gets the audio order it came with, and
+    a subtitle that didn't come up by itself doesn't now. None when there is nothing to undo."""
     of = lambda streams, kind: [s for s in streams if s.get("codec_type") == kind]
     code = lambda s: "" if language(s) in UNTAGGED else language(s)
     named = lambda s: (code(s), (s.get("tags") or {}).get("title", ""))
-    old, audio, subtitles = of(came, "audio"), of(now, "audio"), of(now, "subtitle")
-    if not audio or [code(s) for s in subtitles] != [code(s) for s in of(came, "subtitle")]:
+    old, audio, subtitles, before = of(came, "audio"), of(now, "audio"), of(now, "subtitle"), of(came, "subtitle")
+    if not old or not audio:
         return None
-    # Unmanic moves tracks by language and title alone, so tracks that share both are still in the order they came.
-    name = named if sorted(map(named, old)) == sorted(map(named, audio)) else code
-    if sorted(map(name, old)) != sorted(map(name, audio)) or (name is code and len(set(map(code, old))) < len(old)):
-        return None
-    left, keep = list(audio), []
-    for track in old if order else []:
-        keep.append(left.pop(next(n for n, s in enumerate(left) if name(s) == name(track))))
-    start = lambda tracks: next((n for n, s in enumerate(tracks) if flagged(s, "default")), 0)
-    keep, first = (keep, keep[start(old)]) if order else (audio, audio[start(audio)])
-    marks = [(s, "".join("-" + flag for flag in ("default", "forced") if flagged(s, flag) and not flagged(was, flag)))
-             for s, was in zip(subtitles, of(came, "subtitle"))]
+    keep, first, wrong = audio, begins(audio), aside if english else like_english
+    if wrong(first) and not wrong(begins(old)):
+        # Tracks that share language and title are still in the order they came. An mp4 loses the titles: then so are those that
+        # share a language, unless the step told them apart by title.
+        name = named if sorted(map(named, old)) == sorted(map(named, audio)) else code
+        apart = {(code(s), like_english(s)) for s in old}
+        if sorted(map(name, old)) == sorted(map(name, audio)) and (name is named or len(apart) == len(set(map(code, old)))):
+            left, keep = list(audio), []
+            for track in old:
+                keep.append(left.pop(next(n for n, s in enumerate(left) if name(s) == name(track))))
+            first = next(k for k, track in zip(keep, old) if track is begins(old))
+    marks = []
+    if [code(s) for s in subtitles] == [code(s) for s in before]:
+        marks = [(s, "".join("-" + flag for flag in ("default", "forced") if flagged(s, flag) and not flagged(was, flag)))
+                 for s, was in zip(subtitles, before)]
     marks = [(s, off) for s, off in marks if off]
-    if [s["index"] for s in keep] == [s["index"] for s in audio] and audio[start(audio)] is first and not marks:
+    if keep == audio and first is begins(audio) and not marks:
         return None
     return {"keep": keep, "drop": [], "quiet": [], "first": first, "marks": marks}
 
@@ -3196,15 +3211,12 @@ def due(path, library_id, besides=None):
     return False
 
 
-def english_first(library_id):
-    """Whether Unmanic's own reorder step puts English first in every title. It can also be set to each title's original
-    language, and then its order is the one to keep."""
+def reorders(library_id):
+    """Whether Unmanic's own reorder step is used here and set to English, as it comes."""
     from unmanic.libs.plugins import PluginsHandler
     from unmanic.libs.unplugins import PluginExecutor
-    if not any(p.get("plugin_id") == REORDER for p in PluginsHandler().get_enabled_plugin_modules_by_type("worker.process", library_id=library_id)):
-        return False
-    chosen = PluginExecutor().get_plugin_settings(REORDER, library_id=library_id)[0]
-    return str(chosen.get("Search String")).strip().lower() in ENGLISH | {"english"} and not chosen.get("use_radarr") and not chosen.get("use_sonarr")
+    return (any(p.get("plugin_id") == REORDER for p in PluginsHandler().get_enabled_plugin_modules_by_type("worker.process", library_id=library_id))
+            and str(PluginExecutor().get_plugin_settings(REORDER, library_id=library_id)[0].get("Search String")).strip().lower() == "eng")
 
 
 def on_library_management_file_test(data, **_kwargs):
@@ -3213,13 +3225,16 @@ def on_library_management_file_test(data, **_kwargs):
         return
     streams = probe(path)["streams"]
     found = plan(streams)
-    # The move puts back what the reorder step does to a title this rule leaves alone, so a file that only that step wants
-    # would come by again at every scan.
-    pointless = lambda: (sum(s.get("codec_type") == "audio" for s in streams) > 1 and english_first(data["library_id"])
-                         and not due(path, data["library_id"], besides=REORDER))
+    # The move undoes what the reorder step does to these, so a file that only that step wants would come by at every scan.
+    front, start = next((s for s in streams if s.get("codec_type") == "audio" and like_english(s)), None), begins(streams)
+    undone = lambda english: front is not None and (aside(front) and not aside(start) if english else not like_english(start))
+    pointless = lambda english: undone(english) and reorders(data["library_id"]) and not due(path, data["library_id"], besides=REORDER)
     if not found:
-        if pointless():
-            data["add_file_to_pending_tasks"] = False
+        try:
+            if (undone(True) or undone(False)) and pointless(made_in(path, data["library_id"]) == "English"):
+                data["add_file_to_pending_tasks"] = False
+        except NoAnswer:
+            pass
         return
     names = lambda tracks: ", ".join(language(t) or "untagged" for t in tracks) or "none"
     answered = True
@@ -3229,7 +3244,7 @@ def on_library_management_file_test(data, **_kwargs):
         made, answered = "not known, a service didn't answer", False
     if made != "English":
         says = "left alone, original language {}".format(made or "not known")
-        if answered and pointless():
+        if answered and pointless(False):
             data["add_file_to_pending_tasks"] = False
     elif read(mark("failed", path, data["library_id"])) == stamp(path):
         says = "left alone, an earlier try didn't pass the checks"
@@ -3345,8 +3360,8 @@ def turn_down_bigger(data):
 
 def finish(data, cached, source):
     """After Unmanic's own work on a file: puts right the audio, and the subtitle an encoder marks to come up by itself, in what
-    that work made. A title the rule leaves alone gets its own order back where Unmanic's reorder step puts English first in every
-    title. If that can't be done, Unmanic's result goes to the shelf as it is, as without the rule."""
+    that work made. A title the rule leaves alone starts as it came.
+    If that can't be done, Unmanic's result goes to the shelf as it is, as without the rule."""
     if not Settings(library_id=data["library_id"]).get_setting("titles_url"):
         return
     try:
@@ -3359,12 +3374,11 @@ def finish(data, cached, source):
             return
         fixed = os.path.join(os.path.dirname(cached), "fixed" + extension)
         streams = probe(made)["streams"]
-        came, order = probe(source)["streams"], english_first(data["library_id"])
-        change, back_as_it_came = plan, lambda now: arrived(came, now, order)
-        if not plan(streams) and not back_as_it_came(streams):
+        came = probe(source)["streams"]
+        if not (plan(streams) or arrived(came, streams, True) or arrived(came, streams, False)):
             return
-        if made_in(source, data["library_id"]) != "English" or not (plan(streams) or plan(came)):
-            change = back_as_it_came
+        english = made_in(source, data["library_id"]) == "English"
+        change = plan if english and (plan(streams) or plan(came)) else lambda now: arrived(came, now, english)
         found = change(streams)
         if not found:
             return
@@ -3619,19 +3633,11 @@ async function fixShelf(a) {
   const rescan = new Map()
   const deadline = Date.now() + 200_000
   let looked = 0
-  let goneInARow = 0
   for (const f of files) {
     if (out.files.length >= wanted || Date.now() > deadline) break
     looked += 1
     if (playing.has(f.file.split("/").at(-1))) { out.skipped_playing.push(f.file); continue }
     const { library, gone, wanted: needed, says, failed, leftAlone } = await testFile(libraries, f)
-    goneInARow = gone ? goneInARow + 1 : 0
-    // One or two were renamed. This many means Unmanic can't see the shelf, and asking for rescans won't help.
-    if (goneInARow === 5) {
-      rescan.clear()
-      Object.assign(out, { result: "shelf_not_seen", message: `Unmanic can't find five files in a row where Sonarr and Radarr have them, so this stopped. Check that Unmanic can see the shelf.${out.files.length && !dryRun ? " The files listed under files were queued before that." : ""}` })
-      break
-    }
     if (gone) { out.not_queued.push({ file: f.file, says }); rescan.set(`${f.kind}:${f.service_id}`, f); continue }
     if (failed) { out.failed_before.push(f.file); continue }
     if (leftAlone) { out.left_alone.push({ file: f.file, says }); continue }
