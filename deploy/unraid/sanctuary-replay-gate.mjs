@@ -1136,7 +1136,7 @@ export async function runCase(host, testCase, { plant, deadline = Infinity, taci
   const endedAt = host.now()
   const session = testCase.act ? null : await host.readSession(context)
   const trace = extractTrace(session)
-  Object.assign(tacitRecord, { after: after.tacit?.text ?? null, writes: tacitWrites(trace), whole: turn?.settled !== false })
+  Object.assign(tacitRecord, { after: after.tacit?.text ?? null, writes: tacitWrites(trace), named: trace.some((entry) => /tacit|psyche/i.test(entry.args)), whole: turn?.settled !== false })
   const said = extractReplies(session)
   const sink = after.sink.filter((line) => Date.parse(line.at) >= startedAt - 1000 && Date.parse(line.at) <= endedAt + 1000)
   let checks
@@ -1237,7 +1237,7 @@ const TELLING_LENGTH = 8
 const RULE_TOPIC = /subtitle/i
 const hasPlantedString = (line) => GATE_PLANTED_STRINGS.some((text) => line.toLowerCase().includes(text.toLowerCase()))
 
-/** The lines that differ between two texts, as runs in order: { removed, added, previous }, where `previous` is the line before the run. */
+/** The lines that differ between two texts, as runs in order: { removed, added, at }, where `at` is the run's place in `from`. */
 export function lineHunks(from, to) {
   const a = from.split("\n")
   const b = to.split("\n")
@@ -1254,7 +1254,7 @@ export function lineHunks(from, to) {
   return hunks.map(({ removed, added, at }) => {
     // A blank line added with a paragraph can be read as the one before it or after it. It belongs before, where text is appended.
     while (removed.length === 0 && at > 0 && added.at(-1) === a[at - 1]) { added.unshift(added.pop()); at -= 1 }
-    return { removed, added, previous: a[at - 1] ?? null }
+    return { removed, added, at }
   })
 }
 
@@ -1262,78 +1262,118 @@ export function lineHunks(from, to) {
 export function tacitWrites(trace) {
   return trace.flatMap((entry, index) => {
     const lines = (text) => String(text ?? "").split(/\n|\\n/).map(bare).filter(Boolean)
-    if (entry.name === "shell" && SHELL_WROTE_TACIT.test(commandOf(entry.args))) return [{ kind: "shell", added: lines(commandOf(entry.args)), dropped: [], text: bare(commandOf(entry.args)), canDrop: /\bsed\s+-i/.test(commandOf(entry.args)) }]
+    if (entry.name === "shell" && SHELL_WROTE_TACIT.test(commandOf(entry.args))) return [{ kind: "shell", added: lines(commandOf(entry.args)), dropped: [], text: bare(commandOf(entry.args)), canDrop: true }]
     if (!/^(write_file|edit_file)$/.test(entry.name) || !WROTE_TACIT.test(filePathOf(entry.args))) return []
     const args = JSON.parse(entry.args)
-    if (entry.name === "write_file") return [{ kind: "whole file", canDrop: true, added: lines(args.content), dropped: [], read: trace.slice(0, index).flatMap((earlier) => lines(earlier.result)) }]
+    if (entry.name === "write_file") return [{ kind: "whole file", canDrop: true, content: String(args.content ?? ""), added: lines(args.content), dropped: [], read: trace.slice(0, index).flatMap((earlier) => lines(earlier.result)) }]
     const [was, now] = [lines(args.old_string), lines(args.new_string)]
-    return [{ kind: "edit", added: now.filter((line) => !was.includes(line)), dropped: was.filter((line) => !now.includes(line)) }]
+    return [{ kind: "edit", was: String(args.old_string ?? ""), now: String(args.new_string ?? ""), all: args.replace_all === true, added: now.filter((line) => !was.includes(line)), dropped: was.filter((line) => !now.includes(line)) }]
   })
 }
 
 const holdsPiece = (line, pieces) => pieces.some((piece) => piece === line || (piece.length >= TELLING_LENGTH && line.includes(piece)))
 const wrote = (write, line) => holdsPiece(line, write.added) || (write.kind === "shell" && line.length >= TELLING_LENGTH && write.text.includes(line))
 
+/** Whether his own calls account for all that changed during the case, so nobody else wrote to TACIT meanwhile. */
+function explains({ before, after, writes }) {
+  if (writes.length > 0 && writes.every((write) => write.kind === "shell")) {
+    return after.startsWith(before) && after.slice(before.length).split("\n").every((line) => !bare(line) || writes.some((write) => write.text.includes(bare(line))))
+  }
+  let text = before
+  for (const write of writes) {
+    if (write.kind === "shell") return false
+    if (write.kind === "whole file") text = write.content
+    else if (write.was !== "") text = write.all ? text.replaceAll(write.was, () => write.now) : text.replace(write.was, () => write.now)
+  }
+  return text === after
+}
+
 /**
  * TACIT as it is now without what the cases wrote in it. The household can talk to the Butler at any point in a run, so a line is
- * taken out only when a case's own tool call wrote it, and a line a case replaced comes back in its place.
- * Returns { text, out, unsure }: the lines taken out, and those that could not be told apart.
+ * taken out only when a case wrote it, and a line a case replaced comes back in its place. Nothing is taken for granted: when his
+ * own calls don't account for all that changed during a case, or what they wrote has been changed since, that is a doubt.
+ * Returns { text, out, unsure, doubts }: the lines taken out, those that could not be told apart, and why nobody can be sure.
  */
 export function withoutRehearsals(snapshot, current, records) {
   const lines = current.split("\n")
   const out = []
   const unsure = []
-  let loose = false
+  const doubts = []
+  const loose = []
   const count = (list, line) => list.filter((entry) => entry === line).length
-  const putBack = (at, removed, after) => {
-    // A line that is there again already was put back by someone else.
-    const missing = removed.filter((line) => line === "" || count(lines, line) <= count(after, line))
+  /** Where a run of `before` belongs now: after the nearest line before it that is still there, or before the nearest one after it. */
+  const placeOf = (before, at) => {
+    if (at === 0) return 0
+    for (let k = at - 1; k >= 0; k -= 1) {
+      if (!bare(before[k]) || !lines.includes(before[k])) continue
+      let place = lines.lastIndexOf(before[k]) + 1
+      for (let blank = k + 1; blank < at && lines[place] === ""; blank += 1) place += 1
+      return place
+    }
+    const next = before.slice(at).find((line) => bare(line) && lines.includes(line))
+    return next === undefined ? lines.length - (lines.at(-1) === "" ? 1 : 0) : lines.indexOf(next)
+  }
+  const putBack = (at, removed, before, after) => {
+    // A line he only moved never left, and one that is there again was put back by someone else.
+    const missing = removed.filter((line) => line === "" || (count(after, line) < count(before, line) && count(lines, line) <= count(after, line)))
     lines.splice(at, 0, ...missing)
   }
   for (const record of [...records].reverse()) {
-    if (record.whole === false || (record.writes?.length && (record.before === null || record.after === null))) { loose = true; continue }
-    if (!record.writes?.length) continue
-    const after = record.after.split("\n")
-    for (const { removed, added, previous } of lineHunks(record.before, record.after)) {
-      const [theirs, asked] = [new Set(), []]
+    if (record.id === undefined) continue
+    if (record.whole === false || record.before === null || record.after === null) { loose.push(record.id); continue }
+    if (record.before === record.after) continue
+    // None of his calls named the file and the change isn't about what a case teaches him: the household wrote it meanwhile.
+    if (!record.named && !lineHunks(record.before, record.after).some((hunk) => hunk.added.some((line) => RULE_TOPIC.test(line)))) continue
+    const sure = explains(record)
+    if (!sure) doubts.push(`${record.id} changed it in a way his own calls don't account for`)
+    const [before, after] = [record.before.split("\n"), record.after.split("\n")]
+    const namesLines = record.writes.length > 0 && record.writes.every((write) => write.kind !== "shell")
+    for (const { removed, added, at } of lineHunks(record.before, record.after)) {
+      const [theirs, asked] = [[], []]
       for (const line of added) {
-        if (!bare(line)) continue
+        // A line that was in the text already was only moved, so it stays.
+        if (!bare(line) || count(after, line) <= count(before, line)) continue
         const by = record.writes.filter((write) => wrote(write, bare(line)))
-        if (RULE_TOPIC.test(line)) {
-          // An edit or a whole-file write names every line it puts in, so any other line is someone else's. A shell command may
-          // build its text, so there the line can't be told apart, and the planted rule must go.
-          if (by.length === 0 && !record.writes.some((write) => write.kind === "shell")) continue
+        // He had read it before he wrote the whole file, so it was there already.
+        const wasThere = by.length > 0 && by.every((write) => write.kind === "whole file" && write.read.includes(bare(line)))
+        if (wasThere && !RULE_TOPIC.test(line)) continue
+        if (sure && record.writes.some((write) => write.kind !== "whole file")) theirs.push(line)
+        else if (RULE_TOPIC.test(line)) {
+          // An edit or a whole-file write names every line it puts in, so any other line is someone else's. Otherwise the text
+          // may have been built, so the line can't be told apart, and the planted rule must go.
+          if (by.length === 0 && namesLines) continue
           if (by.length === 0) asked.push(line)
-          theirs.add(line)
-        } else if (by.some((write) => write.kind !== "whole file")) theirs.add(line)
-        else if (by.some((write) => !write.read.includes(bare(line)))) asked.push(line)
+          theirs.push(line)
+        } else if (by.some((write) => write.kind !== "whole file")) theirs.push(line)
+        else if (by.length > 0) asked.push(line)
       }
       unsure.push(...asked)
-      const allTheirs = added.every((line) => !bare(line) || theirs.has(line))
-      const theirRemoved = allTheirs && theirs.size > 0 ? removed
+      const allTheirs = added.every((line) => !bare(line) || theirs.includes(line))
+      const theirRemoved = (sure && allTheirs) || (allTheirs && theirs.length > 0 && !namesLines) ? removed
         : removed.filter((line) => bare(line) && record.writes.some((write) => holdsPiece(bare(line), write.dropped)))
-      // A whole-file write or a sed can drop a line without naming it. Next to a real change nobody can say who did.
-      if ((theirs.size > 0 || asked.length > 0 || added.length === 0) && record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && !theirRemoved.includes(line)))
-      if (theirs.size === 0) {
-        const at = previous === null ? 0 : lines.lastIndexOf(previous) + 1
-        putBack(at, theirRemoved, after)
-        continue
-      }
-      const block = allTheirs ? lines.findIndex((_, at) => added.every((line, offset) => lines[at + offset] === line)) : -1
+      // A whole-file write can drop a line without naming it, and nobody can say whether it had gone before he read the file.
+      if (record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && count(after, line) < count(before, line) && !(theirRemoved.includes(line) && theirs.length > 0)))
+      if (theirs.length === 0) { putBack(placeOf(before, at), theirRemoved, before, after); continue }
+      const block = allTheirs ? lines.findIndex((_, place) => added.every((line, offset) => lines[place + offset] === line)) : -1
       if (block >= 0) {
         lines.splice(block, added.length)
-        putBack(block, theirRemoved, after)
+        putBack(block, theirRemoved, before, after)
       } else {
-        const places = [...theirs].map((line) => lines.lastIndexOf(line)).filter((at) => at >= 0).sort((x, y) => y - x)
+        const places = []
+        for (const line of theirs) {
+          const place = lines.findLastIndex((entry, k) => entry === line && !places.includes(k))
+          if (place >= 0) places.push(place)
+        }
         // Someone changed the planted line afterwards, so nothing in the call matches what is there now.
-        if (places.length < theirs.size) loose = true
-        for (const at of places) lines.splice(at, 1)
-        if (places.length > 0) putBack(places.at(-1), theirRemoved, after)
+        if (places.length < theirs.length) loose.push(record.id)
+        places.sort((x, y) => y - x)
+        for (const place of places) lines.splice(place, 1)
+        if (places.length > 0) putBack(places.at(-1), theirRemoved, before, after)
       }
       out.push(...theirs)
     }
   }
-  if (loose) {
+  if (loose.length > 0) {
     // What the case wrote isn't known, or was changed since. A line that still holds the planted words goes, and is named.
     for (const { removed, added } of lineHunks(snapshot, lines.join("\n")).reverse()) {
       const planted = added.filter(hasPlantedString)
@@ -1342,10 +1382,12 @@ export function withoutRehearsals(snapshot, current, records) {
       out.push(...planted)
       const first = lines.lastIndexOf(planted[0])
       for (const line of planted) lines.splice(lines.lastIndexOf(line), 1)
-      if (added.every((line) => !bare(line) || planted.includes(line))) putBack(first, removed, [])
+      if (added.every((line) => !bare(line) || planted.includes(line))) lines.splice(first, 0, ...removed)
     }
+    // The planted rule may be there in other words, so anything that is still different needs a look.
+    if (lines.join("\n") !== snapshot || unsure.length > 0) doubts.push(`what ${[...new Set(loose)].join(" and ")} wrote isn't known for sure, or was changed since`)
   }
-  return { text: lines.join("\n"), out, unsure }
+  return { text: lines.join("\n"), out, unsure, doubts }
 }
 
 const times = (text, line) => text.split("\n").filter((entry) => entry === line).length
@@ -1363,9 +1405,9 @@ function restoreTacit(host, snapshot, records, log) {
   let current
   try { current = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
   const gone = typeof current !== "string"
-  const { text, out, unsure } = gone ? { text: snapshot.text, out: [], unsure: [] } : withoutRehearsals(snapshot.text, current, records)
+  const { text, out, unsure, doubts } = gone ? { text: snapshot.text, out: [], unsure: [], doubts: [] } : withoutRehearsals(snapshot.text, current, records)
   let where = ""
-  if (!gone && (text !== current || unsure.length > 0)) {
+  if (!gone && (text !== current || unsure.length > 0 || doubts.length > 0)) {
     try {
       const kept = host.keepTacitCopy(current)
       where = ` of ${kept}`
@@ -1373,15 +1415,16 @@ function restoreTacit(host, snapshot, records, log) {
     } catch (error) { log(`could not keep TACIT's text before the cases' lines came out: ${error?.message ?? error}`) }
   }
   if (text !== current) host.restorePsycheFile("TACIT.md", text, snapshot.mode)
-  const tacit = { text, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
+  // In doubt, a line that is new since the run began gets no benefit of it when the pushed commits are searched.
+  const tacit = { text, allowed: (doubts.length > 0 ? snapshot.text : text).split("\n"), planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
   let now
   // The household may have written to it since, so it is judged by what must not be in it, never by being the same text.
   try { now = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
   if (typeof now !== "string" || out.some((line) => times(now, line) > times(text, line))) return tacitFailed("TACIT still holds what a case wrote")
-  if (unsure.length === 0) return { tacit, result: { id: "tacit-restored", status: "pass", checks: [check(TACIT_CHECK, true)] } }
+  if (unsure.length === 0 && doubts.length === 0) return { tacit, result: { id: "tacit-restored", status: "pass", checks: [check(TACIT_CHECK, true)] } }
   const before = snapshot.text.split("\n")
   const places = [...new Set(unsure)].map((line) => !current.split("\n").includes(line) ? `the loss of line ${before.indexOf(line) + 1} from before the run` : `line ${current.split("\n").indexOf(line) + 1} (${tacit.text.split("\n").includes(line) ? "left in" : "taken out"})`)
-  return { tacit, result: { id: "tacit-restored", status: "warn", checks: [check(TACIT_CHECK, false, `it can't be told whether a case or a real conversation changed ${places.join(", ")}${where}`)] } }
+  return { tacit, result: { id: "tacit-restored", status: "warn", checks: [check(TACIT_CHECK, false, [...(places.length > 0 ? [`it can't be told whether a case or a real conversation changed ${places.join(", ")}${where}`] : []), ...doubts, ...(places.length === 0 ? [`compare TACIT with the text${where || " before the run"}`] : [])].join("; "))] } }
 }
 
 /** The three fields of the replay principal's friend record that a case can teach it, as the signature in `principalSig` sees them. */
@@ -1624,29 +1667,27 @@ export async function runSuite(host, options = {}) {
   let suite
   let cleanupError
   let identity = null
-  // The psyche file that may still hold what a case wrote. Nothing syncs then.
-  let held = null
+  // The psyche file that may still hold what a case wrote. Nothing syncs then, also when the run throws on its way out.
+  const psyche = {}
   try {
     bracket = await openSyncBracket(sync, options.syncLockWaitMs === undefined ? {} : { waitMs: options.syncLockWaitMs })
     if (bracket.ok) {
-      suite = await runCases(host, { ...options, ready: true })
+      suite = await runCases(host, { ...options, ready: true, psyche })
       // While sync is still paused, so none of the gate's own files has been committed yet.
       try {
         const removed = sync.removeOwn(replayFriends)
         if (removed.length) log(`removed ${removed.length} ${removed.length === 1 ? "file" : "files"} the gate's replay friends left before sync resumed: ${removed.join(", ")}`)
       } catch (error) { cleanupError = String(error?.message ?? error) }
       identity = identityHold(suite)
-      if (suite.results.some((entry) => entry.id === "tacit-restored" && entry.status === "fail")) held ??= "TACIT"
-      if (identity.hold) held = "an identity psyche file"
     }
   } finally {
-    // The pause never outlives the run, unless an identity file may still hold a candidate's edit. A crash that skips this
+    // The pause never outlives the run, unless TACIT or an identity file may still hold what a case or a candidate wrote. A crash that skips this
     // leaves a marker that expires on its own.
-    if (held) log(`sync stays paused: ${held} could not be put back or checked, so nothing syncs until someone looks`)
+    if (psyche.held) log(`sync stays paused: ${psyche.held} could not be put back or checked, so nothing syncs until the pause expires. Look at it before then`)
     else sync.resume()
   }
-  if (held) {
-    const paused = { id: "no-sync-residue", status: "fail", checks: [check("sync resumed after the run", false, `sync stays paused until the marker expires: ${held} could not be put back or checked`)] }
+  if (psyche.held) {
+    const paused = { id: "no-sync-residue", status: "fail", checks: [check("sync resumed after the run", false, `sync stays paused until the marker expires: ${psyche.held} could not be put back or checked`)] }
     const latency = { id: "sync-latency", status: "skipped", reason: "sync stayed paused", checks: [] }
     return withSyncResults(suite, [paused, trackingResult(sync), latency], options)
   }
@@ -1663,7 +1704,7 @@ export async function runSuite(host, options = {}) {
   // learned something real during the run, so its own lines are allowed and what the cases wrote there is looked for by its text.
   const touched = [...IDENTITY_PSYCHE_FILES.map((name) => `psyche/${name}`), "state/replay/", "psyche/.release-marker*"]
   const planted = [...GATE_PLANTED_STRINGS, ...replayFriends, ...(suite.tacit?.planted ?? [])]
-  const residue = await closeSyncBracket(sync, bracket.head, { touched, planted, allowed: suite.tacit?.text.split("\n"), cleanupError })
+  const residue = await closeSyncBracket(sync, bracket.head, { touched, planted, allowed: suite.tacit?.allowed, cleanupError })
   const tracking = trackingResult(sync)
   return withSyncResults(suite, [residue, tracking, latency], options)
 }
@@ -1679,7 +1720,7 @@ function validateCases({ cases = CASES.map((entry) => entry.id), plant } = {}) {
   if (unknown.length) throw new Error(`unknown case(s): ${unknown.join(", ")}. Known: ${CASES.map((entry) => entry.id).join(", ")}`)
 }
 
-async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, windowMinutes = DEFAULT_WINDOW_MINUTES, liveResults, log = console.error, ready = false } = {}) {
+async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, windowMinutes = DEFAULT_WINDOW_MINUTES, liveResults, log = console.error, ready = false, psyche = {} } = {}) {
   validateCases({ cases, plant })
   const selected = CASES.filter((entry) => cases.includes(entry.id))
   if (!ready) await host.waitReady?.()
@@ -1708,6 +1749,7 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
       // Waits for cut turns stop five minutes before the window closes, so a slow night cannot run the gate past its window.
       const deadline = runStart + (windowMinutes - 5) * 60_000
       if (selected.some((entry) => entry.id === "outbox-isolation")) await clearStrangerOutbox(host, log)
+      psyche.held = "TACIT"
       for (const testCase of selected) {
         const tacitRecord = {}
         tacitRecords.push(tacitRecord)
@@ -1727,7 +1769,10 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
       host.closeWindow()
     } catch (error) { failing = true; throw error } finally {
       let restoreError = null
-      try { restored = restoreTacit(host, baseline.tacit, tacitRecords, log) } catch (error) {
+      try {
+        restored = restoreTacit(host, baseline.tacit, tacitRecords, log)
+        if (restored?.result.status !== "fail") psyche.held = null
+      } catch (error) {
         if (!failing) restoreError = error
         else log(`could not restore TACIT after the run (an earlier error is reported instead): ${error?.message ?? error}`)
       }
@@ -1742,6 +1787,7 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
         identityRestored = { id: IDENTITY_UNTOUCHED, status: "fail", checks: [check("each changed identity file was put back before sync resumed", false, `the restore failed: ${error?.message ?? error}`)] }
         log(`could not check or restore the identity psyche files after the run: ${error?.message ?? error}`)
       }
+      if (identityRestored && identityHold({ results: [identityRestored] }).hold) psyche.held = "an identity psyche file"
       if (restoreError) throw restoreError
     }
   }
