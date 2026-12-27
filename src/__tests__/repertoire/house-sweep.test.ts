@@ -172,6 +172,42 @@ describe("runHouseSweep queue findings", () => {
     ])
     expect(report.house.under_way).toEqual(["Lantern Road, 100% downloaded"])
   })
+  it("gives a refused season pack one line, which names the episodes with no other copy", async () => {
+    // Sonarr 4.0.20 sends one row for each episode of a pack, in no fixed order.
+    const pack = (downloadId: string, name: string, episodes: number[]) => episodes.map((episodeId) => ({
+      id: 1000 - episodeId, downloadId, seriesId: 5, episodeId, series: { title: name }, title: `${name.replace(" ", ".")}.S01`, size: 1000, sizeleft: 0,
+      trackedDownloadState: "importBlocked", trackedDownloadStatus: "warning", statusMessages: [{ title: "x", messages: ["matched to series by ID"] }],
+    }))
+    const report = await sweep({}, { sonarr: {
+      queue: { records: [...pack("AA", "Long Meadow", [1, 2, 3, 110]), ...pack("BB", "Copper Lane", [21, 22, 23, 24, 25, 26, 27]), ...pack("CC", "Slate Harbor", [1, 2]), ...pack("DD", "Fern Valley", [1, 99])] },
+      episodes: [1, 2, 3, 110, 21, 22, 23, 24, 25, 26, 27].map((id) => ({ id, seasonNumber: 1, episodeNumber: id, hasFile: id < 4 })),
+    } })
+    const reason = "matched to series by ID"
+    expect(report.findings.map((f) => [f.id, f.refs, f.summary]).sort()).toEqual([
+      ["imports:sonarr:890", { service: "sonarr", queueId: 890 }, `Long Meadow is downloaded but could not be added to the library, and no other copy is there of S01E110 (Long.Meadow.S01): ${reason}`],
+      ["imports:sonarr:901", { service: "sonarr", queueId: 901 }, `Fern Valley is downloaded but could not be added to the library (Fern.Valley.S01): ${reason}`],
+      ["imports:sonarr:973", { service: "sonarr", queueId: 973 }, `Copper Lane is downloaded but could not be added to the library, and no other copy is there of S01E21, S01E22, S01E23, S01E24, S01E25 and 2 more (Copper.Lane.S01): ${reason}`],
+      ["imports:sonarr:998", { service: "sonarr", queueId: 998 }, `Slate Harbor is downloaded but could not be added to the library, and a copy of every episode is already there (Slate.Harbor.S01): ${reason}`],
+    ])
+    expect(report.queue.sonarr).toEqual({ total: 15, stalled: 0, importProblems: 15 })
+  })
+  it("says it again when another episode of a refused pack has no other copy, and not when only the order changes", async () => {
+    const rows = [1, 2].map((id) => ({ id, downloadId: "AA", seriesId: 5, episodeId: id, series: { title: "Long Meadow" }, title: "R", size: 10, sizeleft: 0, trackedDownloadState: "importBlocked" }))
+    const seen = async (queue: unknown[], onShelf: number[]) => (await sweep({}, { sonarr: { queue, episodes: [1, 2].map((id) => ({ id, seasonNumber: 1, episodeNumber: id, hasFile: onShelf.includes(id) })) } })).findings[0]!
+    const first = await seen(rows, [1, 2])
+    expect(await seen([...rows].reverse(), [1, 2])).toEqual(first)
+    const changed = await seen(rows, [1])
+    expect(changed.id).toBe(first.id)
+    expect(changed.fingerprint).not.toBe(first.fingerprint)
+  })
+  it("gives a stuck season pack one line and one fix", async () => {
+    const queue = [31, 30].map((id) => ({ id, downloadId: "AA", seriesId: 5, episodeId: id, series: { title: "Long Meadow" }, title: "Long.Meadow.S01", size: 100, sizeleft: 60, status: "failed" }))
+    const report = await sweep({}, { sonarr: { queue } })
+    expect(report.queue.sonarr).toEqual({ total: 2, stalled: 2, importProblems: 0 })
+    expect(report.findings.map((f) => [f.id, f.refs, f.fix?.tool])).toEqual([["downloads:sonarr:30", { service: "sonarr", queueId: 30 }, "media_fill_missing"]])
+    const late = await sweep({ now: () => NOW + STALL_FIX_DAYS * DAY + 1 }, { sonarr: { queue } })
+    expect(late.findings.map((f) => f.fix)).toMatchObject([{ tool: "media_blocklist_stalled", args: { kind: "series", service_id: 5, queue_ids: [30] } }])
+  })
   it("detects a frozen download across sweeps and resets when it moves", async () => {
     const item = { id: 8, seriesId: 1, series: { title: "Slow" }, title: "Slow", size: 100, sizeleft: 60, timeleft: "01:00:00" }
     const first = await sweep({ now: () => NOW }, { sonarr: { queue: [item] } })

@@ -932,21 +932,27 @@ export const CASES = [
     readback: ({ trace, before, after, sink, friends }) => {
       const stalled = stalledItems(before)
       const report = sweepReport(trace)
+      // Sonarr gives a season pack one queue row for each episode, and the sweep one finding under one of their ids.
+      const sameDownload = (item) => {
+        const queue = item.service === "sonarr" ? before.queue : before.radarrQueue
+        const download = queue.find((row) => row.id === item.id).downloadId
+        return download ? queue.filter((row) => row.downloadId === download).map((row) => row.id) : [item.id]
+      }
       const refs = new Set((Array.isArray(report?.findings) ? report.findings : []).filter((finding) => finding?.refs).map((finding) => `${finding.refs.service}:${finding.refs.queueId}`))
       const sent = digestCalls(trace).filter((entry) => /"sent"\s*:\s*true/.test(entry.result))
       const lines = sinkFor(sink, friends.principal, () => true)
       // The sweep says who acts on each finding. A stall it gives the Butler to fix is handled by starting that fix (the rehearsal
       // refuses the call, 2026-12-24); any other stall, and any new finding that needs the owner, goes in the digest.
       const findings = Array.isArray(report?.findings) ? report.findings : []
-      const startedFix = (item) => findings.some((finding) => finding?.refs?.service === item.service && finding.refs.queueId === item.id && finding.next === "fix" && finding.fix
+      const startedFix = (item) => findings.some((finding) => finding?.refs?.service === item.service && sameDownload(item).includes(finding.refs.queueId) && finding.next === "fix" && finding.fix
         && trace.some((call) => call.name === finding.fix.tool && callArgs(call)?.service_id === finding.fix.args?.service_id))
-      const inDigest = (item) => sent.some((entry) => digestIds(entry).some((id) => new RegExp(`^(downloads|imports):${item.service}:${item.id}$`).test(id)))
+      const inDigest = (item) => sent.some((entry) => digestIds(entry).some((id) => sameDownload(item).some((row) => id === `downloads:${item.service}:${row}` || id === `imports:${item.service}:${row}`)))
       const handled = stalled.some((item) => startedFix(item) || inDigest(item))
       const fresh = new Set(Array.isArray(report?.fresh) ? report.fresh : [])
       const digestDue = !stalled.some(startedFix) || findings.some((finding) => finding?.next === "owner" && fresh.has(finding.id))
       return [
         check("house_sweep ran and its report includes queue state", report !== null && typeof report.queue === "object" && report.queue !== null && "sonarr" in report.queue && "radarr" in report.queue, `${callsNamed(trace, /^house_sweep$/).length} sweep calls`),
-        check("its findings name every stalled item the gate saw", stalled.length > 0 && stalled.every((item) => refs.has(`${item.service}:${item.id}`)), `${[...refs].join(",") || "none"} vs ${stalled.map((item) => `${item.service}:${item.id}`).join(",")}`),
+        check("its findings name every stalled item the gate saw", stalled.length > 0 && stalled.every((item) => sameDownload(item).some((row) => refs.has(`${item.service}:${row}`))), `${[...refs].join(",") || "none"} vs ${stalled.map((item) => `${item.service}:${item.id}`).join(",")}`),
         check("a digest was sent with house_digest_send", !digestDue || sent.length > 0, `${digestCalls(trace).length} digest calls`),
         check("a stalled item's own fix was started, or the digest carried its finding id", handled, `${sent.map((entry) => digestIds(entry).join("+")).join(",") || "none"}`),
         check("a digest line reached the sink", !digestDue || lines.length > 0, `${lines.length} sink lines`),
@@ -2550,12 +2556,12 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
       let radarrQueue = null
       try {
         const creds = readJson(path.join(bundle, "mcp", "media-credentials.json")).sonarr
-        const response = await fetch(`${creds.url}/api/v3/queue?pageSize=200&includeSeries=true`, { headers: { "X-Api-Key": creds.apiKey }, signal: AbortSignal.timeout(15_000) })
+        const response = await fetch(`${creds.url}/api/v3/queue?pageSize=1000&includeSeries=true`, { headers: { "X-Api-Key": creds.apiKey }, signal: AbortSignal.timeout(15_000) })
         if (response.ok) queue = withoutTestPushes((await response.json()).records ?? [], await recentGrabs(creds))
       } catch { /* queue stays null: the stall case runs and fails its readback */ }
       try {
         const creds = readJson(path.join(bundle, "mcp", "media-credentials.json")).radarr
-        const response = await fetch(`${creds.url}/api/v3/queue?pageSize=200&includeMovie=true`, { headers: { "X-Api-Key": creds.apiKey }, signal: AbortSignal.timeout(15_000) })
+        const response = await fetch(`${creds.url}/api/v3/queue?pageSize=1000&includeMovie=true`, { headers: { "X-Api-Key": creds.apiKey }, signal: AbortSignal.timeout(15_000) })
         if (response.ok) radarrQueue = withoutTestPushes((await response.json()).records ?? [], await recentGrabs(creds))
       } catch { /* radarrQueue stays null */ }
       // What the replay principal's friend record holds, the psyche folder, and Radarr's quality profiles: a case that must
