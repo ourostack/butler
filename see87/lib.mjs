@@ -30,7 +30,7 @@ export function ask(calls) {
 export async function setupArr(app, root) {
   await until("the app", () => app("/system/status"))
   const st = await app("/system/status"); console.log(st.appName, st.version)
-  const host = await app("/config/host"); await app(`/config/host/${host.id}`, { method: "PUT", body: { ...host, certificateValidation: "disabled" } })
+  const host = await app("/config/host"); await app(`/config/host/${host.id}`, { method: "PUT", body: { ...host, certificateValidation: "disabled", authenticationRequired: "enabled" } })
   await app("/rootfolder", { method: "POST", body: { path: root } })
   const defs = await app("/qualitydefinition"); await app("/qualitydefinition/update", { method: "PUT", body: defs.map((d) => ({ ...d, minSize: 0 })) })
 }

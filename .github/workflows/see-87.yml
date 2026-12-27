@@ -6,11 +6,12 @@ permissions:
   contents: read
 jobs:
   queue:
+    if: contains(github.event.head_commit.message, 'queue')
     name: queue on alpha.${{ matrix.v }}
     strategy:
       fail-fast: false
       matrix:
-        v: [70, 71, 85]
+        v: [70, 71, 86]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -19,6 +20,8 @@ jobs:
         with: { node-version: 22 }
       - run: see87/up.sh ${{ matrix.v }} sonarr radarr qbit
       - name: Look
+        id: look
+        continue-on-error: true
         run: sudo -E env "PATH=$PATH" node see87/queue.mjs
       - name: What the apps logged
         if: always()
@@ -28,3 +31,31 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "queue-${{ matrix.v }}", path: /srv/see/out }
+  audio:
+    if: contains(github.event.head_commit.message, 'audio')
+    name: audio on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [74, 85, 86]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see87/up.sh ${{ matrix.v }} sonarr radarr unmanic jellyfin
+      - name: Look
+        id: look
+        continue-on-error: true
+        run: sudo -E env "PATH=$PATH" node see87/audio.mjs
+      - name: What the apps logged
+        if: always()
+        run: |
+          for c in unmanic sonarr radarr; do echo "== $c"; docker logs "$c" 2>&1 | grep -iE 'warn|error|exception' | tail -30; done
+          docker logs meta 2>&1 | tail -30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "audio-${{ matrix.v }}", path: /srv/see/out }
