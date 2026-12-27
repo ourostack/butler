@@ -483,6 +483,19 @@ describe("media MCP: the language a title starts in", () => {
       expect((await search("The Kite Show 2019 S02E02")).library_matches[0]).toMatchObject({ service_id: 191 })
     })
 
+    it("a film on the shelf with the year in its name doesn't hide the show either (#188)", async () => {
+      films = [{ ...film, title: "The Kite Show 2019", tmdbId: 5 }]
+      expect((await search("The Kite Show 2019 S02E02")).library_matches[0]).toMatchObject({ service_id: 191 })
+    })
+
+    it("a show that only comes close isn't the answer when Jellyseerr couldn't say what else there is (#188)", async () => {
+      jellyfinTitles = []
+      shows = [{ ...show, title: "Star Wars: The Clone Wars", year: 2008 }]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://seerr/") && new URL(url).searchParams.get("query") === "Star Wars" ? Promise.reject(new Error("slow")) : answers(url, init)))
+      expect((await search("Star Wars Episode 3")).before_saying_ready).toMatch(AGAIN)
+    })
+
     it("gives the extra Jellyseerr search 5 seconds, not 45", async () => {
       const waits = new Map<AbortSignal, number>()
       const within = AbortSignal.timeout.bind(AbortSignal)
