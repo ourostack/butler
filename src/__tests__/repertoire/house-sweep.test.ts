@@ -353,6 +353,8 @@ describe("runHouseSweep queue findings", () => {
       const failed = await found()
       expect(failed).toMatchObject([{ severity: "warn", next: "owner", summary: expect.stringContaining("didn't take the update") }])
       expect(JSON.stringify(failed)).not.toMatch(/ignore|planted/u)
+      note({ since: iso(-DAY / 12), reason: "off", risky: true })
+      expect(await found()).toMatchObject([{ severity: "warn", summary: expect.stringMatching(/^You turned the audio rule off.*restart\.$/u) }])
       // A version that can delete a film's main audio isn't left for two days, and the question isn't cut off.
       note({ since: iso(-DAY / 12), reason: "busy", waiting: 12345, risky: true })
       expect(await found()).toMatchObject([{ severity: "warn", summary: expect.stringMatching(/main audio for good.*turn the rule off for now\?$/u) }])

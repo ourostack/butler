@@ -443,8 +443,13 @@ function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alrea
   const note = readJson(path.join(agentRoot, "state", "media", "audio-rule-update.json"))
   const risky = note.risky === true
   // Without a reason it only keeps the order of Unmanic's steps, for a rule that is off.
-  if (!text(note.reason) || !(nowMs - Date.parse(text(note.since)) > (risky ? HOUR_MS : AUDIO_RULE_GRACE_DAYS * DAY_MS))) return []
+  const off = note.reason === "off"
+  if (!text(note.reason) || !(nowMs - Date.parse(text(note.since)) > (risky || off ? HOUR_MS : AUDIO_RULE_GRACE_DAYS * DAY_MS))) return []
   const id = "audio-rule:update"
+  if (off) return [{
+    id, area: "downloads", severity: "warn", next: "owner", fingerprint: fingerprintOf(id, "off"),
+    summary: "You turned the audio rule off, but Unmanic hasn't taken that yet, so it may still remove other languages from new films and shows. I keep trying; Unmanic may need a restart.",
+  }]
   const reason = note.reason === "busy" || note.reason === "unread" ? note.reason : "failed"
   const waiting = num(note.waiting)
   const why = {

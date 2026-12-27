@@ -3707,7 +3707,7 @@ async function unmanicLibraries() {
   return libraries
 }
 
-const libraryView = (l) => ({ library: l.name, holds: l.kind, rule: l.unread ? "can't tell: Unmanic has the rule but doesn't show its settings" : l.rule === "stale" ? "on, but not up to date: it updates by itself" : l.rule ?? "off", steps_in_order: l.flow["worker.process"] })
+const libraryView = (l) => ({ library: l.name, holds: l.kind, rule: l.unread ? "can't tell: Unmanic has the rule but doesn't show its settings" : l.rule === "stale" ? "on, but not up to date" : l.rule ?? "off", steps_in_order: l.flow["worker.process"] })
 
 // The rule decides first whether a file needs work, and its own move comes first. Among the steps it goes before the encoder,
 // which then passes by a file that came only for its audio. The step that puts back an original over a bigger result is
@@ -3753,13 +3753,21 @@ const ASKED = "audio-rule-asked.json"
 const lastAsked = () => readState(ASKED) ?? {}
 const markAsked = (more) => { try { writeState(ASKED, { ...lastAsked(), ...more }) } catch { /* it can be asked again */ } }
 const RULE_OFF = { titles_url: "" }
+// An older release keeps no such record, so its later "on" shows only in the audit file.
+function offUnfinished() {
+  const asked = lastAsked()
+  if (asked.enabled !== false || asked.done) return false
+  const set = lastSetInAudit((l) => !l.asked)
+  return !(set?.enabled && set.at > asked.at)
+}
 // One write that turns the rule on in a library. An "off" that came while Unmanic was slow to take it has the last word.
 async function unlessTurnedOff(l, overtaken, write) {
   try { return await write() } finally {
     if (overtaken() && lastAsked().enabled === false) {
-      markAsked({ done: false })
+      const { id, done = false } = lastAsked()
+      markAsked({ done: false }) // this library's write went past an "off" that may already have gone through
       await saveRuleSettings(l, RULE_OFF)
-      markAsked({ done: true })
+      if (lastAsked().id === id) markAsked({ done })
     }
   }
 }
@@ -3779,10 +3787,11 @@ function lockAudioRule() {
   return () => { try { if (holder() === mine) rmSync(path, { force: true }) } catch { /* goes stale */ } }
 }
 // For what somebody asked for: waits its turn, but a holder that hangs or died doesn't stop it.
-async function withAudioRuleLock(work, waitMs = 60_000) {
-  const lock = () => { try { return lockAudioRule() } catch { return () => {} } }
+async function withAudioRuleLock(work, { waitMs = 60_000, must = false } = {}) {
+  const lock = () => { try { return lockAudioRule() } catch (e) { if (must) throw e; return () => {} } }
   let unlock = lock()
   for (const until = Date.now() + waitMs; !unlock && Date.now() < until; unlock = lock()) await new Promise((r) => setTimeout(r, 250))
+  if (!unlock && must) throw new Error("The audio rule is being changed right now, so try this file again in a few minutes")
   try { return await work() } finally { unlock?.() }
 }
 
@@ -3799,14 +3808,18 @@ async function saveRuleSettings(l, wanted, { onlyIfOn = false } = {}) {
   await unmanic("/plugins/settings/update", { plugin_id: AUDIO_RULE_ID, library_id: l.id, settings: settings.map((x) => ({ ...x, value: wanted[x.key] ?? x.value })) })
   return true
 }
-// Moves steps with Unmanic's order call, which leaves the plugins themselves in the library whatever happens.
+// Moves steps with Unmanic's order call, which leaves the plugins themselves in the library whatever happens. Says whether they moved.
 async function saveRuleOrder(l) {
   const wanted = flowWithRule(l.flow)
+  let moved = true
   for (const [type, ids] of Object.entries(wanted)) {
     if (JSON.stringify(ids) === JSON.stringify((l.now ?? l.flow)[type])) continue
     const { results } = await unmanic("/plugins/flow", { library_id: l.id, plugin_type: type })
     await unmanic("/plugins/flow/save", { library_id: l.id, plugin_type: type, plugin_flow: ids.flatMap((id) => results.find((p) => p.plugin_id === id) ?? []) })
+    const { results: now } = await unmanic("/plugins/flow", { library_id: l.id, plugin_type: type })
+    moved &&= JSON.stringify(now.map((p) => p.plugin_id)) === JSON.stringify(ids)
   }
+  return moved
 }
 // Before a library's first move, never earlier: until then the order is the household's to change.
 const noteFlow = (l, entry) => noteUpdate({ ...entry, flows: { ...readState(UPDATE_NOTE)?.flows, [l.id]: l.flow } })
@@ -3831,14 +3844,12 @@ export async function updateAudioRule() {
     }
     const audit = (entry) => auditChange({ caller: "release update" }, "media_audio_rule", { action: "update", version: AUDIO_RULE_VERSION, ...entry })
     let libraries = withNotedFlows(await read())
-    // The owner's "off" was cut short. An older release keeps no such record, so its later "on" shows only in the audit file.
-    const set = lastSetInAudit()
-    if (asked.enabled === false && !asked.done && !(set?.enabled && set.at > asked.at)) {
+    if (offUnfinished()) {
       const left = libraries.filter((l) => l.rule)
       for (const l of left) if (!overtaken()) await saveRuleSettings(l, RULE_OFF)
       if (overtaken()) return "elsewhere"
       libraries = withNotedFlows(await read())
-      if (libraries.some((l) => l.rule)) return "failed"
+      if (libraries.some((l) => l.rule)) throw new Error("Unmanic took the off but doesn't show it")
       markAsked({ done: true })
       ruleIsOff()
       if (left.length) audit({ finished: "off", after: libraries.map(libraryView) })
@@ -3856,7 +3867,8 @@ export async function updateAudioRule() {
     const install = stale.some((l) => l.version !== AUDIO_RULE_VERSION)
     const logged = Boolean(readState(UPDATE_NOTE)?.logged)
     // Without a reason the note only keeps an order, and the house sweep has nothing to say.
-    const note = (reason, more) => ({ ...(on.length ? { reason } : {}), logged, move: moving.map((l) => l.id), flows: readState(UPDATE_NOTE)?.flows ?? {}, ...more })
+    let move = moving.map((l) => l.id)
+    const note = (reason, more) => ({ ...(on.length ? { reason } : {}), logged, move, flows: readState(UPDATE_NOTE)?.flows ?? {}, ...more })
     const risky = on.some((l) => LOSES_MAIN_TRACK.includes(l.version)) ? { risky: true } : {}
     // As in setAudioRule: never the plugin or its place under files on their way through.
     const busy = async (more) => {
@@ -3879,7 +3891,11 @@ export async function updateAudioRule() {
         if (await busy({ logged: true })) return "busy"
         if (overtaken()) return "elsewhere"
         noteFlow(l, note("failed", { logged: true }))
-        await saveRuleOrder(l)
+        if (!await saveRuleOrder(l)) throw new Error("Unmanic took the new order of its steps but doesn't show it")
+        // Moved, so from here on this library's order is the household's again.
+        const { [l.id]: _, ...flows } = readState(UPDATE_NOTE)?.flows ?? {}
+        move = move.filter((id) => id !== l.id)
+        noteUpdate(note("failed", { logged: true, flows }))
       }
       if (overtaken()) return "elsewhere"
       const now = withNotedFlows(await read())
@@ -3908,39 +3924,40 @@ export async function tryAudioRuleUpdate() {
   try { return await updateAudioRule() } catch {
     try {
       const note = readState(UPDATE_NOTE)
-      if (note?.reason || (lastAsked().enabled ?? lastSetInAudit()?.enabled)) noteUpdate({ ...note, reason: "unread" })
+      if (offUnfinished()) noteUpdate({ ...note, since: lastAsked().at, reason: "off" })
+      else if (note?.reason || (lastAsked().enabled ?? lastSetInAudit()?.enabled)) noteUpdate({ ...note, reason: "unread" })
     } catch (e) { process.stderr.write(`media-mcp: audio rule update not noted: ${e.message}\n`) }
     return "unread"
   }
 }
-function lastSetInAudit() {
+function lastSetInAudit(which = () => true) {
   try {
     const lines = readFileSync(auditPath(), "utf8").split("\n").flatMap((line) => { try { return [JSON.parse(line)] } catch { return [] } })
-    return lines.findLast((l) => l.tool === "media_audio_rule" && l.action === "set" && !l.error)
+    return lines.findLast((l) => l.tool === "media_audio_rule" && l.action === "set" && !l.error && which(l))
   } catch { return undefined }
 }
 
 const OVERTAKEN = { action: "set", result: "overtaken", message: "Another request to turn the rule on or off came in while this one waited, and that one counts. Read the rule to see how it stands." }
 async function setAudioRule(a) {
   if (a.dry_run !== false || !ownerWordsOf(a)) return setAudioRuleLocked(a)
-  const id = randomUUID()
-  try { writeState(ASKED, { id, at: new Date().toISOString(), enabled: a.enabled !== false }) } catch { /* the lock still keeps an update out */ }
-  const overtaken = () => (lastAsked().id ?? id) !== id
+  let id = randomUUID()
+  try { writeState(ASKED, { id, at: new Date().toISOString(), enabled: a.enabled !== false }) } catch { id = lastAsked().id } // the lock still keeps an update out
+  const overtaken = () => lastAsked().id !== id
   return withAudioRuleLock(async () => {
-    const out = await setAudioRuleLocked(a, overtaken)
+    const out = await setAudioRuleLocked(a, overtaken, id)
     if (["applied", "unchanged"].includes(out.result) && !overtaken()) markAsked({ done: true })
     return out
   })
 }
 
-async function setAudioRuleLocked(a, overtaken = () => false) {
+async function setAudioRuleLocked(a, overtaken = () => false, id = undefined) {
   const on = a.enabled !== false
   const dryRun = a.dry_run !== false
   if (!dryRun && !ownerWordsOf(a)) return OWNER_WORDS_REQUIRED
   const libraries = withNotedFlows((await unmanicLibraries()).filter((l) => l.kind))
   if (!libraries.length) return { action: "set", result: "no_library", message: "Unmanic has no library whose name says it holds films or TV shows, so there is nowhere to set the rule." }
   const before = libraries.map(libraryView)
-  if (libraries.some((l) => l.unread)) return { action: "set", dry_run: dryRun, result: "failed", libraries: before, error: "unmanic_rule_unread", message: `${RULE_UNREAD} Nothing was changed.${on || dryRun ? "" : " The rule is turned off by itself as soon as Unmanic shows it again."}` }
+  if (libraries.some((l) => l.unread)) return { action: "set", dry_run: dryRun, result: "failed", libraries: before, error: "unmanic_rule_unread", message: `${RULE_UNREAD} Nothing was changed.${on || dryRun ? "" : " The rule is turned off by itself within an hour of Unmanic showing it again."}` }
   if (overtaken()) return OVERTAKEN
   if (libraries.every((l) => l.rule === (on ? "on" : null) && (!on || inPlace(l)))) return { action: "set", dry_run: dryRun, result: "unchanged", libraries: before }
   const does = on ? "Every new film and episode made in English starts in English and loses its other dubs, small files too, and never re-encodes for it: a file Unmanic re-encodes anyway gets this done to the result. Titles made in another language or where TMDB disagrees, untagged tracks and files with no English stay as they are, and in the order they came. Files already here change only through fix_shelf." : "Unmanic stops changing audio by this rule at once, files already waiting included; only one being rewritten this minute still finishes. The step stays in its list and does nothing. Dubs already removed don't come back."
@@ -3953,7 +3970,7 @@ async function setAudioRuleLocked(a, overtaken = () => false) {
     if (running) return { action: "set", result: "busy", libraries: before, message: `Unmanic has ${running} files on their way through, and the plugin can't be replaced or moved under them. Call again when it's idle.` }
   }
   // Written first: a call cut short must not lose how things stood.
-  const audit = (entry) => auditChange(a, "media_audio_rule", { action: "set", enabled: on, ...entry })
+  const audit = (entry) => auditChange(a, "media_audio_rule", { action: "set", enabled: on, ...(id ? { asked: id } : {}), ...entry })
   const logged = audit({ before })
   try {
     if (install) await installRule()
@@ -4024,7 +4041,7 @@ async function testFile(libraries, f) {
 
 async function readAudioRule(a) {
   const libraries = await unmanicLibraries()
-  const out = { action: "read", libraries: libraries.map(libraryView), ...(libraries.some((l) => l.rule === "stale") ? { update: updateWaitsFor() } : {}) }
+  const out = { action: "read", libraries: libraries.map(libraryView), ...(libraries.some((l) => l.rule === "stale") ? { update: updateWaitsFor(libraries) } : {}) }
   if (a.service_id !== undefined) {
     if (!kindOk(a)) return invalidKind()
     const files = await dubbedFiles(a.kind, Number(a.service_id))
@@ -4045,22 +4062,25 @@ async function readAudioRule(a) {
 }
 
 // Why a rule that is on isn't up to date yet, in words he can pass on.
-function updateWaitsFor() {
+function updateWaitsFor(libraries) {
+  if (settled && libraries.every((l) => l.rule !== "stale" || l.version === AUDIO_RULE_VERSION)) return "Only its keys or addresses for Sonarr, Radarr or Jellyseerr differ from the Butler's. Setting the rule again puts his in."
   const { reason, waiting } = readState(UPDATE_NOTE) ?? {}
   if (reason === "busy") return `It updates by itself once Unmanic has no files on their way through (${waiting} at the last look).`
   if (reason === "failed") return "Unmanic didn't take the last update; it is tried again every ten minutes."
   return "It updates by itself within the hour, or once Unmanic has no files on their way through."
 }
 
-const shelfFile = (library, path) => withAudioRuleLock(() => saveRuleSettings(library, { shelf_file: path }), 5000)
+const shelfFile = (library, path, overtaken) => unlessTurnedOff(library, overtaken, () => saveRuleSettings(library, { shelf_file: path }))
 
 async function fixShelf(a) {
   const dryRun = a.dry_run !== false
   if (!dryRun && !ownerWordsOf(a)) return OWNER_WORDS_REQUIRED
   const wanted = a.count ?? 5
+  const asked = lastAsked().id
+  const overtaken = () => lastAsked().id !== asked
   const libraries = await unmanicLibraries()
   if (libraries.some((l) => l.unread)) return { action: "fix_shelf", result: "failed", error: "unmanic_rule_unread", message: RULE_UNREAD }
-  if (libraries.some((l) => l.kind && l.rule === "stale")) return { action: "fix_shelf", result: "rule_out_of_date", message: `The rule is on, but not up to date. ${updateWaitsFor()} Then this works.` }
+  if (libraries.some((l) => l.kind && l.rule === "stale")) return { action: "fix_shelf", result: "rule_out_of_date", message: `The rule is on, but not up to date. ${updateWaitsFor(libraries)} Then this works.` }
   if (!["movie", "series"].every((kind) => libraries.some((l) => l.kind === kind && l.rule === "on"))) return { action: "fix_shelf", result: "rule_off", message: "Set the rule first (action set), so every new file follows it too." }
   const files = [...await dubbedFiles("series"), ...await dubbedFiles("movie")].filter(madeInEnglish).sort((x, y) => startsInAnother(y) - startsInAnother(x))
   const playing = new Set((await jellyfin("/Sessions")).flatMap((s) => (s.NowPlayingItem?.Path ? [s.NowPlayingItem.Path.split("/").at(-1)] : [])))
@@ -4084,8 +4104,14 @@ async function fixShelf(a) {
     if (!dryRun) {
       // The owner agreed to an audio fix, so the plugin is told that this file comes for nothing else. The test makes it note that.
       try {
-        await shelfFile(library, path)
-        const noted = await testFile(libraries, f).finally(() => shelfFile(library, ""))
+        const noted = await withAudioRuleLock(async () => {
+          if (overtaken()) throw new Error("The rule was set anew meanwhile")
+          try {
+            await shelfFile(library, path, overtaken)
+            return await testFile(libraries, f)
+          } finally { await shelfFile(library, "", overtaken) }
+        }, { waitMs: 5000, must: true })
+        if (overtaken()) throw new Error("The rule was set anew meanwhile")
         if (!noted.wanted) { out.not_queued.push({ file: f.file, says: noted.says }); continue }
         await unmanic("/pending/create", { path, library_id: library.id })
       } catch (e) { out.not_queued.push({ file: f.file, says: e.message }); continue }
