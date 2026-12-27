@@ -10,6 +10,8 @@ sent() { curl -sS http://127.0.0.1:8788/sent | node -e 'let t="";process.stdin.o
 state() { docker inspect --format '{{.Config.Image}} {{.State.Status}}/{{.State.Health.Status}}' ouro-butler; }
 n=0
 for to in "$@"; do
+  # Each update deletes the images it no longer needs. A released one is pulled again; this one exists only here.
+  if [ -f /srv/915.tar ] && ! docker image inspect ghcr.io/ourostack/butler:0.2.0-alpha.915 > /dev/null 2>&1; then docker load -q -i /srv/915.tar; fi
   # cut-N: the update is killed, as by a power cut, once his container is made from N. The next step runs it again.
   if [[ $to = cut-* ]]; then
     n=$((n + 1)); v=0.2.0-alpha.${to#cut-}; was=$(state)
