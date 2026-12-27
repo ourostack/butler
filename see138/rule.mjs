@@ -50,20 +50,26 @@ await through("before the update", [["Tin Compass", DUB], ["Cobalt Pier", ONLY]]
 // ---- the update
 if (how === "busy") { for (const w of (await U("/workers/status")).workers_status) await U("/workers/worker/pause", { worker_id: w.id }).catch((e) => console.log(String(e))); await arrive("Night Tram", DUB); await sleep(15000); fact("a film is waiting in Unmanic when the update starts", String(!!(await busy()))) }
 if (how === "down") sh("docker", ["stop", "unmanic"])
-const n0 = (await sent()).length, r = spawnSync("script", ["-qfec", `bash /tmp/ouro-butler-install.sh --update --version 0.2.0-alpha.${to}`, "/dev/null"], { encoding: "utf8", env: { ...process.env, PATH: `/srv/shims:/usr/local/bin:${process.env.PATH}` }, maxBuffer: 1 << 26 }); console.log(r.stdout.slice(-3000)); fact(`the installer's update to ${to}`, r.status === 0 ? "done" : r.stdout.slice(-400)); await healthy()
+const begun = new Date().toISOString(), update = (v) => spawnSync("script", ["-qfec", `bash /tmp/ouro-butler-install.sh --update --version 0.2.0-alpha.${v}`, "/dev/null"], { encoding: "utf8", env: { ...process.env, PATH: `/srv/shims:/usr/local/bin:${process.env.PATH}` }, maxBuffer: 1 << 26 })
+// A home that was already updated to a release with the fault, where the old rule stayed.
+if (how === "via") { const a = update("119"); console.log(a.stdout.slice(-1500)); fact("first updated to 119", a.status === 0 ? "done" : a.stdout.slice(-400)); await healthy(); await sleep(300000); fact("5 min later the rule's files are", stamp()) }
+const n0 = (await sent()).length, r = update(to); console.log(r.stdout.slice(-3000)); fact(`the installer's update to ${to}`, r.status === 0 ? "done" : r.stdout.slice(-400)); await healthy()
 fact("the update said about the rule", (r.stdout.match(/.*(audio|unmanic).*/gi) ?? []).join(" / ") || "nothing")
+if (how === "restart") { await sleep(20000); fact("20 s after the update, before he is restarted, the rule's files are", stamp()); sh("docker", ["restart", "ouro-butler"]); await sleep(5000); await healthy() }
 const t0 = Date.now(), wait = async (mins) => { for (let i = 0; i < mins * 4; i++) { if (stamp() !== old) { await sleep(20000); return `${Math.round((Date.now() - t0) / 60000)} min after the update` } await sleep(15000) } return `not in ${Math.round((Date.now() - t0) / 60000)} min` }
 if (how === "busy" || how === "down") {
   fact(`the rule changed while ${how === "busy" ? "the film was waiting" : "Unmanic was down"}`, await wait(12))
   if (how === "down") { sh("docker", ["start", "unmanic"]); await until("Unmanic's workers", async () => (await U("/workers/status")).workers_status.length > 0, { tries: 80 }) } else { for (const w of (await U("/workers/status")).workers_status) await U("/workers/worker/resume", { worker_id: w.id }).catch((e) => console.log(String(e))); await idle(); fact('"Night Tram", which was waiting, has', tracks(shelf("Night Tram"))) }
 }
-if (how === "asked" || how === "quiet") {
+if (["asked", "quiet", "restart", "via"].includes(how)) {
   // A film that comes soon after the update, before he has done anything.
   await sleep(180000); fact("3 min after the update the rule's files are", stamp()); await through("3 min after the update", [["Little Beacon", ONLY]])
   if (how === "asked") { const at = Date.now(); fact("the owner writes about something else, and he says", await owner("hello, how are you today?", null)); fact("the rule's files changed after that message", `${await wait(15)}; the message was ${Math.round((at - t0) / 60000)} min after the update`) }
-  else { fact("nobody writes to him, and the rule's files changed", await wait(75)); await through("after all that time", [["Red Kettle", ONLY]]) }
+  else { fact("nobody writes to him, and the rule's files changed", await wait(to === "122" ? 40 : 75)); await through("after all that time", [["Red Kettle", ONLY]]) }
 }
-fact("the rule's files changed", await wait(how === "asked" || how === "quiet" ? 1 : how === "off" ? 13 : 25)); fact("the rule's files in Unmanic", stamp()); fact("Unmanic lists", await plugins()); fact("on in", await libs())
+fact("the rule's files changed", await wait(["asked", "quiet", "restart", "via"].includes(how) ? 1 : how === "off" ? 13 : 25)); fact("the rule's files in Unmanic", stamp()); fact("Unmanic lists", await plugins()); fact("on in", await libs())
+const lines = sh("bash", ["-c", `find ${ROOT}/state /mnt/user/appdata/ouro-butler/runtime -name '*.ndjson' -print0 2>/dev/null | xargs -0 grep -hE 'engine.turn_start|media_audio_rule' ; true`]).split("\n").flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } }).filter((l) => (l.ts ?? l.at) > begun)
+fact("his turns between the update and now", [...new Set(lines.filter((l) => l.event === "engine.turn_start").map((l) => l.ts))]); fact("his own record of the rule's update", lines.filter((l) => l.tool === "media_audio_rule" && l.action === "update").map((l) => `${l.at} ${l.version} ${l.after ? "done" : l.error ?? "begun"}`))
 fact("he says, when asked", await owner("is the audio rule on?", { action: "read" }))
 await through("after the update", [["Marble Coast", DUB], ["Grey Heron", ONLY]])
 const once = stamp(); sh("docker", ["restart", "ouro-butler"]); await sleep(5000); await healthy(); await sleep(60000); fact("still the same files after he restarts", String(stamp() === once))
