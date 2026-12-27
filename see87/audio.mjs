@@ -49,7 +49,7 @@ for (const { id } of libs) {
   }
 }
 const group = (await U("/settings/worker_groups")).worker_groups[0] ?? {} // a fresh Unmanic has none, and nothing runs without one
-await U("/settings/worker_group/write", { ...group, locked: false, name: group.name ?? "see", number_of_workers: 2, worker_event_schedules: [], tags: [], worker_type: "cpu" })
+await U("/settings/worker_group/write", { ...group, id: group.id ?? 0, locked: false, name: group.name ?? "see", number_of_workers: 2, worker_event_schedules: [], tags: [], worker_type: "cpu" })
 await until("Unmanic's workers", async () => (await U("/workers/status")).workers_status.length > 0, { tries: 40 })
 show((await U("/plugins/info", { plugin_id: "video_transcoder", library_id: 1 })).settings.filter((s) => ["video_codec", "video_encoder", "constant_quality_scale", "mode"].includes(s.key)).map((s) => `${s.key}=${s.value}`))
 // ---- Sonarr and Radarr
