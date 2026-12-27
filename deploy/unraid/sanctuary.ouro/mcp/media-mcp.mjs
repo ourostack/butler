@@ -465,7 +465,7 @@ const shelfOfTitle = async (kind, media) => shelfOf(await readLibrary(kind).catc
 export async function mediaRequest(a) {
   if (a.kind === "book") return bookAdd(a)
   const forBooks = ["author", "series", "series_index", "md5"].filter((k) => a[k] !== undefined)
-  if (forBooks.length) throw new ServiceError("bad_arguments", `${forBooks.join(" and ")} is for books. Pass kind: "book" with it, or leave it out for a film or series. Nothing was requested.`)
+  if (forBooks.length) throw new ServiceError("bad_arguments", `${forBooks.join(" and ")} is for books. Pass kind: "book" with it. A film or series is requested without it. Nothing was requested.`)
   let tmdbId = a.tmdb_id
   let kind = a.kind ?? "movie"
   let resolvedTitle = a.title ?? null
