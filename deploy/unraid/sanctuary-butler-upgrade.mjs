@@ -1423,24 +1423,23 @@ function pinTemplate(version) {
 }
 
 /** The installed template, pinned for this version and the Butler name its image runs, without writing it. */
-function templatePin(version) {
+function templatePin(version, from = "package") {
   if (!existsSync(TEMPLATE)) return { absent: true }
   const original = readFileSync(TEMPLATE, "utf8")
   let parse = null
   let parserError = null
   try {
-    // Load the parser fresh each time: preflight reads the predecessor package's copy, and the pin after the switch must
-    // read the new one at the same path, which require's cache would otherwise hand back.
+    // Load the parser fresh each time: the package at this path changes with the switch, and require's cache would hand back the old one.
     const load = createRequire(import.meta.url)
-    const parserPath = `${ROOT}/package/deploy/unraid/docker-man-template-xml.cjs`
+    const parserPath = `${ROOT}/${from}/deploy/unraid/docker-man-template-xml.cjs`
     delete load.cache[load.resolve(parserPath)]
     parse = load(parserPath).parseDockerManTemplateXml
   } catch (error) { parserError = error.message }
   return { original, ...pinTemplateText(original, image(version), imageButlerName(image(version)), parse, parserError, imageIcon(image(version))) }
 }
 
-/** Why the installed template cannot be pinned for this version, or null (also when there is no template). */
-function templatePinProblem(version) { return templatePin(version).problem ?? null }
+/** Why the installed template cannot be pinned for this version, or null (also when there is no template). `from` is the package whose parser reads it. */
+function templatePinProblem(version, from) { return templatePin(version, from).problem ?? null }
 
 /**
  * Whether the template must have its bundle and trust Targets moved to this Butler name: it lacks either one under the name,
@@ -1643,6 +1642,7 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
     // An upgrade that died right after its commit left these undone; doing them again changes nothing.
     pinTemplate(version)
     pruneButlerImages()
+    reportMediaFolders()
     console.log(`\nUPGRADE done — ${version} was already live and healthy. Run verify.`)
     return
   }
@@ -1674,7 +1674,8 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
   const telegram = await telegramApiReachable()
   if (!telegram.ok) fail(`api.telegram.org is not reachable from this host (${telegram.detail}); the new gateway could not pass its Telegram identity check. Nothing was paused or changed; fix the network and re-run.`)
   ok(`api.telegram.org reachable (${telegram.detail})`)
-  const pinProblem = templatePinProblem(version)
+  // Read by the new package, which does the pinning too: the installed one may not know a name it can read.
+  const pinProblem = templatePinProblem(version, "incoming-package")
   if (pinProblem) fail(`${pinProblem}, so the DockerMan template could not follow ${image(version)}; nothing was paused or changed`)
   // The host bundle is found on disk at each use; it never moves, so every check below reads the same psyche.
   const psycheDir = () => `${hostBundle()}/psyche`
@@ -1710,6 +1711,8 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
   unchanged(policyBefore, policyState()) ? ok("steward policy unchanged") : (gated && !failure ? (bad("STEWARD POLICY CHANGED"), preserved.push("steward policy changed")) : fail("STEWARD POLICY CHANGED"))
   const live = docker(["inspect", CONTAINER, "--format", "{{.Config.Image}} {{.State.Status}}/{{.State.Health.Status}}"]).trim()
   ok(`butler: ${live}`)
+  // Before the exits: a rollback makes his container again too.
+  reportMediaFolders()
   if (failure && !planned) fail("upgrade rolled back; the Butler is on its prior version (see above)")
   if (gated && !failure) {
     say(`replay gate${plant ? ` (planted failure: ${plant})` : ""}`)
@@ -1762,7 +1765,7 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
 
 /**
  * Names each TV or film folder the owner chose that the running Butler doesn't have, and says why. An update leaves such a folder out so
- * it can't keep him down. The rules come from the copy staged beside this script, or else the installed package's.
+ * it can't keep him down, and this also goes in the update's log, for an owner whose terminal closed. The rules come from the copy staged beside this script, or else the installed package's.
  */
 function reportMediaFolders() {
   if (!existsSync(TEMPLATE) || !containerExists(CONTAINER)) return
@@ -1770,11 +1773,11 @@ function reportMediaFolders() {
   const rules = [fileURLToPath(new URL("docker-man-template-xml.cjs", import.meta.url)), `${ROOT}/package/deploy/unraid/docker-man-template-xml.cjs`].find((file) => existsSync(file))
   // A release from before this check has the file without it.
   const notices = rules ? load(rules).mediaFolderNotices?.(readFileSync(TEMPLATE, "utf8"),
-    JSON.parse(docker(["inspect", CONTAINER, "--format", "{{json .Mounts}}"])).map((mount) => mount.Destination), (path) => path) ?? [] : []
+    JSON.parse(docker(["inspect", CONTAINER, "--format", "{{json .Mounts}}"])), (path) => path) ?? [] : []
   if (notices.length === 0) return
   console.log("")
   for (const notice of notices) console.log(`  NOT SHARED  ${notice}`)
-  console.log("  To share it: in Unraid, open Docker, click ouro-butler, choose Edit, put the folder right and click Apply.")
+  console.log("  To change what is shared: in Unraid, open Docker, click ouro-butler, choose Edit, check the folder and click Apply.")
 }
 
 // ---- verify ---------------------------------------------------------------
@@ -1820,9 +1823,9 @@ function fail(m) { console.error(`\nREFUSING: ${m}`); process.exit(1) }
 // ---- entry ----------------------------------------------------------------
 
 export function parseUpgradeArgs(argv) {
-  const usage = "Usage: sanctuary-butler-upgrade.mjs <preflight|prepare|install|upgrade> <version> [--rehearse <step>] [--no-gate] [--plant <case>] | preflight <version> --fresh | prepare <version> --fresh --owner-id <id> | recover | folders | verify [--gate]"
+  const usage = "Usage: sanctuary-butler-upgrade.mjs <preflight|prepare|install|upgrade> <version> [--rehearse <step>] [--no-gate] [--plant <case>] | preflight <version> --fresh | prepare <version> --fresh --owner-id <id> | recover | verify [--gate]"
   const [phase, ...rest] = argv
-  if (!phase || !["preflight", "prepare", "install", "verify", "folders", "upgrade", "recover"].includes(phase)) throw new Error(usage)
+  if (!phase || !["preflight", "prepare", "install", "verify", "upgrade", "recover"].includes(phase)) throw new Error(usage)
   const parsed = { phase, version: undefined, rehearse: undefined, noGate: false, plant: undefined, gate: false, fresh: false, ownerId: undefined }
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i]
@@ -1832,14 +1835,14 @@ export function parseUpgradeArgs(argv) {
     else if (arg === "--gate" && phase === "verify") parsed.gate = true
     else if (arg === "--fresh" && (phase === "preflight" || phase === "prepare")) parsed.fresh = true
     else if (arg === "--owner-id" && phase === "prepare" && rest[i + 1]) parsed.ownerId = rest[++i]
-    else if (!arg.startsWith("--") && parsed.version === undefined && !["verify", "folders", "recover"].includes(phase)) parsed.version = arg
+    else if (!arg.startsWith("--") && parsed.version === undefined && !["verify", "recover"].includes(phase)) parsed.version = arg
     else throw new Error(usage)
   }
   if (parsed.noGate && parsed.plant) throw new Error("--plant needs the gate; it cannot be combined with --no-gate")
   if (parsed.rehearse && (parsed.noGate || parsed.plant)) throw new Error("--rehearse does not use the gate; do not combine it with --no-gate or --plant")
   if (phase === "prepare" && parsed.fresh !== (parsed.ownerId !== undefined)) throw new Error("prepare --fresh needs --owner-id <the owner's Telegram user id>, and --owner-id needs --fresh")
   if (parsed.ownerId !== undefined && !/^[1-9][0-9]*$/u.test(parsed.ownerId)) throw new Error("--owner-id must be a Telegram user id (a positive number)")
-  if (!["verify", "folders", "recover"].includes(phase) && !/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(parsed.version || "")) throw new Error("a semver version is required, e.g. 0.1.0-alpha.829")
+  if (!["verify", "recover"].includes(phase) && !/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(parsed.version || "")) throw new Error("a semver version is required, e.g. 0.1.0-alpha.829")
   return parsed
 }
 
@@ -1851,7 +1854,6 @@ async function run(argv) {
   else if (args.phase === "prepare") await prepare(args.version, { fresh: args.fresh, ownerId: args.ownerId })
   else if (args.phase === "install") install(args.version)
   else if (args.phase === "verify") await verify(args.gate)
-  else if (args.phase === "folders") reportMediaFolders()
   else if (args.phase === "recover") {
     await refuseBesideOlderWork()
     if (existsSync(UPGRADE_JOURNAL)) recover()

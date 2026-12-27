@@ -14,7 +14,7 @@ interface ParsedTemplate {
 
 let parseDockerManTemplateXml: (input: unknown) => ParsedTemplate | null
 let templateMediaFolders: (document: ParsedTemplate, onHost?: (source: string) => string) => Folders
-let mediaFolderNotices: (xml: string, mounted: string[], onHost?: (source: string) => string) => string[]
+let mediaFolderNotices: (xml: string, mounts: Array<{ Source: string; Destination: string }>, onHost?: (source: string) => string) => string[]
 
 beforeAll(async () => {
   const loaded = await import(pathToFileURL(path.resolve(__dirname, "../../../deploy/unraid/docker-man-template-xml.cjs")).href) as {
@@ -149,16 +149,20 @@ describe("the TV and film folders the owner chose", () => {
   })
 
   it("tells the owner about each folder the Butler doesn't have, and nothing else", () => {
-    const notices = (tv: string, mounted: string[] = ["/media/films"]) => mediaFolderNotices(template(field(tv), films), mounted, onHost)
+    const mount = (Destination: string, Source: string) => ({ Source, Destination })
+    const hasFilms = mount("/media/films", "/mnt/user/media/films")
+    const notices = (tv: string, mounts = [hasFilms]) => mediaFolderNotices(template(field(tv), films), mounts, onHost)
     expect(notices("/mnt/user/gone")).toEqual(["TV folder: /mnt/user/gone is not shared with the Butler: there is no such folder."])
     expect(notices("/mnt/user/media/link")).toEqual(["TV folder: /mnt/user/media/link is not shared with the Butler: it is a link, or inside one; choose the folder it leads to."])
     expect(notices("/mnt/user/media/file")).toEqual(["TV folder: /mnt/user/media/file is not shared with the Butler: it isn't a folder."])
     expect(notices("/mnt/user/media/loop")).toEqual([expect.stringMatching(/it can't be opened \(ELOOP\)/u)])
     expect(notices("")).toEqual([])
-    expect(notices("/mnt/user/Kids &amp; Family, TV", ["/media/tv", "/media/films"])).toEqual([])
+    expect(notices("/mnt/user/Kids &amp; Family, TV", [hasFilms, mount("/media/tv", "/mnt/user/Kids & Family, TV")])).toEqual([])
     expect(notices("/mnt/user/Kids &amp; Family, TV")).toEqual(["/mnt/user/Kids & Family, TV is not shared with the Butler at /media/tv, though nothing is wrong with the folder."])
     // Unraid's own Apply mounts what an update would refuse, so what counts is whether he has it.
-    expect(notices("/mnt/user/appdata/radarr", ["/media/tv", "/media/films"])).toEqual([])
+    expect(notices("/mnt/user/appdata/radarr", [hasFilms, mount("/media/tv", "/mnt/user/appdata/radarr")])).toEqual([])
+    // Two fields for one place in the container: only one folder can be there.
+    expect(mediaFolderNotices(template(films, field("/mnt/user/more", { target: "/media/films" })), [hasFilms], onHost)).toEqual([expect.stringMatching(/\/mnt\/user\/more is not shared with the Butler: another field already shares/u)])
   })
 
   it("names the field by its path when it has no name", () => {
@@ -166,8 +170,9 @@ describe("the TV and film folders the owner chose", () => {
   })
 
   it("says so when the settings can't be read, if he had chosen a folder", () => {
-    const broken = (tv: string) => mediaFolderNotices(template("<!-- a note -->", field(tv)), [], onHost)
+    const broken = (tv: string, mounts: Array<{ Source: string; Destination: string }> = []) => mediaFolderNotices(template("<!-- a note -->", field(tv)), mounts, onHost)
     expect(broken("/mnt/user/media/films")).toEqual([expect.stringContaining("can't be read")])
     expect(broken("")).toEqual([])
+    expect(broken("/mnt/user/media/films", [{ Source: "/mnt/user/media/films", Destination: "/media/tv" }])).toEqual([])
   })
 })

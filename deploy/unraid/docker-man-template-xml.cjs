@@ -129,7 +129,7 @@ const NEVER_MEDIA = new Set(["appdata", "domains", "system"])
 /** Why a folder may not be mounted for the Butler at /media/<name>, in words for the owner, or null when it may. */
 function mediaFolderProblem(source, target) {
   if (!MEDIA_TARGET.test(target)) return `its container path, ${target}, has to be /media/ and one name in small letters, such as /media/tv`
-  if (/[\p{Cc}:]/u.test(source)) return "Docker can't mount a folder with a colon in its name"
+  if (/[\p{Cc}:]/u.test(source)) return "a folder with a colon, a tab or a line break in its name can't be shared"
   const parts = source.split("/").slice(1)
   if (!source.startsWith("/mnt/") || parts.length < 3 || parts.some((part) => part === "" || part === "." || part === "..")) return "it isn't a share, or a folder inside one, such as /mnt/user/media/tv"
   if (parts.some((part) => NEVER_MEDIA.has(part.toLowerCase()))) return "nothing in appdata, domains or system is shared, because apps keep their keys there"
@@ -181,18 +181,19 @@ function isMediaConfig(config) {
 
 /**
  * What to tell the owner after an update: one line for each folder he chose that the running Butler doesn't have, with why.
- * `mounted` holds the container's own /media targets. No lines when every chosen folder is there.
+ * `mounts` is the container's own list. No lines when every chosen folder is there.
  */
-function mediaFolderNotices(xml, mounted, onHost) {
+function mediaFolderNotices(xml, mounts, onHost) {
   const document = parseDockerManTemplateXml(xml)
   if (!document) {
-    return /Target="\/media\/[^"]*"[^>]*>\s*[^<\s]/u.test(xml) ? ["No TV or film folder is shared with the Butler: his settings on Unraid's Docker page can't be read."] : []
+    return !mounts.some((mount) => mount.Destination.startsWith("/media/")) && /Target="\/media\/[^"]*"[^>]*>\s*[^<\s]/u.test(xml) ? ["No TV or film folder is shared with the Butler: his settings on Unraid's Docker page can't be read."] : []
   }
   const { folders, refused } = templateMediaFolders(document, onHost)
+  const absent = ({ source, target }) => !mounts.some((mount) => mount.Source === source && mount.Destination === target)
   const label = (field) => field.replace(/\s*\(optional, read-only\)$/u, "")
   return [
-    ...refused.filter(({ target }) => !mounted.includes(target)).map(({ field, source, why }) => `${label(field)}: ${source} is not shared with the Butler: ${why}.`),
-    ...folders.filter(({ target }) => !mounted.includes(target)).map(({ source, target }) => `${source} is not shared with the Butler at ${target}, though nothing is wrong with the folder.`),
+    ...refused.filter(absent).map(({ field, source, why }) => `${label(field)}: ${source} is not shared with the Butler: ${why}.`),
+    ...folders.filter(absent).map(({ source, target }) => `${source} is not shared with the Butler at ${target}, though nothing is wrong with the folder.`),
   ]
 }
 

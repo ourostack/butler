@@ -445,11 +445,7 @@ if test -n "$UPDATE"; then
   stage_from_image "${UPGRADE_FILES[@]}"
   # The live checks need test accounts and model calls that only the maintainers' server has.
   LOG=/var/log/ouro-butler-update.log
-  run_detached "$LOG" upgrade "$VERSION" --no-gate || {
-    # Going back to the version before makes his container again too, so it can leave a folder out as well.
-    "${UPGRADE[@]}" folders || true
-    die "the update did not finish; what happened is above and in $LOG"
-  }
+  run_detached "$LOG" upgrade "$VERSION" --no-gate || die "the update did not finish; what happened is above and in $LOG"
   "${UPGRADE[@]}" verify || die "Butler $VERSION is running, but verify found a problem (above)"
   say "done"
   printf 'Butler %s is running.\n' "$VERSION"
