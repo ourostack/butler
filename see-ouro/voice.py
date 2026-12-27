@@ -127,7 +127,14 @@ with L.World("voice", ctx, extra_senses=("voice",)) as w:
         ("one word dropped", LINE, {"said": LINE.replace(" morning", "")}),
         ("two words swapped round", LINE, {"said": "The bakery at opens nine on Saturday morning."}),
         ("only capitals and punctuation differ", LINE, {"said": "the bakery opens at nine, on saturday morning"}),
-        ("curly apostrophe", "It's Zoë's café.", {"said": "It’s Zoe\u0308’s cafe\u0301."}),
+        ("curly apostrophe only", "It's nine o'clock.", {"said": "It’s nine o’clock."}),
+        ("accents as one character, both sides", "Zoë has the café keys.", {"said": "Zoë has the café keys."}),
+        ("accents as two characters in the transcript", "Zoë has the café keys.", {"said": "Zoe\u0308 has the cafe\u0301 keys."}),
+        ("accents dropped in the transcript", "Zoë has the café keys.", {"said": "Zoe has the cafe keys."}),
+        ("number written as a digit", LINE, {"said": LINE.replace("nine", "9")}),
+        ("hyphen", "Your follow-up is at ten.", {"said": "Your follow up is at ten."}),
+        ("long dash without spaces", "Nine is fine—see you then.", {"said": "Nine is fine, see you then."}),
+        ("transcript three seconds after the audio", LINE, {"said": LINE, "hold": threading.Event(), "slow": True}),
         ("no transcript", LINE, {}),
         ("empty transcript", LINE, {"said": ""}),
         ("transcript only in the final event", LINE, {"said": "Understood. " + LINE, "only_done": True}),
@@ -147,9 +154,14 @@ with L.World("voice", ctx, extra_senses=("voice",)) as w:
         if act.get("interrupt"):
             L.wait_until(lambda: any(f.get("event") == "media" for f in heard[h0:]), 5)
             C.push({"type": "input_audio_buffer.speech_started", "item_id": "over"}); time.sleep(2); act["hold"].set()
-        time.sleep(4)
+            time.sleep(1); C.push({"type": "input_audio_buffer.speech_stopped", "item_id": "over"})
+            C.push({"type": "conversation.item.input_audio_transcription.completed", "item_id": "over", "transcript": "Oh wait."})
+        early = None
+        if act.get("slow"):
+            time.sleep(3); early = sum(f.get("event") == "media" for f in heard[h0:]); act["hold"].set()
+        time.sleep(8 if act.get("interrupt") else 4)
         new = C.frames[c0:]; mine_ = heard[h0:]
-        row = {"case": name, "asked model to speak": C.n - n0,
+        row = {"case": name, "audio already with the caller before the transcript": early, "asked model to speak": C.n - n0,
                "requested line was in the request": any(line in json.dumps(f, ensure_ascii=False) for _, f in new if f["type"] == "response.create"),
                "audio pieces to caller": sum(f.get("event") == "media" for f in mine_), "clear": sum(f.get("event") == "clear" for f in mine_),
                "cancel": sum(f["type"] == "response.cancel" for _, f in new), "said about it": telemetry(w)[t0:]}

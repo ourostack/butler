@@ -7,7 +7,7 @@ def modes(d):
 def script(d): return f"mkdir -p {d} && cd {d} && umask && echo hi > made.txt && mkdir -p folder && echo hi > folder/in.sh && git init -q --bare src.x 2>/dev/null; rm -rf src.x; echo finished"
 def body(mask, level):
     name = f"{mask:03o}-{level}"
-    old = os.umask(mask)
+    was = os.umask(mask)
     try:
         with L.World("u" + name, ctx) as w:
             trust(w, level)
@@ -41,6 +41,6 @@ def body(mask, level):
             for k, v in r.items(): say(name, k, json.dumps(v)[:1500])
     except Exception as e:
         say(name, "could not run:", repr(e)[:1500]); res[name] = repr(e)
-    finally: os.umask(old)
+    finally: os.umask(was)
 for mask, level in ((0o077, "family"), (0o077, "friend"), (0o022, "family")): body(mask, level)
 save("result.json", res)
