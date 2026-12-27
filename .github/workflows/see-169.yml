@@ -1,24 +1,24 @@
-name: see-168
+name: see-169
 on:
   push:
-    branches: [slugger-mini-butler-137/see-168]
+    branches: [slugger-mini-butler-137/see-169]
 permissions:
   contents: read
 jobs:
-  folders:
-    name: shared folders, ${{ matrix.which }}, to alpha.${{ matrix.to }}
+  knows:
+    name: knows his folders, installed on ${{ matrix.from }}, on alpha.${{ matrix.to }}
     strategy:
       fail-fast: false
       matrix:
-        which: [ampersand, accents, gone, refused, link, unreadable]
-        to: ["117"]
         include:
-          - { which: ampersand, to: "115" }
-          - { which: gone, to: "115" }
+          - { from: "99", to: "NEW" }
+          - { from: "117", to: "NEW" }
+          - { from: "NEW", to: "NEW" }
+          - { from: "99", to: "117" }
     continue-on-error: true # a scratch run ends green; the verdict is in its log
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env: { FROM: "114", TO: "${{ matrix.to }}" }
+    env: { FROM: "${{ matrix.from }}", TO: "${{ matrix.to }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,7 +28,7 @@ jobs:
           curl -fsSLo /srv/see/Helpers.php https://raw.githubusercontent.com/unraid/webgui/7.2.3/emhttp/plugins/dynamix.docker.manager/include/Helpers.php
           sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg php-cli php-xml >/dev/null
       - run: sudo -E env "PATH=$PATH" bash see138/house.sh $FROM
-      - run: sudo -E env "PATH=$PATH" node see168/folders.mjs $FROM $TO ${{ matrix.which }}
+      - run: sudo -E env "PATH=$PATH" node see169/folders.mjs $FROM $TO
       - name: Logs
         if: always()
         run: |
