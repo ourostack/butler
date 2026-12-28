@@ -1,25 +1,25 @@
-name: see-217
+name: see-239
 on:
   push:
-    branches: [probe/see-217]
+    branches: [probe/see-239]
 permissions:
   contents: read
 jobs:
   look:
     name: titles in other words on alpha.${{ matrix.v }}
-    strategy: { fail-fast: false, matrix: { v: [141, 142] } }
+    strategy: { fail-fast: false, matrix: { v: [151, 152, 153] } }
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: bash see217/up.sh ${{ matrix.v }} sonarr radarr jellyfin
+      - run: bash see239/up.sh ${{ matrix.v }} sonarr radarr jellyfin
       - name: Look
-        timeout-minutes: 80
+        timeout-minutes: 110
         run: |
           set -o pipefail
-          sudo -E env "PATH=$PATH" node see217/look.mjs 2>&1 | tee /srv/see/out/look.txt
+          sudo -E env "PATH=$PATH" node see239/look.mjs 2>&1 | tee /srv/see/out/look.txt
       - name: Which copy, and anything that did not run
         if: always()
         run: |

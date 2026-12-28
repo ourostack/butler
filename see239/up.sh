@@ -29,7 +29,7 @@ sudo chown -R 10001:10001 "$W/bundle"; sudo chmod -R a+rX "$W/bundle"
 printf 'IMG=%s\nAGENT=%s\nW=%s\n' "$IMG" "$AGENT" "$W" > "$W/env"
 docker network create see >/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=stand-in -addext 'subjectAltName=DNS:skyhook.sonarr.tv,DNS:api.radarr.video' -keyout "$W/tls/key.pem" -out "$W/tls/cert.pem" 2>/dev/null
-docker run -d --name meta -e LONG="${LONG:-110}" --network see --network-alias skyhook.sonarr.tv --network-alias api.radarr.video -p 5055:5055 -v "$W/tls:/tls:ro" -v "$W/files:/files:ro" -v "$HERE:/see217:ro" node:22-bookworm-slim node /see217/meta.mjs >/dev/null
+docker run -d --name meta -e LONG="${LONG:-110}" --network see --network-alias skyhook.sonarr.tv --network-alias api.radarr.video -p 5055:5055 -v "$W/tls:/tls:ro" -v "$W/files:/files:ro" -v "$HERE:/see239:ro" node:22-bookworm-slim node /see239/meta.mjs >/dev/null
 for app in sonarr radarr; do
   cat > "$W/cfg/$app/config.xml" <<X
 <Config><ApiKey>0123456789abcdef0123456789abcdef</ApiKey><AuthenticationMethod>External</AuthenticationMethod><AuthenticationRequired>DisabledForLocalAddresses</AuthenticationRequired><AnalyticsEnabled>False</AnalyticsEnabled><LogLevel>debug</LogLevel><UpdateMechanism>Docker</UpdateMechanism></Config>
