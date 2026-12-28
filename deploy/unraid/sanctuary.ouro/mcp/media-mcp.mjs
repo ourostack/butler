@@ -48,6 +48,8 @@ const SEERR = cred?.jellyseerr ?? { url: "", apiKey: "" }
 const SONARR = cred?.sonarr ?? { url: "", apiKey: "" }
 const RADARR = cred?.radarr ?? { url: "", apiKey: "" }
 const PROWLARR = cred?.prowlarr ?? { url: "", apiKey: "" }
+// Optional: Bookshelf, or the Readarr it continues, downloads books and files them.
+const BOOKSHELF = cred?.bookshelf ?? { url: "", apiKey: "" }
 // The household's Jellyfin web address: the credential file wins, then house/house.json.
 // With neither, search results carry no play link rather than a guessed one.
 function houseJellyfinWebUrl() {
@@ -146,6 +148,7 @@ function serviceOf(base) {
   if (base === RADARR.url) return "radarr"
   if (base === PROWLARR.url) return "prowlarr"
   if (JELLYFIN.url && base === JELLYFIN.url) return "jellyfin"
+  if (BOOKSHELF.url && base === BOOKSHELF.url) return "bookshelf"
   if (base === UNMANIC_URL) return "unmanic"
   return "service"
 }
@@ -162,6 +165,7 @@ const STALL_AFTER_HOURS = 6
 const sonarr = (path, opts = {}) => req(SONARR.url, `/api/v3${path}`, { key: SONARR.apiKey, ...opts })
 const radarr = (path, opts = {}) => req(RADARR.url, `/api/v3${path}`, { key: RADARR.apiKey, ...opts })
 const prowlarr = (path, opts = {}) => req(PROWLARR.url, `/api/v1${path}`, { key: PROWLARR.apiKey, ...opts })
+const bookshelf = (path, opts = {}) => req(BOOKSHELF.url, `/api/v1${path}`, { key: BOOKSHELF.apiKey, ...opts })
 
 // ------------------------------------------------------------------ mapping
 
@@ -985,7 +989,7 @@ const BOOK_SEARCH_MS = 170_000
 const BOOK_ADD_MS = 570_000 // fetching one book can take minutes; the agent waits ten
 
 function booksUntil(deadline) {
-  if (!existsSync(BOOKS)) throw new ServiceError("no_books_command", "This house has no books command, so books can't be looked up or added here. Nothing was changed.")
+  if (!existsSync(BOOKS)) throw new ServiceError("no_books_command", "This house has no books command, so books can't be looked up or added here. Nothing was changed. A book the indexers have can still be downloaded: media_indexer_search, then media_release_grab with kind book.")
   return (...args) => new Promise((resolve, reject) => {
     execFile(BOOKS, args, { timeout: Math.max(1, deadline - Date.now()), maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
       let said = null
@@ -2568,7 +2572,7 @@ export async function mediaIndexerSearch(a) {
   const links = new Map((Array.isArray(raw) ? raw : []).map((r) => [r.guid, { link: r.downloadUrl ?? r.magnetUrl ?? null, published: r.publishDate ?? null }]))
   for (const r of rows.slice(0, limit)) if (r.guid) cacheRelease(`indexer:${r.guid}`, { ...r, ...links.get(r.guid) })
   return { query, count: rows.length, releases: rows.slice(0, limit),
-           note: "Nothing was grabbed. A film: media_release_grab with the guid, indexer_id and movie_id (Radarr's id). A show: run media_release_search for it so Sonarr knows the release, then media_release_grab with an explicit episode mapping." }
+           note: "Nothing was grabbed. A film: media_release_grab with the guid, indexer_id and movie_id (Radarr's id). A book: media_release_grab with kind book, the guid, indexer_id, and the book's own title and author. A show: run media_release_search for it so Sonarr knows the release, then media_release_grab with an explicit episode mapping." }
 }
 
 // The last search's compact rows, keyed by kind + guid, so a grab can check what Sonarr parsed.
@@ -2743,11 +2747,15 @@ function undatedName(title, rest) {
   return language ? `${split} ${language[0]} ${rest.slice(0, language.index)}${rest.slice(language.index + language[0].length).replace(/^[\s.]+/u, "")}` : `${split} [x] ${rest}`
 }
 
+/** Whether a queue row is a copy an app is keeping for later, with no download yet. */
+const isPending = (row) => !row.downloadId && /^(?:delay|downloadClientUnavailable|fallback)$/iu.test(row.status ?? "")
+const whyPending = (row) => (/^delay$/iu.test(row.status) ? "Its delay profile waits for a better copy first." : /^fallback$/iu.test(row.status) ? "It is kept in case a better copy fails." : "Its download client can't be reached.")
+
 /** Whether Radarr is keeping a copy it was handed for later: it turned it down for now, or approved it while its download client can't be reached. */
 async function isHeld(answer, film, title) {
   if (!answer?.approved) return answer?.temporarilyRejected === true
   const rows = await itemQueue("movie", film.id).catch(() => [])
-  return rows.some((r) => !r.downloadId && r.title === title && /^(?:delay|downloadClientUnavailable|fallback)$/iu.test(r.status ?? ""))
+  return rows.some((r) => r.title === title && isPending(r))
 }
 
 /**
@@ -2771,6 +2779,13 @@ async function asPicked(film, push, held) {
   return { ...said, ...(kept ? { kept } : {}) }
 }
 
+/** The link to hand an app for a copy, and the app's name for its indexer. Prowlarr's link has the address the Butler uses, which the app may not reach, so it gets the one the app has for that indexer. */
+async function linkFor(app, found) {
+  const at = `/${found.indexer_id}/`
+  const own = (await app("/indexer")).map((i) => ({ name: i.name, url: String(i.fields?.find((f) => f.name === "baseUrl")?.value ?? "").replace(/\/*$/u, "/") })).find((i) => i.url.endsWith(at))
+  return { link: own && found.link?.includes(`${at}download`) ? own.url + found.link.slice(found.link.indexOf(`${at}download`) + at.length) : found.link, indexer: own?.name }
+}
+
 /** Hands Radarr a copy its own search doesn't show, under the film's own name: Radarr matches a copy by name and year. */
 async function pushToRadarr(found, movieId) {
   const film = await getItem("movie", movieId)
@@ -2780,13 +2795,10 @@ async function pushToRadarr(found, movieId) {
     return { result: "other_year", film: film.title, film_year: film.year, release_year: year, message: `That copy is of a film from ${year}, and ${film.title} is from ${film.year}. Nothing was grabbed.` }
   }
   const title = film.year > 0 ? `${film.title} ${film.year} ${rest}` : undatedName(film.title, rest)
-  // Prowlarr's link has the address the Butler uses, which Radarr may not reach, so it gets the one Radarr has for that indexer.
-  const at = `/${found.indexer_id}/`
-  const own = (await radarr("/indexer")).map((i) => ({ name: i.name, url: String(i.fields?.find((f) => f.name === "baseUrl")?.value ?? "").replace(/\/*$/u, "/") })).find((i) => i.url.endsWith(at))
-  const link = own && found.link?.includes(`${at}download`) ? own.url + found.link.slice(found.link.indexOf(`${at}download`) + at.length) : found.link
+  const { link, indexer } = await linkFor(radarr, found)
   if (!link) return { result: "no_download_link", message: "The indexer gave no link for this copy. Nothing was grabbed." }
   const before = await grabsSoFar("movie", movieId)
-  const { answer, held, kept } = await asPicked(film, () => radarr("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(own ? { indexer: own.name } : {}) } }), (reply) => isHeld(reply, film, title))
+  const { answer, held, kept } = await asPicked(film, () => radarr("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(indexer ? { indexer } : {}) } }), (reply) => isHeld(reply, film, title))
   const about = { film: film.title, ...kept }
   if (held || !answer?.approved) {
     const why = { ...about, kind: "movie", title: found.title, reasons: answer?.approved ? ["Radarr can't reach its download client."] : rejectionTexts(answer ?? {}) }
@@ -2799,11 +2811,153 @@ async function pushToRadarr(found, movieId) {
     : { result: "not_seen", ...about, not_shown_yet: "Radarr's rules allow this copy, but no download of it has shown up, so fetching it may have failed. If media_queue for this film doesn't show it in a minute, it wasn't taken." }
 }
 
+// Bookshelf's lookup services refuse most requests that come close together, know few self-published reprints, and often never answer a title.
+// So Open Library gives ISBNs, those of the large English publishers first, and they are asked for one at a time.
+const OPEN_LIBRARY = process.env.OPEN_LIBRARY_URL ?? "https://openlibrary.org"
+export const BOOK_LOOK = { isbns: 3, tries: 3, againMs: 20_000, forMs: 140_000, titleMs: 30_000 }
+const isbnRank = (n) => [/^9780[0-6]/u, /^9780/u, /^9781/u, /^978/u, /^/u].findIndex((known) => known.test(n))
+
+async function isbnsOf(title, author) {
+  const url = `${OPEN_LIBRARY}/search.json?${new URLSearchParams({ title: title.split(/[:(]/u)[0].trim() || title, author, sort: "editions", limit: "10", fields: "title,author_name,isbn" })}`
+  const found = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  if (!found) return null
+  // A longer title can be this book with its subtitle, or its workbook, so those come after the exact ones.
+  const isbnsWhere = (match) => (found.docs ?? []).filter((d) => bookMatch({ title: d.title, authors: (d.author_name ?? []).join(" & ") }, title) === match && sameAuthor(author, (d.author_name ?? []).join(" & ")))
+    .flatMap((d) => (d.isbn ?? []).filter((n) => /^97[89]\d{10}$/u.test(n))).sort((x, y) => isbnRank(x) - isbnRank(y))
+  return [...new Set([...isbnsWhere("exact"), ...isbnsWhere("close")])].slice(0, BOOK_LOOK.isbns)
+}
+
+const asShelfBook = (b, authors) => ({ ...b, authors: b.author?.authorName ?? authors?.get(b.authorId)?.authorName ?? "" })
+
+/** The book as Bookshelf can add it: `{ book }`, or `{ close }` with books it may be, and `silent` when a service that would know didn't answer. */
+async function lookUpBook({ title, author, isbn }) {
+  const close = new Map(), until = Date.now() + BOOK_LOOK.forMs
+  let failed = false
+  const ask = async (term, tries, longestMs) => {
+    for (let n = 1; ; n += 1) {
+      const rows = await bookshelf("/search", { query: { term }, timeoutMs: Math.max(1_000, Math.min(longestMs, until - Date.now())) }).catch(() => null)
+      if (rows) {
+        const books = (Array.isArray(rows) ? rows : []).map((r) => r.book).filter((b) => b?.author?.foreignAuthorId).map((b) => asShelfBook(b))
+        for (const b of books) if (isbn || bookMatch(b, title, author) === "close") close.set(b.foreignBookId, b)
+        return books.find((b) => bookMatch(b, title, author) === "exact")
+      }
+      if (n >= tries || Date.now() + BOOK_LOOK.againMs >= until) { failed = true; return undefined }
+      await new Promise((r) => setTimeout(r, BOOK_LOOK.againMs))
+    }
+  }
+  const isbns = isbn ? [isbn] : await isbnsOf(title, author)
+  for (const n of isbns ?? []) {
+    const book = Date.now() < until ? await ask(`isbn:${n}`, BOOK_LOOK.tries, BOOK_LOOK.forMs) : undefined
+    if (book) return { book }
+  }
+  if (!isbn) {
+    const book = Date.now() < until ? await ask(`${title} ${author}`, 1, BOOK_LOOK.titleMs) : undefined
+    if (book) return { book }
+  }
+  return { ...(close.size ? { close: [...close.values()] } : {}), silent: isbns === null || failed || Date.now() >= until }
+}
+
+// A pack of an audiobook with its booklet is the audiobook.
+const BOOK_FORMATS = ["EPUB", "AZW3", "MOBI", "M4B", "FLAC", "MP3", "PDF"]
+const formatOf = (name) => BOOK_FORMATS.find((f) => new RegExp(`(?<![\\p{L}\\p{N}])${f}(?![\\p{L}\\p{N}])`, "iu").test(name)) ?? null
+
+/**
+ * The name to give Bookshelf for a copy. It reads "Title by Author (" before any other form and splits at the last "by", so a title with
+ * brackets or a "by" of its own comes through whole. An author with a "by" can't be named that way.
+ */
+function bookCopyName(book, name) {
+  const format = `(${formatOf(name) ?? "x"})`
+  return /\bby\b/iu.test(book.authors) ? `${book.authors} - ${book.title} ${format}` : `${book.title} by ${book.authors} ${format}`
+}
+
+const queuedFor = async (bookId) => ((await bookshelf("/queue", { query: { pageSize: 200 } }))?.records ?? []).filter((r) => r.bookId === bookId)
+const heldBook = "Bookshelf is holding this copy, for those reasons, and may download it by itself later. Take no other copy meanwhile."
+const bookNote = "Bookshelf files the book when the download is done. Call this again the same way to see how far it is."
+
+/** Hands Bookshelf a copy of a book from media_indexer_search, adding the book first when it isn't there. */
+async function grabBook(a, found) {
+  if (!BOOKSHELF.url) return { result: "bookshelf_not_connected", message: "No book downloader is connected, so nothing was grabbed. If the household has Bookshelf or Readarr, the owner connects it by running the installer again with --media.", human_action_required: true }
+  if (!a.title || !a.author) return { result: "title_and_author_required", message: "Pass the book's own title and author. Nothing was grabbed." }
+  const isbn = a.isbn === undefined ? undefined : String(a.isbn).replace(/[\s-]/gu, "")
+  if (isbn !== undefined && !/^(?:\d{13}|\d{9}[\dXx])$/u.test(isbn)) return { result: "isbn_not_valid", message: "An ISBN has 10 or 13 digits. Nothing was grabbed." }
+  const [shelf, people] = await Promise.all([bookshelf("/book"), bookshelf("/author")])
+  const authors = new Map(people.map((p) => [p.id, p]))
+  const known = shelf.map((b) => asShelfBook(b, authors)).filter((b) => bookMatch(b, a.title, a.author) === "exact")
+  let book = known.find((b) => b.statistics?.bookFileCount > 0) ?? known.find((b) => b.monitored) ?? known[0]
+  const about = () => ({ kind: "book", book: book.title, author: book.authors })
+  if (book?.statistics?.bookFileCount > 0) return { result: "already_there", ...about(), message: "Bookshelf already has a file of this book. Nothing was grabbed." }
+  if (book) {
+    const rows = await queuedFor(book.id), row = rows.find((r) => !isPending(r)) ?? rows[0]
+    if (row && isPending(row)) return { result: "held", ...about(), title: row.title, reasons: [whyPending(row)], message: heldBook }
+    if (row) return { result: "already_downloading", ...about(), title: row.title, status: row.status ?? null, state: row.trackedDownloadState ?? null, size_bytes: row.size ?? null, left_bytes: row.sizeleft ?? null, time_left: row.timeleft ?? null,
+                      problems: (row.statusMessages ?? []).flatMap((m) => m.messages ?? []), message: "This book is already in Bookshelf's downloads. Nothing more was grabbed." }
+  }
+  if (!found) return { result: "search_first", ...(book ? about() : {}), message: "Run media_indexer_search first: a copy can only be grabbed from a recent search (within 25 minutes). Nothing was grabbed." }
+  if (Number(a.indexer_id) !== Number(found.indexer_id)) return { result: "indexer_mismatch", expected_indexer_id: found.indexer_id }
+  const { link, indexer } = await linkFor(bookshelf, found)
+  if (!link) return { result: "no_download_link", message: "The indexer gave no link for this copy. Nothing was grabbed." }
+
+  const changed = []
+  if (!book) {
+    const looked = await lookUpBook({ title: a.title, author: a.author, isbn })
+    if (looked.close) return { result: "which_book", candidates: looked.close.slice(0, 8).map((b) => ({ title: b.title, author: b.authors, released: b.releaseDate?.slice(0, 10) ?? null })), message: `${looked.silent ? "Bookshelf found these. The services it looks books up with didn't all answer, so it may know the exact book too." : "Bookshelf knows these, and none has exactly that title and author."} If one is the book, call again with its title and author. If none is, the isbn of a well-known publisher's edition can find it. Nothing was grabbed.` }
+    if (!looked.book) return { result: looked.silent ? "book_lookup_unavailable" : "book_not_found", message: `${looked.silent ? "The services Bookshelf looks books up with didn't all answer, so it isn't known whether they have this one. They refuse questions that come too fast: try again in a few minutes." : "Bookshelf found no book with that title and author. It can say so when its lookup service is failing too, so a second try in a few minutes may find it."} The isbn of a well-known publisher's edition can find it. Nothing was grabbed.` }
+    const root = (await bookshelf("/rootfolder"))?.[0]
+    if (!root) return { result: "no_root_folder", message: "Bookshelf has no root folder to file books in. The owner adds one in Bookshelf under Settings > Media Management. Nothing was grabbed.", human_action_required: true }
+    const { authors: by, ...resource } = looked.book
+    // Bookshelf asks its lookup service for all of an author's books before it answers.
+    // "booksToMonitor" and no "monitor": with "none", its first look through the author's folder turns this book off again.
+    book = { authors: by, ...await bookshelf("/book", { method: "POST", timeoutMs: 90_000, body: { ...resource, monitored: true, addOptions: { addType: "automatic", searchForNewBook: false },
+      author: { ...resource.author, qualityProfileId: root.defaultQualityProfileId, metadataProfileId: root.defaultMetadataProfileId, rootFolderPath: root.path, monitored: true, monitorNewItems: "none", addOptions: { booksToMonitor: [resource.foreignBookId], searchForMissingBooks: false } } } }) }
+    changed.push(`Added "${book.title}" to Bookshelf.`)
+  } else if (!book.monitored) {
+    await bookshelf("/book/monitor", { method: "PUT", body: { bookIds: [book.id], monitored: true } })
+    changed.push(`Set "${book.title}" to monitored in Bookshelf.`)
+  }
+
+  // Bookshelf judges a copy it is handed by its name, and an indexer's name for a book is often one it can't read.
+  const title = bookCopyName(book, found.title ?? "")
+  const grabs = async () => ((await bookshelf("/history", { query: { pageSize: 50, sortKey: "date", sortDirection: "descending", bookId: book.id } }))?.records ?? []).filter((h) => h.bookId === book.id && h.eventType === "grabbed")
+  const before = new Set((await grabs()).map((h) => h.id))
+  const setAuthor = async (monitored) => bookshelf(`/author/${book.authorId}`, { method: "PUT", body: { ...(await bookshelf(`/author/${book.authorId}`)), monitored } })
+  const authorOff = (await bookshelf(`/author/${book.authorId}`)).monitored === false
+  let answer, failed, pending
+  try {
+    if (authorOff) await setAuthor(true)
+    const said = await bookshelf("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(indexer ? { indexer } : {}) } })
+    answer = Array.isArray(said) ? said[0] : said
+    // It approves a copy while its download client can't be reached, and keeps it for later.
+    pending = answer?.approved ? (await queuedFor(book.id).catch(() => [])).find(isPending) : undefined
+  } catch (error) { failed = error }
+  const held = Boolean(pending) || (!answer?.approved && answer?.temporarilyRejected === true)
+  // It drops a copy it is holding when the author isn't monitored.
+  if (authorOff && held) changed.push(`Set ${book.authors} to monitored in Bookshelf, so that it keeps the copy it is holding.`)
+  else if (authorOff) await setAuthor(false).catch(() => changed.push(`Set ${book.authors} to monitored in Bookshelf, and couldn't set it back.`))
+  if (failed) throw new ServiceError(failed.code ?? "bookshelf_failed", `${failed.message}${changed.length ? ` Before that: ${changed.join(" ")}` : ""}`)
+  const result = { ...about(), title: found.title, changed }
+  if (held) return { result: "held", ...result, reasons: pending ? [whyPending(pending)] : rejectionTexts(answer), message: heldBook }
+  if (!answer?.approved) {
+    const wanted = authorOff ? ` The book is monitored in Bookshelf, but ${book.authors} isn't, so Bookshelf won't look for a copy by itself.` : " The book stays wanted there, so Bookshelf may find a copy by itself."
+    return { result: "rejected_by_bookshelf", ...result, reasons: rejectionTexts(answer ?? {}), message: `Bookshelf didn't take this copy, for those reasons. Nothing was grabbed.${changed.length ? wanted : ""}` }
+  }
+  const until = Date.now() + GRAB_LOOK.forMs
+  for (;;) {
+    const grab = (await grabs().catch(() => [])).find((h) => !before.has(h.id))
+    if (grab) return { result: "grabbed", ...result, download_id: grab.downloadId ?? null, seeders: found.seeders, waiting_for_seeders: found.seeders === 0, note: bookNote }
+    if (Date.now() + GRAB_LOOK.everyMs > until) break
+    await new Promise((r) => setTimeout(r, GRAB_LOOK.everyMs))
+  }
+  return { result: "not_seen", ...result, not_shown_yet: "Bookshelf's rules allow this copy, but no download of it has shown up, so fetching it may have failed. Call this again with the same title and author in a minute: if it doesn't say already_downloading or already_there, it wasn't taken." }
+}
+
 export async function mediaReleaseGrab(a) {
-  if (!kindOk(a)) return invalidKind()
+  const forBooks = ["title", "author", "isbn"].filter((k) => a[k] !== undefined)
+  if (a.kind !== "book" && forBooks.length) return { result: `${forBooks[0]}_is_for_a_book` }
+  if (a.kind !== "book" && !kindOk(a)) return invalidKind()
   if (!a.guid || a.indexer_id === undefined || a.indexer_id === null) return { result: "guid_and_indexer_id_required" }
   if (a.movie_id !== undefined && a.kind !== "movie") return { result: "movie_id_is_for_a_film" }
   const fresh = (key) => { const r = releaseCache.get(key); return r && Date.now() - r.at <= RELEASE_CACHE_TTL_MS ? r : null }
+  if (a.kind === "book") return grabBook(a, fresh(`indexer:${a.guid}`))
   const searched = a.kind === "movie" ? fresh(`movie:${a.guid}`) : null
   // Radarr's search for one film can list a copy of another.
   const named = a.kind === "movie" && (!searched || a.movie_id !== undefined && Number(a.movie_id) !== Number(searched.service_id)) ? fresh(`indexer:${a.guid}`) : null
@@ -5310,7 +5464,7 @@ const TOOL_LIST = [
     name: "media_indexer_search",
     annotations: { readOnlyHint: true },
     _meta: { [TIMEOUT_META_KEY]: 200_000 },
-    description: "Free-text search across every indexer (Prowlarr), sorted by seeders. It grabs nothing itself; a film found here can be taken with media_release_grab and movie_id, also when Radarr has no year for it. Use it when Sonarr/Radarr's own search finds nothing: try the scene code from media_episodes, 'Season N', the year, or an episode title, to learn whether any release exists and how it is named. Zero seeders means it cannot download right now.",
+    description: "Free-text search across every indexer (Prowlarr), sorted by seeders. It grabs nothing itself; a film found here can be taken with media_release_grab and movie_id, also when Radarr has no year for it, and a book or audiobook with media_release_grab, kind book, title and author. Use it when Sonarr/Radarr's own search finds nothing: try the scene code from media_episodes, 'Season N', the year, or an episode title, to learn whether any release exists and how it is named. Zero seeders means it cannot download right now.",
     inputSchema: { type: "object", properties: {
       query: { type: "string" },
       limit: { type: "number", description: "1-50, default 25." },
@@ -5332,9 +5486,9 @@ const TOOL_LIST = [
   },
   {
     name: "media_release_grab",
-    description: "Grab one release from the last media_release_search by guid and indexer_id. A film's copy can come from media_indexer_search too: pass movie_id, once its name shows it is that film. movie_id is also needed when Radarr's search lists a copy without knowing its film ('Unknown Movie', or a name it couldn't parse). For a release Sonarr mis-parsed (streaming numbering vs TVDB), pass series_id plus episode_ids to override the mapping; episode_ids must belong to the series. Without episode_ids, a season pack that Sonarr parsed as a different season than season_number returns 'season_pack_mismatch'. A torrent with zero seeders can be grabbed and starts when someone seeds it (waiting_for_seeders in the result). Returns the download's download_id and queue_id, as media_queue shows them; result 'accepted' with not_shown_yet means it was taken but can't be seen there yet; 'not_seen' means the download may have failed; 'held' means Radarr is waiting and may take it later.",
+    description: "Grab one release from the last media_release_search by guid and indexer_id. For a book, pass kind 'book' with a copy from media_indexer_search whose name shows it is that book, and the book's own title and author: Bookshelf adds the book if it isn't there, downloads the copy and files it, and calling again says how far it is. A film's copy can come from media_indexer_search too: pass movie_id, once its name shows it is that film. movie_id is also needed when Radarr's search lists a copy without knowing its film ('Unknown Movie', or a name it couldn't parse). For a release Sonarr mis-parsed (streaming numbering vs TVDB), pass series_id plus episode_ids to override the mapping; episode_ids must belong to the series. Without episode_ids, a season pack that Sonarr parsed as a different season than season_number returns 'season_pack_mismatch'. A torrent with zero seeders can be grabbed and starts when someone seeds it (waiting_for_seeders in the result). Returns the download's download_id and queue_id, as media_queue shows them; result 'accepted' with not_shown_yet means it was taken but can't be seen there yet; 'not_seen' means the download may have failed; 'held' means Radarr or Bookshelf is waiting and may take it later.",
     inputSchema: { type: "object", properties: {
-      kind: { type: "string", enum: ["series", "movie"] },
+      kind: { type: "string", enum: ["series", "movie", "book"] },
       guid: { type: "string" },
       indexer_id: { type: "number" },
       movie_id: { type: "number", description: "Radarr's id of the film this copy is of." },
@@ -5342,7 +5496,11 @@ const TOOL_LIST = [
       episode_ids: { type: "array", items: { type: "number" }, description: "Episodes this release really holds." },
       season_number: { type: "number", description: "Target season, checked against a season pack's parsed season when episode_ids is omitted." },
       download_client_id: { type: "number" },
+      title: { type: "string", description: "Books only: the book's own title, not the copy's name." },
+      author: { type: "string", description: "Books only." },
+      isbn: { type: "string", description: "Books only: a well-known publisher's edition, when title and author don't find the book." },
     }, required: ["kind", "guid", "indexer_id"] },
+    _meta: { [TIMEOUT_META_KEY]: 300_000 }, // finding and adding a new book waits for lookup services that refuse and stall
   },
   {
     name: "media_blocklist",

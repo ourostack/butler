@@ -211,8 +211,8 @@ if test -n "$MEDIA"; then
   media_app() {
     FILE=$CREDENTIALS as_butler node -e '
       const fs = require("node:fs"), [action, app, address] = process.argv.slice(1)
-      const check = { sonarr: ["/api/v3/system/status", "X-Api-Key"], radarr: ["/api/v3/system/status", "X-Api-Key"], prowlarr: ["/api/v1/system/status", "X-Api-Key"], jellyseerr: ["/api/v1/settings/main", "X-Api-Key"], jellyfin: ["/System/Info", "X-Emby-Token"], sabnzbd: ["/api?mode=queue&output=json"], deluge: ["/json"] }
-      const field = { sonarr: "version", radarr: "version", prowlarr: "version", jellyseerr: "applicationTitle", jellyfin: "Version", sabnzbd: "queue", deluge: "result" }
+      const check = { sonarr: ["/api/v3/system/status", "X-Api-Key"], radarr: ["/api/v3/system/status", "X-Api-Key"], prowlarr: ["/api/v1/system/status", "X-Api-Key"], bookshelf: ["/api/v1/system/status", "X-Api-Key"], jellyseerr: ["/api/v1/settings/main", "X-Api-Key"], jellyfin: ["/System/Info", "X-Emby-Token"], sabnzbd: ["/api?mode=queue&output=json"], deluge: ["/json"] }
+      const field = { sonarr: "version", radarr: "version", prowlarr: "version", bookshelf: "version", jellyseerr: "applicationTitle", jellyfin: "Version", sabnzbd: "queue", deluge: "result" }
       const saved = fs.existsSync(process.env.FILE) ? JSON.parse(fs.readFileSync(process.env.FILE, "utf8")) : {}
       const url = (address ?? "").replace(/\/+$/, "")
       // Deluge has a password where the others have a key, and SABnzbd takes its key in the address.
@@ -239,7 +239,7 @@ if test -n "$MEDIA"; then
   printf '\nOnce Sonarr or Radarr is connected, he does three things there without asking you:\n  - he clears stuck downloads and asks for another copy\n  - once a day he looks for films and episodes you monitor but don'\''t have, and downloads them\n  - he deletes a film or episode that is plainly fake: far too short, or a film from before its digital release\n' > "$TTY"
   printf '\nGive the address you open each app at, on this server or another. Press Enter to leave an app as it is.\nEach API key is in that app under Settings > General (in Jellyfin: Dashboard > API Keys; in SABnzbd: Config > General). For Deluge, give the password of its web page.\n' > "$TTY"
   CONNECTED=""
-  for LINE in "Sonarr sonarr 8989" "Radarr radarr 7878" "Prowlarr prowlarr 9696" "Jellyseerr jellyseerr 5055" "Jellyfin jellyfin 8096" "SABnzbd sabnzbd 8080" "Deluge deluge 8112"; do
+  for LINE in "Sonarr sonarr 8989" "Radarr radarr 7878" "Prowlarr prowlarr 9696" "Jellyseerr jellyseerr 5055" "Jellyfin jellyfin 8096" "SABnzbd sabnzbd 8080" "Deluge deluge 8112" "Bookshelf bookshelf 8787"; do
     read -r NAME APP PORT <<< "$LINE"
     printf '\n' > "$TTY"
     NOW=$(media_app url "$APP")

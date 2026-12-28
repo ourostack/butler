@@ -94,7 +94,7 @@ describe("Unraid first-install script", () => {
         response.writeHead(200, { "content-type": "application/json" }).end(good ? '{"queue":{}}' : '{"status":false,"error":"API Key Incorrect"}')
         return
       }
-      const good = request.headers["x-api-key"] === "right-key" && request.url === "/api/v3/system/status"
+      const good = request.headers["x-api-key"] === "right-key" && ["/api/v3/system/status", "/api/v1/system/status"].includes(request.url!)
       if (request.headers["x-api-key"] === "web-page") response.writeHead(200, { "content-type": "text/html" }).end("<html>hello</html>")
       else if (request.headers["x-api-key"] === "other-app") response.writeHead(200, { "content-type": "application/json" }).end('{"name":"other"}')
       else response.writeHead(good ? 200 : 401, { "content-type": "application/json" }).end('{"version":"4"}')
@@ -117,7 +117,7 @@ ask_secret() { answer "$1"; }\n`
       const nothing = await run(["", "", "", "", "", "", ""])
       expect(nothing).toContain("Nothing changed.")
       expect(nothing).not.toContain("restarted")
-      const output = await run(["sonarr.local", url, "wrong-key", url, "web-page", url, "other-app", "http://127.0.0.1:99999", "k", url.replace("//", "//me:hidden@"), "right-key", `${url}/`, "right-key", "http://127.0.0.1:1", "k", "", "", "", "", url, "wrong-name", url, "wrong-key", url, "right&key", url, "fault", url, "wrong pass", url, "right pass"])
+      const output = await run(["sonarr.local", url, "wrong-key", url, "web-page", url, "other-app", "http://127.0.0.1:99999", "k", url.replace("//", "//me:hidden@"), "right-key", `${url}/`, "right-key", "http://127.0.0.1:1", "k", "", "", "", "", url, "wrong-name", url, "wrong-key", url, "right&key", url, "fault", url, "wrong pass", url, "right pass", url, "wrong-key", url, "right-key"])
       expect(output).toContain("needs to start with http://")
       expect(output).toContain("Sonarr: it refused that key")
       expect(output.match(/Sonarr: something answered there \(HTTP 200\), but not as sonarr does/gu)).toHaveLength(2)
@@ -134,9 +134,11 @@ ask_secret() { answer "$1"; }\n`
       expect(output).toMatch(/Deluge: something answered there \(HTTP 200\), but not as deluge does/u)
       expect(output).toContain("Deluge: it refused that password")
       expect(output).toContain("ok Deluge is connected")
+      expect(output).toContain("Bookshelf: it refused that key")
+      expect(output).toContain("ok Bookshelf is connected")
       expect(output).not.toMatch(/right.(?:key|pass)/u)
       expect(output).toContain("restarted ouro-butler")
-      expect(JSON.parse(fs.readFileSync(path.join(bundle, "mcp/media-credentials.json"), "utf8"))).toEqual({ jellyfin: { url: "http://kept", apiKey: "kept" }, sonarr: { url, apiKey: "right-key" }, sabnzbd: { url, apiKey: "right&key" }, deluge: { url, password: "right pass" } })
+      expect(JSON.parse(fs.readFileSync(path.join(bundle, "mcp/media-credentials.json"), "utf8"))).toEqual({ jellyfin: { url: "http://kept", apiKey: "kept" }, sonarr: { url, apiKey: "right-key" }, sabnzbd: { url, apiKey: "right&key" }, deluge: { url, password: "right pass" }, bookshelf: { url, apiKey: "right-key" } })
       expect(JSON.parse(fs.readFileSync(path.join(bundle, "agent.json"), "utf8"))).toEqual({ version: 2, mcpServers: { other: { command: "x" }, media: { command: "node", args: ["/home/ouro/AgentBundles/butler.ouro/mcp/media-mcp.mjs"] } } })
       // A file the owner broke by hand is named, kept as it is, and never quoted: it may hold a key.
       fs.writeFileSync(path.join(bundle, "agent.json"), '{\n  "secret": "hush",\n}')
