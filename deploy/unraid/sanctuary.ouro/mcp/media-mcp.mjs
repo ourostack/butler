@@ -1224,7 +1224,7 @@ async function searchRequests(title) {
   for (const r of more) {
     if (results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) continue
     const called = dated.filter((x) => namesOf(r).includes(normalizeTitle(x.title)))
-    const sure = called.some((x) => !x.unsure && !saysOther(x, { kind: r.mediaType === "tv" ? "series" : "movie", tmdb_id: r.id }))
+    const sure = called.some((x) => !x.unsure && !saysOther(x, { kind: r.mediaType === "tv" ? "series" : "movie", tmdb_id: r.id, tvdb_id: r.mediaInfo?.tvdbId }))
     if (!called.length && !dated.some((x) => x.year === releasedIn(r) && matchKind(x.title, r.title ?? r.name))) continue
     added.add(r)
     if (!sure) guesses.add(r)
@@ -1279,8 +1279,8 @@ async function resolveTarget(a, titled, matches, passed = []) {
     // With one of that very year, requested or not, one a year off isn't it.
     const ofKind = (r) => !a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")
     const thatYear = results.some((r) => ofKind(r) && releasedIn(r) === year && called(r))
-    // "Harbor 2049" is Harbour 2049, not a show called "Harbor".
-    const slip = results.some((r) => !added.has(r) && ofKind(r) && matchKind(a.title, r.title ?? r.name) === "fuzzy")
+    // "Harbor 2049" is Harbour 2049, not a show called "Harbor". "Pokemon 2000" is a longer name with that number in it.
+    const ownNumber = results.some((r) => !added.has(r) && ofKind(r) && ["fuzzy", "prefix", "token"].includes(matchKind(a.title, r.title ?? r.name)))
     // The name decides which to try first, then the year. A number at the end can be the title's own: "Blade Runner 2049".
     const rank = (r) => {
       const names = namesOf(r), own = releasedIn(r)
@@ -1289,7 +1289,7 @@ async function resolveTarget(a, titled, matches, passed = []) {
       // "Pokemon 2000" is "Pokémon the Movie 2000" before it is a show called "Pokémon".
       if (!called(r)) return ["prefix", "token"].includes(matchKind(a.title, r.title ?? r.name)) ? 3 : 6
       if (own === year) return 1
-      if (thatYear || (slip && added.has(r)) || !yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year)) return OTHER_YEAR
+      if (thatYear || (ownNumber && added.has(r)) || !yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year)) return OTHER_YEAR
       return 4
     }
     // Its search goes by names we can't see, and by single words: "Mos Harbour" finds Harbour 2049. So a hit whose own names

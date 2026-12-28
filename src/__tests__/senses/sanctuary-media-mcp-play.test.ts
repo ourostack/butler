@@ -46,7 +46,7 @@ describe("media MCP: playing what is on the shelf", () => {
         return json({ Items: onJellyfin.filter((j) => asked.get("IncludeItemTypes")!.includes(j.Type) && j.Name.toLowerCase().includes(words)).map(given) })
       }
       if (host === "seerr") {
-        if (at === "/search") return json({ results: requests.filter((r) => !seerrNeedsWords || (r.title ?? "").toLowerCase().includes((asked.get("query") ?? "").toLowerCase())).map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 }, title: r.title, releaseDate: r.releaseDate })).concat(alsoFound) })
+        if (at === "/search") return json({ results: requests.filter((r) => !seerrNeedsWords || (r.title ?? "").toLowerCase().includes((asked.get("query") ?? "").toLowerCase())).map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3, tvdbId: r.media.tvdbId }, title: r.title, releaseDate: r.releaseDate })).concat(alsoFound) })
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
         if (!mine) return json({}, type === "request" ? 404 : 500) // as Jellyseerr says it doesn't know an id
@@ -300,6 +300,18 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await mod.mediaRequestStatus({ title: "Harbor 2049" })).toMatchObject({ found: true, request: { id: "jellyseerr:12" } })
         delete alsoFound[0].mediaInfo
         expect(await mod.mediaRequestStatus({ title: "Harbor 2049" })).toMatchObject({ found: false, library_matches: [{ title: "Harbor", match: "other_year" }] })
+      })
+
+      it("asks before a shorter name when a longer one has the number in it", async () => {
+        requests = [asked("Reed Kite", "tv", "1997-01-10")]
+        alsoFound = [{ id: 4300, mediaType: "movie", title: "Reed Kite the Movie 2000", releaseDate: "1999-07-17" }]
+        expect(await mod.mediaRequestStatus({ title: "Reed Kite 2000" })).toMatchObject({ found: false, library_matches: [{ title: "Reed Kite", match: "other_year" }] })
+      })
+
+      it("asks when the TVDB id they gave is another show's", async () => {
+        requests = [asked("Moss Harbour", "tv", "2022-01-10", { media: { tmdbId: 4000, tvdbId: 5051 } })]
+        expect(await mod.mediaRequestStatus({ title: "Moss Harbour (2022) {tvdb-99}" })).toMatchObject({ found: false, library_matches: [{ tmdb_id: 4000, match: "request" }] })
+        expect(await mod.mediaRequestStatus({ title: "Moss Harbour (2022) {tvdb-5051}" })).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
       })
 
       it("goes by the name a year off before another title Jellyseerr finds", async () => {
