@@ -2620,19 +2620,18 @@ async function findGrab(kind, serviceId, guid, before) {
 
 const YEARS = /(?<![\p{L}\p{N}])(?:19|20)\d\d(?![\p{L}\p{N}])/gu
 
-/** The years in a copy's name that aren't part of the film's own title ("Wonder Woman 1984"), and what follows the title and first year. */
+/** The first year in a copy's name that isn't part of the film's own title ("Wonder Woman 1984"), and the name without the title and any year. */
 function readFilmCopy(name, title) {
   const words = String(title).match(/[\p{L}\p{N}]+/gu) ?? []
   const own = words.length ? new RegExp(`(?<![\\p{L}\\p{N}])${words.join("[^\\p{L}\\p{N}]+")}(?![\\p{L}\\p{N}])`, "iu").exec(name) : null
-  const after = own ? name.slice(own.index + own[0].length) : name
-  const first = [...after.matchAll(YEARS)][0]
-  const rest = (first ? after.slice(first.index + 4) : after).replace(YEARS, " ").replace(/[\s_]+/gu, " ").replace(/^[\s.,)\]-]+/u, "")
-  return { years: (after.match(YEARS) ?? []).map(Number), rest }
+  const others = own ? `${name.slice(0, own.index)} ${name.slice(own.index + own[0].length)}` : name
+  const rest = others.replace(YEARS, " ").replace(/_/gu, " ").replace(/[([][\s.,]*[)\]]/gu, " ").replace(/([([])[\s,]+/gu, "$1").replace(/[.\s]*\s[.\s]*/gu, " ").replace(/^[\s.,)\]-]+/u, "").trim()
+  return { year: Number(others.match(YEARS)?.[0]) || null, rest }
 }
 
 /**
  * Runs `push` with the film monitored and open to any copy, as a copy picked by hand is in Radarr's own screen, then puts both settings
- * back. Radarr judges a pushed copy like one it found alone, and a film with no dates never counts as out.
+ * back, unless Radarr is holding the copy: it would drop it again with them back. Radarr judges a pushed copy like one it found alone, and a film with no dates never counts as out.
  */
 async function asPicked(film, push) {
   if (film.monitored !== false && film.isAvailable !== false) return { said: await push() }
@@ -2643,6 +2642,8 @@ async function asPicked(film, push) {
     said = await push()
   } catch (error) { failed = error }
   const back = { monitored: film.monitored, minimumAvailability: film.minimumAvailability }
+  const answer = Array.isArray(said) ? said[0] : said
+  if (answer?.temporarilyRejected && !answer.approved) return { said, kept: { settings_changed: { monitored: true, minimumAvailability: "announced" }, settings_before: back, settings_note: "The film keeps the changed settings, because Radarr would drop this copy without them." } }
   const kept = await set(back).then(() => null, () => ({ settings_not_put_back: back }))
   if (failed && kept) throw new Error(`${failed.message} The film's settings in Radarr also couldn't be put back to ${JSON.stringify(back)}.`)
   if (failed) throw failed
@@ -2653,9 +2654,9 @@ async function asPicked(film, push) {
 async function pushToRadarr(found, movieId) {
   const film = await getItem("movie", movieId)
   if (!film) return { result: "movie_not_in_radarr", message: "Radarr has no film with that id. Nothing was grabbed." }
-  const { years, rest } = readFilmCopy(found.title ?? "", film.title)
-  if (film.year > 0 && years.length > 0 && !years.some((year) => Math.abs(film.year - year) <= 1)) {
-    return { result: "other_year", film: film.title, film_year: film.year, release_year: years[0], message: `That copy is of a film from ${years[0]}, and ${film.title} is from ${film.year}. Nothing was grabbed.` }
+  const { year, rest } = readFilmCopy(found.title ?? "", film.title)
+  if (film.year > 0 && year && Math.abs(film.year - year) > 1) {
+    return { result: "other_year", film: film.title, film_year: film.year, release_year: year, message: `That copy is of a film from ${year}, and ${film.title} is from ${film.year}. Nothing was grabbed.` }
   }
   // Radarr reads no name without a year, and "[x]" is the one it reads as "no year".
   const title = `${film.title} ${film.year > 0 ? film.year : "[x]"} ${rest}`

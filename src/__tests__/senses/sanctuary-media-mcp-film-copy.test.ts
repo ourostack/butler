@@ -36,7 +36,7 @@ describe("media MCP: a film copy Radarr can't match", () => {
       if (at === "/indexer") return json(indexers)
       if (at.startsWith("/movie/")) { const film = films[Number(at.slice(7))]; return film ? json(film) : json({}, 404) }
       if (at === "/history/movie") return json(!fetched ? [] : posts.map((p, n) => ({ id: 70 + n, eventType: "grabbed", downloadId: `DL-${n}`, date: new Date().toISOString(), data: { guid: p.at === "/release/push" ? `PUSH-${p.body.downloadUrl}` : p.body.guid } })))
-      if (at === "/queue") { const records = posts.map((_, n) => ({ id: 800 + n, downloadId: `DL-${n}`, movieId: 7, status: "queued" })); return json({ records, totalRecords: records.length }) }
+      if (at === "/queue") { const records = posts.map((_, n) => ({ id: 800 + n, downloadId: `DL-${n}`, movieId: Number(new URL(url).searchParams.get("movieIds") ?? 7), status: "queued" })); return json({ records, totalRecords: records.length }) }
       return json({ records: [], totalRecords: 0 })
     })
     vi.resetModules()
@@ -62,9 +62,9 @@ describe("media MCP: a film copy Radarr can't match", () => {
     ["Fern Signal (2026) [1080p]", "Fern Signal [x] [1080p]"],
     ["Fern Signal 2049 2026 1080p", "Fern Signal [x] 1080p"],
     ["Fern_Signal_2026_1080p_WEB", "Fern Signal [x] 1080p WEB"],
-    ["Fern Signal [2026, 1080p]", "Fern Signal [x] 1080p]"],
+    ["Fern Signal [2026, 1080p]", "Fern Signal [x] [1080p]"],
     ["Fern Signal 1080p WEB", "Fern Signal [x] 1080p WEB"],
-    ["Farnsignal 2026 1080p", "Fern Signal [x] 1080p"],
+    ["Farnsignal 2026 1080p", "Fern Signal [x] Farnsignal 1080p"],
   ])("reads the name %s", async (title, sent) => {
     offers = [offer(title)]
     await look()
@@ -78,10 +78,10 @@ describe("media MCP: a film copy Radarr can't match", () => {
     expect(await take("Moth Parade 1974 1080p", { movie_id: 8 })).toMatchObject({ result: "other_year", film_year: 2019, release_year: 1974 })
     expect(posts).toEqual([])
     await take("Moth Parade Extended Cut 2020 1080p", { movie_id: 8 })
-    expect(posts[0].body.title).toBe("Moth Parade 2019 1080p")
+    expect(posts[0].body.title).toBe("Moth Parade 2019 Extended Cut 1080p")
   })
 
-  it.each(["Moth_Parade_1974_1080p", "Moth-Parade-1974-1080p", "Moth Parade [1974, USA, DVDRip]"])("sees the other year in %s", async (title) => {
+  it.each(["Moth_Parade_1974_1080p", "Moth-Parade-1974-1080p", "Moth Parade [1974, USA, DVDRip]", "Moth Parade 1974 1080p Remastered 2019", "[1974] Moth Parade 1080p"])("sees the other year in %s", async (title) => {
     offers = [offer(title)]
     await look()
     expect(await take(title, { movie_id: 8 })).toMatchObject({ result: "other_year", release_year: 1974 })
@@ -90,9 +90,11 @@ describe("media MCP: a film copy Radarr can't match", () => {
 
   it.each([
     ["Lantern Year 1984", 2020, "Lantern Year 1984 1080p", "Lantern Year 1984 2020 1080p"],
-    ["Lantern Year 1984", 2020, "Lantern.Year.1984.IMAX.2020.1080p", "Lantern Year 1984 2020 1080p"],
-    ["Lantern Year 2049", 2017, "Lantern Year 2049 (IMAX) (2017) 1080p", "Lantern Year 2049 2017 1080p"],
+    ["Lantern Year 1984", 2020, "Lantern.Year.1984.IMAX.2020.1080p", "Lantern Year 1984 2020 IMAX 1080p"],
+    ["Lantern Year 2049", 2017, "Lantern Year 2049 (IMAX) (2017) 1080p", "Lantern Year 2049 2017 (IMAX) 1080p"],
     ["Moth Parade", 2019, "Moth Parade 2019 2023 Remaster", "Moth Parade 2019 Remaster"],
+    ["Moth Parade", 2019, "Moth.Parade.German.DL.2019.1080p.BluRay", "Moth Parade 2019 German.DL 1080p.BluRay"],
+    ["Moth Parade", 2019, "Moth Parade 2160p HDR (2019)", "Moth Parade 2019 2160p HDR"],
   ])("knows %s (%i) by its own title in %s", async (film, year, title, sent) => {
     films[8] = { id: 8, title: film, year }
     offers = [offer(title)]
@@ -123,6 +125,10 @@ describe("media MCP: a film copy Radarr can't match", () => {
     turnDown = ["Waiting for better quality release"]
     later = true
     expect(await take(FERN)).toMatchObject({ result: "held", reasons: turnDown })
+    expect(puts).toEqual([])
+    films[7] = { ...films[7], isAvailable: false, monitored: true, minimumAvailability: "released" }
+    expect(await take(FERN)).toMatchObject({ result: "held", settings_before: { monitored: true, minimumAvailability: "released" } })
+    expect(films[7]).toMatchObject({ minimumAvailability: "announced" })
   })
 
   it("sends a magnet, and an address Radarr doesn't know, as they came", async () => {
