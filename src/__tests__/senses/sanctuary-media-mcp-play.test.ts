@@ -178,6 +178,17 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title })).not.toMatchObject({ playable: true })
     })
 
+    it("goes by a longer name with the number in it before a show of the shorter name", async () => {
+      shows = [show(15, "Reed Kite", 3, { year: 1997 })]; films = [film(16, "Reed Kite the Movie 2000", true, { year: 1999 })]
+      requests = [{ id: 10, title: "Reed Kite", type: "tv", releaseDate: "1997-04-01", media: { tmdbId: 1015, externalServiceId: 15 } }, { id: 9, title: "Reed Kite the Movie 2000", type: "movie", releaseDate: "1999-07-17", media: { tmdbId: 3016, externalServiceId: 16 } }]
+      expect(await mod.mediaRequestStatus({ title: "Reed Kite 2000" })).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
+      expect(await play({ title: "Reed Kite 2000" })).toMatchObject({ playable: true, tmdb_id: 3016 })
+    })
+
+    it.each(["Copper Lane-2025", "Copper_Lane_2025", "Copper Lane/2025"])("%s still finds the show", async (title) => {
+      expect(await play({ title })).toMatchObject({ playable: true, tmdb_id: 1002 })
+    })
+
     it("says a title is requested when the film and the show of that name both are", async () => {
       films = [film(7, "The Glass Ferry", false, { year: 2024 })]; shows = [show(1, "The Glass Ferry", 0, { year: 2024 })]
       requests = [{ id: 9, title: "The Glass Ferry", type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } }, { id: 10, title: "The Glass Ferry", type: "tv", media: { tmdbId: 1001, externalServiceId: 1 } }]

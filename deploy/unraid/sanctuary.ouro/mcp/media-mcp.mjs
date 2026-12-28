@@ -1148,8 +1148,9 @@ async function resolveTarget(a, titled, matches) {
       const name = bareTitle(r.title ?? r.name), own = Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4))
       if (!year) return 0
       if (name === normalizeTitle(a.title)) return yearSetApart(a.title) ? 2 : 0
-      if (!dated.some((x) => name === normalizeTitle(x.title))) return 5
-      return own === year ? 1 : yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year) ? 3 : 4
+      // "Pokemon 2000" is "Pokémon the Movie 2000" before it is a show called "Pokémon".
+      if (!dated.some((x) => name === normalizeTitle(x.title))) return ["prefix", "token"].includes(matchKind(a.title, r.title ?? r.name)) ? 3 : 6
+      return own === year ? 1 : yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year) ? 4 : 5
     }
     // Only titles Jellyseerr already knows about can have a request behind them.
     for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie"))).sort((x, y) => rank(x) - rank(y))) {
@@ -1941,7 +1942,8 @@ async function libraryMatches(a, { library, titled, notes }) {
 
   // People write the year after a title, with or without brackets. Some titles end in one of their own, so that is tried first.
   async function byTitle() {
-    const { title: base, year } = (YEAR_AFTER.test(String(a.title).replace(/[\s?!]+$/u, "")) && shorterTitles(a.title).find((x) => x.year && !x.episode)) || {}
+    const plain = /^(.*[^\s(])[\s(]*((?:19|20)\d\d)\)?\s*$/u.exec(a.title) // "Copper Lane-2025"
+    const { title: base, year } = (YEAR_AFTER.test(String(a.title).replace(/[\s?!]+$/u, "")) && shorterTitles(a.title).find((x) => x.year && !x.episode)) || (plain ? { title: plain[1], year: Number(plain[2]) } : {})
     const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
     const found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
     const itself = found.some((c) => c.match === "exact"), brackets = yearSetApart(a.title)
