@@ -742,12 +742,14 @@ const unspaced = (title) => normalizeTitle(title ?? "").replace(/\bvolume\b/gu, 
 const inOtherLetters = (title) => /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u.test(title)
 const everyLetter = (title) => title.normalize("NFKC").toLowerCase().replace(/ё/gu, "е").replace(/[^\p{L}\p{M}\p{N}]+/gu, "")
 // TMDB calls both shows "The Office", so the country in "The Office (US)" is checked against where it's from.
+// Without brackets it has to be in capitals: "Beneath Us" is a film of its own.
 function withoutItsCountry(asked, countries) {
-  const [, name, given] = /^(.+?)\s+(?:\(\s*)?([a-z]{2}|u\.[sk]\.|usa)(?:\s*\))?\s*$/iu.exec(asked) ?? []
-  const code = given?.replace(/\./gu, "").toUpperCase()
+  const [, name, bracketed, bare] = /^(.+?)\s+(?:\(\s*([A-Za-z]{2}|[Uu]\.[SKsk]\.|[Uu][Ss][Aa])\s*\)|([A-Z]{2}|U\.[SK]\.|USA))\s*$/u.exec(asked) ?? []
+  const code = (bracketed ?? bare)?.replace(/\./gu, "").toUpperCase()
   return name && countries.includes({ UK: "GB", USA: "US" }[code] ?? code) ? name : asked
 }
-function namesOther(asked, title, kind, year, countries = []) {
+// `media` is for a request, where a wrong title costs most: it holds the title to every letter, and knows its other right names.
+function namesOther(asked, title, kind, year, media = null) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
   const latest = new Date().getFullYear() + 2 // the 2049 of "Blade Runner 2049" is no year
@@ -758,10 +760,12 @@ function namesOther(asked, title, kind, year, countries = []) {
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
   const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
   const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
-  return ![...whole, ...whole.map((t) => withoutItsCountry(t, countries))].some((t) => {
-    const key = inOtherLetters(t) || inOtherLetters(title) ? everyLetter : unspaced
-    return key(t) && (key(t) === key(title) || key(t) === key(actual))
-  })
+  const { original, countries = [] } = media ?? {}
+  const names = [title, actual, ...(original ? [original, `${actual} ${original}`, `${original} ${actual}`] : [])]
+  return ![...whole, ...whole.map((t) => withoutItsCountry(t, countries))].some((t) => names.some((name) => {
+    const key = media && (inOtherLetters(t) || inOtherLetters(name)) ? everyLetter : unspaced
+    return key(t) && key(t) === key(name)
+  }))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
@@ -1077,9 +1081,7 @@ export async function mediaRequest(a) {
       human_action_reason: "Nothing was requested. The title for this id could not be verified; check the id and try again." }
     resolvedTitle = title
     resolvedYear = existing.media.year
-    const { original, countries } = existing.media
-    const other = [title, original].every((name) => !name || namesOther(a.title, name, kind, resolvedYear, countries))
-    const differs = other ? `The id is for "${title}", and the title given with it was "${a.title}".` : otherYear(a, existing.media)
+    const differs = namesOther(a.title, title, kind, resolvedYear, existing.media) ? `The id is for "${title}", and the title given with it was "${a.title}".` : otherYear(a, existing.media)
     if (differs) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
       human_action_required: true, human_action_reason: `Nothing was requested. ${differs} Ask which they mean.` }
   }
