@@ -101,6 +101,7 @@ describe("the Butler's tools", () => {
     expect(words()).toContain("mode=get_config&section=servers&keyword=<server name>&output=json")
     expect(words()).toContain("mode=set_config&section=servers&keyword=<server name>&<field>=<new>")
     expect(words()).toContain("&connections=4, not &value=4")
+    expect(words()).toContain("send that too with its current value (&quota=<current>)")
     expect(words()).toContain("Other named sections such as categories use the same pattern.")
     expect(words()).toContain("confirm the exact existing name")
     expect(words()).toContain("URL-encode names and values.")
