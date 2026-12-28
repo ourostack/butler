@@ -2821,13 +2821,15 @@ async function isbnsOf(title, author) {
   const url = `${OPEN_LIBRARY}/search.json?${new URLSearchParams({ title: title.split(/[:(]/u)[0].trim() || title, author, sort: "editions", limit: "10", fields: "title,author_name,isbn" })}`
   const found = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(20_000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
   if (!found) return null
-  const same = (found.docs ?? []).filter((d) => bookMatch({ title: d.title, authors: (d.author_name ?? []).join(" & ") }, title) !== "related" && sameAuthor(author, (d.author_name ?? []).join(" & ")))
-  return [...new Set(same.flatMap((d) => (d.isbn ?? []).filter((n) => /^97[89]\d{10}$/u.test(n))))].sort((x, y) => isbnRank(x) - isbnRank(y)).slice(0, BOOK_LOOK.isbns)
+  // A longer title can be this book with its subtitle, or its workbook, so those come after the exact ones.
+  const isbnsWhere = (match) => (found.docs ?? []).filter((d) => bookMatch({ title: d.title, authors: (d.author_name ?? []).join(" & ") }, title) === match && sameAuthor(author, (d.author_name ?? []).join(" & ")))
+    .flatMap((d) => (d.isbn ?? []).filter((n) => /^97[89]\d{10}$/u.test(n))).sort((x, y) => isbnRank(x) - isbnRank(y))
+  return [...new Set([...isbnsWhere("exact"), ...isbnsWhere("close")])].slice(0, BOOK_LOOK.isbns)
 }
 
 const asShelfBook = (b, authors) => ({ ...b, authors: b.author?.authorName ?? authors?.get(b.authorId)?.authorName ?? "" })
 
-/** The book as Bookshelf can add it: `{ book }`, or `{ close }` with books it may be, or `{ silent }` when a service that would know didn't answer. */
+/** The book as Bookshelf can add it: `{ book }`, or `{ close }` with books it may be, and `silent` when a service that would know didn't answer. */
 async function lookUpBook({ title, author, isbn }) {
   const close = new Map(), until = Date.now() + BOOK_LOOK.forMs
   let failed = false
@@ -2847,13 +2849,12 @@ async function lookUpBook({ title, author, isbn }) {
   for (const n of isbns ?? []) {
     const book = Date.now() < until ? await ask(`isbn:${n}`, BOOK_LOOK.tries, BOOK_LOOK.forMs) : undefined
     if (book) return { book }
-    if (close.size) break
   }
-  if (!isbn && !close.size) {
+  if (!isbn) {
     const book = Date.now() < until ? await ask(`${title} ${author}`, 1, BOOK_LOOK.titleMs) : undefined
     if (book) return { book }
   }
-  return close.size ? { close: [...close.values()] } : { silent: isbns === null || failed || Date.now() >= until }
+  return { ...(close.size ? { close: [...close.values()] } : {}), silent: isbns === null || failed || Date.now() >= until }
 }
 
 // A pack of an audiobook with its booklet is the audiobook.
@@ -2899,7 +2900,7 @@ async function grabBook(a, found) {
   const changed = []
   if (!book) {
     const looked = await lookUpBook({ title: a.title, author: a.author, isbn })
-    if (looked.close) return { result: "which_book", candidates: looked.close.slice(0, 8).map((b) => ({ title: b.title, author: b.authors, released: b.releaseDate?.slice(0, 10) ?? null })), message: "Bookshelf knows these, and none has exactly that title and author. If one is the book, call again with its title and author. Nothing was grabbed." }
+    if (looked.close) return { result: "which_book", candidates: looked.close.slice(0, 8).map((b) => ({ title: b.title, author: b.authors, released: b.releaseDate?.slice(0, 10) ?? null })), message: `${looked.silent ? "Bookshelf found these. The services it looks books up with didn't all answer, so it may know the exact book too." : "Bookshelf knows these, and none has exactly that title and author."} If one is the book, call again with its title and author. If none is, the isbn of a well-known publisher's edition can find it. Nothing was grabbed.` }
     if (!looked.book) return { result: looked.silent ? "book_lookup_unavailable" : "book_not_found", message: `${looked.silent ? "The services Bookshelf looks books up with didn't all answer, so it isn't known whether they have this one. They refuse questions that come too fast: try again in a few minutes." : "Bookshelf doesn't know a book with that title and author."} The isbn of a well-known publisher's edition can find it. Nothing was grabbed.` }
     const root = (await bookshelf("/rootfolder"))?.[0]
     if (!root) return { result: "no_root_folder", message: "Bookshelf has no root folder to file books in. The owner adds one in Bookshelf under Settings > Media Management. Nothing was grabbed.", human_action_required: true }

@@ -103,6 +103,18 @@ describe("media MCP: a book copy found on the indexers", () => {
     expect(terms).toEqual([`isbn:${ISBN}`, `isbn:${ISBN}`, `isbn:${ISBN}`, "isbn:9780900000017"])
   })
 
+  it("looks past a longer title by the same author for the book that was asked for", async () => {
+    const workbook = { title: "The Salt Almanac: The Workbook", foreignBookId: "b2", author }, other = "9780100000014"
+    library.docs = [{ title: workbook.title, author_name: ["Mara Vale"], isbn: [other] }, { title: "The Salt Almanac", author_name: ["Mara Vale"], isbn: ["9781000000016"] }]
+    known = { [`isbn:${other}`]: [{ book: workbook }], "isbn:9781000000016": [{ book: almanac }] }
+    expect(await take()).toMatchObject({ result: "grabbed", book: "The Salt Almanac" })
+    expect(terms).toEqual(["isbn:9781000000016"])
+    books = []; authors = []; library.docs.pop(); known["The Salt Almanac Mara Vale"] = [{ book: almanac }]
+    expect(await take()).toMatchObject({ result: "grabbed", book: "The Salt Almanac" })
+    books = []; authors = []; delete known["The Salt Almanac Mara Vale"]; refusals = 1; mod.BOOK_LOOK.tries = 1; library.docs[0].isbn.push("9780100000021"); known["isbn:9780100000021"] = [{ book: workbook }]
+    expect(await take()).toMatchObject({ result: "which_book", candidates: [{ title: workbook.title }], message: expect.stringContaining("didn't all answer") })
+  })
+
   it.each([
     ["Bird by Bird", "Mara Vale", "X.MP3.with.PDF", "Bird by Bird by Mara Vale (MP3)"],
     ["Salt (A Novel)", "Mara Vale", "X", "Salt (A Novel) by Mara Vale (x)"],
