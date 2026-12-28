@@ -468,10 +468,32 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaRequestStatus({ title: "Salt-Kite" })).toMatchObject({ found: false })
     })
 
-    it("when the look without punctuation fails, nothing is played or said to be never requested", async () => {
-      picky([], () => new Response("{}", { status: 500 }))
-      expect(await play({ title: "Vive-la" })).toMatchObject({ playable: false, reason: "which_title" })
-      expect(JSON.stringify(await mod.mediaRequestStatus({ title: "Salt-Kite" }).catch((e: any) => ({ error: e.code })))).not.toContain("never_requested")
+    describe("when the look without punctuation fails", () => {
+      const failing = () => new Response("{}", { status: 500 })
+
+      it.each([["finds nothing", []], ["finds only another film", [unrelated]], ["finds the longer one", [{ id: 3009, mediaType: "movie", title: "Vive la Fra", mediaInfo: { status: 3 } }]]])("and the first %s, the longer title is offered", async (_, marked) => {
+        picky(marked as any[], failing)
+        expect(await play({ title: "Vive-la" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "Vive-la" })).toMatchObject({ found: false, library_matches: expect.arrayContaining([expect.objectContaining({ title: "Vive la Fra" })]) })
+      })
+
+      it("a title that is here still plays, and one nothing is known about isn't called never requested", async () => {
+        films.push(film(10, "S.W.A.T.", true)); requests.push(longer(33, "S.W.A.T.", "movie", 3010))
+        picky([], failing)
+        expect(await play({ title: "S.W.A.T." })).toMatchObject({ playable: true, title: "S.W.A.T." })
+        await expect(mod.mediaRequestStatus({ title: "Salt-Kite" })).rejects.toThrow()
+      })
+    })
+
+    it.each([["a person", { id: 91, mediaType: "person", name: "Vive La" }, {}], ["a show, when a film is wanted", { id: 92, mediaType: "tv", name: "Vive la" }, { kind: "movie" }]])("%s of that name doesn't stop the look", async (_, hit, more) => {
+      picky([hit])
+      expect(await play({ title: "Vive-la", ...more })).toMatchObject({ playable: false, reason: "which_title" })
+    })
+
+    it("a title in other letters isn't taken for one that shares its number", async () => {
+      films = []; shows = []; alsoFound = []; requests = [longer(31, "Сестра 2", "movie", 3009)]
+      picky()
+      expect(await mod.mediaRequestStatus({ title: "Брат-2" })).toMatchObject({ found: false })
     })
 
     it("a film with no release date is asked about too", async () => {
