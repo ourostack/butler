@@ -329,6 +329,12 @@ describe("media MCP — search_now and blocklist_stalled", () => {
     expect(commands()).toHaveLength(1)
   })
 
+  it("does not treat a one-letter different word as an identity match", async () => {
+    series[0].title = "Silver Lane"
+    expect(await mod.mediaSearchNow({ kind: "series", title: "Silver Lake", service_id: 7 })).toMatchObject({ result: "ambiguous" })
+    expect(calls.filter((c) => c.method !== "GET")).toHaveLength(0)
+  })
+
   it("refuses an ambiguous title without searching", async () => {
     const out = await mod.mediaSearchNow({ kind: "series", title: "Marlo" })
     expect(out.result).toBe("ambiguous")
@@ -2034,6 +2040,11 @@ describe("media MCP — media_fill_missing", () => {
     expect(posts()).toHaveLength(0)
     const same = await mod.mediaFillMissing({ series: "The Kite Show", service_id: 191 }, { nowMs: now })
     expect(same).not.toHaveProperty("result", "ambiguous")
+  })
+
+  it("does not fill when the id's series differs by one letter", async () => {
+    expect(await mod.mediaFillMissing({ series: "The Kite Snow", service_id: 191 }, { nowMs: now })).toMatchObject({ result: "ambiguous" })
+    expect(posts()).toHaveLength(0)
   })
 
   it("matches releases by title, year and season, never by a code alone", () => {

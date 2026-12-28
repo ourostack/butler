@@ -637,13 +637,6 @@ const FROM_EPISODE = new RegExp(`[\\s([-]+(?:${S01E02}(?![a-z\\d])|${FORMAT}).*$
 const NEWEST = "(?:the\\s+)?(?:last|latest|newest|new|next|final)\\s+(?:season|series|episode|ep)|(?:the\\s+)?(?:season|series)\\s+finale"
 const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE = new RegExp(`^(?:${NEWEST})\\s+of\\s+`, "iu")
 const unspaced = (title) => normalizeTitle(title ?? "").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
-function sameWithTypo(a, b) {
-  const left = normalizeTitle(a).split(" "), right = normalizeTitle(b).split(" ")
-  if (left.length < 2 || left.length !== right.length) return false
-  const different = left.map((word, i) => [word, right[i]]).filter(([x, y]) => x !== y)
-  return different.length === 1 && different.every(([x, y]) => x.length >= 3 && y.length >= 4 && x.length <= LONGEST && y.length <= LONGEST
-    && Math.abs(x.length - y.length) <= 1 && !/\d/u.test(x + y) && editDistance(x, y) === 1)
-}
 function namesOther(asked, title, kind, year) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
@@ -655,7 +648,7 @@ function namesOther(asked, title, kind, year) {
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
   const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
   const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
-  return !whole.some((t) => unspaced(t) && (unspaced(t) === unspaced(title) || unspaced(t) === unspaced(actual) || sameWithTypo(t, title)))
+  return !whole.some((t) => unspaced(t) && (unspaced(t) === unspaced(title) || unspaced(t) === unspaced(actual)))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 

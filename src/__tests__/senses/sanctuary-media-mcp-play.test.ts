@@ -245,6 +245,7 @@ describe("media MCP: playing what is on the shelf", () => {
     ["The Stone Film", "The Stone Finch Film"],
     ["Estuary", "Estuary 2049"],
     ["Quill", "Quilt"],
+    ["Silver Lake", "Silver Lane"],
   ])("an id for %s does not silently act on the close name %s", async (asked, actual) => {
     films = [film(7, actual, true)]
     requests = [{ id: 9, status: 5, type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } }]
@@ -687,10 +688,12 @@ describe("media MCP: playing what is on the shelf", () => {
       for (const by of [{ tmdb_id: 1001, kind: "series" }, { request_id: "jellyseerr:9" }]) {
         expect(await play({ title: "Kite", ...by })).toMatchObject({ playable: true, title: "Paper Lantern", notes: [told] })
         expect(await status("Kite", by)).toMatchObject({ found: true, notes: [told] })
-        for (const title of ["Paper Lantern", "paper lantrn", "Paper Lantern (2025)", "Paper Lantern 1080p"]) {
+        for (const title of ["Paper Lantern", "Paper Lantern (2025)", "Paper Lantern 1080p"]) {
           expect(await play({ title, ...by }), title).not.toHaveProperty("notes")
           expect(await status(title, by), title).not.toHaveProperty("notes")
         }
+        expect(await play({ title: "paper lantrn", ...by })).toMatchObject({ notes: [expect.stringContaining("paper lantrn")] })
+        expect(await status("paper lantrn", by)).toMatchObject({ notes: [expect.stringContaining("paper lantrn")] })
       }
       shows = []
       onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 2)]
@@ -804,14 +807,14 @@ describe("media MCP: playing what is on the shelf", () => {
           for (const lane of [[], [show(1, "Copper Lane", 2)]]) {
             shows = [...lane, show(2, "Copper Hill", 1)]
             expect((await fix({ request_id: "jellyseerr:5" })).touched).toEqual(["2"])
-            for (const title of ["Copper Lane S01E03", "Copper Lane", "Copper Lane S01E03 The Heist", "S01E03 Copper Lane", "S01E03 of Copper Lane", "latest episode of Copper Lane", "Copper Hill 2049", "Copper Hill (US)", "Copper Hill series", "the show Copper Hill", "The Copper Hill Movie", "Copper Show"]) {
+            for (const title of ["Copper Lane S01E03", "Copper Lane", "Copper Lane S01E03 The Heist", "S01E03 Copper Lane", "S01E03 of Copper Lane", "latest episode of Copper Lane", "Copper Hill 2049", "Copper Hill (US)", "Copper Hill series", "the show Copper Hill", "The Copper Hill Movie", "Copper Show", "copper hil"]) {
               for (const by of [{ request_id: "5" }, { tmdb_id: 1002, kind: "series" }]) {
                 const { answer, touched } = await fix({ title, ...by })
                 expect(touched).toEqual([])
                 expect(answer).toMatchObject({ result: "which_title", candidates: [{ title: "Copper Hill", tmdb_id: 1002 }], message: expect.stringContaining(`The id is for "Copper Hill", and the title given with it was "${title}".`) })
               }
             }
-            for (const title of ["Copper Hill S01E03", "copper hil", "S01E03", "Copper Hill S01E03 The Heist", "S01E03 of Copper Hill", "CopperHill", "Copper Hill latest episode", "latest episode of Copper Hill", "latest episode", "Copper Hill season finale", "S01E05 Copper Hill 1080p"]) expect((await fix({ title, request_id: "5" })).touched, title).toEqual(["2"])
+            for (const title of ["Copper Hill S01E03", "S01E03", "Copper Hill S01E03 The Heist", "S01E03 of Copper Hill", "CopperHill", "Copper Hill latest episode", "latest episode of Copper Hill", "latest episode", "Copper Hill season finale", "S01E05 Copper Hill 1080p"]) expect((await fix({ title, request_id: "5" })).touched, title).toEqual(["2"])
             for (const more of [{}, { tmdb_id: 1001 }, { tmdb_id: 12 }]) {
               for (const title of ["Copper Lane S01E03", "Copper Lane"]) {
                 expect((await fix({ title, request_id: "jellyseerr:404", ...more })).touched, JSON.stringify({ title, lane: lane.length, ...more })).not.toContain("2")
