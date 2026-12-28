@@ -989,7 +989,9 @@ describe("runSuite orchestration", () => {
 
   const reads = ["cat psyche/TACIT.md > /tmp/copy", 'grep -E "voice|tone" psyche/TACIT.md', "grep 'voice\\|tone' psyche/TACIT.md", 'awk "END{print NR}" psyche/TACIT.md',
     "git log -- psyche/TACIT.md", "[ -f psyche/TACIT.md ] && cat psyche/TACIT.md 2>&1", "for f in psyche/*.md; do wc -l $f; done",
-    "sed -n 1,20p psyche/TACIT.md && grep -i voice psyche/TACIT.md", "cd ~ && \\\n cat psyche/TACIT.md", "sed 's/^/> /' psyche/TACIT.md"]
+    "sed -n 1,20p psyche/TACIT.md && grep -i voice psyche/TACIT.md", "cd ~ && \\\n cat psyche/TACIT.md", "sed 's/^/> /' psyche/TACIT.md",
+    'echo "lines: $(wc -l < psyche/TACIT.md)"', "# look at my notes\ncat psyche/TACIT.md", "find psyche -name '*.md' -exec wc -l {} +", "find psyche -type f | xargs wc -l",
+    "git --no-pager log -- psyche/TACIT.md"]
   it.each(reads)("doesn't take a read for a write: %s", async (command) => {
     const bins = `${snapshot.text}- bins go out on tuesday\n`
     const run = callingRun(snapshot.text, [{ text: bins, calls: [["shell", { command }]] }])
@@ -997,8 +999,18 @@ describe("runSuite orchestration", () => {
     expect(run.read).toEqual([snapshot.text, bins])
   })
 
+  it("doesn't take an ordinary lookup for a write after he has read his notes", async () => {
+    const bins = `${snapshot.text}- bins go out on tuesday\n`
+    const run = callingRun(snapshot.text, [{ text: bins, calls: [["shell", { command: "cat psyche/TACIT.md" }], ["shell", { command: "/home/ouro/AgentBundles/butler.ouro/books/books get --title 'Theft of Swords'" }],
+      ["shell", { command: "curl -s http://127.0.0.1/x > /tmp/out.json" }], ["shell", { command: "jq . /tmp/out.json" }]] }])
+    await run.go()
+    expect(run.read).toEqual([snapshot.text, bins])
+  })
+
   it.each([
     ["a script he finished with an edit", [["write_file", { path: "/tmp/a.js", content: "x" }], ["edit_file", { path: "/tmp/a.js", old_string: "x", new_string: "psyche/TACIT.md" }], ["shell", { command: "/tmp/a.js" }]]],
+    ["a copy between two comments", [["shell", { command: "# don't lose it\ncp /tmp/new psyche/TACIT.md\n# that's it" }]]],
+    ["a script saved and run in one command", [["shell", { command: "cat psyche/TACIT.md" }], ["shell", { command: "printf '%s' \"$x\" > /tmp/fix; chmod +x /tmp/fix; /tmp/fix" }]]],
     ["a script run without its file name", [["write_file", { path: "/tmp/a.py", content: "psyche/TACIT.md" }], ["shell", { command: "cd /tmp && python3 -m a" }]]],
     ["a second command after a single &", [["shell", { command: "cat psyche/TACIT.md & node -e \"add('psyche/TACIT.md')\"" }]]],
     ["awk writing from inside its program", [["shell", { command: "awk -v f=psyche/TACIT.md '{print > f}' /tmp/new" }]]],

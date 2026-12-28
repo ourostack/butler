@@ -1489,20 +1489,20 @@ export function tacitWrites(trace) {
 }
 
 /** Parts of a command that only look. Some of these can also write, so they count only in their reading forms. */
-const ONLY_LOOKS = /^(?:(?:cat|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|ls|stat|du|date|file|less|more|uniq|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:-C\s+\S+\s+)?(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|exec|ok|fprint)))/
+const ONLY_LOOKS = /^(?:(?:cat|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|less|more|uniq|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|ok|fprint|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
 const WRITES_FROM_INSIDE = /\bawk\b.*(?:\bsystem\b|\binplace\b|\bprintf?\b[^}]*[>|])|\bsed\b[^|\n]*["'\/\d$};gpI]w\s+\S/s
 const onlyLooks = (command) => {
   if (WRITES_FROM_INSIDE.test(command)) return false
   const plain = command.replace(/\\\n/g, " ")
+    .replace(/\$\(([^()]*)\)/g, (all, inner) => (onlyLooks(inner) ? "$Q" : all))
     // What is in quotes separates nothing, but double quotes still run what they hold in backticks or $(). One that names the file, or
     // holds a variable, keeps a $, so a redirect to it is never taken for a copy kept elsewhere.
-    .replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => (quoted[0] === '"' && /`|\$\(/.test(quoted) ? "`" : /\$|tacit|psyche/i.test(quoted) ? "$Q" : "Q"))
+    .replace(/(?<!\S)#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => (quoted[0] === "#" ? "" : quoted[0] === '"' && /`|\$\(/.test(quoted) ? "`" : /\$|tacit|psyche/i.test(quoted) ? "$Q" : "Q"))
     .replace(/\d?>&\d|[&\d]?>\s*\/dev\/null/g, "")
     .replace(/\d?>>?\s*([\w.\/~-]+)(?=[\s;|&)]|$)/g, (all, to) => (/tacit|psyche/i.test(to) ? all : ""))
-  return !/[>`]|[$<]\(/.test(plain) && plain.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^(?:(?:if|then|elif|else|while|do|!|\{|\()\s+)+/, "")).filter(Boolean).every((part) => ONLY_LOOKS.test(part))
+  return !/[>`]|[$<]\(/.test(plain) && plain.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^(?:(?:if|then|elif|else|while|do|!|\{|\(|xargs(?:\s+-\S+)*)\s+)+/, "")).filter(Boolean).every((part) => ONLY_LOOKS.test(part))
 }
-/** An interpreter, or a file run by its path. */
-const RUNS_CODE = /(?:^|[\s;|&(\/])(?:node|python[\d.]*|perl|ruby|php|sh|bash|zsh|source|eval|xargs)(?=\s|$)|(?:^|[;|&(\n])\s*(?:\.{1,2}|~)?\/\S/
+const RUNS_CODE = /(?:^|[\s;|&(\/])(?:node|python[\d.]*|perl|ruby|php|sh|bash|zsh|source|eval|xargs)(?=\s|$)/
 
 /**
  * Shell commands that may have written TACIT in a way `tacitWrites` can't read, such as a one-line node script or a script he saved
@@ -1515,9 +1515,12 @@ export function possibleTacitWrites(trace) {
     const file = /^(write_file|edit_file)$/.test(entry.name) ? filePathOf(entry.args) : ""
     if (file && !WROTE_TACIT.test(file)) saved.push(file.split("/").at(-1))
     const command = entry.name === "shell" ? commandOf(entry.args) : ""
-    for (const [, kept] of command.matchAll(/>>?\s*["']?([\w.\/~-]+)/g)) if (kept !== "/dev/null") saved.push(kept.split("/").at(-1))
+    const uses = command.replace(/>>?\s*["']?([\w.\/~-]+)/g, (_, kept) => {
+      if (kept !== "/dev/null") saved.push(kept.split("/").at(-1))
+      return ""
+    })
     if (!command || SHELL_WROTE_TACIT.test(command) || onlyLooks(command)) return []
-    if (!/tacit|psyche/i.test(command) && !RUNS_CODE.test(command) && !saved.some((script) => script && command.includes(script))) return []
+    if (!/tacit|psyche/i.test(command) && !RUNS_CODE.test(command) && !saved.some((script) => script && uses.includes(script))) return []
     return [{ kind: "shell", added: [], dropped: [], text: bare(command), canDrop: true }]
   })
 }
