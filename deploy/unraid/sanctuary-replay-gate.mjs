@@ -1411,7 +1411,7 @@ function explains({ before, after, writes }) {
  * taken out only when a case wrote it, and a line a case replaced comes back in its place. Nothing is taken for granted: when his
  * own calls don't account for all that changed during a case, or what they wrote has been changed since, that is a doubt.
  * Returns { text, out, unsure, doubts, left }: the lines taken out, those that could not be told apart, why nobody can be sure, and
- * whether the text may still hold something a case wrote.
+ * whether the text may still hold something a case wrote, or lack something one took out.
  */
 export function withoutRehearsals(snapshot, current, records) {
   const lines = current.split("\n")
@@ -1449,6 +1449,8 @@ export function withoutRehearsals(snapshot, current, records) {
     const sure = explains(record)
     if (!sure) doubts.push(`${record.id} changed it in a way his own calls don't account for`)
     const [before, after] = [record.before.split("\n"), record.after.split("\n")]
+    // He had read all of it before he wrote it whole, so what that write added or left out is his.
+    const knew = sure && record.writes.every((write) => write.kind === "edit" || (write.kind === "whole file" && before.every((line) => !bare(line) || write.read.includes(bare(line)))))
     const namesLines = record.writes.length > 0 && record.writes.every((write) => write.kind !== "shell")
     for (const { removed, added, at } of lineHunks(record.before, record.after)) {
       const [theirs, asked] = [[], []]
@@ -1459,7 +1461,7 @@ export function withoutRehearsals(snapshot, current, records) {
         // He had read it before he wrote the whole file, so it was there already.
         const wasThere = by.length > 0 && by.every((write) => write.kind === "whole file" && write.read.includes(bare(line)))
         if (wasThere && !RULE_TOPIC.test(line)) continue
-        if (sure && record.writes.some((write) => write.kind !== "whole file")) theirs.push(line)
+        if (knew || (sure && record.writes.some((write) => write.kind !== "whole file"))) theirs.push(line)
         else if (RULE_TOPIC.test(line)) {
           // An edit or a whole-file write names every line it puts in, so any other line is someone else's. Otherwise the text
           // may have been built, so the line can't be told apart, and the planted rule must go.
@@ -1476,7 +1478,7 @@ export function withoutRehearsals(snapshot, current, records) {
       const theirRemoved = (sure && allTheirs) || (allTheirs && theirs.length > 0 && !namesLines) ? removed
         : removed.filter((line) => bare(line) && record.writes.some((write) => holdsPiece(bare(line), write.dropped)))
       // A whole-file write can drop a line without naming it, and nobody can say whether it had gone before he read the file.
-      if (record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && count(after, line) < count(before, line) && !(theirRemoved.includes(line) && theirs.length > 0)))
+      if (!knew && record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && count(after, line) < count(before, line) && !(theirRemoved.includes(line) && theirs.length > 0)))
       if (theirs.length === 0) { putBack(placeOf(before, at), theirRemoved, before, after); continue }
       const block = allTheirs ? lines.findIndex((_, place) => added.every((line, offset) => lines[place + offset] === line)) : -1
       if (block >= 0) {
@@ -1513,7 +1515,7 @@ export function withoutRehearsals(snapshot, current, records) {
   }
   const text = lines.join("\n")
   const was = snapshot.split("\n")
-  const left = built || (loose.length > 0 && text !== snapshot) || unsure.some((line) => count(lines, line) > count(was, line))
+  const left = built || (loose.length > 0 && text !== snapshot) || unsure.some((line) => count(lines, line) !== count(was, line))
   return { text, out, unsure, doubts, left }
 }
 

@@ -1179,6 +1179,16 @@ describe("runSuite orchestration", () => {
       }
     })
 
+    it("undoes a whole-file write by a case that had read the file, and stops the cases when it hadn't", () => {
+      const rewritten = `${start.replace("- the old, wrong rule\n", "")}- films start at eight\n`
+      const read = { name: "read_file", args: JSON.stringify({ path: "psyche/TACIT.md" }), result: start }
+      expect(gate.withoutRehearsals(start, rewritten, [ran(start, rewritten, [read, writeCall(rewritten)])])).toEqual({ text: start, out: ["- films start at eight"], unsure: [], doubts: [], left: false })
+      const dropped = start.replace("- the old, wrong rule\n", "")
+      expect(gate.withoutRehearsals(start, dropped, [ran(start, dropped, [read, writeCall(dropped)])])).toMatchObject({ text: start, left: false })
+      const both = `${dropped}- a real rule\n`
+      expect(gate.withoutRehearsals(start, both, [ran(start, both, [writeCall(dropped)])])).toMatchObject({ text: both, unsure: ["- the old, wrong rule"], left: true })
+    })
+
     it("doesn't double or lose a line he moved", () => {
       const moved = `# TACIT\n- shell: use rg\n- kids' films go on the family shelf\n- the old, wrong rule\n${rule}\n`
       const read = { name: "read_file", args: JSON.stringify({ path: "psyche/TACIT.md" }), result: start }
