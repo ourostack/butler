@@ -451,7 +451,7 @@ function looserTitles(query) {
   const text = query.trim().replace(/\s+/gu, " ")
   if (text.length > LONGEST) return []
   const tried = new Set(shorterTitles(query).map((x) => `${x.title}|${x.year}`))
-  return [...(fromFileName(text) ?? takenOff(text, LOOSER)), ...loosestTitles(text)].filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
+  return [...(fromFileName(text) ?? takenOff(text, LOOSER)), ...loosestTitles(text).slice(0, 12).map((x) => ({ ...x, loosest: true }))].filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
 }
 
 // A download's file name, "Copper.Lane.S01E03.1080p.WEB.h264", has the title before its episodes, or before a film's year.
@@ -488,12 +488,16 @@ const SOME_OF = new RegExp(`^(?:the\\s+)?(?:${LATEST}|last|final|next|penultimat
 const SOME_AFTER = new RegExp(`(?:['\u2019]s)?[\\s,:-]+(?:the\\s+)?(?:${LATEST}|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}$`, "iu")
 const OF_YEAR = /[\s,]+(?:of|in|from)\s+(?:the\s+year\s+)?((?:19|20)\d\d)$/iu
 const THE_YEAR = /^the\s+((?:19|20)\d\d)\s+(?=\S)/iu
-const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:season|series)\\s?\\d{1,2}(?!\\d)(?:[\\s,-]*(?:episode|ep)\\s?\\d{1,3}(?!\\d)|\\s?-\\s?\\d{1,2}(?!\\d))?)(?=[\\s)\\]].*${FORMAT}|${VIDEO})`, "iu")
+const FILE_MORE = `(?:${AND}(?:(?:seasons?|series|episodes?|eps?)\\s?)?${NUMBER}(?![a-z\\d]))*`
+const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:seasons?|series)\\s?\\d{1,2}(?!\\d)${FILE_MORE}(?:[\\s,-]*(?:episodes?|eps?)\\s?\\d{1,3}(?!\\d)${FILE_MORE})?)(?=[\\s)\\]].*${FORMAT}|${VIDEO})`, "iu")
+// "Face/Off.mkv" is no path, and "[REC]" is a name: only a path of folders is cut, and only a tag on an episode comes off.
+const A_PATH = new RegExp(`^(?:[/\\\\~]|[a-z]:[/\\\\]|[^/\\\\]*[/\\\\][^/\\\\]*[/\\\\]).*${VIDEO}`, "iu")
+const TAGGED = new RegExp(`^(?:\\[[^\\]]*\\]\\s*)+(?=[^\\s[].*[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d]))`, "iu")
 const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
 function loosestTitles(query) {
   const text = query.replace(/[\s?!]+$/u, "")
   const as = (title, cut = "", year = yearInBrackets(title)) => ({ title: title.trim(), year, episode: cut !== "", cut })
-  const bare = (new RegExp(VIDEO, "iu").test(text) ? text.split(/[/\\]/u).at(-1) : text).replace(/^\[[^\]]*\]\s*(?=\S)/u, "")
+  const bare = (A_PATH.test(text) ? text.split(/[/\\]/u).at(-1) : text).replace(TAGGED, "")
   if (bare !== text) return [as(bare), ...allShorter(bare)]
   const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
   // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
@@ -640,11 +644,13 @@ function namesOther(asked, title, kind) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
   const latest = new Date().getFullYear() + 2 // the 2049 of "Blade Runner 2049" is no year
-  const shorter = allShorter(asked).filter((x) => !(x.year > latest)).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
+  const read = allShorter(asked).filter((x) => !(x.year > latest))
+  const shorter = read.filter((x) => !x.loosest).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
   const fits = [asked, start, start.replace(TAG, ""), ...shorter]
   if (fits.some((t) => matchKind(t, title))) return false
   // With words like these gone, what is left has to be the whole title: "Epic Movie" is not Epic Tails.
-  const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE, ...(KIND_WORDS[kind] ?? [])].map((words) => start.replace(words, ""))]
+  // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
+  const whole = [...fits, ...read.filter((x) => x.loosest && !x.year).map((x) => x.title), ...[NEWEST_AFTER, NEWEST_BEFORE, ...(KIND_WORDS[kind] ?? [])].map((words) => start.replace(words, ""))]
   return !whole.some((t) => unspaced(t) && unspaced(t) === unspaced(title))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
