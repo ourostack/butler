@@ -95,8 +95,8 @@ describe("the Butler's tools", () => {
       fs.writeFileSync(file, broken)
       expect(words()).toBe(none)
     }
-    fs.writeFileSync(file, JSON.stringify({ unmanic: { url: "http://media.lan:8888" }, sonarr: { url: "http://127.0.0.1:8989", apiKey: "hush" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" } }))
-    expect(words()).toContain(` ${file} has the url and apiKey (or password) of deluge, sonarr. Never print`)
+    fs.writeFileSync(file, JSON.stringify({ unmanic: { url: "http://media.lan:8888" }, sonarr: { url: "http://owner:hush@127.0.0.1:8989/tv?apikey=hush", apiKey: "hush" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" } }))
+    expect(words()).toContain(` The owner connected deluge at http://127.0.0.1:8112, sonarr at http://127.0.0.1:8989/tv. ${file} has the apiKey (or password) of each. Never print`)
     expect(words()).toContain("Unmanic needs no key: http://media.lan:8888.")
     const example = words().slice(words().indexOf("KEY="), words().indexOf(" Unmanic needs"))
     expect(spawnSync("bash", ["-c", `${example}; printf %s "$KEY"`], { encoding: "utf8" }).stdout).toBe("hush")
@@ -105,7 +105,7 @@ describe("the Butler's tools", () => {
     vi.spyOn(identity, "getAgentRoot").mockReturnValue(agentRoot)
     const relationship = input({ channel: "telegram", relationshipScoped: true, core: [shell], context: { agentName: "butler", relationshipAuthorization: { profileId: product.relationships!.owner, advertisedToolNames: [] } } })
     for (const turn of [input({ core: [shell] }), relationship]) {
-      expect(selectButlerTools(turn).find((definition) => definition.tool.function.name === "shell")?.tool.function.description).toContain("of deluge, sonarr. Never print")
+      expect(selectButlerTools(turn).find((definition) => definition.tool.function.name === "shell")?.tool.function.description).toContain("The owner connected deluge at ")
     }
   })
 
