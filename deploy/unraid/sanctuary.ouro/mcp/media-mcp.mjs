@@ -705,8 +705,8 @@ function titlesWithin(query, items) {
   const said = normalizeTitle(query).split(" ")
   const about = (w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || AROUND.has(w) || JOINERS.has(w) || A_NUMBER.test(w)
   const slip = (q, t) => q.length >= 5 && t.length >= 5 && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
-  // "Copper Lane: Red Moon" is a title of its own, unless what follows only speaks of episodes or a kind.
-  const [, before, after] = /^(.+?):\s+(\S.*)$/u.exec(query) ?? [], ownName = after && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w)) ? normalizeTitle(before).split(" ").length : 0
+  // "Copper Lane: Red Moon" is a title of its own, unless what follows speaks of episodes, a kind or a copy.
+  const [, before, after] = /^(.+?):\s+(\S.*)$/u.exec(query) ?? [], ownName = after && !COPY_LAST.test(` ${after}`) && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
   const found = []
   for (const item of items) {
     const main = /^(.+?)(?::\s|\s[\u2013\u2014-]\s)/u.exec(item.title ?? "")?.[1]
@@ -727,7 +727,7 @@ function titlesWithin(query, items) {
   }
   // A slip counts for less only where the same words are a title as they are: "Coper Lane Christmas special" may be Copper Lane or Lane Christmas.
   const exact = found.filter((x) => x.exact), sure = [...exact, ...found.filter((x) => !x.exact && !exact.some((y) => y.at <= x.at && y.end >= x.end))]
-  return sure.filter((x) => !sure.some((y) => y.name !== x.name && ` ${y.name} `.includes(` ${x.name} `)))
+  return sure.filter((x) => !sure.some((y) => y.name !== x.name && (y.exact || !x.exact) && ` ${y.name} `.includes(` ${x.name} `)))
 }
 
 /**

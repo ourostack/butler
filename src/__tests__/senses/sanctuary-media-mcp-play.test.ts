@@ -945,6 +945,9 @@ describe("media MCP: playing what is on the shelf", () => {
         expect((await play({ title: "Watch Copper Lane pilot" })).candidates).toMatchObject([{ title: "Watch Copper Lane" }])
         shows = [show(1, "Copper Lane", 2), show(2, "Lane Christmas", 2)]
         expect((await play({ title: "Coper Lane Christmas special" })).candidates.map((c: any) => c.title).sort()).toEqual(["Copper Lane", "Lane Christmas"])
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane Christmass", 2)]
+        expect((await play({ title: "Copper Lane Christmas special" })).candidates.map((c: any) => c.title)).toContain("Copper Lane")
+        for (const title of ["episodio pilota di Copper Lane: S01E02", "episodio pilota di Copper Lane: 4k"]) expect((await play({ title })).candidates).toMatchObject([{ title: "Copper Lane" }])
       })
 
       it("play lists a show once when it has no TMDB id and its overview has its name", async () => {
