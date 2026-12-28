@@ -336,7 +336,7 @@ describe("media MCP: playing what is on the shelf", () => {
       it("doesn't say never requested when the search without the year fails", async () => {
         const answers = globalThis.fetch
         vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/search?query=Tin%20Compass&") ? json({}, 500) : answers(url, init)))
-        await expect(mod.mediaRequestStatus({ title: "Tin Compass 1927" })).rejects.toThrow("500")
+        expect(await mod.mediaRequestStatus({ title: "Tin Compass 1927" })).toMatchObject({ found: false, reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" }, notes: [expect.stringContaining("500")] })
       })
     })
 
@@ -810,7 +810,7 @@ describe("media MCP: playing what is on the shelf", () => {
     films = [film(7, "Glass Orchard", false)]
     down = ["seerr"]
     expect(await mod.mediaRequestStatus({ tmdb_id: 3007 })).toMatchObject({ found: true, request: { jellyseerr_status: "unknown" } })
-    await expect(mod.mediaRequestStatus({ tmdb_id: 4 })).rejects.toThrow("jellyseerr returned 503")
+    expect(await mod.mediaRequestStatus({ tmdb_id: 4 })).toMatchObject({ found: false, reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" }, notes: [expect.stringContaining("503")] })
     down = ["radarr"]
     expect(await mod.mediaDiagnoseAndFix({ tmdb_id: 3007 })).toMatchObject({ result: "no_such_request", next: null, before: { diagnosis: { stuck_reason: "library_unreadable" }, notes: [expect.stringContaining("library_unavailable")] } })
     down = ["sonarr"]
@@ -1605,7 +1605,7 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "no_matching_request", diagnosis: { stuck_reason: "library_unreadable" } })
       expect((await status("Paper Lantern S01E02")).reason).not.toBe("only_in_jellyfin")
       down = ["seerr"]; shows = []
-      await expect(status(undefined as any, { tmdb_id: 1001 })).rejects.toThrow(/jellyseerr/iu)
+      expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "requests_unavailable", library_matches: [{ title: "Paper Lantern" }], notes: [expect.stringContaining("Jellyseerr")] })
       down = []
       requests = [{ id: 5, type: "tv", status: 1, media: { tmdbId: 1001 } }]
       expect(await status("Paper Lantern S01E02")).toMatchObject({ found: true, request: { id: "jellyseerr:5" }, episode_asked: "S01E02 of Paper Lantern is on the shelf." })

@@ -1095,7 +1095,24 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(status.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
         expect(status.reason).not.toBe("no_matching_request")
         expect(status.diagnosis.stuck_reason).not.toBe("never_requested")
+        expect(await mod.mediaDiagnoseAndFix({ title: "nothing known" })).toMatchObject({ result: "requests_unavailable", next: null })
         await expect(mod.mediaRequestStatus({ request_id: "jellyseerr:42" })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
+      })
+
+      it("keeps an id lookup failure when the title search answers with nothing", async () => {
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/search?") && url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
+        for (const id of [{ tmdb_id: 123 }, { request_id: "jellyseerr:42" }]) {
+          expect(await mod.mediaRequestStatus({ title: "nothing known", ...id })).toMatchObject({ reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" } })
+        }
+      })
+
+      it("reports an incomplete year search even when the library has a close title", async () => {
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/search?query=Kite%202019") ? json({ results: [] }) : base(url, init)))
+        const out = await mod.mediaRequestStatus({ title: "Kite 2019", kind: "movie" })
+        expect(out.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
+        expect(JSON.stringify(out)).not.toContain("never_requested")
       })
 
       it("stops waiting for a hanging Jellyseerr and returns library results", async () => {
