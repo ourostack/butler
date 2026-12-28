@@ -1098,15 +1098,21 @@ async function resolveTarget(a, titled) {
   }
   if (a.title) {
     const body = await seerr("/search", { query: { query: a.title, page: 1 } })
+    const year = allShorter(a.title).find((x) => x.year && !x.episode)?.year
+    const candidates = year ? await titled().catch(() => []) : null
+    const exact = candidates?.filter((c) => c.match === "exact") ?? []
+    if (exact.length > 1) return null
     // Only titles Jellyseerr already knows about can have a request behind them.
-    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")))) {
+    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie"))
+      && (exact[0]?.tmdb_id ? exact[0].tmdb_id === r.id && exact[0].kind === (r.mediaType === "tv" ? "series" : "movie")
+        : !year || Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4)) === year || String(r.title ?? r.name ?? "").toLowerCase() === a.title.trim().toLowerCase()))) {
       const found = await findExistingRequest(pick.id, pick.mediaType === "tv" ? "series" : "movie")
       if (found?.hasRequest) return found
     }
     // Jellyseerr's own search missed it: try the partial/typo-tolerant library
     // match, and follow its best candidate back to a request by TMDB id.
-    const candidates = await titled().catch(() => [])
-    const best = candidates.find((c) => c.tmdb_id && c.match === "exact") ?? candidates.find((c) => c.tmdb_id && c.match !== "other_year")
+    const matches = candidates ?? await titled().catch(() => [])
+    const best = matches.find((c) => c.tmdb_id && c.match === "exact") ?? matches.find((c) => c.tmdb_id && c.match !== "other_year")
     if (best) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
       if (found?.hasRequest) return found
@@ -1885,6 +1891,11 @@ async function libraryMatches(a, { library, titled, notes }) {
   async function byTitle() {
     const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
     const found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
+    const bracketed = yearInBrackets(a.title) && shorterTitles(a.title).find((x) => x.year && !x.episode)
+    if (bracketed) {
+      const dated = await titledYear(bracketed.title, bracketed.year)
+      if (dated.some((c) => c.match === "exact" && c.year === bracketed.year)) return dated
+    }
     if (found.some((c) => c.match === "exact")) return found
     let near = found
     if (shorterTitles(a.title).some((x) => x.episode)) return near

@@ -46,7 +46,7 @@ describe("media MCP: playing what is on the shelf", () => {
         return json({ Items: onJellyfin.filter((j) => asked.get("IncludeItemTypes")!.includes(j.Type) && j.Name.toLowerCase().includes(words)).map(given) })
       }
       if (host === "seerr") {
-        if (at === "/search") return json({ results: requests.filter((r) => !seerrNeedsWords || (r.title ?? "").toLowerCase().includes((asked.get("query") ?? "").toLowerCase())).map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })).concat(alsoFound) })
+        if (at === "/search") return json({ results: requests.filter((r) => !seerrNeedsWords || (r.title ?? "").toLowerCase().includes((asked.get("query") ?? "").toLowerCase())).map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 }, title: r.title, releaseDate: r.releaseDate })).concat(alsoFound) })
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
         if (!mine) return json({}, type === "request" ? 404 : 500) // as Jellyseerr says it doesn't know an id
@@ -122,6 +122,28 @@ describe("media MCP: playing what is on the shelf", () => {
       seerrNeedsWords = true
       requests = [{ id: 9, title: "Tin Compass", status: 2, type: "movie", media: { tmdbId: 3008, externalServiceId: 8 } }]
       expect(await mod.mediaRequestStatus({ title: "Tin Compass (2024)" })).toMatchObject({ found: true, request: { id: "jellyseerr:9", radarr_id: 8 }, file: { on_shelf: true } })
+    })
+
+    it("treats a bracketed year as a qualifier when another title ends in that number", async () => {
+      expect(await mod.mediaRequestStatus({ title: "Orbit (2024)" })).toMatchObject({ found: true, request: { radarr_id: 10 } })
+      expect(await play({ title: "Orbit (2024)" })).toMatchObject({ playable: true, tmdb_id: 3010 })
+    })
+
+    it("does not mistake the next year's request for the one named", async () => {
+      requests = [
+        { id: 10, title: "The Glass Ferry", type: "tv", media: { tmdbId: 1001, externalServiceId: 1 } },
+        { id: 9, title: "The Glass Ferry", type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } },
+      ]
+      expect(await mod.mediaRequestStatus({ title: "The Glass Ferry 2024" })).toMatchObject({ found: true, request: { id: "jellyseerr:9", kind: "movie", radarr_id: 7 } })
+    })
+
+    it("checks Jellyseerr's year when neither release is in the library", async () => {
+      films = []; shows = []; onJellyfin = []
+      requests = [
+        { id: 10, title: "The Glass Ferry", type: "movie", releaseDate: "2025-01-01", media: { tmdbId: 3010 } },
+        { id: 9, title: "The Glass Ferry", type: "movie", releaseDate: "2024-01-01", media: { tmdbId: 3007 } },
+      ]
+      expect(await mod.mediaRequestStatus({ title: "The Glass Ferry 2024" })).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
     })
   })
 
