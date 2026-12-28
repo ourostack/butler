@@ -433,6 +433,17 @@ describe("media MCP: playing what is on the shelf", () => {
 
     const notes = (x: any) => (x.notes ?? []).join(" ")
 
+    it.each(["Vive la?", "Vive-la", "Vive.la"])("%s: asks, with a Jellyseerr that finds nothing for it as it is written", async (title) => {
+      const all = [requests, alsoFound], real = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        const query = new URL(url).searchParams.get("query")
+        ;[requests, alsoFound] = query && /[^\w\s]/u.test(query) ? [[], []] : all
+        try { return await real(url, init) } finally { [requests, alsoFound] = all }
+      })
+      expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title: "Vive la Fra" })] })
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
+    })
+
     it("a film with no release date is asked about too", async () => {
       delete alsoFound[0].releaseDate
       expect(await play({ title: "Vive la (2010)" })).toMatchObject({ playable: false, reason: "which_title" })

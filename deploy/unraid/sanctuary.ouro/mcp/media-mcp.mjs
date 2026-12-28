@@ -1525,7 +1525,10 @@ const releasedIn = (r) => Number(String(r.releaseDate ?? r.firstAirDate ?? "").s
 async function searchRequests(title) {
   const ask = async (query, timeoutMs) => (await seerr("/search", { query: { query, page: 1 }, timeoutMs }))?.results ?? []
   const dated = datedNames(title).filter((x) => !/[([{][^)\]}]*$/u.test(x.title))
-  const results = await ask(title).catch((e) => { if (e.code !== "jellyseerr_http_400" || !dated.length) throw e; return [] })
+  let results = await ask(title).catch((e) => { if (e.code !== "jellyseerr_http_400" || !dated.length) throw e; return [] })
+  // "Vive la?" and "Vive.la" can find nothing where "Vive la" does, and then a longer title here would be taken for it.
+  const plain = title.replace(/['\u2019]/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()
+  if (!results.length && plain && plain !== title.trim()) results = await ask(plain, SHORTER_SEARCH_MS).catch(() => [])
   const added = new Set(), guesses = new Set(), names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
   // "Blade Runner 2049" is a name of its own.
   if (!names.length || (!yearSetApart(title) && results.some((r) => normalizeTitle(r.title ?? r.name) === normalizeTitle(title)))) return { results, added, guesses, missed: null }
