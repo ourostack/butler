@@ -1274,7 +1274,10 @@ async function resolveTarget(a, titled, matches, passed = []) {
 }
 
 const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
-const withPassed = (near, passed) => [...near.slice(0, 10 - passed.length), ...passed.filter((p) => !near.some((c) => sameTmdb(c, p)))]
+function withPassed(near, passed) {
+  const kept = near.slice(0, 10 - passed.length)
+  return [...kept, ...passed.filter((p) => !kept.some((c) => sameTmdb(c, p)))]
+}
 
 const once = (fn) => { let made; return () => (made ??= fn()) }
 
