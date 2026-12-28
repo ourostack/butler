@@ -1252,6 +1252,47 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(posts).toEqual(Array(2).fill({ mediaType: "movie", mediaId: 43 }))
     })
 
+    it("requests a title by its original name, and a show by its id without a kind", async () => {
+      const base = (globalThis as any).fetch
+      const details: any = {
+        "/movie/44": { title: "Paper Lantern", originalTitle: "La Linterna de Papel", releaseDate: "2011-01-01" },
+        "/tv/44": { name: "Tin Harbour", originalName: "錫の港", firstAirDate: "2017-01-01" },
+        "/movie/45": { title: "Cedar Uncle 2", originalTitle: "Кедр 2", releaseDate: "2014-01-01" },
+        "/movie/46": { title: "Клён 2", originalTitle: "Клён 2", releaseDate: "2014-01-01" },
+      }
+      const posts: any[] = []
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        const detail = details[url.replace("http://seerr/api/v1", "")]
+        if (detail) return json(detail)
+        if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+          posts.push(JSON.parse(init.body))
+          return json({ id: 12, status: 2, media: {} })
+        }
+        return base(url, init)
+      })
+
+      const film = { resolved: true, title: "Paper Lantern", kind: "movie" }
+      const show = { resolved: true, title: "Tin Harbour", kind: "series" }
+      expect(await mod.mediaRequest({ tmdb_id: 44, kind: "movie", title: "La Linterna de Papel" })).toMatchObject(film)
+      expect(await mod.mediaRequest({ tmdb_id: 44, kind: "series", title: "錫の港" })).toMatchObject(show)
+      expect(await mod.mediaRequest({ tmdb_id: 44, title: "Paper Lantern" })).toMatchObject(film)
+      expect(await mod.mediaRequest({ tmdb_id: 44, title: "Tin Harbour" })).toMatchObject(show)
+      expect(await mod.mediaRequest({ tmdb_id: 44, title: "Season 2" })).toMatchObject(show)
+      expect(await mod.mediaRequest({ tmdb_id: 44, kind: "series", title: "錫の港 Season 2" })).toMatchObject(show)
+      for (const title of ["Кедр 2", "Кедр 2 (2014)"]) expect(await mod.mediaRequest({ tmdb_id: 45, kind: "movie", title })).toMatchObject({ resolved: true, title: "Cedar Uncle 2" })
+      expect(await mod.mediaRequest({ tmdb_id: 46, kind: "movie", title: "Клен 2" })).toMatchObject({ resolved: true, title: "Клён 2" })
+      expect(posts.map((p) => p.mediaType)).toEqual(["movie", "tv", "movie", "tv", "tv", "tv", "movie", "movie", "movie"])
+
+      for (const a of [{ title: "La Linterna de Papel 1999" }, { title: "Copper Lane" }, { title: "Tin Harbour", kind: "movie" }]) {
+        expect(await mod.mediaRequest({ tmdb_id: 44, ...a })).toMatchObject({ resolved: false, reason: "which_title", title: "Paper Lantern" })
+      }
+      for (const title of ["Ветер 2", "Старый Кедр 2", "Кедр 2 (2009)"]) {
+        expect(await mod.mediaRequest({ tmdb_id: 45, kind: "movie", title })).toMatchObject({ resolved: false, reason: "which_title", title: "Cedar Uncle 2" })
+      }
+      expect(await mod.mediaRequest({ tmdb_id: 46, kind: "movie", title: "Ветер 2" })).toMatchObject({ resolved: false, reason: "which_title" })
+      expect(posts).toHaveLength(9)
+    })
+
     it("media_search reports lookup candidates when nothing is in the library", async () => {
       lookups.series = [{ title: "Zebra Show", tvdbId: 3 }]
       const base = (globalThis as any).fetch

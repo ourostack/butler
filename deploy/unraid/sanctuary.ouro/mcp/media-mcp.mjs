@@ -844,6 +844,14 @@ const FROM_EPISODE = new RegExp(`[\\s([-]+(?:${S01E02}(?![a-z\\d])|${FORMAT}).*$
 const NEWEST = "(?:the\\s+)?(?:last|latest|newest|new|next|final)\\s+(?:season|series|episode|ep)|(?:the\\s+)?(?:season|series)\\s+finale"
 const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE = new RegExp(`^(?:${NEWEST})\\s+of\\s+`, "iu")
 const unspaced = (title) => normalizeTitle(title ?? "").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
+// normalizeTitle leaves only the 2 of "Брат 2", so names in another script are compared letter for letter.
+const inAnotherScript = (title) => /(?!\p{Script=Latin})\p{L}/u.test(title)
+const letters = (title) => title.normalize("NFKC").toLowerCase().replace(/ё/gu, "е").replace(/[^\p{L}\p{M}\p{N}]+/gu, "") // Russian is often typed without the ё
+function sameName(a, b) {
+  if (!unspaced(a) || unspaced(a) !== unspaced(b)) return false
+  if (inAnotherScript(a) && inAnotherScript(b)) return letters(a) === letters(b)
+  return inAnotherScript(a) === inAnotherScript(b) || /[a-z]/u.test(unspaced(a))
+}
 function namesOther(asked, title, kind, year) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
@@ -855,7 +863,7 @@ function namesOther(asked, title, kind, year) {
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
   const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
   const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
-  return !whole.some((t) => unspaced(t) && (unspaced(t) === unspaced(title) || unspaced(t) === unspaced(actual)))
+  return !whole.some((t) => sameName(t, String(title)) || sameName(t, actual))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
@@ -1136,7 +1144,7 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false) {
       createdAt: latest?.createdAt ?? null,
       type: k === "series" ? "tv" : "movie",
       media: { ...info, tmdbId, title: detail.title ?? detail.name ?? null,
-        ...(includeUnrequested ? { year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null } : {}) },
+        ...(includeUnrequested ? { originalTitle: detail.originalTitle ?? detail.originalName ?? null, year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null } : {}) },
       hasRequest: requests.length > 0,
     }
   }
@@ -1172,14 +1180,21 @@ export async function mediaRequest(a) {
     resolvedYear = Number((pick.releaseDate ?? pick.firstAirDate ?? "").slice(0, 4)) || null
   }
 
-  const existing = await findExistingRequest(tmdbId, kind, true)
+  let existing = await findExistingRequest(tmdbId, kind, true)
   if (a.tmdb_id) {
+    const named = (found) => found?.media.title && [found.media.title, found.media.originalTitle].some((t) => t && !namesOther(a.title, t, found.type === "tv" ? "series" : "movie", found.media.year))
+    // A film and a show can have the same TMDB number, and "Season 2" is about the show.
+    const ofAShow = a.title && onlyEpisode(a.title) && unspaced(a.title) !== unspaced(existing?.media.title)
+    if (!a.kind && a.title && (ofAShow || !named(existing))) {
+      const show = await findExistingRequest(tmdbId, "series", true).catch((e) => { if (!existing || ofAShow) throw e })
+      if (named(show)) [existing, kind] = [show, "series"]
+    }
     const title = existing?.media?.title
     if (!title) return { resolved: false, reason: "title_unavailable", kind, tmdb_id: tmdbId, human_action_required: true,
       human_action_reason: "Nothing was requested. The title for this id could not be verified; check the id and try again." }
     resolvedTitle = title
     resolvedYear = existing.media.year
-    if (namesOther(a.title, title, kind, resolvedYear)) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
+    if (!named(existing)) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
       human_action_required: true, human_action_reason: `Nothing was requested. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean.` }
   }
   // Never request a title Jellyseerr lists as available: 2.7.3 then re-saves the approved request forever (sendToRadarr <-> afterUpdate).
