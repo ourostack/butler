@@ -1289,15 +1289,25 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       await goes({ kind: "movie", title: "紙灯籠2" }, "The Paper Lantern 2")
       for (const title of ["銅鷺2", "2"]) await asks({ kind: "movie", title }, `The id is for "The Paper Lantern 2", and the title given with it was "${title}".`)
 
+      detail = { title: "Ёлки 2", releaseDate: "2011-01-01" }
+      await goes({ kind: "movie", title: "Елки 2" }, "Ёлки 2")
+      detail = { title: "Hawaiʻi", releaseDate: "2013-01-01" }
+      await goes({ kind: "movie", title: "Hawaii" }, "Hawaiʻi")
+      detail = { title: "Tarn", releaseDate: "2002-01-01", originalTitle: "Tarn -鷺-" }
+      await goes({ kind: "movie", title: "Tarn -鷺-" }, "Tarn")
+      await asks({ kind: "movie", title: "Tarn 紙灯籠" }, 'The id is for "Tarn", and the title given with it was "Tarn 紙灯籠".')
+
       detail = { title: "Slate Harbour", releaseDate: "2002-01-01", productionCountries: [{ iso_3166_1: "US" }] }
       await goes({ kind: "movie", title: "Slate Harbour (US)" }, "Slate Harbour")
       detail = { ...detail, productionCountries: [{ iso_3166_1: "US" }, { iso_3166_1: "JP" }] }
       await asks({ kind: "movie", title: "Slate Harbour (JP)" }, 'The id is for "Slate Harbour", and the title given with it was "Slate Harbour (JP)".')
 
-      detail = { name: "Quarry Row", firstAirDate: "2005-01-01", originalName: "Quarry Row", originCountry: ["US"], seasons: [{ seasonNumber: 1, airDate: "2005-01-01" }, { seasonNumber: 7, airDate: "2010-09-01" }] }
+      detail = { name: "Quarry Row", firstAirDate: "2005-01-01", originalName: "Quarry Row", originCountry: ["US"], seasons: [{ seasonNumber: 1, airDate: "2005-01-01" }, { seasonNumber: 7, airDate: "2010-09-01" }, { seasonNumber: 10, airDate: null }] }
+      await goes({ kind: "series", title: "Quarry Row season 7", year: 2010 }, "Quarry Row")
+      await goes({ kind: "series", title: "Quarry Row", year: new Date().getFullYear(), season_number: 10 }, "Quarry Row") // not dated yet
       await goes({ kind: "series", title: "Quarry Row", year: 2010, season_number: 7 }, "Quarry Row")
       for (const season_number of [1, undefined]) await asks({ kind: "series", title: "Quarry Row", year: 2010, season_number }, 'The id is for "Quarry Row" from 2005, and the year given with it was 2010.')
-      for (const title of ["Quarry Row (US)", "Quarry Row US", "Quarry Row U.S.", "Quarry Row (USA)", "Quarry Row (US) (2005)", "Quarry Row (US) Season 2", "Quarry Row US season 2", "Quarry Row (US) S02E01", "Quarry Row (US) latest season"]) await goes({ kind: "series", title }, "Quarry Row")
+      for (const title of ["Quarry Row (US)", "Quarry Row US", "Quarry Row U.S.", "Quarry Row (USA)", "Quarry Row (US) (2005)", "Quarry Row (US) Season 2", "Quarry Row US season 2", "Quarry Row (US) S02E01", "Quarry Row (US) latest season", "Quarry Row (US) 2x01", "Quarry Row (US), season 2", "Quarry Row (US) second season", "Quarry Row (US) seasons 1-3"]) await goes({ kind: "series", title }, "Quarry Row")
       for (const title of ["Quarry Row (UK)", "Quarry Row (US) (1999)", "Quarry (US)", "Quarry Row (UK) Season 2"]) await asks({ kind: "series", title }, `The id is for "Quarry Row", and the title given with it was "${title}".`)
       detail = { ...detail, originCountry: ["GB"] }
       await goes({ kind: "series", title: "Quarry Row (UK)" }, "Quarry Row")
