@@ -25,7 +25,7 @@ export function withApps(shell: ToolDefinition, credentialsPath: string): ToolDe
   const words = [
     "The server's apps answer this shell. Before you say you can't see or change something in an app, or that a tool for it is missing, ask that app's own web API with curl.",
     "Find its paths in its own API docs or web page instead of guessing. A blank or refused reply is a failed call, never an answer.",
-    first && `${credentialsPath} has the url and apiKey (or password) of ${[first, ...rest].map((app) => app.name).join(", ")}. Never print that file or a key. Read it into a variable in the same command: KEY=$(node -p 'require("${credentialsPath}")["${first.name}"].${first.secret}')`,
+    first && `${credentialsPath} has the url and apiKey (or password) of ${[first, ...rest].map((app) => app.name).join(", ")}. Never print that file or a key. Read it into a variable in the same command: KEY=$(node -p 'JSON.parse(fs.readFileSync("${credentialsPath}"))["${first.name}"].${first.secret}')`,
     `Unmanic needs no key: ${unmanic}. Another app on this server is usually at http://127.0.0.1 and its port. Where a tool of yours does the job, use that tool.`,
   ].filter(Boolean).join(" ")
   return { ...shell, tool: { ...shell.tool, function: { ...shell.tool.function, description: `${shell.tool.function.description} ${words}` } } }
