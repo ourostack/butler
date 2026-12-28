@@ -235,6 +235,35 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await play({ title: "salt road", tmdb_id: 4 })).toMatchObject({ playable: true, title: "Salt Road" })
   })
 
+  it.each([
+    ["Amber Path", "The Amber Path Movie"],
+    ["Cobalt Street", "Cobalt Street (UK)"],
+    ["Beacon", "Beacon 1988"],
+    ["Meteor Run", "Meteor Run 2000"],
+    ["Norwick", "The Norwick Show"],
+    ["The Stone Film", "The Stone Finch Film"],
+    ["Estuary", "Estuary 2049"],
+  ])("an id for %s does not silently act on the close name %s", async (asked, actual) => {
+    films = [film(7, actual, true)]
+    requests = [{ id: 9, status: 5, type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } }]
+    for (const id of [{ tmdb_id: 3007, kind: "movie" }, { request_id: "jellyseerr:9" }]) {
+      const answer = await play({ ...id, title: asked })
+      expect(answer.reason === "which_title" || JSON.stringify(answer.notes ?? []).includes(asked), JSON.stringify(answer)).toBe(true)
+      const status = await mod.mediaRequestStatus({ ...id, title: asked })
+      expect(JSON.stringify(status.notes ?? []), JSON.stringify(status)).toContain(asked)
+      const fix = await mod.mediaDiagnoseAndFix({ ...id, title: asked, action: "rescan" })
+      expect(fix.result, JSON.stringify(fix)).toBe("which_title")
+      expect(changed).toEqual([])
+    }
+    expect(await play({ tmdb_id: 3007, kind: "movie", title: actual })).toMatchObject({ playable: true, title: actual })
+  })
+
+  it("does not play a film when an episode is given with its id and movie kind", async () => {
+    films = [film(7, "The Amber Path Movie", true)]
+    expect(await play({ title: "S01E02", tmdb_id: 3007, kind: "movie" })).toMatchObject({ playable: false, reason: "which_title" })
+    expect(await play({ title: "Amber Path S01E02", tmdb_id: 3007, kind: "movie" })).toMatchObject({ playable: false, reason: "which_title" })
+  })
+
   it("a title in another alphabet plays", async () => {
     films = [film(7, "硝子の果樹園。", true)]
     expect(await play({ title: "硝子の果樹園" })).toMatchObject({ playable: true, tmdb_id: 3007 })

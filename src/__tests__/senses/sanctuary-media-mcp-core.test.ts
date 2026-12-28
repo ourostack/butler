@@ -319,6 +319,16 @@ describe("media MCP — search_now and blocklist_stalled", () => {
     expect((await mod.mediaSearchNow({ kind: "series", tmdb_id: 95396 })).service_id).toBe(7)
   })
 
+  it("does not search an id's series when a different close name accompanies it", async () => {
+    series[0].title = "Tidewater (UK)"
+    for (const id of [{ service_id: 7 }, { tmdb_id: 95396 }]) {
+      expect(await mod.mediaSearchNow({ kind: "series", title: "Tidewater", ...id })).toMatchObject({ result: "ambiguous" })
+      expect(calls.filter((c) => c.method !== "GET")).toHaveLength(0)
+    }
+    expect((await mod.mediaSearchNow({ kind: "series", title: "Tidewater (UK)", service_id: 7 })).service_id).toBe(7)
+    expect(commands()).toHaveLength(1)
+  })
+
   it("refuses an ambiguous title without searching", async () => {
     const out = await mod.mediaSearchNow({ kind: "series", title: "Marlo" })
     expect(out.result).toBe("ambiguous")
@@ -2017,6 +2027,13 @@ describe("media MCP — media_fill_missing", () => {
 
   it("names the candidates when the series is ambiguous or unknown", async () => {
     expect(await mod.mediaFillMissing({ series: "zzz unknown" }, { nowMs: now })).toMatchObject({ result: "not_found" })
+  })
+
+  it("does not fill an id's series when a different close name accompanies it", async () => {
+    expect(await mod.mediaFillMissing({ series: "Kite", service_id: 191 }, { nowMs: now })).toMatchObject({ result: "ambiguous" })
+    expect(posts()).toHaveLength(0)
+    const same = await mod.mediaFillMissing({ series: "The Kite Show", service_id: 191 }, { nowMs: now })
+    expect(same).not.toHaveProperty("result", "ambiguous")
   })
 
   it("matches releases by title, year and season, never by a code alone", () => {
