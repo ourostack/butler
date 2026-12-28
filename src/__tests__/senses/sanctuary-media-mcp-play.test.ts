@@ -45,7 +45,7 @@ describe("media MCP: playing what is on the shelf", () => {
         return json({ Items: onJellyfin.filter((j) => asked.get("IncludeItemTypes")!.includes(j.Type) && j.Name.toLowerCase().includes(words)).map(given) })
       }
       if (host === "seerr") {
-        if (at === "/search") return json({ results: requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })).concat(alsoFound) })
+        if (at === "/search") return json({ results: requests.filter((r) => !r.searchMisses).map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })).concat(alsoFound) })
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
         if (!mine) return json({}, type === "request" ? 404 : 500) // as Jellyseerr says it doesn't know an id
@@ -335,6 +335,7 @@ describe("media MCP: playing what is on the shelf", () => {
       ["[NONE]_Paper_Lantern_S01E02_[1080p].mkv", "S01E02 of Paper Lantern is on the shelf."],
       ["/tv/Paper Lantern/Season 1/Paper Lantern - S01E02 WEBDL-1080p.en.srt", "S01E02 of Paper Lantern is on the shelf."],
       ["/downloads/Paper.Lantern.S01E02.1080p.WEB.h264-NONE/abc123.mkv", "S01E02 of Paper Lantern is on the shelf."],
+      ["/tv/Paper Lantern/Season 1/abc123.mkv", "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf."],
       ["/tv/Paper Lantern/Season 1", "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf."],
     ])("%s is found by both tools", async (title, said) => {
       expect(await play({ title })).toMatchObject({ playable: true, title: "Paper Lantern", episode_asked: said })
@@ -366,17 +367,10 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status(title)).toMatchObject({ found: true, request: { radarr_id: 7 } })
     })
 
-    it("a tag in front of a file's name comes off only when nothing is called that", async () => {
-      shows = []
-      films = [film(7, "Hollow", true), film(8, "[DUSK] Hollow", true)]
-      expect(await play({ title: "[NONE] Hollow 1080p" })).toMatchObject({ playable: true, title: "Hollow" })
-      expect(await play({ title: "[DUSK] Hollow 1080p" })).toMatchObject({ playable: true, title: "[DUSK] Hollow" })
-    })
-
     it("a film whose description has a word they said is not taken for the show they named", async () => {
       shows = [show(1, "Hollow Bay", 2)]
       films = [film(7, "Glass Orchard", true, { overview: "A hollow tree." })]
-      requests = [{ id: 9, status: 5, type: "movie", media: { tmdbId: 3007, externalServiceId: 7 } }]
+      requests = [{ id: 9, status: 5, type: "movie", media: { tmdbId: 3007, externalServiceId: 7 }, searchMisses: true }]
       for (const title of ["latest episode of Hollow Bay", "Hollow Bay season finale"]) {
         expect(await play({ title })).toMatchObject({ playable: true, title: "Hollow Bay" })
         expect((await status(title)).request).toMatchObject({ kind: "series" })

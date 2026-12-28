@@ -496,7 +496,7 @@ const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:seasons?|series)\\s?\\d{1,2}(
 // "Face/Off.mkv" is no path: only a path of folders is cut, or one that starts at the top.
 const A_PATH = new RegExp(`^(?:(?:[/\\\\~]|[a-z]:[/\\\\]|file:).*[^/\\\\]|[^/\\\\]*[/\\\\][^/\\\\]*[/\\\\].*${VIDEO})[/\\\\]*$`, "iu")
 const SEASON_FOLDER = /^(?:(?:season|series|s)\s*\d{1,2}|specials)$/iu
-// "[REC]" is a name, so a tag comes off only in front of an episode or a file's format, and after the name with it was tried.
+// "[REC]" is a name, so a tag comes off only in front of an episode.
 const TAGS = /^(?:\[[^\]]*\]\s*)+(?=[^\s[])/u
 const TAGGED_EPISODE = new RegExp(`[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d])`, "iu")
 // "[NONE] Copper Lane - 03 [1080p]" counts its episodes without a season.
@@ -504,12 +504,13 @@ const NUMBERED = new RegExp(`^(.+?)\\s+-\\s+(\\d{1,4})(?:v\\d)?(?=\\s*(?:$|[[(])
 const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
 const spaced = (text) => (/\s/u.test(text) ? text : text.replace(/[._]+/gu, " "))
 
-// The names in a path: the file's own, then its folder's when that is a show's or a release's. "tv" and "downloads" are neither.
+// The name at the end of a path. When a file's own name gives no episode, its folder's comes next if that is a season's or
+// a release's: "tv" and "downloads" are neither.
 function namesInPath(text) {
-  const parts = text.split(/[/\\]+/u).filter(Boolean), name = parts.pop() ?? "", folder = parts.pop() ?? ""
+  const parts = text.split(/[/\\]+/u).filter(Boolean), name = parts.pop() ?? "", folder = parts.pop() ?? "", show = parts.pop()
   if (SEASON_FOLDER.test(name)) return folder ? [`${folder} ${name}`] : []
-  if (!new RegExp(VIDEO, "iu").test(name)) return [name]
-  if (SEASON_FOLDER.test(folder)) return [name, ...parts.slice(-1)]
+  if (!new RegExp(VIDEO, "iu").test(name) || allShorter(name).some((x) => x.episode)) return [name]
+  if (SEASON_FOLDER.test(folder)) return show ? [name, `${show} ${folder}`] : [name]
   return new RegExp(`${FORMAT}|[\\s.](?:${S01E02})|\\((?:19|20)\\d\\d\\)`, "iu").test(folder) ? [name, folder] : [name]
 }
 
@@ -524,8 +525,6 @@ function loosestTitles(query) {
     if (TAGGED_EPISODE.test(untagged)) return withShorter(untagged)
     const numbered = NUMBERED.exec(untagged)
     if (numbered) return [as(numbered[1], `episode ${numbered[2]}`), ...allShorter(numbered[1])]
-    const named = BEFORE_FORMAT.exec(words)
-    return named ? [as(named[1]), ...withShorter(untagged)] : []
   }
   // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
   const some = SOME_AROUND.exec(text)?.[1] ?? (SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, ""))
