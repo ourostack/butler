@@ -417,6 +417,9 @@ describe("media MCP: playing what is on the shelf", () => {
     it.each([
       ["Vive la", "Vive la Fra", "tmdb_id 77"],
       ["vive la 2010", "Vive la Fra", "tmdb_id 77"],
+      ["Vive la 2009", "Vive la Fra", "tmdb_id 77"],
+      ["Vive la (2011)", "Vive la Fra", "tmdb_id 77"],
+      ["The Finale (2018)", "The Finale of 2015", "tmdb_id 78"],
       ["The Finale", "The Finale of 2015", "tmdb_id 78"],
       ["2015", "The Finale of 2015", "tmdb_id 79"],
     ])("%s: asks, and doesn't answer for %s", async (title, near, id) => {
@@ -426,6 +429,43 @@ describe("media MCP: playing what is on the shelf", () => {
       const status = await mod.mediaRequestStatus({ title })
       expect(status).toMatchObject({ found: false, library_matches: expect.arrayContaining([expect.objectContaining({ title: near })]) })
       expect(status.notes.join(" ")).toContain(id)
+    })
+
+    const notes = (x: any) => (x.notes ?? []).join(" ")
+
+    it("a film with no release date is asked about too", async () => {
+      delete alsoFound[0].releaseDate
+      expect(await play({ title: "Vive la (2010)" })).toMatchObject({ playable: false, reason: "which_title" })
+    })
+
+    it("one the library has under another name is offered, and never said to be missing", async () => {
+      shows.push(show(10, "Money Heist", 2, { tmdbId: 80 }), show(11, "Ghosts (DE)", 2, { tmdbId: 81 }))
+      alsoFound.push({ id: 80, mediaType: "tv", name: "Money Heist", originalName: "The Finale", firstAirDate: "2017-05-02" }, { id: 81, mediaType: "tv", name: "Ghosts", firstAirDate: "2025-04-18" })
+      alsoFound.splice(1, 1)
+      for (const [title, tmdb_id] of [["The Finale", 80], ["Ghosts", 81]]) {
+        const asks = await play({ title })
+        expect(asks).toMatchObject({ playable: false, reason: "which_title", candidates: expect.arrayContaining([expect.objectContaining({ tmdb_id })]) })
+        expect(notes(asks)).not.toContain("of its own")
+        const status = await mod.mediaRequestStatus({ title })
+        expect(status.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ tmdb_id })]))
+        expect(notes(status)).not.toContain("of its own")
+      }
+    })
+
+    it.each([["radarr", "Vive la"], ["sonarr", "The Finale"]])("with %s down, doesn't say %s isn't on the shelf", async (app, title) => {
+      down = [app]
+      for (const answer of [await play({ title }), await mod.mediaRequestStatus({ title })]) {
+        expect(answer.playable ?? false).toBe(false)
+        expect(notes(answer)).not.toContain("of its own")
+      }
+    })
+
+    it("one already requested isn't said to need requesting", async () => {
+      requests.push(longer(33, "Vive la", "movie", 77))
+      Object.assign(requests[2], { releaseDate: "2010-03-04", media: { tmdbId: 77 } })
+      alsoFound.shift()
+      for (const title of ["the movie Vive la (2010)", "Vive la 2010"]) expect(notes(await play({ title }))).not.toContain("media_request gets it")
+      expect(await play({ title: "Vive la 2010" })).toMatchObject({ playable: false, reason: "not_on_shelf", title: "Vive la" })
     })
 
     it("a fix changes nothing on the longer one", async () => {
