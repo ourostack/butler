@@ -671,7 +671,7 @@ describe("media MCP: playing what is on the shelf", () => {
         alsoFound = [{ id: 77, mediaType: "movie", title: "Lantern Toad" }]
         expect(await play({ title: "Lantern Toad" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Lantern Road" }] })
         alsoFound = []; requests = [road, { id: 10, status: 1, type: "movie", title: "Lantern Toad", media: { tmdbId: 77 } }]
-        expect(await mod.mediaRequestStatus({ title: "Lantern Toad" })).toMatchObject({ found: true, request: { title: "Lantern Toad" } })
+        expect(await mod.mediaRequestStatus({ title: "Lantern Toad" })).toMatchObject({ found: true, request: { tmdb_id: 77 } })
       })
 
       it("asks when another requested title, or one on Jellyfin with a year in its name, is as close", async () => {
@@ -695,7 +695,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it("offers the closer one that is requested beside the one that is here", async () => {
         onJellyfin = []; requests = [road, { id: 10, status: 2, type: "movie", title: "Reed Lantern", media: { tmdbId: 77 } }]
-        expect(await play({ title: "Read Lantern" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Reed Lantern" }, { title: "Lantern Road" }] })
+        expect(await play({ title: "Read Lantern" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 77 }, { title: "Lantern Road" }] })
       })
 
       it.each([["Lantrn Road", "Lantern Road: The Long Way"], ["Keeper Lantrn Road", "The Keeper of Lantern Road"], ["Lantrn Road", "Lantern Road (2025)"]])("%s still goes straight to %s", async (title, name) => {

@@ -1613,19 +1613,21 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       return !names.length || names.some((n) => readings.some((t) => matchKind(t, n) || unspaced(t) === unspaced(n)))
     }
     const close = once(async () => (await matches().catch(() => [])).filter((c) => c.match !== "subject"))
-    const gap = (names) => Math.min(...names.flatMap((n) => readings.map((t) => apart(t, n))))
+    const gap = (names, by) => Math.min(...names.flatMap((n) => by.map((t) => apart(t, n))))
     const spelledAs = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
     const kindOf = (r) => (r.mediaType === "tv" ? "series" : "movie")
     const same = (r, c) => c.kind === kindOf(r) && (c.tmdb_id ? c.tmdb_id === r.id : namesOf(r).includes(bareTitle(c.title)))
     // Only its spelling comes close.
-    const loose = (names) => names.length > 0 && names.every((n) => readings.every((t) => [null, "fuzzy"].includes(matchKind(t, n)) && unspaced(t) !== unspaced(n)))
+    const loose = (names, by = readings) => names.length > 0 && names.every((n) => by.every((t) => [null, "fuzzy"].includes(matchKind(t, n)) && unspaced(t) !== unspaced(n)))
     // Then it's only the one when it differs by slips alone, no other title is exactly what they said, and none here or requested is as close.
     const slipFor = async (names, isIt) => {
-      const others = results.filter((r) => r.mediaType !== "person" && ofKind(r) && !isIt({ kind: kindOf(r), tmdb_id: r.id, title: r.title ?? r.name }))
-      return names.some((n) => readings.some((t) => onlySlips(t, n)))
-        && !others.some((r) => spelledAs(r).some((n) => readings.some((t) => unspaced(t) === unspaced(n))))
-        && !others.some((r) => r.mediaInfo && fits(r) && (!loose(spelledAs(r)) || gap(spelledAs(r)) <= gap(names)))
-        && !(await close()).some((c) => !isIt(c) && (c.match !== "fuzzy" || gap([c.title]) <= gap(names)))
+      if (!names.some((n) => readings.some((t) => onlySlips(t, n)))) return false
+      // "Harbor 2049" is a slip for Harbour 2049, whatever is called Harbor: nothing shorter is compared than what it fits best.
+      const most = gap(names, readings), by = readings.slice(0, readings.findIndex((t) => gap(names, [t]) === most) + 1)
+      const asClose = (theirs) => (theirs.some((n) => by.some((t) => matchKind(t, n))) && !loose(theirs, by)) || gap(theirs, by) <= most
+      const others = results.filter((r) => r.mediaType !== "person" && ofKind(r) && spelledAs(r).length && !isIt({ kind: kindOf(r), tmdb_id: r.id, title: r.title ?? r.name }))
+      return !others.some((r) => spelledAs(r).some((n) => by.some((t) => unspaced(t) === unspaced(n))) || (r.mediaInfo && asClose(spelledAs(r))))
+        && !(await close()).some((c) => !isIt(c) && (c.match === "other_name" || asClose([c.title])))
     }
     // Only titles Jellyseerr already knows about can have a request behind them.
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y))) {
