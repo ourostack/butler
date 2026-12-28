@@ -651,6 +651,33 @@ describe("fixed root installation effects", () => {
     await vi.advanceTimersByTimeAsync(300)
     await failed
   })
+  it.each([
+    ["its error", () => "05:54:36 ERROR [daemon] failed with 12345678:abcdefghijklmnopqrstuvwxyz {}\n", "Its last error: failed with [token] {}"],
+    ["that its log has none", () => "05:54:36 INFO [daemon] starting {}\n", "Its last error: none in its log"],
+    ["that its log can't be read", () => { throw new Error("docker logs failed") }, "Its last error: its log could not be read"],
+  ])("stops a new install at the first restart and says %s", async (_what, log, says) => {
+    const f = await preparedFixture()
+    f.publish()
+    f.createTarget()
+    await f.lifecycle.effect("configure-resident").apply()
+    const docker = host.exec.getMockImplementation()!
+    let restarts = 0
+    host.exec.mockImplementation((file, args, options) => {
+      if (file === "/bin/sh" && args[1]?.includes("docker logs")) return log()
+      const value = docker(file, args, options)
+      return args[0] === "inspect" ? value.replace('"healthy"', restarts ? '"healthy"' : '"starting"').replace('"State":', `"RestartCount":${restarts},"State":`) : value
+    })
+    vi.useFakeTimers()
+    let failure: unknown
+    void f.lifecycle.effect("start-resident").apply().catch((error: unknown) => { failure = error })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(failure).toBeUndefined()
+    restarts = 1
+    await vi.advanceTimersByTimeAsync(100)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toContain(says)
+    expect(host.exec.mock.calls.filter((call) => call[1][0] === "start")).toHaveLength(1)
+  })
   it("refuses re-enable until the predecessor epoch is retired and handed off", async () => {
     const f = await preparedFixture()
     f.request.epochId = "second-epoch"

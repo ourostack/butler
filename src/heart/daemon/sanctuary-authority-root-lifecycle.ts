@@ -633,7 +633,10 @@ export class SanctuaryAuthorityRootLifecycle {
     if (!this.#configured() || !await this.#ready()) throw new Error("Sanctuary gateway must be ready before resident startup")
     if (this.#containers().some((container) => container.Name !== "/ouro-butler" && container.State.Running)) throw new Error("Sanctuary rollback resident is running")
     if (!this.#target().State.Running) this.#docker(["start", "ouro-butler"])
-    await this.#wait(() => this.#target().State.Running && this.#target().State.Health?.Status === "healthy", RESIDENT_READY_TIMEOUT_MS, () => this.#residentErrorNote())
+    await this.#wait(() => {
+      this.#refuseCrashedStart()
+      return this.#target().State.Running && this.#target().State.Health?.Status === "healthy"
+    }, RESIDENT_READY_TIMEOUT_MS, () => this.#residentErrorNote())
   }
   async #active(): Promise<boolean> {
     if (!fs.existsSync(this.#p(`${ROOT}/activation.json`))) return false
