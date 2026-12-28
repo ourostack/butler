@@ -879,6 +879,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
     it("a finale of a year that is also a show's name is asked about when the Finale is requested too", async () => {
       shows = [show(1, "2015", 2, { year: 2020 }), show(2, "Finale", 2, { year: 2015 })]
+      seerrNeedsWords = true
       requests = [{ id: 9, title: "Finale", type: "tv", releaseDate: "2015-03-01", media: { tmdbId: 1002, externalServiceId: 2 } }]
       const answer = await play({ title: "finale of 2015" })
       expect(answer).toMatchObject({ playable: false, reason: "which_title" })
@@ -886,7 +887,7 @@ describe("media MCP: playing what is on the shelf", () => {
     })
 
     it("a finale of a show named after a year is that show's, though a film called The Finale is requested", async () => {
-      shows = [show(1, "1923", 2, { year: 2022 })]
+      shows = [show(1, "1923", 2, { year: 2022 })]; seerrNeedsWords = true
       requests = [
         { id: 8, title: "1923", type: "tv", releaseDate: "2022-12-18", media: { tmdbId: 1001, externalServiceId: 1 } },
         { id: 9, title: "The Finale", type: "movie", releaseDate: "1923-03-01", media: { tmdbId: 4000 } },
@@ -895,8 +896,17 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status("The Finale of 1923")).toMatchObject({ found: true, request: { id: "jellyseerr:8" } })
     })
 
+    it("a finale of a year is asked about when the show and The Finale are both only requested", async () => {
+      shows = []; seerrNeedsWords = true
+      requests = [
+        { id: 8, title: "1923", type: "tv", releaseDate: "2022-12-18", media: { tmdbId: 1001 } },
+        { id: 9, title: "The Finale", type: "movie", releaseDate: "1923-03-01", media: { tmdbId: 4000 } },
+      ]
+      expect(await status("The Finale of 1923")).not.toMatchObject({ request: { id: "jellyseerr:9" } })
+    })
+
     it("a requested Finale is still found by its year", async () => {
-      shows = []
+      shows = []; seerrNeedsWords = true
       requests = [{ id: 9, title: "The Finale", type: "movie", releaseDate: "2015-03-01", media: { tmdbId: 4000 } }]
       expect(await status("The Finale of 2015")).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
     })

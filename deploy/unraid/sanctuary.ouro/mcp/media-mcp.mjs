@@ -1263,7 +1263,7 @@ async function requestOfThatYear(a, exact, results) {
 
 // `passed` gets the first few requests it could have been, when the library has something closer.
 const OTHER_YEAR = 5
-async function resolveTarget(a, titled, matches, passed = []) {
+async function resolveTarget(a, titled, matches, library, passed = []) {
   if (a.tmdb_id) {
     const r = await findExistingRequest(a.tmdb_id, a.kind).catch((e) => { if (!a.request_id && !a.title) throw e })
     if (r?.hasRequest) return r
@@ -1291,7 +1291,16 @@ async function resolveTarget(a, titled, matches, passed = []) {
     const called = (r) => dated.some((x) => namesOf(r).includes(normalizeTitle(x.title)))
     // "Finale of 1923" is as likely the show 1923's, when there is one.
     const ofShow = dated.find((x) => x.show)?.show
-    const showToo = Boolean(ofShow) && ([...results.filter((r) => r.mediaType === "tv").flatMap(namesOf), ...(await titled().catch(() => [])).filter((c) => c.kind === "series").map((c) => bareTitle(c.title))].includes(ofShow))
+    const showToo = once(async () => {
+      if (!ofShow || a.kind === "movie") return false
+      const isIt = (kind, names) => kind === "series" && names.includes(ofShow)
+      const heard = await titled().catch(() => [])
+      const [shelf, known] = await Promise.all([
+        findLibraryCandidates(ofShow, "series", await library(), { askJellyfin: !silentJellyfin(heard.notes) }).catch(() => []),
+        seerr("/search", { query: { query: ofShow, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).then((r) => (r?.results ?? []).filter((x) => x.mediaInfo), () => []),
+      ])
+      return shelf.some((c) => isIt(c.kind, [bareTitle(c.title)])) || known.some((r) => isIt(r.mediaType === "tv" ? "series" : "movie", namesOf(r)))
+    })
     // With one of that very year, requested or not, one a year off isn't it.
     const ofKind = (r) => !a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")
     const thatYear = results.some((r) => ofKind(r) && releasedIn(r) === year && called(r))
@@ -1320,7 +1329,7 @@ async function resolveTarget(a, titled, matches, passed = []) {
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y))) {
       const kind = pick.mediaType === "tv" ? "series" : "movie"
       // One of another year may not be theirs, and saying it's requested would be wrong, so they are asked.
-      const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (showToo && called(pick)) ? "request" : null
+      const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (called(pick) && await showToo()) ? "request" : null
       const nearer = unsure || fits(pick) ? null : await close()
       const listed = !nearer || nearer.some((c) => c.match === "exact" && sameTmdb(c, { kind, tmdb_id: pick.id }))
       const aside = unsure || (!listed && nearer.length)
@@ -1365,7 +1374,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
   const library = once(() => readOnce().catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
   let silent = null
   const passed = []
-  let request = await resolveTarget(a, titled, () => libraryMatches({ title: a.title, kind: a.kind }, { library, titled, notes: [] }), passed).catch((e) => {
+  let request = await resolveTarget(a, titled, () => libraryMatches({ title: a.title, kind: a.kind }, { library, titled, notes: [] }), library, passed).catch((e) => {
     if (requestedOnly || (!a.title && !a.tmdb_id)) throw e
     silent = e
     return null
