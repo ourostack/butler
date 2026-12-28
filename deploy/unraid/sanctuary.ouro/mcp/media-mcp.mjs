@@ -451,7 +451,7 @@ function looserTitles(query) {
   const text = query.trim().replace(/\s+/gu, " ")
   if (text.length > LONGEST) return []
   const tried = new Set(shorterTitles(query).map((x) => `${x.title}|${x.year}`))
-  return (fromFileName(text) ?? takenOff(text, LOOSER)).filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
+  return [...(fromFileName(text) ?? takenOff(text, LOOSER)), ...loosestTitles(text)].filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
 }
 
 // A download's file name, "Copper.Lane.S01E03.1080p.WEB.h264", has the title before its episodes, or before a film's year.
@@ -477,6 +477,34 @@ function fromFileName(text) {
   const dated = YEAR_AFTER.exec(whole), episode = Boolean(show)
   // The year can be part of the name, "Blade Runner 2049", so the name with it goes first.
   return [{ title: whole, year: null, episode, cut: cut ?? "" }, ...(dated?.index ? [{ title: whole.slice(0, dated.index), year: yearOf(dated), episode, cut: cut ?? "" }] : [])]
+}
+
+// The loosest ways to say it, read after all the others: "latest episode of Copper Lane", "the 2025 Copper Lane", a whole path.
+const EPISODES = "(?:seasons?|series|episodes?|eps?)"
+const LATEST = "(?:latest|newest|most\\s+recent)"
+const SEVERAL = `${ORDINAL}(?:\\s*(?:,\\s*and\\s|,|&|(?:and|or|to|through)\\s)\\s*(?:the\\s+)?${ORDINAL})+`
+// "Last season" counts only with "of" after it: "Football: The Last Season" is a title.
+const SOME_OF = new RegExp(`^(?:the\\s+)?(?:${LATEST}|last|final|next|penultimate|${ORDINAL}[\\s-]+to[\\s-]+last|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}\\s+of\\s+(?=\\S)`, "iu")
+const SOME_AFTER = new RegExp(`(?:['\u2019]s)?[\\s,:-]+(?:the\\s+)?(?:${LATEST}|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}$`, "iu")
+const OF_YEAR = /[\s,]+(?:of|in|from)\s+(?:the\s+year\s+)?((?:19|20)\d\d)$/iu
+const THE_YEAR = /^the\s+((?:19|20)\d\d)\s+(?=\S)/iu
+const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:season|series)\\s?\\d{1,2}(?!\\d)(?:[\\s,-]*(?:episode|ep)\\s?\\d{1,3}(?!\\d)|\\s?-\\s?\\d{1,2}(?!\\d))?)(?=[\\s)\\]].*${FORMAT}|${VIDEO})`, "iu")
+const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
+function loosestTitles(query) {
+  const text = query.replace(/[\s?!]+$/u, "")
+  const as = (title, cut = "", year = yearInBrackets(title)) => ({ title: title.trim(), year, episode: cut !== "", cut })
+  const bare = (new RegExp(VIDEO, "iu").test(text) ? text.split(/[/\\]/u).at(-1) : text).replace(/^\[[^\]]*\]\s*(?=\S)/u, "")
+  if (bare !== text) return [as(bare), ...allShorter(bare)]
+  const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
+  // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
+  if (some !== text) return [as(some, "episodes"), ...allShorter(some).map((x) => ({ ...x, episode: true, cut: "episodes" }))]
+  const dated = OF_YEAR.exec(text) ?? THE_YEAR.exec(text)
+  if (dated) return [as(text.replace(dated[0], ""), "", Number(dated[1]))]
+  const words = /\s/u.test(text) ? text : text.replace(/[._]+/gu, " ")
+  const season = FILE_SEASON.exec(words)
+  if (season) return [as(`${season[1]} ${season[2]}`), as(season[1], season[2])]
+  const named = fromFileName(text) ? null : BEFORE_FORMAT.exec(words)
+  return named ? [as(named[1])] : []
 }
 
 // The season and episode in the words that came off, as numbers. Null for more than one, or an episode with no season.
