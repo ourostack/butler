@@ -69,6 +69,53 @@ describe("media MCP: playing what is on the shelf", () => {
 
   const play = (a: Record<string, unknown>) => mod.mediaPlayOrResolve(a)
 
+  describe("a title with a year (#211)", () => {
+    beforeEach(() => {
+      onJellyfin = [inJellyfin("show", "Series", "Moss Harbour", 51, 2, 2022), inJellyfin("film", "Movie", "Paper Moth", 52, 1, 2024)]
+      films = [film(7, "The Glass Ferry", true, { year: 2024 }), film(8, "Tin Compass", true, { year: 2024 }), film(9, "Orbit 2049", true, { year: 2017 })]
+      shows = [show(1, "The Glass Ferry", 2, { year: 2025 }), show(2, "Copper Lane", 2, { year: 2025 })]
+    })
+
+    it.each([
+      ["Moss Harbour", "Moss Harbour", "series"],
+      ["Moss Harbour 2022", "Moss Harbour", "series"],
+      ["Moss Harbour (2022)", "Moss Harbour", "series"],
+      ["Moss Harbour from 2022", "Moss Harbour", "series"],
+      ["Paper Moth 2024", "Paper Moth", "movie"],
+      ["Paper Moth (2024)", "Paper Moth", "movie"],
+    ])("%s is found on the Jellyfin shelf", async (title, name, kind) => {
+      expect((await mod.mediaSearch({ query: title })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: name })]))
+      const status = await mod.mediaRequestStatus({ title })
+      expect(status.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: name, in_jellyfin: true })]))
+      expect(status.diagnosis.likely_fix).not.toBe("Submit it with media_request.")
+      expect(await play({ title })).toMatchObject({ playable: true, title: name, kind })
+    })
+
+    it.each(["The Glass Ferry 2024", "The Glass Ferry (2024)"])("%s selects the film, not the next year's show", async (title) => {
+      expect((await mod.mediaSearch({ query: title })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "The Glass Ferry", kind: "movie" })]))
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { kind: "movie", radarr_id: 7 }, file: { on_shelf: true } })
+      expect(await play({ title })).toMatchObject({ playable: true, kind: "movie", tmdb_id: 3007 })
+    })
+
+    it.each(["Coper Lane 2025", "Coper Lane (2025)"])("%s offers the misspelled show without picking it", async (title) => {
+      expect((await mod.mediaSearch({ query: title })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Copper Lane" })]))
+      const status = await mod.mediaRequestStatus({ title })
+      expect(status.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Copper Lane", match: "fuzzy" })]))
+      expect(status.diagnosis.likely_fix).not.toBe("Submit it with media_request.")
+      expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title: "Copper Lane", match: "fuzzy" })] })
+    })
+
+    it.each([
+      ["Copper Lane 2025", "series", 1002],
+      ["Tin Compass 2024", "movie", 3008],
+      ["Orbit 2049", "movie", 3009],
+      ["The Glass Ferry 2025", "series", 1001],
+    ])("%s keeps its exact title and year", async (title, kind, id) => {
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { kind, tmdb_id: id }, file: { on_shelf: true } })
+      expect(await play({ title })).toMatchObject({ playable: true, kind, tmdb_id: id })
+    })
+  })
+
   it("a show nobody requested plays, by title and by tmdb_id", async () => {
     shows = [show(1, "Paper Lantern", 3)]
     const there = { playable: true, kind: "series", title: "Paper Lantern", tmdb_id: 1001, episodes_on_disk: 3, episodes_total: 3, path: "/media/tv/Paper Lantern", size_bytes: 300, play_url: "https://watch.example/web/index.html#!/search.html?query=Paper%20Lantern" }
