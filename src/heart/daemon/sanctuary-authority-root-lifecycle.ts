@@ -1132,12 +1132,24 @@ export class SanctuaryAuthorityRootLifecycle {
       log = execFileSync("/bin/sh", ["-c", "/usr/bin/docker logs --tail 200 ouro-butler 2>&1"], { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] })
     } catch { return "its log could not be read" }
     // An entry runs until the next line that starts with a time; the tombstone's entry only repeats the error as JSON.
-    const entries = log.replace(/\u001b\[[0-9;]*m/gu, "").split(/\n(?=\d{2}:\d{2}:\d{2} )/u)
-    const errors = entries.filter((entry) => / ERROR /u.test(entry) && !entry.includes("daemon tombstone written"))
+    const entries = log.replace(/\u001b\[[0-9;]*m/gu, "").split(/\n(?=\d{2}:\d{2}:\d{2} |[A-Za-z]*Error:)/u)
+    const errors = entries.filter((entry) => (/ ERROR /u.test(entry) && !entry.includes("daemon tombstone written")) || /^[A-Za-z]*Error:/u.test(entry))
     // Why a part of him keeps exiting says more than what was logged since, such as an alert that follows from it.
     const error = errors.filter((entry) => entry.includes(" stopped because of an error: ")).at(-1) ?? errors.at(-1)
     if (error === undefined) return "none in its log"
-    return error.replace(/^\S+ ERROR \[[^\]]*\] /u, "").replace(/ \{"error":[\s\S]*$/u, "").replace(/[0-9]{5,}:[A-Za-z0-9_-]{20,}/gu, "[token]").split("\n").map((line) => line.trim()).filter(Boolean).join("; ")
+    const message = /^[A-Za-z]*Error:/u.test(error) ? error.split("\n")[0] : error.replace(/^\S+ ERROR \[[^\]]*\] /u, "")
+    const metadata = message.indexOf(' {"error":')
+    let reason = metadata < 0 ? message : message.slice(0, metadata)
+    if (metadata >= 0) {
+      try {
+        const detail: unknown = JSON.parse(message.slice(metadata + 1)).error
+        if (typeof detail === "string" && !reason.includes(detail)) reason += `: ${detail}`
+      } catch { /* An incomplete metadata object cannot safely contribute a reason. */ }
+    }
+    return reason
+      .replace(/(authorization["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}]+)/giu, "$1[token]")
+      .replace(/[0-9]{5,}:[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_]+/gu, "[token]")
+      .split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).join("; ")
   }
 
   #removeTree(absolute: string): void {

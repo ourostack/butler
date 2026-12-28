@@ -2005,6 +2005,11 @@ describe("in-place authority upgrade", () => {
   ].join("\n")
   it.each([
     ["its error", () => crashLog, "Its last error: Provider checks need attention; butler: outward provider example / model-1 failed live check with [token]; human-choice: ouro repair --agent butler"],
+    ["the daemon's structured reason", () => '05:54:36 ERROR [daemon] daemon entrypoint failed {"error":"the socket could not be opened"}', "Its last error: daemon entrypoint failed: the socket could not be opened"],
+    ["an error before the logger starts", () => "Error: Cannot find module 'missing.js'\n    at startup", "Its last error: Error: Cannot find module 'missing.js'"],
+    ["a later console error", () => "05:54:36 INFO [daemon] starting {}\nError: twelve seconds in, the house notes could not be opened\n    at startup", "Its last error: Error: twelve seconds in, the house notes could not be opened"],
+    ["secrets in a structured reason", () => `05:54:36 ERROR [daemon] daemon entrypoint failed ${JSON.stringify({ error: `failed with ${"sk-ant-" + "example-key"} and ${"ghp_" + "example_token"} and 12345678:abcdefghijklmnopqrstuvwxyz\nAuthorization: ${"Bearer " + "example-value"}` })}`, "Its last error: daemon entrypoint failed: failed with [token] and [token] and [token]; Authorization: [token]"],
+    ["a quoted authorization header", () => `Error: request failed {"Authorization":"Basic example-secret"}`, 'Its last error: Error: request failed {"Authorization":[token]}'],
     ["that its log has none", () => "05:54:36 INFO [daemon] starting {}", "Its last error: none in its log"],
     ["that its log can't be read", () => { throw new Error("docker logs failed") }, "Its last error: its log could not be read"],
   ])("stops waiting at the new Butler's first restart and says %s, then puts the old one back", async (_what, log, says) => {
