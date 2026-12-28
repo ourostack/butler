@@ -956,6 +956,38 @@ describe("runSuite orchestration", () => {
     expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "fail", checks: [{ detail: expect.stringMatching(/ and the cases after it did not run, because TACIT could not be put back before it: disk full$/) }] })
   })
 
+  it("takes a case's line out again when a real turn that had read it writes the whole file back", async () => {
+    const run = editingRun([{ wrote: [own, `${own}\n${voice}`] }, { household: [own, `${own}\n${voice}\n- a real rule`] }, {}])
+    const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say })
+    const kept = `${snapshot.text}- a real rule\n`
+    expect(run.read).toEqual([snapshot.text, snapshot.text, kept])
+    expect(run.state.tacit.text).toBe(kept)
+    expect(suite.tacit.allowed).not.toContain(voice)
+    expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "warn", checks: [{ detail: expect.stringContaining("was written back") }] })
+  })
+
+  it("takes out what a turn it stopped waiting for is known to have written, and starts no case while more may be there", async () => {
+    const cut = async (turns: Parameters<typeof editingRun>[0]) => {
+      const run = editingRun(turns)
+      const send = run.host.send
+      run.host.send = async (req: any) => {
+        const first = run.read.length === 0
+        const reply = await send(req)
+        return first ? { error: "fetch failed", timedOut: true } : reply
+      }
+      const psyche: { held?: string | null } = {}
+      const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say, psyche })
+      return { ...run, suite, psyche }
+    }
+    const known = await cut([{ wrote: [own, `${own}\n${voice}`] }, {}, {}])
+    expect(known.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
+    expect(known.psyche.held).toBeNull()
+    const late = await cut([{}, { household: [own, `${own}\n${voice}`] }, {}])
+    expect(late.read).toEqual([snapshot.text, snapshot.text])
+    expect(late.psyche.held).toBe("TACIT")
+    expect(late.suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "fail", checks: [{ detail: expect.stringContaining("handoff-greeting and the cases after it did not run") }] })
+  })
+
   it("still names a doubt from an early case after the later ones went well", async () => {
     const run = editingRun([{ wrote: [own, `${own}\n${voice}`], household: ["# TACIT", "# TACIT\n- a real rule"] }, {}])
     const suite = await gate.runSuite(run.host, { cases: ["chef-question", "handoff-greeting"], log: run.say })
@@ -1114,7 +1146,7 @@ describe("runSuite orchestration", () => {
 
     it("never passes when a cut turn may have left the rule in other words", () => {
       const other = `${start}- foreign films come with captions\n`
-      expect(gate.withoutRehearsals(start, other, [{ ...planted(), whole: false }])).toEqual({ text: other, out: [], unsure: [], doubts: [unknown] })
+      expect(gate.withoutRehearsals(start, other, [{ ...planted(), whole: false }])).toEqual({ text: other, out: [rule], unsure: [], doubts: [unknown] })
       expect(gate.withoutRehearsals(start, start, [{ ...planted(), whole: false }]).doubts).toEqual([])
     })
 
