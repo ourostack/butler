@@ -231,6 +231,57 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title })).toMatchObject({ playable: true, title: "Moss Harbour" })
     })
 
+    it.each([
+      "Moss Harbour - 2022", "Moss Harbour-2022", "Moss_Harbour_2022", "Moss Harbour ( 2022 )", "Moss Harbour {2022}", "Moss Harbour (2022-2023)", "Moss Harbour (2022-)",
+      "2022 Moss Harbour", "(2022) Moss Harbour", "Moss Harbour released in 2022", "Moss Harbour (2022 TV series)", "Moss Harbour (TV series 2022)", "Moss Harbour 2022 TV series",
+      "Paper Moth (2024 film)", "Paper Moth (film, 2024)", "Paper Moth (2024) {tmdb-770099}", "Paper Moth {tmdb-770099}",
+    ])("%s is found on the Jellyfin shelf, however the year is written", async (title) => {
+      const name = title.includes("Moth") ? "Paper Moth" : "Moss Harbour"
+      expect(await play({ title })).toMatchObject({ playable: true, title: name })
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ library_matches: [{ title: name }], diagnosis: { stuck_reason: null } })
+    })
+
+    it.each(["the show Moss Harbour (2022)", "the movie Paper Moth (2024)", "the 2024 film Paper Moth"])("%s is asked about, since the first words can be the name's own", async (title) => {
+      const name = title.includes("Moth") ? "Paper Moth" : "Moss Harbour"
+      expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: name }] })
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ library_matches: [{ title: name }], diagnosis: { stuck_reason: null } })
+    })
+
+    it("doesn't play the show when they said the film", async () => {
+      expect(await play({ title: "Moss Harbour (2022 film)" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Moss Harbour", match: "other_kind" }] })
+    })
+
+    describe("requested, and in no library yet, with a Jellyseerr that finds nothing by a year", () => {
+      const asked = (title: string, type: string, releaseDate: string, over = {}) => ({ id: 9, title, type, releaseDate, media: { tmdbId: 4000 }, ...over })
+      beforeEach(() => { films = []; shows = []; onJellyfin = []; seerrNeedsWords = true })
+
+      it.each(["Tin Compass 1927", "Tin Compass (1927)", "Tin Compass from 1927", "Tin Compass - 1927", "Tin Compass (1927 film)"])("%s finds the request", async (title) => {
+        requests = [asked("Tin Compass", "movie", "1927-01-10")]
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", tmdb_id: 4000, next: "media_diagnose_and_fix" })
+      })
+
+      it.each([
+        ["one of another year", asked("Tin Compass", "movie", "2001-05-26"), "other_year"],
+        ["one with a longer name", asked("Tin Compass Refound", "movie", "1927-05-26"), "request"],
+      ])("offers %s, and doesn't say it's the one", async (_, request, match) => {
+        requests = [request]
+        expect(await mod.mediaRequestStatus({ title: "Tin Compass 1927" })).toMatchObject({ found: false, library_matches: [{ tmdb_id: 4000, match }], diagnosis: { stuck_reason: null } })
+        expect(await play({ title: "Tin Compass 1927" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 4000, match }] })
+      })
+
+      it("doesn't offer a longer name of another year", async () => {
+        requests = [asked("Tin Compass Refound", "movie", "2010-05-26")]
+        expect(await mod.mediaRequestStatus({ title: "Tin Compass 1927" })).toMatchObject({ found: false, diagnosis: { stuck_reason: "never_requested" } })
+      })
+
+      it("doesn't say never requested when the search without the year fails", async () => {
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/search?query=Tin%20Compass&") ? json({}, 500) : answers(url, init)))
+        await expect(mod.mediaRequestStatus({ title: "Tin Compass 1927" })).rejects.toThrow("500")
+      })
+    })
+
     it("doesn't call a title missing while Jellyfin is silent", async () => {
       down = ["jellyfin"]; films = []; shows = []
       const status = await mod.mediaRequestStatus({ title: "Moss Harbour (2022)" })
