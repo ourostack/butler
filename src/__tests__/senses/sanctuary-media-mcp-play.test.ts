@@ -1606,6 +1606,7 @@ describe("media MCP: playing what is on the shelf", () => {
       expect((await status("Paper Lantern S01E02")).reason).not.toBe("only_in_jellyfin")
       down = ["seerr"]; shows = []
       expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "requests_unavailable", library_matches: [{ title: "Paper Lantern" }], notes: [expect.stringContaining("Jellyseerr")] })
+      expect(await status("Paper Lantern S01E02")).toMatchObject({ found: false, reason: "requests_unavailable", library_matches: [{ title: "Paper Lantern", in_jellyfin: true }], episode_asked: "S01E02 of Paper Lantern is on the shelf.", notes: [expect.stringContaining("Jellyseerr")] })
       down = []
       requests = [{ id: 5, type: "tv", status: 1, media: { tmdbId: 1001 } }]
       expect(await status("Paper Lantern S01E02")).toMatchObject({ found: true, request: { id: "jellyseerr:5" }, episode_asked: "S01E02 of Paper Lantern is on the shelf." })

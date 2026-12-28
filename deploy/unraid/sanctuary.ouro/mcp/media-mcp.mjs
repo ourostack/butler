@@ -1647,7 +1647,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
     if (named?.show) {
       const { show, cut, ...how } = named
       const episode = episodeAsked(cut, show, how)
-      if (show.service_id || show.tmdb_id || !shelved(show)) {
+      if (show.service_id || (!silent && (show.tmdb_id || !shelved(show)))) {
         const [found, said] = await Promise.all([show.tmdb_id && !silent ? mediaRequestStatus({ tmdb_id: show.tmdb_id, kind: "series" }, { language, readOnce }) : statusOf({ ...asRequest(show), unknown: Boolean(silent) }, { language }), episode])
         return statusWithEpisode(silent ? { ...found, notes: [...(found.notes ?? []), ...notes] } : found, said)
       }
