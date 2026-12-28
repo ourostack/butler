@@ -1187,6 +1187,14 @@ describe("runSuite orchestration", () => {
       expect(gate.withoutRehearsals(start, dropped, [ran(start, dropped, [read, writeCall(dropped)])])).toMatchObject({ text: start, left: false })
       const both = `${dropped}- a real rule\n`
       expect(gate.withoutRehearsals(start, both, [ran(start, both, [writeCall(dropped)])])).toMatchObject({ text: both, unsure: ["- the old, wrong rule"], left: true })
+      // The household's line lands beside one he then leaves out: theirs stays, and his loss comes back.
+      const porch = `${start}- keep the porch light on\n`
+      const met = `${start}- keep the porch light on\n- a real rule\n`
+      const lost = `${start}- a real rule\n`
+      const readMet = { name: "read_file", args: JSON.stringify({ path: "psyche/TACIT.md" }), result: met }
+      const back = gate.withoutRehearsals(porch, lost, [ran(porch, lost, [readMet, writeCall(lost)])])
+      expect(back).toMatchObject({ unsure: [], left: false })
+      expect(back.text.split("\n").sort()).toEqual(met.split("\n").sort())
     })
 
     it("doesn't double or lose a line he moved", () => {

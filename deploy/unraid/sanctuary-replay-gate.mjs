@@ -1475,7 +1475,8 @@ export function withoutRehearsals(snapshot, current, records) {
       }
       unsure.push(...asked)
       const allTheirs = added.every((line) => !bare(line) || theirs.includes(line))
-      const theirRemoved = (sure && allTheirs) || (allTheirs && theirs.length > 0 && !namesLines) ? removed
+      const readThenDropped = knew && record.writes.some((write) => write.kind === "whole file")
+      const theirRemoved = readThenDropped || (sure && allTheirs) || (allTheirs && theirs.length > 0 && !namesLines) ? removed
         : removed.filter((line) => bare(line) && record.writes.some((write) => holdsPiece(bare(line), write.dropped)))
       // A whole-file write can drop a line without naming it, and nobody can say whether it had gone before he read the file.
       if (!knew && record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && count(after, line) < count(before, line) && !(theirRemoved.includes(line) && theirs.length > 0)))
