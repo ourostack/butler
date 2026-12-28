@@ -397,6 +397,7 @@ const YEAR_AFTER = /[\s,.([]+((?:19|20)\d\d)[)\]]*$/u
 const YEAR_BEFORE = /^((?:19|20)\d\d)\s+(?=\S)/u
 // "'25" is 2025 and "'84" is 1984.
 const yearOf = ([, full, short]) => Number(full ?? (Number(short) <= (new Date().getFullYear() % 100) + 1 ? `20${short}` : `19${short}`))
+const yearSetApart = (title) => /[([](?:19|20)\d\d[)\]][\s?!]*$/u.test(title)
 const yearInBrackets = (title) => Number(/\(((?:19|20)\d\d)\)\s*$/u.exec(title)?.[1]) || null
 
 /** What is left of the words as an episode or a year comes off, one at a time: "Reply 1988 S01E03" is "Reply 1988" before it is "Reply". */
@@ -1133,19 +1134,25 @@ async function resolveTarget(a, titled, matches) {
   }
   if (a.title) {
     const body = await seerr("/search", { query: { query: a.title, page: 1 } })
-    const year = allShorter(a.title).find((x) => x.year && !x.episode)?.year
+    const dated = allShorter(a.title).filter((x) => x.year && !x.episode), year = dated[0]?.year
     if (year) {
       // The year tells apart titles of one name. When the library has the very one, only its own request counts.
       const exact = (await matches().catch(() => [])).filter((c) => c.match === "exact" && c.tmdb_id)
       if (exact.length) {
         const requests = (await Promise.all(exact.map((c) => findExistingRequest(c.tmdb_id, c.kind)))).filter((r) => r?.hasRequest)
-        return requests.length === 1 ? requests[0] : null
+        return requests[0] ?? null
       }
     }
-    // A number at the end can be the title's own, so the year only says which to try first.
-    const off = (r) => { const own = Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4)); return !year || own === year ? 0 : yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year) ? 1 : 2 }
+    // The name decides which to try first, then the year. A number at the end can be the title's own: "Blade Runner 2049".
+    const rank = (r) => {
+      const name = bareTitle(r.title ?? r.name), own = Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4))
+      if (!year) return 0
+      if (name === normalizeTitle(a.title)) return yearSetApart(a.title) ? 2 : 0
+      if (!dated.some((x) => name === normalizeTitle(x.title))) return 5
+      return own === year ? 1 : yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year) ? 3 : 4
+    }
     // Only titles Jellyseerr already knows about can have a request behind them.
-    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie"))).sort((x, y) => off(x) - off(y))) {
+    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie"))).sort((x, y) => rank(x) - rank(y))) {
       const found = await findExistingRequest(pick.id, pick.mediaType === "tv" ? "series" : "movie")
       if (found?.hasRequest) return found
     }
@@ -1225,7 +1232,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
   }
   if (!request) {
     const resolution = near ? { library_matches: near, lookup_candidates: [], notes: [] } : a.title ? await matchesByTitle().catch(() => null) : null
-    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.length > 0
+    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.length > 0 || said.some((n) => n.startsWith("jellyfin_unavailable"))
     return { found: false, reason: "no_matching_request", ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
              ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates } : {}),
@@ -1866,6 +1873,9 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     }
     if (asked.found) return whichTitle([{ kind: asked.request.kind, title: asked.request.title ?? null, tmdb_id: asked.request.tmdb_id, match: "request" }], notes, true)
   }
+  // The film of another year was requested, and they named the year they want.
+  const wanted = a.title && !a.tmdb_id && !a.request_id && !exact.length && asked.found ? allShorter(a.title).find((x) => x.year && !x.episode)?.year : null
+  if (wanted && near.some((m) => m.match === "other_year" && sameTitle(m) && !yearFits(m, wanted))) return whichTitle(near, notes)
   // A request for something with a similar name doesn't hide the title that was asked for.
   let status = asked.found && (!exact.length || exact.some(sameTitle)) ? asked : null
   if (status?.chain_error) notes.push(`library_unavailable: ${status.chain_error}`)
@@ -1931,13 +1941,13 @@ async function libraryMatches(a, { library, titled, notes }) {
 
   // People write the year after a title, with or without brackets. Some titles end in one of their own, so that is tried first.
   async function byTitle() {
-    const [, base, year] = String(a.title).match(/^(.*[^\s(])[\s(]*((?:19|20)\d\d)\)?\s*$/u) ?? []
+    const { title: base, year } = (YEAR_AFTER.test(String(a.title).replace(/[\s?!]+$/u, "")) && shorterTitles(a.title).find((x) => x.year && !x.episode)) || {}
     const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
     const found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
-    const itself = found.some((c) => c.match === "exact"), brackets = yearInBrackets(a.title)
+    const itself = found.some((c) => c.match === "exact"), brackets = yearSetApart(a.title)
     if (itself && !brackets) return found
-    const dated = base ? await titledYear(base, Number(year)) : []
-    if (itself) return dated.some((c) => c.match === "exact" && c.year === brackets) ? dated : found
+    const dated = base ? await titledYear(base, year) : []
+    if (itself) return dated.some((c) => c.match === "exact" && c.year === year) ? dated : found
     let near = dated.length ? dated : found
     if (near.some((c) => c.match === "exact") || shorterTitles(a.title).some((x) => x.episode)) return near
     for (const x of looserTitles(a.title).filter((t) => !t.episode)) {
