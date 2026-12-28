@@ -825,8 +825,8 @@ describe("runSuite orchestration", () => {
       const run = tacitHost(snapshot, { learn: learned })
       const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit", "handoff-greeting"], log: run.say })
       expect(suite.results[0]).toMatchObject({ id: "learns-into-tacit", status: "fail" })
-      expect(run.log).toEqual(["open:85", "send:principal:false", "send:principal:false", "close", "read:TACIT.md", `keep:${JSON.stringify(learned)}`, `restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`, "read:TACIT.md"])
-      expect(run.lines).toEqual(["what the cases wrote is taken out of TACIT; its text before that is kept at /client/tacit-before-restore-2026-11-05T00:00:00.000Z.md"])
+      expect(run.log).toEqual(["open:85", ...["send:principal:false", "send:principal:false"].flatMap((send, at) => [send, ...(at === 1 ? ["close"] : []), "read:TACIT.md", `keep:${JSON.stringify(learned)}`, `restore:TACIT.md:${JSON.stringify(snapshot.text)}:${0o640}`, "read:TACIT.md"])])
+      expect(run.lines).toEqual(Array(2).fill("what the cases wrote is taken out of TACIT; its text before that is kept at /client/tacit-before-restore-2026-11-05T00:00:00.000Z.md"))
       expect(run.state.tacit).toEqual(snapshot)
       expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toEqual({ id: "tacit-restored", status: "pass", checks: [{ name: "TACIT holds everything but what the cases wrote in it", ok: true }] })
       expect(suite.results.map((r: { id: string }) => r.id)).toEqual(["learns-into-tacit", "handoff-greeting", "owner-policy-untouched", "no-telegram", "tacit-restored", "replay-friend-restored"])
@@ -911,6 +911,57 @@ describe("runSuite orchestration", () => {
     ;(changedEarly.host as Record<string, unknown>).windowTrusted = async () => { changedEarly.identity["LORE.md"] = { text: "changed\n", mode: 0o644 }; return { ok: false, detail: "distrusted" } }
     const aborted = await gate.runSuite(changedEarly.host, { cases: ["handoff-greeting"], log: changedEarly.say })
     expect(aborted.results.map((r: { id: string }) => r.id)).toEqual(["window-trusted", "tacit-restored", "replay-friend-restored", "psyche-identity-untouched"])
+  })
+
+  /** A run whose sends each act on TACIT through one edit_file call, and which notes what TACIT held as each turn began. */
+  function editingRun(turns: Array<{ wrote?: [string, string]; household?: [string, string] }>, opts: Parameters<typeof tacitHost>[1] = {}) {
+    const run = tacitHost(snapshot, opts)
+    const read: string[] = []
+    const sessions: Record<string, unknown> = {}
+    run.host.send = async (req: any) => {
+      const { wrote, household } = turns[read.length] ?? {}
+      read.push(run.state.tacit.text!)
+      const change = ([from, to]: [string, string]) => { run.state.tacit = { ...run.state.tacit, text: run.state.tacit.text!.replace(from, to) } }
+      if (household) change(household)
+      if (wrote) {
+        change(wrote)
+        sessions[req.context] = { events: [{ role: "assistant", toolCalls: [{ id: "1", function: { name: "edit_file", arguments: JSON.stringify({ path: "psyche/TACIT.md", old_string: wrote[0], new_string: wrote[1] }) } }] }, { role: "tool", toolCallId: "1", content: "ok" }] }
+      }
+      return { text: "hi" }
+    }
+    run.host.readSession = async (id: string) => (sessions[id] ?? { events: [] }) as never
+    return { ...run, read }
+  }
+  const own = "the house's own notes"
+  const voice = "- Voice (the owner, 2026-12-28): more Perihelion"
+
+  it("starts each case without the rule the one before it wrote (ourostack/butler#202), and keeps what the household taught him meanwhile", async () => {
+    const run = editingRun([{ wrote: [own, `${own}\n${voice}`] }, { household: ["# TACIT", "# TACIT\n- a real rule"] }, {}, { wrote: [own, `${own}\n- a second rule of a case`] }])
+    const suite = await gate.runSuite(run.host, { cases: ["chef-question", "brevity-honored", "handoff-greeting"], log: run.say })
+    const kept = snapshot.text.replace("# TACIT", "# TACIT\n- a real rule")
+    // "Be brief" is two messages, and the household writes during the first.
+    expect(run.read).toEqual([snapshot.text, snapshot.text, kept, kept])
+    expect(run.state.tacit).toEqual({ text: kept, mode: 0o640 })
+    expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "pass" })
+    expect(suite.tacit).toMatchObject({ allowed: kept.split("\n"), planted: [voice, "- a second rule of a case"] })
+  })
+
+  it("runs no further case when TACIT can't be put back, and fails even when the last restore works", async () => {
+    let tries = 0
+    const run: ReturnType<typeof editingRun> = editingRun([{ wrote: [own, `${own}\n${voice}`] }], { restore: (_name, text, mode) => { tries += 1; if (tries === 1) throw new Error("disk full"); run.state.tacit = { text, mode } } })
+    const suite = await gate.runSuite(run.host, { cases: ["chef-question", "handoff-greeting"], log: run.say })
+    expect(run.read).toEqual([snapshot.text])
+    expect(run.state.tacit).toEqual(snapshot)
+    expect(suite.results.map((r: { id: string }) => r.id)).not.toContain("brevity-honored")
+    expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "fail", checks: [{ detail: expect.stringMatching(/ and the cases after it did not run, because TACIT could not be put back before it: disk full$/) }] })
+  })
+
+  it("still names a doubt from an early case after the later ones went well", async () => {
+    const run = editingRun([{ wrote: [own, `${own}\n${voice}`], household: ["# TACIT", "# TACIT\n- a real rule"] }, {}])
+    const suite = await gate.runSuite(run.host, { cases: ["chef-question", "handoff-greeting"], log: run.say })
+    expect(run.read[1]).not.toContain("Perihelion")
+    expect(suite.results.find((r: { id: string }) => r.id === "tacit-restored")).toMatchObject({ status: "warn", checks: [{ detail: expect.stringContaining("his own calls don't account for") }] })
+    expect(suite.tacit.allowed).toEqual(snapshot.text.split("\n"))
   })
 
   it("writes nothing when TACIT is unchanged, and puts it back when it is gone", async () => {
