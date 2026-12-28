@@ -319,6 +319,91 @@ describe("media MCP: playing what is on the shelf", () => {
       }
     })
 
+    it.each([
+      ["Paper Lantern first season", "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf."],
+      ["the 1st season of Paper Lantern", "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf."],
+      ["Paper Lantern's first season", "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf."],
+      ["second episode of the first season of Paper Lantern", "S01E02 of Paper Lantern is on the shelf."],
+      ["Paper Lantern first season second episode", "S01E02 of Paper Lantern is on the shelf."],
+      ["Paper.Lantern.S01E02.1080p.WEB.h264", "S01E02 of Paper Lantern is on the shelf."],
+      ["Paper.Lantern.S01E02.The.Long.Road.720p.WEB-DL.h264-GRP", "S01E02 of Paper Lantern is on the shelf."],
+      ["Paper Lantern - S01E02 - The Long Road.mkv", "S01E02 of Paper Lantern is on the shelf."],
+    ])("%s is found by both tools", async (title, said) => {
+      expect(await play({ title })).toMatchObject({ playable: true, title: "Paper Lantern", episode_asked: said })
+      expect(await status(title)).toMatchObject({ found: true, episode_asked: said })
+    })
+
+    it.each(["third episode of Paper Lantern", "Paper Lantern episodes 1 and 2", "Paper Lantern season 1 episodes 1, 2 and 3", "Paper Lantern seasons 1 and 2",
+      "first two episodes of Paper Lantern", "Paper.Lantern.S01E01E02.1080p.WEB", "Paper.Lantern.S01-S03.1080p.WEB",
+      "Paper.Lantern.S01E02-S01E03", "Paper.Lantern.S01E02,E03", "Paper.Lantern.1x02-1x03", "Paper.Lantern.S01E02.and.E03.720p", "Paper.Lantern.S01.S02.1080p", "Paper.Lantern.S01+S02.1080p", "Paper.Lantern.S01E02+E03.1080p", "Paper.Lantern.S01E02\u2013E03.1080p", "Paper.Lantern.S01E02,03.1080p", "Paper Lantern S01E02 & 03 1080p",
+      "Paper.Lantern.S01E02.through.S01E03.1080p", "Paper.Lantern.S01E02.or.E03", "Paper.Lantern.1x02-1x03.1080p", "Paper Lantern S01E01 and S01E02", "Paper.Lantern.2025.03.05.1080p.WEB"])("finds the show for %s, and doesn't guess at the episode", async (title) => {
+      const unsaid = "This is about Paper Lantern as a whole. It doesn't say whether the episode they named is on the shelf."
+      expect(await play({ title })).toMatchObject({ title: "Paper Lantern", episode_asked: unsaid })
+      expect((await status(title)).episode_asked).toBe(unsaid)
+    })
+
+    it.each(["Football: The Last Season", "Football Final Season", "Football: The New Season"])("%s is a title, not a season of Football", async (title) => {
+      shows = [show(1, "Football", 2)]
+      expect(await play({ title })).toMatchObject({ playable: false, title: null, reason: "not_on_shelf" })
+      expect(await status(title)).toMatchObject({ found: false })
+    })
+
+    it.each(["Paper Lantern from 2019", "Paper Lantern '19", "Paper.Lantern.2019.1080p.WEB.h264", "Paper-Lantern-2019", "Paper Lantern2019", "Paper.Lantern.2019.BluRay.x264", "Paper.Lantern.2019.mkv"])("%s is the one of that year", async (title) => {
+      shows = []
+      films = [film(7, "Paper Lantern", true, { year: 2019 }), film(8, "Paper Lantern", true, { year: 1984 })]
+      expect(await play({ title })).toMatchObject({ playable: true, tmdb_id: 3007 })
+      expect(await status(title)).toMatchObject({ found: true, request: { radarr_id: 7 } })
+    })
+
+    // The other show is what is left when a word or number of the title is taken for part of the episode.
+    it.each([
+      ["Locked In S01E02", "Locked In", "Locked"],
+      ["S01E02 In the Dark", "In the Dark", "Dark"],
+      ["Where To S01E02", "Where To", "Where"],
+      ["S01E02 And Just Like That", "And Just Like That", "Just Like That"],
+      ["S01E02, 30 Rock", "30 Rock", "Rock"],
+      ["season 1 episode 2, 30 Rock", "30 Rock", "Rock"],
+      ["Extreme.4x4.S01E02", "Extreme 4x4", "Extreme"],
+      ["Extreme.4x4.Trails.S01E02.1080p.WEB", "Extreme 4x4 Trails", "Extreme"],
+      ["Extreme.4x4.Trails.1x02.1080p", "Extreme 4x4 Trails", "Extreme 4x4"],
+      ["Galaxy.S8.Unboxed.1x02", "Galaxy S8 Unboxed", "Galaxy"],
+      ["season 1 episode 2, One of Us Is Lying", "One of Us Is Lying", "Us Is Lying"],
+      ["season 1 episode 2, 24", "24", "Season"],
+      ["S01E02 of Football: The Last Season", "Football: The Last Season", "Football"],
+      ["S01E02 Class of '09", "Class of '09", "Class of"],
+      ["second episode of the first season of Extreme 4x4", "Extreme 4x4", "Extreme"],
+      ["second episode of season 1 of The Fifth Season", "The Fifth Season", "Fifth"],
+      ["S01E02 The Fifth Season", "The Fifth Season", "Fifth"],
+      ["The Fifth Season S01E02", "The Fifth Season", "Fifth"],
+    ])("%s is an episode of %s, not of %s", async (title, right, wrong) => {
+      shows = [show(1, right, 2), show(2, wrong, 0)]
+      const said = `S01E02 of ${right} is on the shelf.`
+      expect(await play({ title })).toMatchObject({ playable: true, title: right, episode_asked: said })
+      expect(await status(title)).toMatchObject({ found: true, episode_asked: said })
+    })
+
+    it.each(["Season 1 - 30 Rock", "season 1, 30 Rock", "S01-30 Rock"])("%s is a season of 30 Rock", async (title) => {
+      shows = [show(1, "30 Rock", 2), show(2, "Rock", 0)]
+      expect((await play({ title })).episode_asked).toBe("Season 1 of 30 Rock: 2 of 3 aired episodes are on the shelf.")
+    })
+
+    it.each([
+      ["Locked In 2023", film(7, "Locked In", true, { year: 2023 }), film(8, "Locked", true, { year: 2024 })],
+      ["Away From 2023", film(7, "Away From", true, { year: 2023 }), film(8, "Away", true, { year: 2023 })],
+      ["Extreme.4x4.2019.1080p", film(7, "Extreme 4x4", true, { year: 2019 }), film(8, "Extreme", true, { year: 2019 })],
+      ["Salt.Road.2049.1080p.WEB", film(7, "Salt Road 2049", true, { year: 2017 }), film(8, "Salt Road", true, { year: 1982 })],
+    ])("%s is the film with the fuller name", async (title, right, wrong) => {
+      shows = []
+      films = [wrong, right]
+      expect(await play({ title })).toMatchObject({ playable: true, tmdb_id: 3007 })
+      expect(await status(title)).toMatchObject({ found: true, request: { radarr_id: 7 } })
+    })
+
+    it("a name that ends like a season isn't cut to nothing", async () => {
+      shows = [show(1, "The Theory", 2)]
+      expect(await play({ title: "The Fifth Season" })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+    })
+
     it("reads the episode, not a number in the name", async () => {
       shows = [show(1, "3x3 Eyes", 2)]
       expect((await play({ title: "3x3 Eyes S01E02" })).episode_asked).toBe("S01E02 of 3x3 Eyes is on the shelf.")
@@ -633,13 +718,17 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title: "Paper Lantren S01E02" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Paper Lantern", tmdb_id: 1001 }] })
     })
 
+    it("answers at once for a file name with a long run of episodes", async () => {
+      expect(await play({ title: `Paper Lantern ${"s01e01".repeat(38)}x 1080p` })).toMatchObject({ playable: false })
+    }, 20_000)
+
     it("a show nobody has is still not there", async () => {
       expect(await play({ title: "Glass Orchard S01E02" })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
       expect(await status("Glass Orchard S01E02")).toMatchObject({ found: false, library_matches: [] })
     })
 
     it("a fix changes nothing on a title that had an episode in it, and asks", async () => {
-      expect(await mod.mediaDiagnoseAndFix({ title: "Paper Lantern S01E03", action: "search" })).toMatchObject({ result: "which_title", title: "Paper Lantern" })
+      for (const title of ["Paper Lantern S01E03", "Paper Lantern first season", "Paper.Lantern.S01E03.1080p.WEB.h264"]) expect(await mod.mediaDiagnoseAndFix({ title, action: "search" }), title).toMatchObject({ result: "which_title", title: "Paper Lantern" })
       expect(changed).toEqual([])
     })
 
