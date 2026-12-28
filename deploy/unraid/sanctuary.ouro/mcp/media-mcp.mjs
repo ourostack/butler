@@ -740,7 +740,7 @@ const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE =
 const unspaced = (title) => normalizeTitle(title ?? "").replace(/\bvolume\b/gu, "vol").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", "911" is "9-1-1", and "Volume 1" is "Vol. 1"
 // normalizeTitle leaves only the 2 of "Брат 2", so names in another script are compared letter for letter.
 const inAnotherScript = (title) => /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u.test(title)
-const letters = (title) => title.normalize("NFKD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/ё/gu, "е").replace(/\bthe\s+/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "") // Russian is often typed without the ё
+const letters = (title) => title.normalize("NFKD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/ё/gu, "е").replace(/&/gu, " and ").replace(/\bthe\s+/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "") // Russian is often typed without the ё
 // `strictly` is for a request, where a wrong title costs most: "Naruto 疾風伝" is a show of its own.
 function sameName(a, b, strictly) {
   if (strictly && (inAnotherScript(a) || inAnotherScript(b))) return Boolean(letters(a)) && letters(a) === letters(b)

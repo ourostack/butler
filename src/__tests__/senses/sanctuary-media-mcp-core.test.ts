@@ -1337,9 +1337,9 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       detail = { title: "Tarn", releaseDate: "2002-01-01", originalTitle: "鷺", productionCountries: [{ iso_3166_1: "US" }] }
       for (const title of ["Tarn (鷺)", "鷺 (Tarn)", "Tarn 鷺 (2002)", "Tarn US"]) await goes({ kind: "movie", title }, "Tarn")
       for (const title of ["Tarn Us", "TARN US"]) await asks({ kind: "movie", title }, `The id is for "Tarn", and the title given with it was "${title}".`) // "us" is a word here
-      detail = { title: "The Émber", releaseDate: "2002-01-01", originalTitle: "鷺" }
-      await goes({ kind: "movie", title: "Ember (鷺)" }, "The Émber")
       await asks({ kind: "movie", title: "Tarn 紙灯籠" }, 'The id is for "Tarn", and the title given with it was "Tarn 紙灯籠".')
+      detail = { title: "The Émber and Ash", releaseDate: "2002-01-01", originalTitle: "鷺" }
+      await goes({ kind: "movie", title: "Ember & Ash (鷺)" }, "The Émber and Ash")
 
       detail = { title: "Slate Harbour", releaseDate: "2002-01-01", productionCountries: [{ iso_3166_1: "US" }] }
       await goes({ kind: "movie", title: "Slate Harbour (US)" }, "Slate Harbour")
