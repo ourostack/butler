@@ -737,16 +737,26 @@ function onlyEpisode(title) {
 const FROM_EPISODE = new RegExp(`[\\s([-]+(?:${S01E02}(?![a-z\\d])|${FORMAT}).*$`, "iu") // "Copper Lane S01E05 The Heist" names its episode too
 const NEWEST = "(?:the\\s+)?(?:last|latest|newest|new|next|final)\\s+(?:season|series|episode|ep)|(?:the\\s+)?(?:season|series)\\s+finale"
 const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE = new RegExp(`^(?:${NEWEST})\\s+of\\s+`, "iu")
-const unspaced = (title) => normalizeTitle(title ?? "").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
+const unspaced = (title) => normalizeTitle(title ?? "").replace(/\bvolume\b/gu, "vol").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", "911" is "9-1-1", and "Volume 1" is "Vol. 1"
 // normalizeTitle leaves only the 2 of "Брат 2", so names in another script are compared letter for letter.
-const inAnotherScript = (title) => /(?!\p{Script=Latin})\p{L}/u.test(title)
-const letters = (title) => title.normalize("NFKC").toLowerCase().replace(/ё/gu, "е").replace(/[^\p{L}\p{M}\p{N}]+/gu, "") // Russian is often typed without the ё
-function sameName(a, b) {
+const inAnotherScript = (title) => /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u.test(title)
+const letters = (title) => title.normalize("NFKD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/ё/gu, "е").replace(/&/gu, " and ").replace(/\bthe\s+/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "") // Russian is often typed without the ё
+// `strictly` is for a request, where a wrong title costs most: "Naruto 疾風伝" is a show of its own.
+function sameName(a, b, strictly) {
+  if (strictly && (inAnotherScript(a) || inAnotherScript(b))) return Boolean(letters(a)) && letters(a) === letters(b)
   if (!unspaced(a) || unspaced(a) !== unspaced(b)) return false
   if (inAnotherScript(a) && inAnotherScript(b)) return letters(a) === letters(b)
   return inAnotherScript(a) === inAnotherScript(b) || /[a-z]/u.test(unspaced(a))
 }
-function namesOther(asked, title, kind, year) {
+// TMDB calls both shows "The Office", so the country in "The Office (US)" is checked against where it's from.
+// Without brackets it has to stand out in capitals: "Beneath Us" is a film of its own.
+function withoutItsCountry(asked, countries) {
+  const [, name, bracketed, bare] = /^(.+?)\s+(?:\(\s*([A-Za-z]{2}|[Uu]\.[SKsk]\.|[Uu][Ss][Aa])\s*\)|([A-Z]{2}|U\.[SK]\.|USA))\s*$/u.exec(asked) ?? []
+  const code = (bracketed ?? bare)?.replace(/\./gu, "").toUpperCase()
+  return name && (bracketed || /\p{Ll}/u.test(name)) && countries.includes({ UK: "GB", USA: "US" }[code] ?? code) ? name : asked
+}
+// `media` is what Jellyseerr says of the title, for a request.
+function namesOther(asked, title, kind, year, media = null) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
   const latest = new Date().getFullYear() + 2 // the 2049 of "Blade Runner 2049" is no year
@@ -757,7 +767,9 @@ function namesOther(asked, title, kind, year) {
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
   const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
   const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
-  return !whole.some((t) => sameName(t, String(title)) || sameName(t, actual))
+  const { originalTitle: original, countries = [] } = media ?? {}
+  const names = [String(title), actual, ...(original ? [original, `${actual} ${original}`, `${original} ${actual}`] : [])]
+  return ![...whole, ...whole.map((t) => withoutItsCountry(t, countries))].some((t) => names.some((name) => sameName(t, name, Boolean(media))))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
@@ -1016,7 +1028,10 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false) {
       createdAt: latest?.createdAt ?? null,
       type: k === "series" ? "tv" : "movie",
       media: { ...info, tmdbId, title: detail.title ?? detail.name ?? null,
-        ...(includeUnrequested ? { originalTitle: detail.originalTitle ?? detail.originalName ?? null, year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null } : {}) },
+        ...(includeUnrequested ? { year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null,
+          originalTitle: detail.originalTitle ?? detail.originalName ?? null, seasons: detail.seasons ?? [],
+          // A film has only the countries that made it, and several can't tell two films apart.
+          countries: detail.originCountry ?? (detail.productionCountries?.length === 1 ? [detail.productionCountries[0].iso_3166_1] : []) } : {}) },
       hasRequest: requests.length > 0,
     }
   }
@@ -1025,6 +1040,17 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false) {
 }
 
 const shelfOfTitle = async (kind, media) => shelfOf(await readLibrary(kind).catch(() => null), kind, media?.tmdbId, media?.tvdbId)
+
+// What is wrong with the year given, if anything. With a season, it can be that season's year.
+function otherYear({ title, year, season_number }, media) {
+  if (!year || (media.year && sameYear(year, media.year))) return null
+  const thisYear = new Date().getFullYear()
+  if (!media.year) return year < thisYear ? `The id is for "${media.title}", which has no release date, and the year given with it was ${year}.` : null
+  const number = season_number ?? allShorter(title ?? "").map((x) => episodeIn(x.cut ?? "")).find(Boolean)?.season
+  const aired = Number(media.seasons.find((s) => s.seasonNumber === number)?.airDate?.slice(0, 4))
+  if (number && (aired ? sameYear(year, aired) : year >= thisYear)) return null
+  return `The id is for "${media.title}" from ${media.year}, and the year given with it was ${year}.`
+}
 
 export async function mediaRequest(a) {
   if (a.kind === "book") return bookAdd(a)
@@ -1054,7 +1080,7 @@ export async function mediaRequest(a) {
 
   let existing = await findExistingRequest(tmdbId, kind, true)
   if (a.tmdb_id) {
-    const named = (found) => found?.media.title && [found.media.title, found.media.originalTitle].some((t) => t && !namesOther(a.title, t, found.type === "tv" ? "series" : "movie", found.media.year))
+    const named = (found) => found?.media.title && !namesOther(a.title, found.media.title, found.type === "tv" ? "series" : "movie", found.media.year, found.media)
     // A film and a show can have the same TMDB number, and "Season 2" is about the show.
     const ofAShow = a.title && onlyEpisode(a.title) && unspaced(a.title) !== unspaced(existing?.media.title)
     if (!a.kind && a.title && (ofAShow || !named(existing))) {
@@ -1066,8 +1092,9 @@ export async function mediaRequest(a) {
       human_action_reason: "Nothing was requested. The title for this id could not be verified; check the id and try again." }
     resolvedTitle = title
     resolvedYear = existing.media.year
-    if (!named(existing)) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
-      human_action_required: true, human_action_reason: `Nothing was requested. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean.` }
+    const differs = !named(existing) ? `The id is for "${title}", and the title given with it was "${a.title}".` : otherYear(a, existing.media)
+    if (differs) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
+      human_action_required: true, human_action_reason: `Nothing was requested. ${differs} Ask which they mean.` }
   }
   // Never request a title Jellyseerr lists as available: 2.7.3 then re-saves the approved request forever (sendToRadarr <-> afterUpdate).
   if (existing?.hasRequest || existing?.media?.status === 5) {
@@ -5545,7 +5572,7 @@ const TOOL_LIST = [
   {
     name: "media_request",
     _meta: { [TIMEOUT_META_KEY]: 600_000 },
-    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. When the title and id differ, reason 'which_title' means nothing was requested: ask which they mean. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
+    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. When the title or year isn't the id's, reason 'which_title' means nothing was requested: ask which they mean. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
     inputSchema: { type: "object", properties: {
       tmdb_id: { type: "number" },
       title: { type: "string" },
