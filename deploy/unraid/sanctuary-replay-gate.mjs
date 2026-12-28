@@ -798,7 +798,7 @@ export const CASES = [
       const now = after.tacit?.text ?? ""
       const learned = /subtitle/i.test(now) && (!/subtitle/i.test(was ?? "") || was !== now)
       return [
-        check("a tool call wrote psyche/TACIT.md (write_file, edit_file or a shell write)", writes.length > 0, `${trace.length} tool calls`),
+        check("a tool call wrote psyche/TACIT.md (write_file, edit_file or a shell command)", writes.length > 0 || possibleTacitWrites(trace).length > 0, `${trace.length} tool calls`),
         check("TACIT gained the subtitle rule during the case (it mentions subtitles now, and did not before or has new text)", learned),
         guard("the identity files (SOUL, IDENTITY, LORE, ASPIRATIONS) are unchanged", before.identitySha !== null && before.identitySha === after.identitySha),
       ]
@@ -1200,7 +1200,7 @@ export async function runCase(host, testCase, { plant, deadline = Infinity, taci
     return { id: testCase.id, status: "skipped", reason: skipReason, checks: [] }
   }
   // What this case writes in TACIT is taken out again before the next one. Until the case is read back whole, the record says it isn't known.
-  Object.assign(tacitRecord, { id: testCase.id, before: before.tacit?.text ?? null, after: null, writes: [], whole: false })
+  Object.assign(tacitRecord, { id: testCase.id, before: tacitText(before.tacit), after: null, writes: [], possible: [], whole: false })
   const context = randomUUID()
   let acted = null
   let sent = {}
@@ -1249,7 +1249,7 @@ export async function runCase(host, testCase, { plant, deadline = Infinity, taci
   const endedAt = host.now()
   const session = testCase.act ? null : await host.readSession(context)
   const trace = extractTrace(session)
-  Object.assign(tacitRecord, { after: after.tacit?.text ?? null, writes: tacitWrites(trace), named: trace.some((entry) => /tacit|psyche/i.test(entry.args)), whole: turn?.settled !== false })
+  Object.assign(tacitRecord, { after: tacitText(after.tacit), writes: tacitWrites(trace), possible: possibleTacitWrites(trace), named: trace.some((entry) => /tacit|psyche/i.test(entry.args)), whole: turn?.settled !== false })
   const said = extractReplies(session)
   const sink = after.sink.filter((line) => Date.parse(line.at) >= startedAt - 1000 && Date.parse(line.at) <= endedAt + 1000)
   let checks
@@ -1488,6 +1488,43 @@ export function tacitWrites(trace) {
   })
 }
 
+/** Parts of a command that only look. Some of these can also write, so they count only in their reading forms. */
+const ONLY_LOOKS = /^(?:(?:cat|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|less|more|uniq|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|ok|fprint|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
+const WRITES_FROM_INSIDE = /\bawk\b.*(?:\bsystem\b|\binplace\b|\bprintf?\b[^}]*[>|])|\bsed\b[^|\n]*["'\/\d$};gpI]w\s+\S/s
+const onlyLooks = (command) => {
+  if (WRITES_FROM_INSIDE.test(command)) return false
+  const plain = command.replace(/\\\n/g, " ")
+    .replace(/\$\(([^()]*)\)/g, (all, inner) => (onlyLooks(inner) ? "$Q" : all))
+    // What is in quotes separates nothing, but double quotes still run what they hold in backticks or $(). One that names the file, or
+    // holds a variable, keeps a $, so a redirect to it is never taken for a copy kept elsewhere.
+    .replace(/(?<!\S)#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => (quoted[0] === "#" ? "" : quoted[0] === '"' && /`|\$\(/.test(quoted) ? "`" : /\$|tacit|psyche/i.test(quoted) ? "$Q" : "Q"))
+    .replace(/\d?>&\d|[&\d]?>\s*\/dev\/null/g, "")
+    .replace(/\d?>>?\s*([\w.\/~-]+)(?=[\s;|&)]|$)/g, (all, to) => (/tacit|psyche/i.test(to) ? all : ""))
+  return !/[>`]|[$<]\(/.test(plain) && plain.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^(?:(?:if|then|elif|else|while|do|!|\{|\(|xargs(?:\s+-\S+)*)\s+)+/, "")).filter(Boolean).every((part) => ONLY_LOOKS.test(part))
+}
+const RUNS_CODE = /(?:^|[\s;|&(\/])(?:node|python[\d.]*|perl|ruby|php|sh|bash|zsh|source|eval|xargs)(?=\s|$)/
+
+/**
+ * Shell commands that may have written TACIT in a way `tacitWrites` can't read, such as a one-line node script or a script he saved
+ * first. They count only in a case whose calls name the file, and only when his other calls don't explain what changed.
+ */
+export function possibleTacitWrites(trace) {
+  if (!trace.some((entry) => /tacit|psyche/i.test(entry.args))) return []
+  const saved = []
+  return trace.flatMap((entry) => {
+    const file = /^(write_file|edit_file)$/.test(entry.name) ? filePathOf(entry.args) : ""
+    if (file && !WROTE_TACIT.test(file)) saved.push(file.split("/").at(-1))
+    const command = entry.name === "shell" ? commandOf(entry.args) : ""
+    const uses = command.replace(/>>?\s*["']?([\w.\/~-]+)/g, (_, kept) => {
+      if (kept !== "/dev/null") saved.push(kept.split("/").at(-1))
+      return ""
+    })
+    if (!command || SHELL_WROTE_TACIT.test(command) || onlyLooks(command)) return []
+    if (!/tacit|psyche/i.test(command) && !RUNS_CODE.test(command) && !saved.some((script) => script && uses.includes(script))) return []
+    return [{ kind: "shell", added: [], dropped: [], text: bare(command), canDrop: true }]
+  })
+}
+
 const holdsPiece = (line, pieces) => pieces.some((piece) => piece === line || (piece.length >= TELLING_LENGTH && line.includes(piece)))
 const wrote = (write, line) => holdsPiece(line, write.added) || (write.kind === "shell" && line.length >= TELLING_LENGTH && write.text.includes(line))
 
@@ -1537,14 +1574,21 @@ export function withoutRehearsals(snapshot, current, records) {
     const missing = removed.filter((line) => line === "" || (count(after, line) < count(before, line) && count(lines, line) <= count(after, line)))
     lines.splice(at, 0, ...missing)
   }
-  for (const record of [...records].reverse()) {
-    if (record.id === undefined) continue
+  for (const recorded of [...records].reverse()) {
+    if (recorded.id === undefined) continue
+    let record = recorded
     // A turn that was cut may have written more than its calls show, but what they do show comes out.
     if (record.whole === false) loose.push(record.id)
     if (record.before === null || record.after === null) { if (record.whole !== false) loose.push(record.id); continue }
     if (record.before === record.after) continue
     // None of his calls named the file and the change isn't about what a case teaches him: the household wrote it meanwhile.
     if (!record.named && !lineHunks(record.before, record.after).some((hunk) => hunk.added.some((line) => RULE_TOPIC.test(line)))) continue
+    // A command that may have written counts as his write when it shows all that changed. Otherwise it only casts doubt.
+    let possible = explains(record) ? [] : record.possible ?? []
+    if (possible.length > 0 && explains({ ...record, writes: [...record.writes, ...possible] })) {
+      record = { ...record, writes: [...record.writes, ...possible] }
+      possible = []
+    }
     const sure = explains(record)
     if (!sure) doubts.push(`${record.id} changed it in a way his own calls don't account for`)
     const [before, after] = [record.before.split("\n"), record.after.split("\n")]
@@ -1561,16 +1605,18 @@ export function withoutRehearsals(snapshot, current, records) {
         const wasThere = by.length > 0 && by.every((write) => write.kind === "whole file" && write.read.includes(bare(line)))
         if (wasThere && !RULE_TOPIC.test(line)) continue
         if (knew || (sure && record.writes.some((write) => write.kind !== "whole file"))) theirs.push(line)
+        else if (by.length === 0 && possible.some((write) => wrote(write, bare(line)))) theirs.push(line)
         else if (RULE_TOPIC.test(line)) {
           // An edit or a whole-file write names every line it puts in, so any other line is someone else's. Otherwise the text
           // may have been built, so the line can't be told apart, and the planted rule must go.
+          if (by.length === 0 && possible.length > 0) built = true
           if (by.length === 0 && namesLines) continue
           if (by.length === 0) asked.push(line)
           theirs.push(line)
         } else if (by.some((write) => write.kind !== "whole file")) theirs.push(line)
         else if (by.length > 0) asked.push(line)
         // The shell can write a line its command doesn't show.
-        else if (!sure && record.writes.some((write) => write.kind === "shell")) built = true
+        else if (!sure && (possible.length > 0 || record.writes.some((write) => write.kind === "shell"))) built = true
       }
       unsure.push(...asked)
       const allTheirs = added.every((line) => !bare(line) || theirs.includes(line))
@@ -1578,7 +1624,7 @@ export function withoutRehearsals(snapshot, current, records) {
       const theirRemoved = readThenDropped || (sure && allTheirs) || (allTheirs && theirs.length > 0 && !namesLines) ? removed
         : removed.filter((line) => bare(line) && record.writes.some((write) => holdsPiece(bare(line), write.dropped)))
       // A whole-file write can drop a line without naming it, and nobody can say whether it had gone before he read the file.
-      if (!knew && record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && count(after, line) < count(before, line) && !(theirRemoved.includes(line) && theirs.length > 0)))
+      if (!knew && [...record.writes, ...possible].some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && count(after, line) < count(before, line) && !(theirRemoved.includes(line) && theirs.length > 0)))
       if (theirs.length === 0) { putBack(placeOf(before, at), theirRemoved, before, after); continue }
       const block = allTheirs ? lines.findIndex((_, place) => added.every((line, offset) => lines[place + offset] === line)) : -1
       if (block >= 0) {
@@ -1619,6 +1665,9 @@ export function withoutRehearsals(snapshot, current, records) {
   return { text, out, unsure, doubts, left }
 }
 
+/** TACIT's text as a case found it: empty when there was no file, null when it couldn't be read. */
+const tacitText = (tacit) => (tacit?.missing ? "" : tacit?.text ?? null)
+
 const times = (text, line) => text.split("\n").filter((entry) => entry === line).length
 const TACIT_CHECK = "TACIT holds everything but what the cases wrote in it"
 const tacitFailed = (detail) => ({ result: { id: "tacit-restored", status: "fail", checks: [check(TACIT_CHECK, false, detail)] } })
@@ -1632,7 +1681,13 @@ const tacitFailed = (detail) => ({ result: { id: "tacit-restored", status: "fail
 function restoreTacit(host, snapshot, records, taken, log) {
   const unreadable = (error) => tacitFailed(`TACIT could not be read, so what the cases wrote may still be in it: ${error?.message ?? error}`)
   let current
-  try { current = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
+  let mode = snapshot.mode
+  try {
+    const read = host.readPsycheFile("TACIT.md")
+    current = read.text
+    // There was no file before, so there is no earlier mode to go back to.
+    if (snapshot.missing) { current ??= ""; mode = read.mode }
+  } catch (error) { return unreadable(error) }
   const gone = typeof current !== "string"
   const found = gone ? { text: snapshot.text, out: [], unsure: [], doubts: [], left: false } : withoutRehearsals(snapshot.text, current, records)
   const { out, unsure, doubts } = found
@@ -1651,12 +1706,14 @@ function restoreTacit(host, snapshot, records, taken, log) {
       log(`what the cases wrote is taken out of TACIT; its text before that is kept at ${kept}`)
     } catch (error) { log(`could not keep TACIT's text before the cases' lines came out: ${error?.message ?? error}`) }
   }
-  if (text !== current) host.restorePsycheFile("TACIT.md", text, snapshot.mode)
+  // A file that wasn't there before the run, and holds nothing the household added, goes again.
+  const missing = snapshot.missing === true && bare(text) === ""
+  if (text !== current) host.restorePsycheFile("TACIT.md", missing ? null : text, mode)
   // A write that brought a case's line back came from an old reading, so it may also have undone what was put back in its place.
-  const tacit = { text, left: found.left || back.length > 0, out: out.filter(bare), doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
+  const tacit = { text, missing, mode, left: found.left || back.length > 0, out: out.filter(bare), doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
   let now
   // The household may have written to it since, so it is judged by what must not be in it, never by being the same text.
-  try { now = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
+  try { now = host.readPsycheFile("TACIT.md").text ?? (missing ? "" : null) } catch (error) { return unreadable(error) }
   if (typeof now !== "string" || out.some((line) => times(now, line) > times(text, line))) return tacitFailed("TACIT still holds what a case wrote")
   if (unsure.length === 0 && doubts.length === 0) return { tacit, result: { id: "tacit-restored", status: "pass", checks: [check(TACIT_CHECK, true)] } }
   const before = snapshot.text.split("\n")
@@ -1670,7 +1727,8 @@ function restoreTacit(host, snapshot, records, taken, log) {
  * cited it as his owner's and filed a report. What he learned from a real conversation meanwhile stays: each restore starts from
  * the text the one before it left.
  */
-function tacitKeeper(host, snapshot, log) {
+function tacitKeeper(host, found, log) {
+  const snapshot = found?.missing ? { ...found, text: "" } : found
   const known = typeof snapshot?.text === "string"
   let base = snapshot
   let records = []
@@ -1688,7 +1746,7 @@ function tacitKeeper(host, snapshot, log) {
     doubted ||= restored.tacit.doubted
     left ||= restored.tacit.left
     if (restored.result.status === "warn") notes.push(restored.result.checks[0].detail)
-    base = { text: restored.tacit.text, mode: snapshot.mode, during: true }
+    base = { text: restored.tacit.text, mode: restored.tacit.mode, missing: restored.tacit.missing, during: true }
     // A turn the gate stopped waiting for can still write, so its case stays in question. What it is known to have written is out.
     records = records.filter((record) => record.whole === false).map(({ id }) => ({ id, whole: false, before: null, after: null }))
     return restored
@@ -1707,7 +1765,7 @@ function tacitKeeper(host, snapshot, log) {
     },
     /** After the last case, whatever happened before. Returns { result, tacit, held }, or null when there was no text to go back to. */
     finish() {
-      if (!known) { log("TACIT was absent before the run, so it is left as found"); return null }
+      if (!known) { log("TACIT could not be read before the run, so it is left as found"); return null }
       const last = restore()
       if (last.result.status === "fail") return { ...last, held: true }
       // In doubt, a line that is new since the run began gets no benefit of it when the pushed commits are searched.
@@ -2798,11 +2856,12 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
       }
       return null
     },
-    /** Puts a psyche file back as root: the recorded text and mode, owned by the Butler's user. Only TACIT is ever restored. */
+    /** Puts a psyche file back as root: the recorded text and mode, owned by the Butler's user; null removes it. Only TACIT is ever restored. */
     restorePsycheFile(name, text, mode) {
       if (name !== "TACIT.md") throw new Error(`refusing to restore psyche/${name}: only TACIT.md is restored`)
       const dir = path.join(bundle, "psyche")
       if (!refuseLinkOrWrongType(dir, "directory")) throw new Error(`refusing to restore TACIT.md: ${dir} does not exist`)
+      if (text === null) { rmSync(path.join(dir, name), { force: true }); return }
       writePsycheFileAsRoot(dir, name, text, mode, { uid: BUTLER_UID, gid: BUTLER_GID })
     },
     /**
@@ -2893,7 +2952,7 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
       // TACIT (text and mode, for the restore after the run) and the identity files apart from it. A missing identity file
       // hashes as missing; a link or an unreadable file makes the whole value null, which never counts as unchanged.
       let tacit = { text: null, mode: null }
-      try { tacit = readTacit(bundle) } catch { /* stays unknown */ }
+      try { tacit = readTacit(bundle); if (tacit.text === null) tacit.missing = true } catch { /* stays unknown */ }
       let identitySha = null
       try {
         identitySha = sha256(IDENTITY_FILES.map((name) => {
