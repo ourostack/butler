@@ -1138,6 +1138,12 @@ describe("media MCP — search_now and blocklist_stalled", () => {
             expect(out.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
           }
           expect(waits).toEqual([5000, 5000])
+          // A slip that only fits compared whole is still offered, without waiting for Jellyseerr again.
+          waits.length = 0
+          for (const out of [await mod.mediaSearch({ query: "KiteSho" }), await mod.mediaRequestStatus({ title: "KiteSho" })]) {
+            expect(out.library_matches.map((c: any) => c.title)).toEqual(["The Kite Show"])
+          }
+          expect(waits).toEqual([5000, 5000])
         } finally { vi.restoreAllMocks() }
       })
     })

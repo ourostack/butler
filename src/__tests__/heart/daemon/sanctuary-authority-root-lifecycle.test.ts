@@ -651,6 +651,33 @@ describe("fixed root installation effects", () => {
     await vi.advanceTimersByTimeAsync(300)
     await failed
   })
+  it.each([
+    ["its error", () => "05:54:36 ERROR [daemon] failed with 12345678:abcdefghijklmnopqrstuvwxyz {}\n", "Its last error: failed with [token] {}"],
+    ["that its log has none", () => "05:54:36 INFO [daemon] starting {}\n", "Its last error: none in its log"],
+    ["that its log can't be read", () => { throw new Error("docker logs failed") }, "Its last error: its log could not be read"],
+  ])("stops a new install at the first restart and says %s", async (_what, log, says) => {
+    const f = await preparedFixture()
+    f.publish()
+    f.createTarget()
+    await f.lifecycle.effect("configure-resident").apply()
+    const docker = host.exec.getMockImplementation()!
+    let restarts = 0
+    host.exec.mockImplementation((file, args, options) => {
+      if (file === "/bin/sh" && args[1]?.includes("docker logs")) return log()
+      const value = docker(file, args, options)
+      return args[0] === "inspect" ? value.replace('"healthy"', restarts ? '"healthy"' : '"starting"').replace('"State":', `"RestartCount":${restarts},"State":`) : value
+    })
+    vi.useFakeTimers()
+    let failure: unknown
+    void f.lifecycle.effect("start-resident").apply().catch((error: unknown) => { failure = error })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(failure).toBeUndefined()
+    restarts = 1
+    await vi.advanceTimersByTimeAsync(100)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toContain(says)
+    expect(host.exec.mock.calls.filter((call) => call[1][0] === "start")).toHaveLength(1)
+  })
   it("refuses re-enable until the predecessor epoch is retired and handed off", async () => {
     const f = await preparedFixture()
     f.request.epochId = "second-epoch"
@@ -2005,6 +2032,13 @@ describe("in-place authority upgrade", () => {
   ].join("\n")
   it.each([
     ["its error", () => crashLog, "Its last error: Provider checks need attention; butler: outward provider example / model-1 failed live check with [token]; human-choice: ouro repair --agent butler"],
+    ["the daemon's structured reason", () => '05:54:36 ERROR [daemon] daemon entrypoint failed {"error":"the socket could not be opened"}', "Its last error: daemon entrypoint failed: the socket could not be opened"],
+    ["a structured reason followed by a stack", () => '05:54:36 ERROR [daemon] daemon entrypoint failed {"error":"the socket could not be opened"}\n    at startup', "Its last error: daemon entrypoint failed: the socket could not be opened"],
+    ["an error before the logger starts", () => "Error: Cannot find module 'missing.js'\n    at startup", "Its last error: Error: Cannot find module 'missing.js'"],
+    ["a later console error", () => "05:54:36 INFO [daemon] starting {}\nError: twelve seconds in, the house notes could not be opened\n    at startup", "Its last error: Error: twelve seconds in, the house notes could not be opened"],
+    ["secrets in a structured reason", () => `05:54:36 ERROR [daemon] daemon entrypoint failed ${JSON.stringify({ error: `failed with ${"sk-ant-" + "example-key"} and ${"ghp_" + "example_token"} and 12345678:abcdefghijklmnopqrstuvwxyz\nAuthorization: ${"Bearer " + "example-value"}` })}`, "Its last error: daemon entrypoint failed: failed with [token] and [token] and [token]; Authorization: [token]"],
+    ["a quoted authorization header", () => `Error: request failed {"Authorization":"Basic example-secret"}`, 'Its last error: Error: request failed {"Authorization":[token]}'],
+    ["other credential shapes", () => `Error: ${"Bearer " + "example.value"} ${"sk-" + "example"} ${"github_pat_" + "example"} ${"xoxb-" + "example"}`, "Its last error: Error: [token] [token] [token] [token]"],
     ["that its log has none", () => "05:54:36 INFO [daemon] starting {}", "Its last error: none in its log"],
     ["that its log can't be read", () => { throw new Error("docker logs failed") }, "Its last error: its log could not be read"],
   ])("stops waiting at the new Butler's first restart and says %s, then puts the old one back", async (_what, log, says) => {
@@ -2013,7 +2047,8 @@ describe("in-place authority upgrade", () => {
     host.exec.mockImplementation((file: string, args: string[], options: unknown) => file === "/bin/sh" && args[1]?.includes("docker logs") ? log() : docker(file, args, options))
     f.resident.healthy = "starting"
     f.resident.restarts = 1
-    await expect(f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: nextReference })).rejects.toThrow(says)
+    const failure = await f.lifecycle.upgrade({ targetImageId: digest("next-image"), imageReference: nextReference }).then(() => null, (error: Error) => error)
+    expect(failure?.message).toBe(`The new Butler exited while starting, so the wait for it ended. ${says}`)
     // A predecessor has nothing to fall back to: a restart of its own doesn't end its wait.
     f.resident.healthy = "healthy"
     await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
