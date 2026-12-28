@@ -833,6 +833,8 @@ describe("media MCP: playing what is on the shelf", () => {
         shows = [show(1, "Extras", 2)]; films = [film(7, "The Glass Ferry", true)]
         expect((await play({ title: "/movies/The Glass Ferry/Extras/trailer.mkv" })).candidates).toMatchObject([{ title: "The Glass Ferry" }])
         expect((await play({ title: "/tv/Extras/x.mkv" })).candidates).toMatchObject([{ title: "Extras" }])
+        shows = [show(1, "Copper Lane", 2), show(2, "Complete", 2)]
+        expect((await play({ title: "/downloads/complete/Copper Lane/x.mkv" })).candidates).toMatchObject([{ title: "Copper Lane" }])
         films = [film(7, "Kite Collection", true), film(8, "Tin Compass", true)]
         expect((await play({ title: "/movies/Kite Collection/Tin Compass/x.mkv" })).candidates).toMatchObject([{ title: "Tin Compass" }])
       })
@@ -899,7 +901,7 @@ describe("media MCP: playing what is on the shelf", () => {
         shows = [show(1, "Copper Lane", 2, { year: 2025 })]
         expect(await play({ title: "the 2025 Copper Lane 1x1-1x2" })).toMatchObject({ title: "Copper Lane" })
         shows = [show(1, "Extreme", 2, { year: 2015 })]
-        for (const title of ["the 2015 Extreme 4x4 - 1x02", "the 2015 Extreme 4x4-4x5"]) expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title" })
+        for (const title of ["the 2015 Extreme 4x4 - 1x02", "the 2015 Extreme 4x4-4x5", "the 2015 Extreme 4x4 1x1-1x2"]) expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title" })
       })
     })
 

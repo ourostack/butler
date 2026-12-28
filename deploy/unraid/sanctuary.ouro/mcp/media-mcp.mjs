@@ -581,7 +581,7 @@ function loosestTitles(query, withEpisode = true) {
   // "the 2025 Copper Lane S01E03" has its episode off first. The longest comes first: "the 2025 Extreme 4x4 S01E03" isn't an episode of "Extreme".
   const bare = withEpisode ? shorterTitles(text).filter((x) => x.episode && !x.year).slice(-3) : []
   const fromBare = bare.flatMap(({ title, cut }) => loosestTitles(title, false)
-    .map((x) => ({ ...x, episode: true, cut: x.cut || cut, unsure: x.unsure || (NAME_LIKE.test(cut) && !FROM_THE_FIRST.test(text) && cut.trim().split(/\s+/u).length > 1) })))
+    .map((x) => ({ ...x, episode: true, cut: x.cut || cut, unsure: x.unsure || (NAME_LIKE.test(FROM_THE_FIRST.test(text) ? cut.replace(/\b1x1\b/u, "") : cut) && cut.trim().split(/\s+/u).length > 1) })))
   if (dated || fromBare.length) return [...ofYear, ...fromBare]
   const season = FILE_SEASON.exec(words)
   if (season) return [as(`${season[1]} ${season[2]}`), as(season[1], season[2])]
@@ -627,7 +627,7 @@ const JOINERS = new Set("of from in and to called named".split(" "))
 const A_NUMBER = new RegExp(`^(?:${NUMBER}|(?:19|20)\\d\\d|${ORDINAL}|s\\d{1,2}(?:e\\d{1,3})?|e\\d{1,3}|\\d{1,2}x\\d{1,3})$`, "iu")
 const PLAIN_FOLDER = /^(?:tv|tv ?shows|shows|series|movies|films|media|data|downloads)$/iu
 const EXTRAS_FOLDER = /^(?:extras?|trailers?|featurettes|interviews|scenes|deleted scenes|behind the scenes|shorts|samples?|subs|subtitles|other|complete)$/iu
-const COLLECTION = /\b(?:collection|trilogy|saga|anthology|box ?set)$/iu
+const COLLECTION = /\b(?:collection|trilogy|saga|anthology|box ?set)(?:\s*\(\d{4}\))?$/iu
 function spokenTitles(query) {
   const all = query.replace(/[\s?!]+$/u, "").trim().replace(/\s+/gu, " ")
   if (!all || all.length > LONGEST) return []
@@ -641,8 +641,9 @@ function spokenTitles(query) {
   const isPath = A_PATH.test(all)
   // A film's own folder comes before what is in it and before its collection's, and what is above the library's folder names nothing.
   const folders = isPath ? all.split(/[/\\]+/u).filter(Boolean) : []
-  const own = folders.slice(folders.findLastIndex((x) => PLAIN_FOLDER.test(x)) + 1).filter((x, n) => !SEASON_FOLDER.test(x) && !(n && EXTRAS_FOLDER.test(x))).slice(-3)
-  const parts = isPath ? [...own.filter((x) => !COLLECTION.test(x)), ...own.filter((x) => COLLECTION.test(x))] : [all]
+  const own = folders.slice(folders.findLastIndex((x) => PLAIN_FOLDER.test(x)) + 1).filter((x) => !SEASON_FOLDER.test(x)), film = own.filter((x) => !EXTRAS_FOLDER.test(x) && !new RegExp(VIDEO, "iu").test(x))
+  const names = (film.length ? own.filter((x) => !EXTRAS_FOLDER.test(x)) : own).slice(-3)
+  const parts = isPath ? [...names.filter((x) => !COLLECTION.test(x)), ...names.filter((x) => COLLECTION.test(x))] : [all]
   for (const part of parts) {
     const plain = spaced(part.replace(/\s*[[{](?:tmdb|tvdb|imdb)(?:id)?[-=]\w+[\]}]/giu, "").replace(TAGS, ""))
     const words = (BEFORE_FORMAT.exec(plain)?.[1] ?? plain).trim()
@@ -676,7 +677,7 @@ function withoutTalk(text) {
     if (!off.length || !kept[0] || !kept.at(-1) || JOINERS.has(kept[0]) || JOINERS.has(kept.at(-1))) continue
     // "The Ninth Season" is a title when it's what comes after "of".
     if (talk.slice(i, j).every(Boolean) && !kept.every((w) => A_NUMBER.test(w)) && !(from && i === from && j === words.length)) continue
-    const episode = off.some((w) => ABOUT_EPISODES.has(w)), kind = off.find((w) => /^(?:film|movie)/u.test(w)) ?? off.find((w) => ABOUT_KIND.has(w))
+    const episode = off.some((w) => ABOUT_EPISODES.has(w)), kind = off.find((w, n) => ABOUT_KIND.has(w) && !(/^(?:tv|television)$/u.test(w) && /^(?:film|movie)/u.test(off[n + 1])))
     if (!episode && !kind && !/^the (?:new|newest|latest)$/u.test(off.join(" "))) continue
     const whole = words.slice(i, j).join(" "), title = j < words.length ? whole.replace(/(?:['\u2019]s)?[\s,:;-]*$/u, "") : whole
     out.push({ title, year: Number(off.find((w) => /^(?:19|20)\d\d$/u.test(w))) || null, episode, likely: j === last + 1, ...(kind ? { kind: /^(?:film|movie)/u.test(kind) ? "movie" : "series" } : {}) })
