@@ -42,7 +42,7 @@ Edit them as root and keep the owner and mode (`chown 10001:10001`, `chmod 600`)
 
 ## Connect your media apps
 
-If you run Sonarr, Radarr, Prowlarr, Jellyseerr, Jellyfin, SABnzbd or Deluge, the Butler can answer questions about them, handle requests and look after downloads. Every one is optional, and they can be on this server or another. Run the installer again with `--media`:
+If you run Sonarr, Radarr, Prowlarr, Jellyseerr, Jellyfin, SABnzbd, Deluge or Bookshelf (or Readarr, which it continues), the Butler can answer questions about them, handle requests and look after downloads. With Bookshelf and Prowlarr he can also download a book or audiobook he finds on your indexers. Every one is optional, and they can be on this server or another. Run the installer again with `--media`:
 
 ```bash
 curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
