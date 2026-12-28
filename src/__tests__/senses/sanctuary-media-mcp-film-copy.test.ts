@@ -9,9 +9,9 @@ const linkOf = (n: number) => `http://192.0.2.10:9696/${n}/download?apikey=${KEY
 const offer = (title: string, over: Record<string, unknown> = {}) => ({ guid: `g:${title}`, indexerId: 4, indexer: "Tracker", title, size: 2e9, seeders: 44, age: 3, protocol: "torrent", publishDate: "2026-11-01T00:00:00Z", downloadUrl: linkOf(4), ...over })
 
 describe("media MCP: a film copy Radarr can't match", () => {
-  let mod: any, posts: any[], offers: any[], releases: any[], indexers: any[], films: Record<number, any>, turnDown: string[]
+  let mod: any, posts: any[], offers: any[], releases: any[], indexers: any[], films: Record<number, any>, turnDown: string[], puts: any[], later: boolean, fetched: boolean
   beforeEach(async () => {
-    posts = []; releases = []; turnDown = []
+    posts = []; releases = []; turnDown = []; puts = []; later = false; fetched = true
     offers = [offer("Fern Signal 2026 1080p WEB-DL x264-MADE")]
     indexers = [{ name: "Tracker (Prowlarr)", fields: [{ name: "apiKey", value: KEY }, { name: "baseUrl", value: "http://prowlarr:9696/4/" }] }]
     films = { 7: { id: 7, title: "Fern Signal", year: 0, hasFile: false }, 8: { id: 8, title: "Moth Parade", year: 2019, hasFile: false } }
@@ -21,15 +21,21 @@ describe("media MCP: a film copy Radarr can't match", () => {
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const at = url.replace(/^http:\/\/\w+\/api\/v\d/u, "").split("?")[0]!
       if (url.startsWith("http://prowlarr/")) return json(offers)
+      if (init.method === "PUT") {
+        const film = JSON.parse(init.body)
+        puts.push({ monitored: film.monitored, minimumAvailability: film.minimumAvailability })
+        films[film.id] = film
+        return json(film)
+      }
       if (init.method === "POST") {
         const body = JSON.parse(init.body)
         posts.push({ at, body })
-        return json(at === "/release/push" ? [{ approved: turnDown.length === 0, rejections: turnDown, downloadUrl: body.downloadUrl }] : { ...body, approved: true })
+        return json(at === "/release/push" ? [{ approved: turnDown.length === 0, temporarilyRejected: later, rejections: turnDown, downloadUrl: body.downloadUrl }] : { ...body, approved: true })
       }
       if (at === "/release") return json(releases)
       if (at === "/indexer") return json(indexers)
       if (at.startsWith("/movie/")) { const film = films[Number(at.slice(7))]; return film ? json(film) : json({}, 404) }
-      if (at === "/history/movie") return json(posts.map((p, n) => ({ id: 70 + n, eventType: "grabbed", downloadId: `DL-${n}`, date: new Date().toISOString(), data: { guid: p.at === "/release/push" ? `PUSH-${p.body.downloadUrl}` : p.body.guid } })))
+      if (at === "/history/movie") return json(!fetched ? [] : posts.map((p, n) => ({ id: 70 + n, eventType: "grabbed", downloadId: `DL-${n}`, date: new Date().toISOString(), data: { guid: p.at === "/release/push" ? `PUSH-${p.body.downloadUrl}` : p.body.guid } })))
       if (at === "/queue") { const records = posts.map((_, n) => ({ id: 800 + n, downloadId: `DL-${n}`, movieId: 7, status: "queued" })); return json({ records, totalRecords: records.length }) }
       return json({ records: [], totalRecords: 0 })
     })
@@ -55,7 +61,10 @@ describe("media MCP: a film copy Radarr can't match", () => {
     ["Fern.Signal.2026.1080p.WEB", "Fern Signal [x] 1080p.WEB"],
     ["Fern Signal (2026) [1080p]", "Fern Signal [x] [1080p]"],
     ["Fern Signal 2049 2026 1080p", "Fern Signal [x] 1080p"],
-    ["Fern Signal 1080p WEB", "Fern Signal [x] Fern Signal 1080p WEB"],
+    ["Fern_Signal_2026_1080p_WEB", "Fern Signal [x] 1080p WEB"],
+    ["Fern Signal [2026, 1080p]", "Fern Signal [x] 1080p]"],
+    ["Fern Signal 1080p WEB", "Fern Signal [x] 1080p WEB"],
+    ["Farnsignal 2026 1080p", "Fern Signal [x] 1080p"],
   ])("reads the name %s", async (title, sent) => {
     offers = [offer(title)]
     await look()
@@ -70,6 +79,50 @@ describe("media MCP: a film copy Radarr can't match", () => {
     expect(posts).toEqual([])
     await take("Moth Parade Extended Cut 2020 1080p", { movie_id: 8 })
     expect(posts[0].body.title).toBe("Moth Parade 2019 1080p")
+  })
+
+  it.each(["Moth_Parade_1974_1080p", "Moth-Parade-1974-1080p", "Moth Parade [1974, USA, DVDRip]"])("sees the other year in %s", async (title) => {
+    offers = [offer(title)]
+    await look()
+    expect(await take(title, { movie_id: 8 })).toMatchObject({ result: "other_year", release_year: 1974 })
+    expect(posts).toEqual([])
+  })
+
+  it.each([
+    ["Lantern Year 1984", 2020, "Lantern Year 1984 1080p", "Lantern Year 1984 2020 1080p"],
+    ["Lantern Year 1984", 2020, "Lantern.Year.1984.IMAX.2020.1080p", "Lantern Year 1984 2020 1080p"],
+    ["Lantern Year 2049", 2017, "Lantern Year 2049 (IMAX) (2017) 1080p", "Lantern Year 2049 2017 1080p"],
+    ["Moth Parade", 2019, "Moth Parade 2019 2023 Remaster", "Moth Parade 2019 Remaster"],
+  ])("knows %s (%i) by its own title in %s", async (film, year, title, sent) => {
+    films[8] = { id: 8, title: film, year }
+    offers = [offer(title)]
+    await look()
+    await take(title, { movie_id: 8 })
+    expect(posts[0]?.body.title).toBe(sent)
+  })
+
+  it("takes a copy picked by hand of a film that isn't out by Radarr's dates, and puts the film's settings back", async () => {
+    films[7] = { ...films[7], monitored: false, isAvailable: false, minimumAvailability: "released" }
+    await look()
+    expect(await take(FERN)).toMatchObject({ result: "grabbed" })
+    expect(puts).toEqual([{ monitored: true, minimumAvailability: "announced" }, { monitored: false, minimumAvailability: "released" }])
+    turnDown = ["Not enough seeders: 0"]
+    expect(await take(FERN)).toMatchObject({ result: "rejected_by_radarr" })
+    expect(films[7]).toMatchObject({ monitored: false, minimumAvailability: "released" })
+  })
+
+  it("doesn't call a copy taken when no download followed, or refused when Radarr is holding it", async () => {
+    vi.useFakeTimers()
+    try {
+      fetched = false
+      await look()
+      const grab = take(FERN)
+      await vi.runAllTimersAsync()
+      expect(await grab).toMatchObject({ result: "not_seen", not_shown_yet: expect.stringContaining("may have failed") })
+    } finally { vi.useRealTimers() }
+    turnDown = ["Waiting for better quality release"]
+    later = true
+    expect(await take(FERN)).toMatchObject({ result: "held", reasons: turnDown })
   })
 
   it("sends a magnet, and an address Radarr doesn't know, as they came", async () => {
@@ -109,7 +162,7 @@ describe("media MCP: a film copy Radarr can't match", () => {
     turnDown = ["Not enough seeders: 0"]
     await look()
     const grab = await take(FERN)
-    expect(grab).toMatchObject({ result: "refused", reasons: ["Not enough seeders: 0"] })
+    expect(grab).toMatchObject({ result: "rejected_by_radarr", reasons: ["Not enough seeders: 0"] })
     expect(JSON.stringify(grab)).not.toContain(KEY)
   })
 
@@ -123,5 +176,10 @@ describe("media MCP: a film copy Radarr can't match", () => {
     expect(await take(FERN)).toMatchObject({ result: "grabbed", download_id: "DL-0" })
     expect(posts).toEqual([{ at: "/release", body: { guid: `g:${FERN}`, indexerId: 4, movieId: 7, shouldOverride: true, quality, languages: [{ id: 1 }] } }])
     expect(await mod.mediaReleaseSearch({ kind: "movie", service_id: 8 })).not.toHaveProperty("no_year")
+    releases[0].rejections = ["Unable to parse release"]
+    await mod.mediaReleaseSearch({ kind: "movie", service_id: 7 })
+    expect(await take(FERN, { movie_id: undefined })).toMatchObject({ result: "movie_id_required" })
+    await take(FERN)
+    expect(posts[1].body).toMatchObject({ movieId: 7, shouldOverride: true })
   })
 })

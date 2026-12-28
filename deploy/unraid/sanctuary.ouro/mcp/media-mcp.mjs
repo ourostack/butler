@@ -2618,18 +2618,45 @@ async function findGrab(kind, serviceId, guid, before) {
     : { download_id: id, not_shown_yet: `${app} took it, and its queue doesn't show it yet. media_queue for this title does within a minute.` }
 }
 
-// "Blade Runner 2049 2017": of two years in a row, the second is when it came out.
-const YEAR_IN_NAME = /^(.*?)[\s.([]+((?:19|20)\d\d)(?![\s.([]+(?:19|20)\d\d(?:[\s.)\]]|$))(?=[\s.)\]]|$)[)\]]?/u
+const YEARS = /(?<![\p{L}\p{N}])(?:19|20)\d\d(?![\p{L}\p{N}])/gu
+
+/** The years in a copy's name that aren't part of the film's own title ("Wonder Woman 1984"), and what follows the title and first year. */
+function readFilmCopy(name, title) {
+  const words = String(title).match(/[\p{L}\p{N}]+/gu) ?? []
+  const own = words.length ? new RegExp(`(?<![\\p{L}\\p{N}])${words.join("[^\\p{L}\\p{N}]+")}(?![\\p{L}\\p{N}])`, "iu").exec(name) : null
+  const after = own ? name.slice(own.index + own[0].length) : name
+  const first = [...after.matchAll(YEARS)][0]
+  const rest = (first ? after.slice(first.index + 4) : after).replace(YEARS, " ").replace(/[\s_]+/gu, " ").replace(/^[\s.,)\]-]+/u, "")
+  return { years: (after.match(YEARS) ?? []).map(Number), rest }
+}
+
+/**
+ * Runs `push` with the film monitored and open to any copy, as a copy picked by hand is in Radarr's own screen, then puts both settings
+ * back. Radarr judges a pushed copy like one it found alone, and a film with no dates never counts as out.
+ */
+async function asPicked(film, push) {
+  if (film.monitored !== false && film.isAvailable !== false) return { said: await push() }
+  const set = async (fields) => radarr(`/movie/${film.id}`, { method: "PUT", body: { ...(await radarr(`/movie/${film.id}`)), ...fields } })
+  let said, failed
+  try {
+    await set({ monitored: true, minimumAvailability: "announced" })
+    said = await push()
+  } catch (error) { failed = error }
+  const back = { monitored: film.monitored, minimumAvailability: film.minimumAvailability }
+  const kept = await set(back).then(() => null, () => ({ settings_not_put_back: back }))
+  if (failed && kept) throw new Error(`${failed.message} The film's settings in Radarr also couldn't be put back to ${JSON.stringify(back)}.`)
+  if (failed) throw failed
+  return { said, ...(kept ? { kept } : {}) }
+}
 
 /** Hands Radarr a copy its own search doesn't show, under the film's own name: Radarr matches a copy by name and year. */
 async function pushToRadarr(found, movieId) {
   const film = await getItem("movie", movieId)
   if (!film) return { result: "movie_not_in_radarr", message: "Radarr has no film with that id. Nothing was grabbed." }
-  const [head, , year] = YEAR_IN_NAME.exec(found.title ?? "") ?? []
-  if (film.year > 0 && year && Math.abs(film.year - Number(year)) > 1) {
-    return { result: "other_year", film: film.title, film_year: film.year, release_year: Number(year), message: `That copy is of a film from ${year}, and ${film.title} is from ${film.year}. Nothing was grabbed.` }
+  const { years, rest } = readFilmCopy(found.title ?? "", film.title)
+  if (film.year > 0 && years.length > 0 && !years.some((year) => Math.abs(film.year - year) <= 1)) {
+    return { result: "other_year", film: film.title, film_year: film.year, release_year: years[0], message: `That copy is of a film from ${years[0]}, and ${film.title} is from ${film.year}. Nothing was grabbed.` }
   }
-  const rest = (head === undefined ? found.title : found.title.slice(head.length)).replace(/^[\s.-]+/u, "")
   // Radarr reads no name without a year, and "[x]" is the one it reads as "no year".
   const title = `${film.title} ${film.year > 0 ? film.year : "[x]"} ${rest}`
   // Prowlarr's link has the address the Butler uses, which Radarr may not reach, so it gets the one Radarr has for that indexer.
@@ -2638,12 +2665,18 @@ async function pushToRadarr(found, movieId) {
   const link = own && found.link?.includes(`${at}download`) ? own.url + found.link.slice(found.link.indexOf(`${at}download`) + at.length) : found.link
   if (!link) return { result: "no_download_link", message: "The indexer gave no link for this copy. Nothing was grabbed." }
   const before = await grabsSoFar("movie", movieId)
-  const said = await radarr("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(own ? { indexer: own.name } : {}) } })
+  const { said, kept } = await asPicked(film, () => radarr("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(own ? { indexer: own.name } : {}) } }))
   const answer = Array.isArray(said) ? said[0] : said
+  const about = { film: film.title, ...kept }
   if (!answer?.approved) {
-    return { result: "refused", kind: "movie", film: film.title, title: found.title, reasons: rejectionTexts(answer ?? {}), message: "Radarr didn't take it, for those reasons. Nothing was grabbed." }
+    const why = { ...about, kind: "movie", title: found.title, reasons: rejectionTexts(answer ?? {}) }
+    return answer?.temporarilyRejected ? { result: "held", ...why, message: "Radarr is holding this copy, for those reasons, and may download it by itself later. Take no other copy meanwhile." }
+      : { result: "rejected_by_radarr", ...why, message: "Radarr didn't take it, for those reasons. Nothing was grabbed." }
   }
-  return { result: "accepted", film: film.title, ...await findGrab("movie", movieId, `PUSH-${link}`, before) }
+  const seen = await findGrab("movie", movieId, `PUSH-${link}`, before)
+  // Radarr says a pushed copy is approved even when fetching it then fails.
+  return seen.download_id ? { result: "grabbed", ...about, ...seen }
+    : { result: "not_seen", ...about, not_shown_yet: "Radarr's rules allow this copy, but no download of it has shown up, so fetching it may have failed. If media_queue for this film doesn't show it in a minute, it wasn't taken." }
 }
 
 export async function mediaReleaseGrab(a) {
@@ -2658,8 +2691,8 @@ export async function mediaReleaseGrab(a) {
     if (Number(a.indexer_id) !== Number(named.indexer_id)) return { result: "indexer_mismatch", expected_indexer_id: named.indexer_id }
     if (a.movie_id === undefined) return { result: "movie_id_required", title: named.title, message: "Pass movie_id, Radarr's id of the film this copy is of." }
     const pushed = await pushToRadarr(named, Number(a.movie_id))
-    if (pushed.result !== "accepted") return pushed
-    return { ...pushed, result: pushed.download_id ? "grabbed" : "accepted", kind: "movie", title: named.title, seeders: named.seeders, waiting_for_seeders: named.seeders === 0 }
+    if (pushed.result !== "grabbed" && pushed.result !== "not_seen") return pushed
+    return { ...pushed, kind: "movie", title: named.title, seeders: named.seeders, waiting_for_seeders: named.seeders === 0 }
   }
   const cached = releaseCache.get(`${a.kind}:${a.guid}`)
   if (!cached || Date.now() - cached.at > RELEASE_CACHE_TTL_MS) {
@@ -2670,7 +2703,8 @@ export async function mediaReleaseGrab(a) {
   const hasEpisodes = Array.isArray(a.episode_ids) && a.episode_ids.length > 0
   if (a.kind === "movie") {
     if (a.movie_id !== undefined && Number(a.movie_id) !== Number(cached.service_id)) return { result: "movie_mismatch", searched_movie_id: cached.service_id, message: "This release came from a search for another film." }
-    if (cached.mapped_movie_id === null && cached.rejections.some((r) => /unknown movie/iu.test(r))) {
+    const unmatched = cached.rejections.some((r) => /unknown movie|unable to parse/iu.test(r))
+    if (cached.mapped_movie_id === null && (unmatched || a.movie_id !== undefined)) {
       if (a.movie_id === undefined) return { result: "movie_id_required", title: cached.title, message: "Radarr can't tell which film this copy is of. If it is the one searched for, pass movie_id." }
       if (!cached.quality_raw) return { result: "release_quality_unknown", message: "Radarr's search did not report this release's quality; search again." }
       Object.assign(body, { movieId: Number(a.movie_id), shouldOverride: true, quality: cached.quality_raw, languages: Array.isArray(cached.languages_raw) ? cached.languages_raw : [] })
@@ -5178,7 +5212,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_release_grab",
-    description: "Grab one release from the last media_release_search by guid and indexer_id. A film's copy can come from media_indexer_search too: pass movie_id, once its name shows it is that film. movie_id is also needed when Radarr's search says 'Unknown Movie'. For a release Sonarr mis-parsed (streaming numbering vs TVDB), pass series_id plus episode_ids to override the mapping; episode_ids must belong to the series. Without episode_ids, a season pack that Sonarr parsed as a different season than season_number returns 'season_pack_mismatch'. A torrent with zero seeders can be grabbed and starts when someone seeds it (waiting_for_seeders in the result). Returns the download's download_id and queue_id, as media_queue shows them; result 'accepted' with not_shown_yet means it was taken but can't be seen there yet.",
+    description: "Grab one release from the last media_release_search by guid and indexer_id. A film's copy can come from media_indexer_search too: pass movie_id, once its name shows it is that film. movie_id is also needed when Radarr's search says 'Unknown Movie' or 'Unable to parse release'. For a release Sonarr mis-parsed (streaming numbering vs TVDB), pass series_id plus episode_ids to override the mapping; episode_ids must belong to the series. Without episode_ids, a season pack that Sonarr parsed as a different season than season_number returns 'season_pack_mismatch'. A torrent with zero seeders can be grabbed and starts when someone seeds it (waiting_for_seeders in the result). Returns the download's download_id and queue_id, as media_queue shows them; result 'accepted' with not_shown_yet means it was taken but can't be seen there yet; 'not_seen' means the download may have failed; 'held' means Radarr is waiting and may take it later.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
       guid: { type: "string" },
