@@ -738,9 +738,16 @@ const FROM_EPISODE = new RegExp(`[\\s([-]+(?:${S01E02}(?![a-z\\d])|${FORMAT}).*$
 const NEWEST = "(?:the\\s+)?(?:last|latest|newest|new|next|final)\\s+(?:season|series|episode|ep)|(?:the\\s+)?(?:season|series)\\s+finale"
 const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE = new RegExp(`^(?:${NEWEST})\\s+of\\s+`, "iu")
 const unspaced = (title) => normalizeTitle(title ?? "").replace(/\bvolume\b/gu, "vol").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", "911" is "9-1-1", and "Volume 1" is "Vol. 1"
-// A name in other letters keeps them all: "呪怨2" and "リング2" are different films, and the 2 is all normalizeTitle leaves of either.
-const inOtherLetters = (title) => /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u.test(title)
-const everyLetter = (title) => title.normalize("NFKD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/ё/gu, "е").replace(/\bthe\s+/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "")
+// normalizeTitle leaves only the 2 of "Брат 2", so names in another script are compared letter for letter.
+const inAnotherScript = (title) => /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u.test(title)
+const letters = (title) => title.normalize("NFKD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/ё/gu, "е").replace(/\bthe\s+/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "") // Russian is often typed without the ё
+// `strictly` is for a request, where a wrong title costs most: "Naruto 疾風伝" is a show of its own.
+function sameName(a, b, strictly) {
+  if (strictly && (inAnotherScript(a) || inAnotherScript(b))) return Boolean(letters(a)) && letters(a) === letters(b)
+  if (!unspaced(a) || unspaced(a) !== unspaced(b)) return false
+  if (inAnotherScript(a) && inAnotherScript(b)) return letters(a) === letters(b)
+  return inAnotherScript(a) === inAnotherScript(b) || /[a-z]/u.test(unspaced(a))
+}
 // TMDB calls both shows "The Office", so the country in "The Office (US)" is checked against where it's from.
 // Without brackets it has to stand out in capitals: "Beneath Us" is a film of its own.
 function withoutItsCountry(asked, countries) {
@@ -748,7 +755,7 @@ function withoutItsCountry(asked, countries) {
   const code = (bracketed ?? bare)?.replace(/\./gu, "").toUpperCase()
   return name && (bracketed || /\p{Ll}/u.test(name)) && countries.includes({ UK: "GB", USA: "US" }[code] ?? code) ? name : asked
 }
-// `media` is for a request, where a wrong title costs most: it holds the title to every letter, and knows its other right names.
+// `media` is what Jellyseerr says of the title, for a request.
 function namesOther(asked, title, kind, year, media = null) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
@@ -760,12 +767,9 @@ function namesOther(asked, title, kind, year, media = null) {
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
   const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
   const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
-  const { original, countries = [] } = media ?? {}
-  const names = [title, actual, ...(original ? [original, `${actual} ${original}`, `${original} ${actual}`] : [])]
-  return ![...whole, ...whole.map((t) => withoutItsCountry(t, countries))].some((t) => names.some((name) => {
-    const key = media && (inOtherLetters(t) || inOtherLetters(name)) ? everyLetter : unspaced
-    return key(t) && key(t) === key(name)
-  }))
+  const { originalTitle: original, countries = [] } = media ?? {}
+  const names = [String(title), actual, ...(original ? [original, `${actual} ${original}`, `${original} ${actual}`] : [])]
+  return ![...whole, ...whole.map((t) => withoutItsCountry(t, countries))].some((t) => names.some((name) => sameName(t, name, Boolean(media))))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
@@ -1025,7 +1029,7 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false) {
       type: k === "series" ? "tv" : "movie",
       media: { ...info, tmdbId, title: detail.title ?? detail.name ?? null,
         ...(includeUnrequested ? { year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null,
-          original: detail.originalTitle ?? detail.originalName ?? null, seasons: detail.seasons ?? [],
+          originalTitle: detail.originalTitle ?? detail.originalName ?? null, seasons: detail.seasons ?? [],
           // A film has only the countries that made it, and several can't tell two films apart.
           countries: detail.originCountry ?? (detail.productionCountries?.length === 1 ? [detail.productionCountries[0].iso_3166_1] : []) } : {}) },
       hasRequest: requests.length > 0,
@@ -1074,14 +1078,21 @@ export async function mediaRequest(a) {
     resolvedYear = Number((pick.releaseDate ?? pick.firstAirDate ?? "").slice(0, 4)) || null
   }
 
-  const existing = await findExistingRequest(tmdbId, kind, true)
+  let existing = await findExistingRequest(tmdbId, kind, true)
   if (a.tmdb_id) {
+    const named = (found) => found?.media.title && !namesOther(a.title, found.media.title, found.type === "tv" ? "series" : "movie", found.media.year, found.media)
+    // A film and a show can have the same TMDB number, and "Season 2" is about the show.
+    const ofAShow = a.title && onlyEpisode(a.title) && unspaced(a.title) !== unspaced(existing?.media.title)
+    if (!a.kind && a.title && (ofAShow || !named(existing))) {
+      const show = await findExistingRequest(tmdbId, "series", true).catch((e) => { if (!existing || ofAShow) throw e })
+      if (named(show)) [existing, kind] = [show, "series"]
+    }
     const title = existing?.media?.title
     if (!title) return { resolved: false, reason: "title_unavailable", kind, tmdb_id: tmdbId, human_action_required: true,
       human_action_reason: "Nothing was requested. The title for this id could not be verified; check the id and try again." }
     resolvedTitle = title
     resolvedYear = existing.media.year
-    const differs = namesOther(a.title, title, kind, resolvedYear, existing.media) ? `The id is for "${title}", and the title given with it was "${a.title}".` : otherYear(a, existing.media)
+    const differs = !named(existing) ? `The id is for "${title}", and the title given with it was "${a.title}".` : otherYear(a, existing.media)
     if (differs) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
       human_action_required: true, human_action_reason: `Nothing was requested. ${differs} Ask which they mean.` }
   }
