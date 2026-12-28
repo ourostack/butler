@@ -443,7 +443,7 @@ const LOOSER = {
   before: new RegExp(`^(?:the\\s+)?(?:(?:seasons|episodes|eps)\\s+${NUMBER}(?:\\s*(?:,\\s*and|,|-|\u2013|&|and|to|through)\\s*${NUMBER})+(?=\\s+of\\s)|${EPISODE}|${WHICH})${BETWEEN}+(?:of\\s+|${JOINS}(?=(?:the\\s+)?${LOOSE}))?(?=\\S)`, "iu"),
   dated: /[\s,.([]+(?:from\s+)?(?:((?:19|20)\d\d)|['\u2018\u2019](\d\d))[)\]]*$/iu,
 }
-const NO_TITLE = /^(?:the|an?|my|our)$/u // "The Fifth Season" isn't a season of "The"
+const NO_TITLE = /^(?:the|an?|my|our|season|series|episode)$/u // "The Fifth Season" isn't a season of "The"
 const LONGEST = 255 // a file name can't be longer, and the patterns are slow on more
 
 const allShorter = (query) => [...shorterTitles(query), ...looserTitles(query)]
@@ -455,7 +455,7 @@ function looserTitles(query) {
 }
 
 // A download's file name, "Copper.Lane.S01E03.1080p.WEB.h264", has the title before its episodes, or before a film's year.
-const VIDEO = "[\\s.](?:mkv|mp4|m4v|avi|ts)$"
+const VIDEO = "[\\s.](?:mkv|mp4|m4v|avi|ts|(?:[a-z]{2,3}[\\s.])?(?:(?:forced|sdh)[\\s.])?(?:srt|vtt))$"
 const FORMAT = `(?:\\b(?:\\d{3,4}p|blu-?ray|web-?(?:dl|rip)|hdtv|dvdrip|remux|[xh][\\s.]?26[45])\\b|${VIDEO})`
 const S01E02 = "s\\d{1,2}[\\s.]*e\\d{1,3}(?:-?e?\\d{1,3})?"
 const DAY = "(?:19|20)\\d\\d[\\s.-]\\d\\d[\\s.-]\\d\\d" // a daily show's episodes go by date
@@ -484,28 +484,58 @@ const EPISODES = "(?:seasons?|series|episodes?|eps?)"
 const LATEST = "(?:latest|newest|most\\s+recent)"
 const SEVERAL = `${ORDINAL}(?:\\s*(?:,\\s*and\\s|,|&|(?:and|or|to|through)\\s)\\s*(?:the\\s+)?${ORDINAL})+`
 // "Last season" counts only with "of" after it: "Football: The Last Season" is a title.
-const SOME_OF = new RegExp(`^(?:the\\s+)?(?:${LATEST}|last|final|next|penultimate|${ORDINAL}[\\s-]+to[\\s-]+last|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}\\s+of\\s+(?=\\S)`, "iu")
-const SOME_AFTER = new RegExp(`(?:['\u2019]s)?[\\s,:-]+(?:the\\s+)?(?:${LATEST}|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}$`, "iu")
-const OF_YEAR = /[\s,]+(?:of|in|from)\s+(?:the\s+year\s+)?((?:19|20)\d\d)$/iu
-const THE_YEAR = /^the\s+((?:19|20)\d\d)\s+(?=\S)/iu
+const FINALE = `(?:season|series)\\s+(?:${NUMBER}\\s+)?finale`
+const SOME_OF = new RegExp(`^(?:the\\s+)?(?:(?:${LATEST}|last|final|next|new|penultimate|${ORDINAL}[\\s-]+to[\\s-]+last|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}|(?:${FINALE}|finale))\\s+of\\s+(?=\\S)`, "iu")
+const SOME_AFTER = new RegExp(`(?:['\u2019]s)?[\\s,:-]+(?:the\\s+)?(?:(?:${LATEST}|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}|(?:last|final|next|new)(?:\\s+${NUMBER})?\\s+(?:episodes?|eps?)|${FINALE})$`, "iu")
+const SOME_AROUND = new RegExp(`^(?:the\\s+)?(?:${LATEST}|last|final|next|new)\\s+(?=\\S)(.+?)(?:['\u2019]s)?\\s+(?:episodes?|eps?)$`, "iu") // "latest Copper Lane episode"
+const OF_YEAR = /[\s,]+(?:of|in|from)\s+(?:the\s+year\s+)?(?:((?:19|20)\d\d)|['\u2018\u2019](\d\d))$/iu
+const THE_YEAR = /^(?:the\s+)?(?:(?<=the\s+)|(?=\d{4}['\u2019]s\s))((?:19|20)\d\d)(?:['\u2019]s)?(?:\s+(?:(?:tv\s+)?(?:show|series)|film|movie|version)(?:\s+of)?)?\s+(?=\S)/iu
 // One reading per separator, or a long list would take forever.
 const FILE_MORE = `(?:(?:${AND}|\\s+)?(?:${EPISODES}\\s?${NUMBER}|[se]\\d{1,3})(?![a-z\\d])|${AND}${NUMBER}(?![a-z\\d]))*`
 const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:seasons?|series)\\s?\\d{1,2}(?!\\d)${FILE_MORE})(?=[\\s)\\]].*${FORMAT}|${VIDEO})`, "iu")
-// "Face/Off.mkv" is no path, and "[REC]" is a name: only a path of folders is cut, and only a tag on an episode comes off.
-const A_PATH = new RegExp(`^(?:[/\\\\~]|[a-z]:[/\\\\]|[^/\\\\]*[/\\\\][^/\\\\]*[/\\\\]).*${VIDEO}`, "iu")
-const TAGGED = new RegExp(`^(?:\\[[^\\]]*\\]\\s*)+(?=[^\\s[].*[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d]))`, "iu")
+// "Face/Off.mkv" is no path: only a path of folders is cut, or one that starts at the top.
+const A_PATH = new RegExp(`^(?:(?:[/\\\\~]|[a-z]:[/\\\\]|file:).*[^/\\\\]|[^/\\\\]*[/\\\\][^/\\\\]*[/\\\\].*${VIDEO})[/\\\\]*$`, "iu")
+const SEASON_FOLDER = /^(?:(?:season|series|s)\s*\d{1,2}|specials)$/iu
+// "[REC]" is a name, so a tag comes off only in front of an episode or a file's format, and after the name with it was tried.
+const TAGS = /^(?:\[[^\]]*\]\s*)+(?=[^\s[])/u
+const TAGGED_EPISODE = new RegExp(`[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d])`, "iu")
+// "[NONE] Copper Lane - 03 [1080p]" counts its episodes without a season.
+const NUMBERED = new RegExp(`^(.+?)\\s+-\\s+(\\d{1,4})(?:v\\d)?(?=\\s*(?:$|[[(])|${VIDEO})`, "iu")
 const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
+const spaced = (text) => (/\s/u.test(text) ? text : text.replace(/[._]+/gu, " "))
+
+// The names in a path: the file's own, then its folder's when that is a show's or a release's. "tv" and "downloads" are neither.
+function namesInPath(text) {
+  const parts = text.split(/[/\\]+/u).filter(Boolean), name = parts.pop() ?? "", folder = parts.pop() ?? ""
+  if (SEASON_FOLDER.test(name)) return folder ? [`${folder} ${name}`] : []
+  if (!new RegExp(VIDEO, "iu").test(name)) return [name]
+  if (SEASON_FOLDER.test(folder)) return [name, ...parts.slice(-1)]
+  return new RegExp(`${FORMAT}|[\\s.](?:${S01E02})|\\((?:19|20)\\d\\d\\)`, "iu").test(folder) ? [name, folder] : [name]
+}
+
 function loosestTitles(query) {
   const text = query.replace(/[\s?!]+$/u, "")
   const as = (title, cut = "", year = yearInBrackets(title)) => ({ title: title.trim(), year, episode: cut !== "", cut })
-  const bare = (A_PATH.test(text) ? text.split(/[/\\]/u).at(-1) : text).replace(TAGGED, "")
-  if (bare !== text) return [as(bare), ...allShorter(bare)]
-  const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
+  const withShorter = (title) => [as(title), ...allShorter(title)]
+  if (A_PATH.test(text)) return namesInPath(text).flatMap(withShorter)
+  const words = spaced(text)
+  const untagged = words.replace(TAGS, "")
+  if (untagged !== words) {
+    if (TAGGED_EPISODE.test(untagged)) return withShorter(untagged)
+    const numbered = NUMBERED.exec(untagged)
+    if (numbered) return [as(numbered[1], `episode ${numbered[2]}`), ...allShorter(numbered[1])]
+    const named = BEFORE_FORMAT.exec(words)
+    return named ? [as(named[1]), ...withShorter(untagged)] : []
+  }
   // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
+  const some = SOME_AROUND.exec(text)?.[1] ?? (SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, ""))
   if (some !== text) return [as(some, "episodes"), ...allShorter(some).map((x) => ({ ...x, episode: true, cut: "episodes" }))]
+  // "the 2025 Copper Lane S01E03" has its episode off first.
+  const [bare] = shorterTitles(text).filter((x) => x.episode && !x.year)
+  const fromBare = bare ? loosestTitles(bare.title) : []
+  if (fromBare.length) return fromBare.map((x) => ({ ...x, episode: true, cut: x.cut || bare.cut }))
   const dated = OF_YEAR.exec(text) ?? THE_YEAR.exec(text)
-  if (dated) return [as(text.replace(dated[0], ""), "", Number(dated[1]))]
-  const words = /\s/u.test(text) ? text : text.replace(/[._]+/gu, " ")
+  if (dated) return [as(text.replace(dated[0], ""), "", yearOf(dated))]
   const season = FILE_SEASON.exec(words)
   if (season) return [as(`${season[1]} ${season[2]}`), as(season[1], season[2])]
   const named = fromFileName(text) ? null : BEFORE_FORMAT.exec(words)
@@ -1140,7 +1170,8 @@ async function resolveTarget(a, titled) {
     }
     // Jellyseerr's own search missed it: try the partial/typo-tolerant library
     // match, and follow its best candidate back to a request by TMDB id.
-    const best = (await titled().catch(() => [])).find((c) => c.tmdb_id)
+    // A title whose description has the words is only a suggestion.
+    const best = (await titled().catch(() => [])).find((c) => c.tmdb_id && c.match !== "subject")
     if (best) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
       if (found?.hasRequest) return found
