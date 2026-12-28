@@ -1257,6 +1257,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       const details: any = {
         "/movie/44": { title: "Paper Lantern", originalTitle: "La Linterna de Papel", releaseDate: "2011-01-01" },
         "/tv/44": { name: "Tin Harbour", originalName: "錫の港", firstAirDate: "2017-01-01" },
+        "/movie/45": { title: "Cedar Uncle 2", originalTitle: "Кедр 2", releaseDate: "2014-01-01" },
       }
       const posts: any[] = []
       vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
@@ -1275,12 +1276,17 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(await mod.mediaRequest({ tmdb_id: 44, kind: "series", title: "錫の港" })).toMatchObject(show)
       expect(await mod.mediaRequest({ tmdb_id: 44, title: "Paper Lantern" })).toMatchObject(film)
       expect(await mod.mediaRequest({ tmdb_id: 44, title: "Tin Harbour" })).toMatchObject(show)
-      expect(posts.map((p) => p.mediaType)).toEqual(["movie", "tv", "movie", "tv"])
+      expect(await mod.mediaRequest({ tmdb_id: 44, title: "Season 2" })).toMatchObject(show)
+      for (const title of ["Кедр 2", "Кедр 2 (2014)"]) expect(await mod.mediaRequest({ tmdb_id: 45, kind: "movie", title })).toMatchObject({ resolved: true, title: "Cedar Uncle 2" })
+      expect(posts.map((p) => p.mediaType)).toEqual(["movie", "tv", "movie", "tv", "tv", "movie", "movie"])
 
       for (const a of [{ title: "La Linterna de Papel 1999" }, { title: "Copper Lane" }, { title: "Tin Harbour", kind: "movie" }]) {
         expect(await mod.mediaRequest({ tmdb_id: 44, ...a })).toMatchObject({ resolved: false, reason: "which_title", title: "Paper Lantern" })
       }
-      expect(posts).toHaveLength(4)
+      for (const title of ["Ветер 2", "Старый Кедр 2", "Кедр 2 (2009)"]) {
+        expect(await mod.mediaRequest({ tmdb_id: 45, kind: "movie", title })).toMatchObject({ resolved: false, reason: "which_title", title: "Cedar Uncle 2" })
+      }
+      expect(posts).toHaveLength(7)
     })
 
     it("media_search reports lookup candidates when nothing is in the library", async () => {
