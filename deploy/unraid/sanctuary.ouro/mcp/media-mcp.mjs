@@ -401,6 +401,7 @@ const YEAR_AFTER = /[\s,.([]+((?:19|20)\d\d)[)\]]*$/u
 const YEAR_BEFORE = /^((?:19|20)\d\d)\s+(?=\S)/u
 // "'25" is 2025 and "'84" is 1984.
 const yearOf = ([, full, short]) => Number(full ?? (Number(short) <= (new Date().getFullYear() % 100) + 1 ? `20${short}` : `19${short}`))
+const yearSetApart = (title) => /[([](?:19|20)\d\d[)\]][\s?!]*$/u.test(title)
 const yearInBrackets = (title) => Number(/\(((?:19|20)\d\d)\)\s*$/u.exec(title)?.[1]) || null
 
 /** What is left of the words as an episode or a year comes off, one at a time: "Reply 1988 S01E03" is "Reply 1988" before it is "Reply". */
@@ -637,34 +638,34 @@ function onlyEpisode(title) {
   return true
 }
 // Nothing in the title given fits the one the id is for. It can still be the same one under another name.
-const TAG = /\s*(?:\([^()]*\)|\[[^[\]]*\])\s*$/u // "House of Cards (US)"
 const FROM_EPISODE = new RegExp(`[\\s([-]+(?:${S01E02}(?![a-z\\d])|${FORMAT}).*$`, "iu") // "Copper Lane S01E05 The Heist" names its episode too
 const NEWEST = "(?:the\\s+)?(?:last|latest|newest|new|next|final)\\s+(?:season|series|episode|ep)|(?:the\\s+)?(?:season|series)\\s+finale"
 const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE = new RegExp(`^(?:${NEWEST})\\s+of\\s+`, "iu")
-// "The Truman Show" is no show called Truman, so only a show's id drops "show", and only a film's drops "film".
-const around = (word) => [new RegExp(`\\s+${word}\\s*$`, "iu"), new RegExp(`^(?:the\\s+)?${word}\\s+`, "iu")]
-const KIND_WORDS = { series: around("(?:tv\\s+)?(?:show|series)"), movie: around("(?:movie|film)") }
-const unspaced = (title) => normalizeTitle((title ?? "").replace(TAG, "")).replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
-function namesOther(asked, title, kind) {
+const unspaced = (title) => normalizeTitle(title ?? "").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
+function namesOther(asked, title, kind, year) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
   const latest = new Date().getFullYear() + 2 // the 2049 of "Blade Runner 2049" is no year
   const read = allShorter(asked).filter((x) => !(x.year > latest))
-  const shorter = read.filter((x) => !x.loosest).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
-  const fits = [asked, start, start.replace(TAG, ""), ...shorter]
-  if (fits.some((t) => matchKind(t, title))) return false
+  const shorter = read.filter((x) => !x.year || (year && x.year === year)).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
+  const fits = [asked, start, ...shorter]
   // With words like these gone, what is left has to be the whole title: "Epic Movie" is not Epic Tails.
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
-  const whole = [...fits, ...read.filter((x) => x.loosest && !x.year).map((x) => x.title), ...[NEWEST_AFTER, NEWEST_BEFORE, ...(KIND_WORDS[kind] ?? [])].map((words) => start.replace(words, ""))]
-  return !whole.some((t) => unspaced(t) && unspaced(t) === unspaced(title))
+  const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
+  const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
+  return !whole.some((t) => unspaced(t) && (unspaced(t) === unspaced(title) || unspaced(t) === unspaced(actual)))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
 /** Asked with an id and a title that has an episode in it: the id says which show, and the title which episode. */
 async function byIdWithEpisode(a, ask, library) {
-  if (!a.title || a.kind === "movie" || !(a.tmdb_id || a.jellyfin_id || a.request_id)) return null
+  if (!a.title || !(a.tmdb_id || a.jellyfin_id || a.request_id)) return null
   const bare = onlyEpisode(a.title)
-  const steps = bare ? [{ title: "", year: null, episode: true, cut: a.title }] : allShorter(a.title).filter((x) => x.episode)
+  const first = EPISODE_BEFORE.exec(a.title)
+  const steps = bare ? [{ title: "", year: null, episode: true, cut: a.title }] : [
+    ...(first ? [{ title: a.title.slice(first[0].length).trim(), year: null, episode: true, cut: first[0] }] : []),
+    ...allShorter(a.title).filter((x) => x.episode),
+  ]
   if (!steps.length) return null
   // Some names end like a season, as "Open Season 2" does.
   const whole = (title) => [normalizeTitle(title ?? ""), bareTitle(title)].includes(normalizeTitle(a.title))
@@ -681,12 +682,13 @@ async function byIdWithEpisode(a, ask, library) {
   if (kind !== "series" || found.reason === "which_title") return { found }
   const title = what(found).title ?? (tmdb_id ? (await findExistingRequest(tmdb_id, "series").catch(() => null))?.media.title : null)
   if (whole(title)) return { found }
-  const named = bare ? steps[0] : steps.find((x) => title && matchKind(x.title, title))
-  const { cut } = named ?? steps.findLast((x) => episodeIn(x.cut)) ?? steps[0]
   const tracked = await library().catch((e) => withNotes([], [`library_unavailable: ${e.message}`]))
   const show = tracked.find((c) => c.kind === "series" && tmdb_id && c.tmdb_id === tmdb_id) ?? { service_id: null, jellyfin_id: a.jellyfin_id ?? jellyfin_id, title: title ?? "that show", tmdb_id, tvdb_id }
+  const year = what(found).year ?? show.year
+  const named = bare ? steps[0] : steps.find((x) => title && (!x.year || (year && x.year === year)) && !namesOther(x.title, title, "series", year))
+  const { cut } = named ?? steps.findLast((x) => episodeIn(x.cut)) ?? steps[0]
   // It can be the same show under another name, so this only says so.
-  if (!named && namesOther(a.title, title, "series")) found = { ...found, notes: [...(found.notes ?? []), idIsFor(a.title, title)] }
+  if (!named && namesOther(a.title, title, "series", year)) found = { ...found, notes: [...(found.notes ?? []), idIsFor(a.title, title)] }
   return { found, episode: await episodeAsked(cut, show, { askJellyfin: !silentJellyfin(found.notes), sonarrRead: sonarrWasRead(tracked.notes) }) }
 }
 // Jellyseerr's search is loose, so a request it finds for a title with an episode in it needn't be the show, or even a show.
@@ -1123,7 +1125,24 @@ async function chainHealth() {
 
 // --------------------------------------------------- tool: request status
 
-async function resolveTarget(a, titled) {
+const datedNames = (title) => allShorter(title).filter((x) => x.year && !x.episode)
+const releasedIn = (r) => Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4))
+
+/** The request for exactly the title and year asked for, when the library only has one of that name from a year either side. */
+async function requestOfThatYear(a, exact, results) {
+  const dated = datedNames(a.title), whole = normalizeTitle(a.title)
+  if (!dated.length || !exact.length || exact.some((c) => c.year === dated[0].year || bareTitle(c.title) === whole)) return null
+  const known = (results ?? (await seerr("/search", { query: { query: a.title, page: 1 } })).results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")))
+  for (const r of known) {
+    const name = bareTitle(r.title ?? r.name)
+    if (name !== whole && !(releasedIn(r) === dated[0].year && dated.some((x) => name === normalizeTitle(x.title)))) continue
+    const found = await findExistingRequest(r.id, r.mediaType === "tv" ? "series" : "movie")
+    if (found?.hasRequest) return found
+  }
+  return null
+}
+
+async function resolveTarget(a, titled, matches) {
   if (a.tmdb_id) {
     const r = await findExistingRequest(a.tmdb_id, a.kind).catch((e) => { if (!a.request_id && !a.title) throw e })
     if (r?.hasRequest) return r
@@ -1137,8 +1156,28 @@ async function resolveTarget(a, titled) {
   }
   if (a.title) {
     const body = await seerr("/search", { query: { query: a.title, page: 1 } })
+    const dated = datedNames(a.title), year = dated[0]?.year
+    if (year) {
+      // The year tells apart titles of one name. When the library has the very one, only its own request counts.
+      const named = (await matches().catch(() => [])).filter((c) => c.match === "exact"), exact = named.filter((c) => c.tmdb_id)
+      const theirs = await requestOfThatYear(a, named, body.results ?? [])
+      if (theirs) return theirs
+      if (exact.length) {
+        const requests = (await Promise.all(exact.map((c) => findExistingRequest(c.tmdb_id, c.kind)))).filter((r) => r?.hasRequest)
+        return requests[0] ?? null
+      }
+    }
+    // The name decides which to try first, then the year. A number at the end can be the title's own: "Blade Runner 2049".
+    const rank = (r) => {
+      const name = bareTitle(r.title ?? r.name), own = releasedIn(r)
+      if (!year) return 0
+      if (name === normalizeTitle(a.title)) return yearSetApart(a.title) ? 2 : 0
+      // "Pokemon 2000" is "Pokémon the Movie 2000" before it is a show called "Pokémon".
+      if (!dated.some((x) => name === normalizeTitle(x.title))) return ["prefix", "token"].includes(matchKind(a.title, r.title ?? r.name)) ? 3 : 6
+      return own === year ? 1 : yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year) ? 4 : 5
+    }
     // Only titles Jellyseerr already knows about can have a request behind them.
-    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")))) {
+    for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie"))).sort((x, y) => rank(x) - rank(y))) {
       const found = await findExistingRequest(pick.id, pick.mediaType === "tv" ? "series" : "movie")
       if (found?.hasRequest) return found
     }
@@ -1163,7 +1202,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
   if (again) return again.episode ? statusWithEpisode(again.found, again.episode) : again.found
   const library = once(() => readOnce().catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
   let silent = null
-  let request = await resolveTarget(a, titled).catch((e) => {
+  let request = await resolveTarget(a, titled, () => libraryMatches({ title: a.title, kind: a.kind }, { library, titled, notes: [] })).catch((e) => {
     if (requestedOnly || (!a.title && !a.tmdb_id)) throw e
     silent = e
     return null
@@ -1202,29 +1241,33 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
   }
   if (!request && !requestedOnly && a.tmdb_id && !a.request_id) {
     const there = (await libraryMatches({ ...a, title: undefined }, { library, titled, notes })).filter((c) => c.in_jellyfin && !c.service_id)
-    const fitting = there.filter((c) => !namesOther(a.title, c.title, c.kind)) // a film and a show can have the same TMDB number
+    const fitting = there.filter((c) => !namesOther(a.title, c.title, c.kind, c.year)) // a film and a show can have the same TMDB number
     if (there.length && allAnswered()) onlyInJellyfin = fitting.length ? fitting : there
   }
   if (onlyInJellyfin) {
-    if (a.tmdb_id && namesOther(a.title, onlyInJellyfin[0].title, onlyInJellyfin[0].kind)) notes.push(idIsFor(a.title, onlyInJellyfin[0].title))
+    if (a.tmdb_id && namesOther(a.title, onlyInJellyfin[0].title, onlyInJellyfin[0].kind, onlyInJellyfin[0].year)) notes.push(idIsFor(a.title, onlyInJellyfin[0].title))
     return { found: false, reason: "only_in_jellyfin", ...(nearEpisode ? { episode_asked: nearEpisode } : {}), library_matches: onlyInJellyfin,
              note: "It's on the shelf, and only Jellyfin knows it, so there is no request or download to report. media_play_or_resolve says how to watch it.",
              ...(notes.length ? { notes: [...new Set(notes)] } : {}), diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false } }
   }
   if (!request && silent && !near) throw silent
+  const matchesByTitle = async () => {
+    const heard = [], found = await libraryMatches({ title: a.title, kind: a.kind }, { library, titled, notes: heard })
+    return resolutionOf(heard.length ? withNotes(found, heard) : found, a.title)
+  }
   if (!request) {
-    const resolution = near ? { library_matches: near, lookup_candidates: [], notes: [] } : a.title ? await titled().then((library) => resolutionOf(library, a.title)).catch(() => null) : null
-    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.length > 0
+    const resolution = near ? { library_matches: near, lookup_candidates: [], notes: [] } : a.title ? await matchesByTitle().catch(() => null) : null
+    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.length > 0 || said.some((n) => n.startsWith("jellyfin_unavailable"))
     return { found: false, reason: "no_matching_request", ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
              ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates } : {}),
              ...(some ? { note: `None of these is surely the one asked for. Call again with ${near ? "the same title and" : "only"} the kind and tmdb_id of the one they mean, or use media_search_now with its service_id.` } : {}),
              ...(said.length ? { notes: said } : {}),
-             diagnosis: { stuck_stage: "request", stuck_reason: silentLibrary ? "library_unreadable" : "never_requested",
+             diagnosis: { stuck_stage: some && !silentLibrary ? null : "request", stuck_reason: silentLibrary ? "library_unreadable" : some ? null : "never_requested",
                           likely_fix: some ? "Pick the one they mean from library_matches; if it is none of them, submit it with media_request." : silentLibrary ? "Try again when the library answers (see notes): it may be there already." : "Submit it with media_request.", human_action_required: false } }
   }
   const status = await statusOf(request, { language, byTitle: a.title && !a.tmdb_id && !a.request_id ? titled : null })
-  if (requestedOnly || !foundById(a, status.request) || !namesOther(a.title, status.request.title, status.request.kind)) return status
+  if (requestedOnly || !foundById(a, status.request) || !namesOther(a.title, status.request.title, status.request.kind, status.request.year)) return status
   return { ...status, notes: [...(status.notes ?? []), idIsFor(a.title, status.request.title)] }
 }
 
@@ -1281,7 +1324,10 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       result.request.title = entity.title
       result.file = { on_shelf: Boolean(entity.hasFile), size_bytes: entity.sizeOnDisk ?? 0, path: entity.path ?? null }
     }
-    if (entity) result.request.shelf_state = shelfStateOf(libraryCandidate(kind, entity, queueRecs.length > 0))
+    if (entity) {
+      result.request.shelf_state = shelfStateOf(libraryCandidate(kind, entity, queueRecs.length > 0))
+      if (entity.year) result.request.year = entity.year
+    }
   } catch (e) {
     result.chain_error = e.message
   }
@@ -1529,8 +1575,8 @@ export async function mediaDiagnoseAndFix(a) {
                               human_action_reason: null, next: before.reason === "only_in_jellyfin" ? null : before.library_matches?.length ? "media_diagnose_and_fix" : before.diagnosis.stuck_reason === "library_unreadable" ? null : "media_request" }
   const { title, kind: k } = before.request
   // Reading about a title that only comes close does no harm. Changing it would.
-  const byId = foundById(a, before.request), other = byId && namesOther(a.title, title, k)
-  const sure = !a.title || (byId && !other) || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title)))
+  const byId = foundById(a, before.request), other = byId && namesOther(a.title, title, k, before.request.year)
+  const sure = !other && (!a.title || byId || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title))))
   if (!sure && a.action !== "report_only" && !a.dry_run) {
     return { result: "which_title", title, kind: k, before, after: null, message: other ? `Nothing was changed. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean, then call again with only the kind and tmdb_id for "${title}", or with only the title for the other.`
                : `Nothing was changed. "${a.title}" may mean "${title ?? "this request"}" or another title. Call again with only the kind and tmdb_id of the one they mean.`,
@@ -1799,6 +1845,15 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
   const matches = a.request_id ? [] : await libraryMatches(a, { library, titled, notes })
   const exact = matches.filter((m) => m.match === "exact")
   const onShelf = (m) => m.has_file || m.in_jellyfin
+  const theirs = a.title && !a.tmdb_id && !a.request_id && !a.jellyfin_id ? await requestOfThatYear(a, exact).catch(() => null) : null
+  if (theirs && !exact.some((m) => (m.tmdb_id && m.tmdb_id === theirs.media?.tmdbId) || (m.service_id && m.service_id === theirs.media?.externalServiceId))) {
+    // They asked for another film of that name, and it has been requested, so the one a year off isn't played for it.
+    const kind = theirs.type === "tv" ? "series" : "movie", tmdb_id = theirs.media.tmdbId
+    // Without an id, the one on the shelf may be the very film, with its year noted differently.
+    if (exact.some((m) => !m.tmdb_id && m.kind === kind)) return whichTitle([...exact.map((m) => ({ ...m, match: "other_year" })), { kind, title: theirs.media.title ?? a.title, tmdb_id, match: "request" }], notes)
+    const said = await mediaPlayOrResolve({ kind, tmdb_id })
+    return { ...said, other_library_matches: [...exact, ...(said.other_library_matches ?? [])].slice(0, 5) }
+  }
   const there = exact.filter(onShelf)
   if (there.length > 1) return whichTitle(there, notes)
 
@@ -1808,7 +1863,7 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     const others = found.other_library_matches ?? matches.filter((m) => m !== chosen).slice(0, 5)
     const { file } = found
     const byId = (a.jellyfin_id && exact.length) || foundById(a, { id: asked.request?.id, tmdb_id })
-    if (byId && namesOther(a.title, title, kind)) notes.push(idIsFor(a.title, title))
+    if (byId && namesOther(a.title, title, kind, found.request?.year ?? chosen?.year)) notes.push(idIsFor(a.title, title))
     return { playable: Boolean(file?.on_shelf), title: title ?? null, kind, tmdb_id: tmdb_id ?? null,
              ...(file ? { episodes_on_disk: file.episodes_on_disk ?? null, episodes_total: file.episodes_total ?? null, path: file.path, size_bytes: file.size_bytes } : {}),
              ...(file?.starts_in ? { starts_in: file.starts_in } : {}),
@@ -1855,6 +1910,9 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     }
     if (asked.found) return whichTitle([{ kind: asked.request.kind, title: asked.request.title ?? null, tmdb_id: asked.request.tmdb_id, match: "request" }], notes, true)
   }
+  // The film of another year was requested, and they named the year they want.
+  const wanted = a.title && !a.tmdb_id && !a.request_id && !exact.length && asked.found ? allShorter(a.title).find((x) => x.year && !x.episode)?.year : null
+  if (wanted && near.some((m) => m.match === "other_year" && sameTitle(m) && !yearFits(m, wanted))) return whichTitle(near, notes)
   // A request for something with a similar name doesn't hide the title that was asked for.
   let status = asked.found && (!exact.length || exact.some(sameTitle)) ? asked : null
   if (status?.chain_error) notes.push(`library_unavailable: ${status.chain_error}`)
@@ -1920,11 +1978,15 @@ async function libraryMatches(a, { library, titled, notes }) {
 
   // People write the year after a title, with or without brackets. Some titles end in one of their own, so that is tried first.
   async function byTitle() {
-    const [, base, year] = String(a.title).match(/^(.*\S)\s*\(?((?:19|20)\d\d)\)?\s*$/u) ?? []
+    const plain = /^(.*[^\s(])[\s(]*((?:19|20)\d\d)\)?\s*$/u.exec(a.title) // "Copper Lane-2025"
+    const { title: base, year } = (YEAR_AFTER.test(String(a.title).replace(/[\s?!]+$/u, "")) && shorterTitles(a.title).find((x) => x.year && !x.episode)) || (plain ? { title: plain[1], year: Number(plain[2]) } : {})
     const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
     const found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
-    if (found.some((c) => c.match === "exact")) return found
-    let near = base ? await titledYear(base, Number(year)) : found
+    const itself = found.some((c) => c.match === "exact"), brackets = yearSetApart(a.title)
+    if (itself && !brackets) return found
+    const dated = base ? await titledYear(base, year) : []
+    if (itself) return dated.some((c) => c.match === "exact" && c.year === year) ? dated : found
+    let near = dated.length ? dated : found
     if (near.some((c) => c.match === "exact") || shorterTitles(a.title).some((x) => x.episode)) return near
     for (const x of looserTitles(a.title).filter((t) => !t.episode)) {
       const more = await titledYear(x.title, x.year)
@@ -1934,7 +1996,9 @@ async function libraryMatches(a, { library, titled, notes }) {
     return near
 
     async function titledYear(title, wanted) {
-      return judged(await findLibraryCandidates(title, a.kind, await library()), (c) => bareTitle(c.title) === normalizeTitle(title) && (!wanted || (c.year && sameYear(c.year, wanted))))
+      const list = await findLibraryCandidates(title, a.kind, await library(), { askJellyfin: !silentJellyfin(notes) })
+      const named = (c) => bareTitle(c.title) === normalizeTitle(title), thatYear = list.some((c) => named(c) && c.year === wanted)
+      return judged(list, (c) => named(c) && (!wanted || (c.year && (thatYear ? c.year === wanted : sameYear(c.year, wanted)))))
     }
   }
 }
@@ -1993,7 +2057,11 @@ async function resolveLibraryItem(a) {
     const list = await arrFor(a.kind)(a.kind === "series" ? "/series" : "/movie")
     const items = (Array.isArray(list) ? list : []).map((i) => { const { overview, ...c } = libraryCandidate(a.kind, i); return c })
     const hit = items.filter((i) => (a.service_id !== undefined && a.service_id !== null ? i.service_id === Number(a.service_id) : i.tmdb_id === Number(a.tmdb_id)))
-    if (hit.length === 1) return { item: { id: hit[0].service_id, title: hit[0].title } }
+    if (hit.length === 1) {
+      if (namesOther(a.title, hit[0].title, a.kind, hit[0].year)) return { result: "ambiguous", candidates: hit,
+        message: `Nothing was changed. The id is for "${hit[0].title}", and the title given with it was "${a.title}". Ask which they mean.` }
+      return { item: { id: hit[0].service_id, title: hit[0].title } }
+    }
     candidates = hit
   } else if (a.title) {
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
@@ -2221,7 +2289,7 @@ export async function mediaQueue(a) {
   let unread = false
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id || a.title) {
     const found = await resolveLibraryItem(a)
-    if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates }
+    if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates, ...(found.message ? { message: found.message } : {}) }
     item = found.item
     rows = await itemQueue(a.kind, item.id)
   } else {
@@ -2292,7 +2360,7 @@ async function runSearch(kind, serviceId) {
 export async function mediaSearchNow(a) {
   if (a.kind !== "series" && a.kind !== "movie") return { result: "invalid_kind", message: "kind must be 'series' or 'movie'." }
   const found = await resolveLibraryItem(a)
-  if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates }
+  if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates, ...(found.message ? { message: found.message } : {}) }
   const { item } = found
   const early = await notOutYet(a.kind, item.id)
   const tooBig = a.kind === "movie" && !early ? await filmOverLimit(item.id) : null
@@ -3561,7 +3629,7 @@ const FILL_ACTION_GRACE_MS = 45_000
 
 export async function mediaFillMissing(a, opts = {}) {
   const found = await resolveLibraryItem({ kind: "series", service_id: a.service_id, title: a.series })
-  if (!found.item) return { result: found.result, candidates: found.candidates, message: "Name the series by its Sonarr service_id or exact title." }
+  if (!found.item) return { result: found.result, candidates: found.candidates, message: found.message ?? "Name the series by its Sonarr service_id or exact title." }
   const seriesId = found.item.id
   // One pass per series at a time: a retry after a timeout must not grab beside a pass still running.
   if (fillRunning.has(seriesId)) return { result: "already_running", series_id: seriesId, message: "A media_fill_missing call for this series is still running; its result covers this request." }
