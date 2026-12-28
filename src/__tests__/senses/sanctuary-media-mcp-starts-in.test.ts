@@ -257,6 +257,7 @@ describe("media MCP: the language a title starts in", () => {
 
     it("with several titles they could mean, says where to look and reads none of them", async () => {
       shows = [1, 2, 3].map((n) => ({ ...show, id: 190 + n, tmdbId: 83866 + n, title: `Kite Story ${n}` }))
+      jellyfinTitles = []
       const answer = await find({ query: "kite" })
       expect(answer.library_matches).toHaveLength(3)
       expect(answer.before_saying_ready).toMatch(/Once you know which one they mean, media_request_status does/u)
@@ -377,6 +378,8 @@ describe("media MCP: the language a title starts in", () => {
       "episode 2 of The Kite Show", "season 2 episode 2 of the kite show", "The Kite Show 2019", "The Kite Show (2019) S02E02", "Kite Shwo S02E02",
       "The Kite Show (S02E02)", "The Kite Show [S02E02]", "The Kite Show S02E02?", "The Kite Show [2019]", "2019 The Kite Show", "The.Kite.Show.S02E02",
       "The Kite Show second season", "2nd season of The Kite Show", "second episode of The Kite Show", "The Kite Show episodes 1 and 2", "The Kite Show from 2019", "The Kite Show '19", "The.Kite.Show.S02E02.1080p.WEB.h264"])("finds it for %s", async (query) => {
+      // Two shows of one name both fit a slip, so only this one is there.
+      if (query.includes("Shwo")) jellyfinTitles = [{ Id: "j1", Type: "Series", Name: "The Kite Show", ProviderIds: { Tmdb: "83867" } }]
       const answer = await search(query)
       expect(answer.library_matches[0]).toMatchObject({ title: "The Kite Show", service_id: 191, has_file: true })
       expect(answer.before_saying_ready).toContain("S02E02 starts in Italian")
