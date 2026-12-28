@@ -1008,7 +1008,7 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false) {
       createdAt: latest?.createdAt ?? null,
       type: k === "series" ? "tv" : "movie",
       media: { ...info, tmdbId, title: detail.title ?? detail.name ?? null,
-        ...(includeUnrequested ? { year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null } : {}) },
+        ...(includeUnrequested ? { originalTitle: detail.originalTitle ?? detail.originalName ?? null, year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null } : {}) },
       hasRequest: requests.length > 0,
     }
   }
@@ -1044,14 +1044,19 @@ export async function mediaRequest(a) {
     resolvedYear = Number((pick.releaseDate ?? pick.firstAirDate ?? "").slice(0, 4)) || null
   }
 
-  const existing = await findExistingRequest(tmdbId, kind, true)
+  let existing = await findExistingRequest(tmdbId, kind, true)
   if (a.tmdb_id) {
+    const named = (found) => found?.media.title && [found.media.title, found.media.originalTitle].some((t) => t && !namesOther(a.title, t, found.type === "tv" ? "series" : "movie", found.media.year))
+    if (!a.kind && a.title && !named(existing)) {
+      const show = await findExistingRequest(tmdbId, "series", true) // a film and a show can have the same TMDB number
+      if (named(show)) [existing, kind] = [show, "series"]
+    }
     const title = existing?.media?.title
     if (!title) return { resolved: false, reason: "title_unavailable", kind, tmdb_id: tmdbId, human_action_required: true,
       human_action_reason: "Nothing was requested. The title for this id could not be verified; check the id and try again." }
     resolvedTitle = title
     resolvedYear = existing.media.year
-    if (namesOther(a.title, title, kind, resolvedYear)) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
+    if (!named(existing)) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
       human_action_required: true, human_action_reason: `Nothing was requested. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean.` }
   }
   // Never request a title Jellyseerr lists as available: 2.7.3 then re-saves the approved request forever (sendToRadarr <-> afterUpdate).

@@ -1252,6 +1252,37 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(posts).toEqual(Array(2).fill({ mediaType: "movie", mediaId: 43 }))
     })
 
+    it("requests a title by its original name, and a show by its id without a kind", async () => {
+      const base = (globalThis as any).fetch
+      const details: any = {
+        "/movie/44": { title: "Paper Lantern", originalTitle: "La Linterna de Papel", releaseDate: "2011-01-01" },
+        "/tv/44": { name: "Tin Harbour", originalName: "錫の港", firstAirDate: "2017-01-01" },
+      }
+      const posts: any[] = []
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        const detail = details[url.replace("http://seerr/api/v1", "")]
+        if (detail) return json(detail)
+        if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+          posts.push(JSON.parse(init.body))
+          return json({ id: 12, status: 2, media: {} })
+        }
+        return base(url, init)
+      })
+
+      const film = { resolved: true, title: "Paper Lantern", kind: "movie" }
+      const show = { resolved: true, title: "Tin Harbour", kind: "series" }
+      expect(await mod.mediaRequest({ tmdb_id: 44, kind: "movie", title: "La Linterna de Papel" })).toMatchObject(film)
+      expect(await mod.mediaRequest({ tmdb_id: 44, kind: "series", title: "錫の港" })).toMatchObject(show)
+      expect(await mod.mediaRequest({ tmdb_id: 44, title: "Paper Lantern" })).toMatchObject(film)
+      expect(await mod.mediaRequest({ tmdb_id: 44, title: "Tin Harbour" })).toMatchObject(show)
+      expect(posts.map((p) => p.mediaType)).toEqual(["movie", "tv", "movie", "tv"])
+
+      for (const a of [{ title: "La Linterna de Papel 1999" }, { title: "Copper Lane" }, { title: "Tin Harbour", kind: "movie" }]) {
+        expect(await mod.mediaRequest({ tmdb_id: 44, ...a })).toMatchObject({ resolved: false, reason: "which_title", title: "Paper Lantern" })
+      }
+      expect(posts).toHaveLength(4)
+    })
+
     it("media_search reports lookup candidates when nothing is in the library", async () => {
       lookups.series = [{ title: "Zebra Show", tvdbId: 3 }]
       const base = (globalThis as any).fetch
