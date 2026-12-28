@@ -1142,13 +1142,14 @@ export class SanctuaryAuthorityRootLifecycle {
     let reason = metadata < 0 ? message : message.slice(0, metadata)
     if (metadata >= 0) {
       try {
-        const detail: unknown = JSON.parse(message.slice(metadata + 1)).error
-        if (typeof detail === "string" && !reason.includes(detail)) reason += `: ${detail}`
+        const detail: unknown = JSON.parse(message.slice(metadata + 1).split("\n")[0]).error
+        if (typeof detail === "string" && !reason.includes(detail.split("\n")[0])) reason += `: ${detail}`
       } catch { /* An incomplete metadata object cannot safely contribute a reason. */ }
     }
     return reason
       .replace(/(authorization["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}]+)/giu, "$1[token]")
-      .replace(/[0-9]{5,}:[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_]+/gu, "[token]")
+      .replace(/((?:password|token|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/giu, "$1[token]")
+      .replace(/\bBearer\s+[^\s"'\\,;}]+|[0-9]{5,}:[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+/giu, "[token]")
       .split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).join("; ")
   }
 
