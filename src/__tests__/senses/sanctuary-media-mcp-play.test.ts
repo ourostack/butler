@@ -202,6 +202,19 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title: "Salt Plain 2021" })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title: "Salt Plain", match: "other_year" })] })
     })
 
+    it.each([
+      ["Salt Plain (2024)", "Salt Plain", 2023, "Salt Plain", "2024-05-01"],
+      ["Salt Plain 2024", "Salt Plain", 2023, "Salt Plain", "2024-05-01"],
+      ["Salt Race 2000", "Salt Race", 1999, "Salt Race 2000", "1975-04-27"],
+    ])("%s is the one requested, not the one a year off that only Jellyfin has", async (title, shelved, year, requested, releaseDate) => {
+      onJellyfin = [inJellyfin("film", "Movie", shelved, 53, 1, year)]
+      requests = [{ id: 9, title: requested, type: "movie", releaseDate, media: { tmdbId: 4000 } }]
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
+      expect(await play({ title })).toMatchObject({ playable: false, tmdb_id: 4000 })
+      requests = []
+      expect(await play({ title })).toMatchObject({ playable: true, title: shelved })
+    })
+
     it("still plays a requested show when the year is a later season's", async () => {
       shows = [show(14, "Amber Lane", 3, { year: 2021 })]
       requests = [{ id: 9, title: "Amber Lane", type: "tv", releaseDate: "2021-03-01", media: { tmdbId: 1014, externalServiceId: 14 } }]

@@ -1120,6 +1120,23 @@ async function chainHealth() {
 
 // --------------------------------------------------- tool: request status
 
+const datedNames = (title) => allShorter(title).filter((x) => x.year && !x.episode)
+const releasedIn = (r) => Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4))
+
+/** The request for exactly the title and year asked for, when the library only has one of that name from a year either side. */
+async function requestOfThatYear(a, exact, results) {
+  const dated = datedNames(a.title), whole = normalizeTitle(a.title)
+  if (!dated.length || !exact.length || exact.some((c) => c.year === dated[0].year || bareTitle(c.title) === whole)) return null
+  const known = (results ?? (await seerr("/search", { query: { query: a.title, page: 1 } })).results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")))
+  for (const r of known) {
+    const name = bareTitle(r.title ?? r.name)
+    if (name !== whole && !(releasedIn(r) === dated[0].year && dated.some((x) => name === normalizeTitle(x.title)))) continue
+    const found = await findExistingRequest(r.id, r.mediaType === "tv" ? "series" : "movie")
+    if (found?.hasRequest) return found
+  }
+  return null
+}
+
 async function resolveTarget(a, titled, matches) {
   if (a.tmdb_id) {
     const r = await findExistingRequest(a.tmdb_id, a.kind).catch((e) => { if (!a.request_id && !a.title) throw e })
@@ -1134,10 +1151,12 @@ async function resolveTarget(a, titled, matches) {
   }
   if (a.title) {
     const body = await seerr("/search", { query: { query: a.title, page: 1 } })
-    const dated = allShorter(a.title).filter((x) => x.year && !x.episode), year = dated[0]?.year
+    const dated = datedNames(a.title), year = dated[0]?.year
     if (year) {
       // The year tells apart titles of one name. When the library has the very one, only its own request counts.
-      const exact = (await matches().catch(() => [])).filter((c) => c.match === "exact" && c.tmdb_id)
+      const named = (await matches().catch(() => [])).filter((c) => c.match === "exact"), exact = named.filter((c) => c.tmdb_id)
+      const theirs = await requestOfThatYear(a, named, body.results ?? [])
+      if (theirs) return theirs
       if (exact.length) {
         const requests = (await Promise.all(exact.map((c) => findExistingRequest(c.tmdb_id, c.kind)))).filter((r) => r?.hasRequest)
         return requests[0] ?? null
@@ -1145,7 +1164,7 @@ async function resolveTarget(a, titled, matches) {
     }
     // The name decides which to try first, then the year. A number at the end can be the title's own: "Blade Runner 2049".
     const rank = (r) => {
-      const name = bareTitle(r.title ?? r.name), own = Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4))
+      const name = bareTitle(r.title ?? r.name), own = releasedIn(r)
       if (!year) return 0
       if (name === normalizeTitle(a.title)) return yearSetApart(a.title) ? 2 : 0
       // "Pokemon 2000" is "Pokémon the Movie 2000" before it is a show called "Pokémon".
@@ -1815,7 +1834,10 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
   const notes = []
   const library = once(() => readOnce().catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
   const titled = once(async () => findLibraryCandidates(a.title, a.kind, await library()))
-  const matches = a.request_id ? [] : await libraryMatches(a, { library, titled, notes })
+  let matches = a.request_id ? [] : await libraryMatches(a, { library, titled, notes })
+  const theirs = a.title && !a.tmdb_id && !a.request_id && !a.jellyfin_id ? await requestOfThatYear(a, matches.filter((m) => m.match === "exact")).catch(() => null) : null
+  // They asked for another film of that name, and it has been requested, so the one a year off isn't played for it.
+  if (theirs && !matches.some((m) => m.match === "exact" && m.tmdb_id === theirs.media?.tmdbId)) matches = matches.map((m) => (m.match === "exact" ? { ...m, match: "other_year" } : m))
   const exact = matches.filter((m) => m.match === "exact")
   const onShelf = (m) => m.has_file || m.in_jellyfin
   const there = exact.filter(onShelf)
