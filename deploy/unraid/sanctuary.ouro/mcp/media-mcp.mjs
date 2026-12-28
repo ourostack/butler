@@ -740,13 +740,13 @@ const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE =
 const unspaced = (title) => normalizeTitle(title ?? "").replace(/\bvolume\b/gu, "vol").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", "911" is "9-1-1", and "Volume 1" is "Vol. 1"
 // A name in other letters keeps them all: "呪怨2" and "リング2" are different films, and the 2 is all normalizeTitle leaves of either.
 const inOtherLetters = (title) => /(?![\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}])\p{L}/u.test(title)
-const everyLetter = (title) => title.normalize("NFKC").toLowerCase().replace(/ё/gu, "е").replace(/[^\p{L}\p{M}\p{N}]+/gu, "")
+const everyLetter = (title) => title.normalize("NFKD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/ё/gu, "е").replace(/\bthe\s+/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "")
 // TMDB calls both shows "The Office", so the country in "The Office (US)" is checked against where it's from.
-// Without brackets it has to be in capitals: "Beneath Us" is a film of its own.
+// Without brackets it has to stand out in capitals: "Beneath Us" is a film of its own.
 function withoutItsCountry(asked, countries) {
   const [, name, bracketed, bare] = /^(.+?)\s+(?:\(\s*([A-Za-z]{2}|[Uu]\.[SKsk]\.|[Uu][Ss][Aa])\s*\)|([A-Z]{2}|U\.[SK]\.|USA))\s*$/u.exec(asked) ?? []
   const code = (bracketed ?? bare)?.replace(/\./gu, "").toUpperCase()
-  return name && countries.includes({ UK: "GB", USA: "US" }[code] ?? code) ? name : asked
+  return name && (bracketed || /\p{Ll}/u.test(name)) && countries.includes({ UK: "GB", USA: "US" }[code] ?? code) ? name : asked
 }
 // `media` is for a request, where a wrong title costs most: it holds the title to every letter, and knows its other right names.
 function namesOther(asked, title, kind, year, media = null) {
