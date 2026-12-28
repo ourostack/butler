@@ -1311,7 +1311,7 @@ describe("media MCP — release numbering tools", () => {
     expect(calls[0]).toMatchObject({ method: "GET", url: "http://prowlarr/api/v1/search?query=The%20Kite%20Show%20Season%204&type=search&limit=100" })
     expect(out.count).toBe(3)
     expect(out.releases.map((r: any) => r.seeders)).toEqual([3, 0])
-    expect(out.releases[1]).toEqual({ indexer: "1337x", title: "The Kite Show [Season 2] (2020) [WEB DL 1080p]", size_bytes: 5.9e9, seeders: 0, age_days: 1800, protocol: "torrent" })
+    expect(out.releases[1]).toMatchObject({ indexer: "1337x", title: "The Kite Show [Season 2] (2020) [WEB DL 1080p]", size_bytes: 5.9e9, seeders: 0, age_days: 1800, protocol: "torrent" })
     expect(calls.filter((c) => c.method !== "GET")).toHaveLength(0)
     expect((await mod.mediaIndexerSearch({ query: "  " })).result).toBe("query_required")
     // Jellyseerr refuses a raw reserved character, so every query encodes the ones encodeURIComponent leaves alone.
