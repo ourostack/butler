@@ -986,7 +986,7 @@ async function languageOf(m) {
 // Resolve by TMDB id against the title itself rather than scanning the request
 // list: this household has over a thousand requests, so a page-limited scan
 // silently misses older ones and would file a duplicate.
-async function findExistingRequest(tmdbId, kind) {
+async function findExistingRequest(tmdbId, kind, includeUnrequested = false) {
   const kinds = kind ? [kind] : ["movie", "series"]
   let silent = null
   for (const k of kinds) {
@@ -998,7 +998,7 @@ async function findExistingRequest(tmdbId, kind) {
       if (/_unreachable$|_bad_reply$|_http_50[234]$/u.test(e.code ?? "")) silent = e
       continue
     }
-    const info = detail?.mediaInfo
+    const info = detail?.mediaInfo ?? (includeUnrequested && detail ? {} : null)
     if (!info) continue
     const requests = info.requests ?? []
     const latest = requests.length ? requests[requests.length - 1] : null
@@ -1007,7 +1007,8 @@ async function findExistingRequest(tmdbId, kind) {
       status: latest?.status ?? null,
       createdAt: latest?.createdAt ?? null,
       type: k === "series" ? "tv" : "movie",
-      media: { ...info, tmdbId, title: detail.title ?? detail.name ?? null },
+      media: { ...info, tmdbId, title: detail.title ?? detail.name ?? null,
+        ...(includeUnrequested ? { year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null } : {}) },
       hasRequest: requests.length > 0,
     }
   }
@@ -1043,7 +1044,16 @@ export async function mediaRequest(a) {
     resolvedYear = Number((pick.releaseDate ?? pick.firstAirDate ?? "").slice(0, 4)) || null
   }
 
-  const existing = await findExistingRequest(tmdbId, kind)
+  const existing = await findExistingRequest(tmdbId, kind, true)
+  if (a.tmdb_id) {
+    const title = existing?.media?.title
+    if (!title) return { resolved: false, reason: "title_unavailable", kind, tmdb_id: tmdbId, human_action_required: true,
+      human_action_reason: "Nothing was requested. The title for this id could not be verified; check the id and try again." }
+    resolvedTitle = title
+    resolvedYear = existing.media.year
+    if (namesOther(a.title, title, kind, resolvedYear)) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
+      human_action_required: true, human_action_reason: `Nothing was requested. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean.` }
+  }
   // Never request a title Jellyseerr lists as available: 2.7.3 then re-saves the approved request forever (sendToRadarr <-> afterUpdate).
   if (existing?.hasRequest || existing?.media?.status === 5) {
     const shelf = await shelfOfTitle(kind, existing.media)
@@ -5520,7 +5530,7 @@ const TOOL_LIST = [
   {
     name: "media_request",
     _meta: { [TIMEOUT_META_KEY]: 600_000 },
-    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
+    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. When the title and id differ, reason 'which_title' means nothing was requested: ask which they mean. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
     inputSchema: { type: "object", properties: {
       tmdb_id: { type: "number" },
       title: { type: "string" },

@@ -1189,6 +1189,69 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect((await mod.mediaRequest({ tmdb_id: 11219, kind: "movie" })).shelf_state).toBe("unknown_library_unreadable")
     })
 
+    it("checks a request's title against the id before submitting or reporting a duplicate", async () => {
+      const base = (globalThis as any).fetch
+      let existing = false
+      let detail: any = { name: "Amber Wharf", firstAirDate: "1988-01-01" }
+      const posts: any[] = []
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        if (url === "http://seerr/api/v1/tv/42") return json({ ...detail, ...(existing ? { mediaInfo: { requests: [{ id: 9, status: 2 }] } } : {}) })
+        if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+          posts.push(JSON.parse(init.body))
+          return json({ id: 10, status: 2, media: {} })
+        }
+        return base(url, init)
+      })
+
+      for (existing of [false, true]) {
+        for (const title of ["Copper Lane", "Amber Wharf (UK)", "Amber Wharf 1989", "Amber Wharfs"]) {
+          expect(await mod.mediaRequest({ tmdb_id: 42, kind: "series", title })).toMatchObject({
+            resolved: false, reason: "which_title", title: "Amber Wharf", human_action_required: true,
+            human_action_reason: expect.stringContaining(`The id is for "Amber Wharf", and the title given with it was "${title}".`),
+          })
+        }
+        expect(posts).toHaveLength(existing ? 4 : 0)
+        for (const title of ["Amber Wharf", "AMBER WHARF!", "Amber Wharf 1988", "Amber Wharf (1988)"]) {
+          expect(await mod.mediaRequest({ tmdb_id: 42, kind: "series", title })).toMatchObject({
+            resolved: true, title: "Amber Wharf", year: 1988, approval_state: existing ? "already_requested" : "approved",
+          })
+        }
+        expect(posts).toHaveLength(4)
+      }
+      expect(posts).toEqual(Array(4).fill({ mediaType: "tv", mediaId: 42, seasons: "all" }))
+
+      existing = false
+      detail = {}
+      expect(await mod.mediaRequest({ tmdb_id: 42, kind: "series", title: "Amber Wharf" })).toMatchObject({
+        resolved: false, reason: "title_unavailable", human_action_required: true,
+      })
+      expect(posts).toHaveLength(4)
+    })
+
+    it("uses the film detail for id-only requests and asks when its name or year cannot be verified", async () => {
+      const base = (globalThis as any).fetch
+      let detail: any = { title: "Glass Orchard (UK)", releaseDate: "2020-04-01", mediaInfo: { requests: [] } }
+      let status = 200
+      const posts: any[] = []
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        if (url === "http://seerr/api/v1/movie/43") return status === 200 ? json(detail) : { ok: false, status, text: async () => "unavailable" }
+        if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+          posts.push(JSON.parse(init.body))
+          return json({ id: 11, status: 2, media: {} })
+        }
+        return base(url, init)
+      })
+
+      expect(await mod.mediaRequest({ tmdb_id: 43 })).toMatchObject({ resolved: true, title: "Glass Orchard (UK)", year: 2020 })
+      expect(await mod.mediaRequest({ tmdb_id: 43, title: "glass orchard (uk)" })).toMatchObject({ resolved: true, title: "Glass Orchard (UK)" })
+      expect(await mod.mediaRequest({ tmdb_id: 43, title: "Glass Orchard" })).toMatchObject({ resolved: false, reason: "which_title" })
+      detail = { title: "Glass Orchard" }
+      expect(await mod.mediaRequest({ tmdb_id: 43, title: "Glass Orchard 2020" })).toMatchObject({ resolved: false, reason: "which_title", year: null })
+      status = 503
+      await expect(mod.mediaRequest({ tmdb_id: 43, title: "Glass Orchard" })).rejects.toThrow()
+      expect(posts).toEqual(Array(2).fill({ mediaType: "movie", mediaId: 43 }))
+    })
+
     it("media_search reports lookup candidates when nothing is in the library", async () => {
       lookups.series = [{ title: "Zebra Show", tvdbId: 3 }]
       const base = (globalThis as any).fetch
