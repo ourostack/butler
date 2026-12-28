@@ -1,0 +1,30 @@
+name: see-217
+on:
+  push:
+    branches: [probe/see-217]
+permissions:
+  contents: read
+jobs:
+  look:
+    name: titles in other words on alpha.${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [141, 142] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: bash see217/up.sh ${{ matrix.v }} sonarr radarr jellyfin
+      - name: Look
+        timeout-minutes: 80
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see217/look.mjs 2>&1 | tee /srv/see/out/look.txt
+      - name: Which copy, and anything that did not run
+        if: always()
+        run: |
+          { cat /srv/see/out/which-copy.txt; grep -c . /srv/see/out/look.txt; grep '!!' /srv/see/out/look.txt; } | tee -a "$GITHUB_STEP_SUMMARY" || true
+          docker logs extra > /srv/see/out/extra.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "see-${{ matrix.v }}", path: /srv/see/out }
