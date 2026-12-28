@@ -78,26 +78,24 @@ const log = () => sh("docker", ["logs", "extra"]).split("\n"), writes = () => lo
 // ---- a year in the title, for issue 224
 seerr["movie/770031"] = { title: "Salt Kettle", lang: "en", year: 2023, asked: 770031 }; fs.writeFileSync(`${W}/files/seerr.json`, JSON.stringify(seerr)) // asked for, not on the shelf
 const both = async (part, args) => { for (const t of [T1, T2]) await ask(part, part, args, t) }
-const TABLE = ["Moss Harbour", "Moss Harbour 2022", "Moss Harbour (2022)", "Moss Harbour from 2022", "Paper Moth", "Paper Moth 2024", "Paper Moth (2024)", "The Glass Ferry 2024", "The Glass Ferry (2024)", "Coper Lane 2025", "Coper Lane (2025)", "Copper Lane 2025", "Tin Compass 2024"]
-const WRITTEN = ["Moss Harbour [2022]", "Moss Harbour {2022}", "Moss Harbour (2022", "Moss Harbour ( 2022 )", "Moss Harbour(2022)", "Moss Harbour, 2022", "Moss Harbour - 2022", "Moss Harbour-2022", "Moss.Harbour.2022", "Moss_Harbour_2022", "Moss.Harbour.(2022)", "2022 Moss Harbour", "(2022) Moss Harbour", "the 2022 Moss Harbour", "Moss Harbour '22", "Moss Harbour (2022-2023)", "Moss Harbour (2022-)", "Moss Harbour (2022 TV series)", "Moss Harbour (TV series 2022)", "Moss Harbour released in 2022", "the show Moss Harbour (2022)", "Paper Moth (2024 film)", "Paper Moth (film, 2024)", "the 2024 film Paper Moth", "the movie Paper Moth (2024)", "Paper Moth (2024) {tmdb-770099}", "Paper.Moth.2024.1080p.WEB.h264", "PAPER MOTH (2024)", "Reed Lantern (2022)"]
-const EPISODE = ["Moss Harbour (2022) S01E01", "Moss Harbour 2022 S01E01", "Moss Harbour S01E01 (2022)", "Moss Harbour (2022) S01E02", "Moss Harbour (2022) season 1", "Moss Harbour (2022) season 2", "Copper Lane (2025) S01E02", "Copper Lane (2025) S01E05"]
-const SLIPS = ["Mos Harbour", "Mos Harbour 2022", "Mos Harbour (2022)", "Papr Moth", "Papr Moth 2024", "Papr Moth (2024)"]
-const TWINS = ["Old Mill", "Old Mill 1950", "Old Mill (1950)", "Old Mill 2020", "Old Mill (2020)", "Old Mill (1999)", "Silver Weir", "Silver Weir 2019", "Silver Weir (2019)", "Silver Weir 2021", "Silver Weir (2021)", "Silver Weir (2005)"]
-const NOT = ["Paper Moth (1999)", "Paper Moth 2023", "Paper Moth (2025)", "Moss Harbour (1999)", "Moss Harbour (2023)", "Amber Wharf (2023)", "Zinc Meadow (2023)", "Salt Kettle", "Salt Kettle (2023)", "Zebra Umbrella (2025)", "Empty Quay (2024)", "Harbour 2049", "Harbour (1982)", "Signal 1988", "Signal (2012)", "Letters from 1950", "Comet Run 2000", "Comet Run (2000)", "Hollow Bay (2005)", "Hollow Bay (2021)", "Summer '25", "2022"]
-for (const [g, list] of [["as reported", TABLE], ["written otherwise", WRITTEN], ["with an episode", EPISODE], ["a slip", SLIPS], ["one name twice", TWINS], ["the wrong way round", NOT]]) await step(g, async () => { for (const title of list) await both(g, { title }) })
-await step("with a kind or an id", async () => { for (const a of [{ title: "Moss Harbour (2022)", kind: "series" }, { title: "Moss Harbour (2022)", kind: "movie" }, { title: "Paper Moth (2024)", kind: "movie" }, { title: "Silver Weir (2021)", kind: "movie" }, { title: "Silver Weir (2019)", kind: "series" }, { title: "Moss Harbour (2022)", tmdb_id: 880017, kind: "series" }, { title: "Paper Moth (2024)", tmdb_id: 770099, kind: "movie" }]) await both("with a kind or an id", a) })
-const FEW = ["Moss Harbour 2022", "Moss Harbour (2022)", "Paper Moth 2024", "Paper Moth (2024)", "The Glass Ferry (2024)", "Coper Lane (2025)", "Amber Wharf (2023)", "Old Mill (1950)"]
-for (const [g, r] of [["Jellyseerr finds loosely", loosely], ["Jellyseerr away", [{ port: 5070, match: "never", status: 500 }]], ["Jellyfin away", [{ port: 5082, match: ".", status: 500 }]]]) await step(g, async () => { rules(r); try { for (const title of FEW) await both(g, { title }) } finally { rules([]) } })
-await step("a real Jellyseerr", async () => {
-  const S = "http://seerr:5055/api/v1", H = { "X-Api-Key": "see224see224see224" }
+const count = async (when) => { const r = await http("http://127.0.0.1:5056/api/v1/request?take=100", { headers: { "X-Api-Key": "see224see224see224" } }); console.log("requests in Jellyseerr", when, "|", r.results.length, "|", r.results.map((x) => `${x.id} ${x.type} tmdb ${x.media.tmdbId}`).join("; ")) }
+await step("a slip, with the stand-in", async () => { for (const title of ["Mos Harbour", "Papr Moth", "Moss Harbor"]) await both("a slip, with the stand-in", { title }) })
+await step("asked for, not here yet", async () => {
+  const H = { "X-Api-Key": "see224see224see224" }, L = "http://127.0.0.1:5056/api/v1"
   sh("docker", ["run", "-d", "--name", "seerr", "--network", "see", "-p", "5056:5055", "-e", "API_KEY=see224see224see224", "fallenbagel/jellyseerr:2.7.3"], { stdio: ["ignore", "pipe", "inherit"] })
-  const L = S.replace("seerr:5055", "127.0.0.1:5056")
-  console.log("Jellyseerr", JSON.stringify(await until("Jellyseerr", () => http(`${L}/status`))))
+  await until("Jellyseerr", () => http(`${L}/status`))
   await http(`${L}/auth/jellyfin`, { method: "POST", body: { username: "Robin", password: "see", email: "robin@example.invalid", hostname: "jellyfin", port: 8096, useSsl: false, urlBase: "", serverType: 2 } })
   await http(`${L}/settings/initialize`, { method: "POST", headers: H })
-  const REAL = ["Night of the Living Dead", "Night of the Living Dead 1968", "Night of the Living Dead (1968)", "Night of the Living Dead from 1968", "Night of the Living Dead (1990)", "Night of the Living Dead 1990", "Nosferatu", "Nosferatu 1922", "Nosferatu (1922)", "Nosferatu (2024)", "Bonanza", "Bonanza 1959", "Bonanza (1959)", "Bonanza (1959) S01E01", "Moss Harbour (2022)", "Paper Moth 2024"]
-  for (const q of REAL.slice(0, 13)) { const r = await http(`${L}/search?query=${encodeURIComponent(q)}`, { headers: H, ok: true }); console.log("Jellyseerr itself |", q, "|", r.totalResults, "|", (r.results ?? []).slice(0, 4).map((x) => `${x.title ?? x.name} (${(x.releaseDate ?? x.firstAirDate ?? "").slice(0, 4)})`).join("; ")) }
+  const found = []
+  for (const [kind, name, year] of [["movie", "Metropolis", 1927], ["tv", "The Twilight Zone", 1959]]) {
+    const r = (await http(`${L}/search?query=${encodeURIComponent(name)}`, { headers: H })).results.find((x) => x.mediaType === kind && (x.title ?? x.name) === name && (x.releaseDate ?? x.firstAirDate ?? "").startsWith(String(year)))
+    console.log("asking the real Jellyseerr for", name, year, "tmdb", r?.id); if (!r) throw new Error(`no ${name}`)
+    await http(`${L}/request`, { method: "POST", headers: H, body: { mediaType: kind, mediaId: r.id, ...(kind === "tv" ? { seasons: [1] } : {}) } }); found.push([name, year, kind === "tv" ? "series" : "movie"])
+  }
   await begin({ ...pass, jellyseerr: { url: "http://seerr:5055", apiKey: "see224see224see224" } })
-  for (const title of REAL) await both("a real Jellyseerr", { title })
+  await count("after the first requests")
+  for (const [name, year, kind] of found) for (const title of [name, `${name} ${year}`, `${name} (${year})`, `${name} from ${year}`]) await both("asked for, not here yet", { title })
+  await both("a slip, with the real one", { title: "Mos Harbour" })
+  for (const [name, year, kind] of found) for (const a of [{ title: `${name} (${year})`, kind }, { title: name, year, kind }]) { await ask("then do as told", "then do as told", a, "media_request"); await count("after media_request " + JSON.stringify(a)) }
 })
 fs.writeFileSync(`${W}/out/look.json`, JSON.stringify(rows)); process.exit(0)
