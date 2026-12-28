@@ -740,7 +740,7 @@ const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE =
 const unspaced = (title) => normalizeTitle(title ?? "").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
 // normalizeTitle leaves only the 2 of "Брат 2", so names in another script are compared letter for letter.
 const inAnotherScript = (title) => /(?!\p{Script=Latin})\p{L}/u.test(title)
-const letters = (title) => title.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "")
+const letters = (title) => title.normalize("NFKC").toLowerCase().replace(/ё/gu, "е").replace(/[^\p{L}\p{M}\p{N}]+/gu, "") // Russian is often typed without the ё
 function sameName(a, b) {
   if (!unspaced(a) || unspaced(a) !== unspaced(b)) return false
   if (inAnotherScript(a) && inAnotherScript(b)) return letters(a) === letters(b)

@@ -1258,7 +1258,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         "/movie/44": { title: "Paper Lantern", originalTitle: "La Linterna de Papel", releaseDate: "2011-01-01" },
         "/tv/44": { name: "Tin Harbour", originalName: "錫の港", firstAirDate: "2017-01-01" },
         "/movie/45": { title: "Cedar Uncle 2", originalTitle: "Кедр 2", releaseDate: "2014-01-01" },
-        "/movie/46": { title: "Кедр 2", originalTitle: "Кедр 2", releaseDate: "2014-01-01" },
+        "/movie/46": { title: "Клён 2", originalTitle: "Клён 2", releaseDate: "2014-01-01" },
       }
       const posts: any[] = []
       vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
@@ -1280,7 +1280,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(await mod.mediaRequest({ tmdb_id: 44, title: "Season 2" })).toMatchObject(show)
       expect(await mod.mediaRequest({ tmdb_id: 44, kind: "series", title: "錫の港 Season 2" })).toMatchObject(show)
       for (const title of ["Кедр 2", "Кедр 2 (2014)"]) expect(await mod.mediaRequest({ tmdb_id: 45, kind: "movie", title })).toMatchObject({ resolved: true, title: "Cedar Uncle 2" })
-      expect(posts.map((p) => p.mediaType)).toEqual(["movie", "tv", "movie", "tv", "tv", "tv", "movie", "movie"])
+      expect(await mod.mediaRequest({ tmdb_id: 46, kind: "movie", title: "Клен 2" })).toMatchObject({ resolved: true, title: "Клён 2" })
+      expect(posts.map((p) => p.mediaType)).toEqual(["movie", "tv", "movie", "tv", "tv", "tv", "movie", "movie", "movie"])
 
       for (const a of [{ title: "La Linterna de Papel 1999" }, { title: "Copper Lane" }, { title: "Tin Harbour", kind: "movie" }]) {
         expect(await mod.mediaRequest({ tmdb_id: 44, ...a })).toMatchObject({ resolved: false, reason: "which_title", title: "Paper Lantern" })
@@ -1289,7 +1290,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(await mod.mediaRequest({ tmdb_id: 45, kind: "movie", title })).toMatchObject({ resolved: false, reason: "which_title", title: "Cedar Uncle 2" })
       }
       expect(await mod.mediaRequest({ tmdb_id: 46, kind: "movie", title: "Ветер 2" })).toMatchObject({ resolved: false, reason: "which_title" })
-      expect(posts).toHaveLength(8)
+      expect(posts).toHaveLength(9)
     })
 
     it("media_search reports lookup candidates when nothing is in the library", async () => {
