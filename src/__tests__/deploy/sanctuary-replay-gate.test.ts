@@ -1195,6 +1195,11 @@ describe("runSuite orchestration", () => {
       const back = gate.withoutRehearsals(porch, lost, [ran(porch, lost, [readMet, writeCall(lost)])])
       expect(back).toMatchObject({ unsure: [], left: false })
       expect(back.text.split("\n").sort()).toEqual(met.split("\n").sort())
+      // They changed that line between two of his reads, so what he then wrote doesn't show who dropped the old one.
+      const off = porch.replace("porch light on", "porch light off")
+      const readOld = { ...readMet, result: porch }
+      const readNew = { ...readMet, result: off }
+      expect(gate.withoutRehearsals(porch, off, [ran(porch, off, [readOld, readNew, writeCall(off)])])).toMatchObject({ text: off, left: true })
     })
 
     it("doesn't double or lose a line he moved", () => {

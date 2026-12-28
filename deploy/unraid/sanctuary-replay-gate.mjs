@@ -1383,7 +1383,7 @@ export function tacitWrites(trace) {
     if (entry.name === "shell" && SHELL_WROTE_TACIT.test(commandOf(entry.args))) return [{ kind: "shell", added: lines(commandOf(entry.args)), dropped: [], text: bare(commandOf(entry.args)), canDrop: true }]
     if (!/^(write_file|edit_file)$/.test(entry.name) || !WROTE_TACIT.test(filePathOf(entry.args))) return []
     const args = JSON.parse(entry.args)
-    if (entry.name === "write_file") return [{ kind: "whole file", canDrop: true, content: String(args.content ?? ""), added: lines(args.content), dropped: [], read: trace.slice(0, index).flatMap((earlier) => lines(earlier.result)) }]
+    if (entry.name === "write_file") return [{ kind: "whole file", canDrop: true, content: String(args.content ?? ""), added: lines(args.content), dropped: [], read: trace.slice(0, index).flatMap((earlier) => lines(earlier.result)), lastRead: lines(trace.slice(0, index).findLast((earlier) => /TACIT\.md/.test(String(earlier.args)))?.result) }]
     const [was, now] = [lines(args.old_string), lines(args.new_string)]
     return [{ kind: "edit", was: String(args.old_string ?? ""), now: String(args.new_string ?? ""), all: args.replace_all === true, added: now.filter((line) => !was.includes(line)), dropped: was.filter((line) => !now.includes(line)) }]
   })
@@ -1450,7 +1450,7 @@ export function withoutRehearsals(snapshot, current, records) {
     if (!sure) doubts.push(`${record.id} changed it in a way his own calls don't account for`)
     const [before, after] = [record.before.split("\n"), record.after.split("\n")]
     // He had read all of it before he wrote it whole, so what that write added or left out is his.
-    const knew = sure && record.writes.every((write) => write.kind === "edit" || (write.kind === "whole file" && before.every((line) => !bare(line) || write.read.includes(bare(line)))))
+    const knew = sure && record.writes.every((write) => write.kind === "edit" || (write.kind === "whole file" && before.every((line) => !bare(line) || write.lastRead.includes(bare(line)))))
     const namesLines = record.writes.length > 0 && record.writes.every((write) => write.kind !== "shell")
     for (const { removed, added, at } of lineHunks(record.before, record.after)) {
       const [theirs, asked] = [[], []]
