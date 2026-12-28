@@ -1525,15 +1525,21 @@ const releasedIn = (r) => Number(String(r.releaseDate ?? r.firstAirDate ?? "").s
 async function searchRequests(title) {
   const ask = async (query, timeoutMs) => (await seerr("/search", { query: { query, page: 1 }, timeoutMs }))?.results ?? []
   const dated = datedNames(title).filter((x) => !/[([{][^)\]}]*$/u.test(x.title))
-  let results = await ask(title).catch((e) => { if (e.code !== "jellyseerr_http_400" || !dated.length) throw e; return [] })
-  // "Vive la?" and "Vive.la" can find nothing where "Vive la" does, and then a longer title here would be taken for it.
-  const plain = title.replace(/['\u2019]/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim()
-  if (!results.length && plain && plain !== title.trim()) results = await ask(plain, SHORTER_SEARCH_MS).catch(() => [])
+  const results = await ask(title).catch((e) => { if (e.code !== "jellyseerr_http_400" || !dated.length) throw e; return [] })
   const added = new Set(), guesses = new Set(), names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
   // "Blade Runner 2049" is a name of its own.
-  if (!names.length || (!yearSetApart(title) && results.some((r) => normalizeTitle(r.title ?? r.name) === normalizeTitle(title)))) return { results, added, guesses, missed: null }
+  if (!yearSetApart(title) && results.some((r) => normalizeTitle(r.title ?? r.name) === normalizeTitle(title))) return { results, added, guesses, missed: null }
+  // "Vive.la" can find nothing where "Vive la" does, and then a longer title here would be taken for it.
+  // Only a title of that very name counts, because a search for the bare words can find anything.
+  const plain = (t) => t.replace(/[^\p{L}\p{M}\p{N}'\u2019]+/gu, " ").replace(/(?<![\p{L}\p{M}\p{N}])['\u2019]+|['\u2019]+(?![\p{L}\p{M}\p{N}])/gu, "").trim()
+  const isIt = (r) => namesOf(r).includes(bareTitle(title)) || (unspaced(title) && [r.title, r.name].some((n) => unspaced(n) === unspaced(title)))
+  const bare = plain(title), again = bare && bare !== title.trim() && !yearSetApart(title) && !results.some(isIt)
+  const others = names.map(plain).filter((n) => n && !names.includes(n))
   let missed = null
-  const more = (await Promise.all(names.map((name) => ask(name, SHORTER_SEARCH_MS).catch((e) => { missed = e; return [] })))).flat()
+  const look = (name) => ask(name, SHORTER_SEARCH_MS).catch((e) => { missed = e; return [] })
+  const [unmarked, ...found] = await Promise.all([again ? look(bare) : [], ...[...new Set([...names, ...others])].map(look)])
+  const more = found.flat()
+  for (const r of unmarked) if (isIt(r) && !results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) results.push(r)
   for (const r of more) {
     if (results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) continue
     const called = dated.filter((x) => namesOf(r).includes(normalizeTitle(x.title)))
@@ -1543,6 +1549,8 @@ async function searchRequests(title) {
     if (!sure) guesses.add(r)
     results.push(r)
   }
+  // Knowing nothing about the title is the same as Jellyseerr not answering.
+  if (missed && again && !results.length) throw missed
   return { results, added, guesses, missed }
 }
 const namesOf = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean).map(bareTitle)

@@ -433,15 +433,45 @@ describe("media MCP: playing what is on the shelf", () => {
 
     const notes = (x: any) => (x.notes ?? []).join(" ")
 
-    it.each(["Vive la?", "Vive-la", "Vive.la"])("%s: asks, with a Jellyseerr that finds nothing for it as it is written", async (title) => {
-      const all = [requests, alsoFound], real = globalThis.fetch
+    /** Jellyseerr finds only `marked` for words with punctuation in them, and what it has for bare ones, or `bare`'s own answer. */
+    const picky = (marked: any[] = [], bare?: () => Response) => {
+      const real = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => {
-        const query = new URL(url).searchParams.get("query")
-        ;[requests, alsoFound] = query && /[^\w\s]/u.test(query) ? [[], []] : all
-        try { return await real(url, init) } finally { [requests, alsoFound] = all }
+        const at = new URL(url), query = at.searchParams.get("query")
+        if (!query || !at.pathname.endsWith("/search")) return real(url, init)
+        if (/[^\w\s'()]/u.test(query)) return new Response(JSON.stringify({ results: marked }), { headers: { "content-type": "application/json" } })
+        return bare ? bare() : real(url, init)
       })
-      expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title", candidates: expect.arrayContaining([expect.objectContaining({ title: "Vive la Fra" })]) })
+    }
+    const unrelated = { id: 90, mediaType: "movie", title: "Winter Harbour", releaseDate: "2001-02-03", mediaInfo: { status: 3 } }
+
+    it.each([["Vive la?", []], ["Vive-la", []], ["Vive.la", []], ["Vive.la", [unrelated]], ["Vive-la (2010)", []]])("%s: asks, when Jellyseerr finds it only without the punctuation", async (title, marked) => {
+      picky(marked)
+      const asks = await play({ title })
+      expect(asks).toMatchObject({ playable: false, reason: "which_title", candidates: expect.arrayContaining([expect.objectContaining({ title: "Vive la Fra" })]) })
+      expect(notes(asks)).toContain("tmdb_id 77")
       expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
+    })
+
+    it("a name with an apostrophe in it is looked up with the apostrophe", async () => {
+      films = [film(9, "L'Aria Alta", true)]; requests = [longer(31, "L'Aria Alta", "movie", 3009)]
+      alsoFound = [{ id: 77, mediaType: "movie", title: "L'Aria", releaseDate: "2010-03-04" }]
+      picky()
+      expect(await play({ title: "L'Aria?" })).toMatchObject({ playable: false, reason: "which_title" })
+    })
+
+    it("another film that the bare words turn up isn't played", async () => {
+      films = [film(9, "Winter Harbour", true)]; shows = []; alsoFound = []
+      requests = [longer(31, "Winter Harbour", "movie", 3009)]
+      picky()
+      expect(await play({ title: "Salt-Kite" })).toMatchObject({ playable: false })
+      expect(await mod.mediaRequestStatus({ title: "Salt-Kite" })).toMatchObject({ found: false })
+    })
+
+    it("when the look without punctuation fails, nothing is played or said to be never requested", async () => {
+      picky([], () => new Response("{}", { status: 500 }))
+      expect(await play({ title: "Vive-la" })).toMatchObject({ playable: false, reason: "which_title" })
+      expect(JSON.stringify(await mod.mediaRequestStatus({ title: "Salt-Kite" }).catch((e: any) => ({ error: e.code })))).not.toContain("never_requested")
     })
 
     it("a film with no release date is asked about too", async () => {
