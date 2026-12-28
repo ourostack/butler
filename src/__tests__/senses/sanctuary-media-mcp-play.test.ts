@@ -736,6 +736,29 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status(title)).toMatchObject({ found: false, library_matches: [{ title: short }] })
     })
 
+    it.each([
+      ["the 2015 Extreme 4x4", "Extreme 4x4", "Extreme"],
+      ["2015's Extreme 4x4", "Extreme 4x4", "Extreme"],
+      ["/tv/Extreme 4x4", "Extreme 4x4", "Extreme"],
+      ["Extreme 4x4 season finale", "Extreme 4x4", "Extreme"],
+      ["finale of Extreme 4x4", "Extreme 4x4", "Extreme"],
+      ["Vive.la.Fra.srt", "Vive la Fra", "Vive la"],
+      ["The Finale of 2015", "The Finale", "Finale Road"],
+      ["the 2015 Season Finale", "Season Finale", "Season"],
+      ["Season Finale of 2015", "Season Finale", "Season"],
+      ["latest episode of 1923", "1923", "Latest"],
+    ])("%s is %s, whether or not %s is there", async (title, whole, short) => {
+      shows = [show(1, whole, 2, { year: 2015 }), show(2, short, 2, { year: 2015 })]
+      expect(await play({ title })).toMatchObject({ playable: true, title: whole })
+      expect(await status(title)).toMatchObject({ found: true, request: { title: whole } })
+    })
+
+    it.each(["Extreme 4x4 season finale", "finale of Extreme 4x4", "the 2015 Extreme 4x4 S01E02"])("%s never plays Extreme", async (title) => {
+      shows = [show(2, "Extreme", 2, { year: 2015 })]
+      expect((await play({ title })).playable).toBe(false)
+      expect((await play({ title, kind: "series", tmdb_id: 1002 })).notes?.join(" ")).toContain("which the id is for")
+    })
+
     it("a film named like an episode is found by its path", async () => {
       shows = []
       films = [film(7, "4x4", true, { year: 2015 })]
