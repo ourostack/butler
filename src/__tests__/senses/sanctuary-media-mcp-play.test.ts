@@ -648,6 +648,43 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaRequestStatus({ title: "Mos Harbour" })).toMatchObject({ found: false, library_matches: both })
     })
 
+    describe("a slip that fits another title too", () => {
+      const road = { id: 9, status: 2, type: "movie", title: "Lantern Road", media: { tmdbId: 3007, externalServiceId: 7 } }
+      beforeEach(() => { requests = [road]; films = [film(7, "Lantern Road", true)]; onJellyfin = [inJellyfin("reed", "Movie", "Reed Lantern", 53)] })
+
+      it.each([true, false])("Read Lantern asks, with Reed Lantern first, and never plays Lantern Road (its search needs the words: %s)", async (needsWords) => {
+        seerrNeedsWords = needsWords
+        const both = [{ title: "Reed Lantern" }, { title: "Lantern Road" }]
+        expect(await play({ title: "Read Lantern" })).toMatchObject({ playable: false, reason: "which_title", candidates: both })
+        expect(await mod.mediaRequestStatus({ title: "Read Lantern" })).toMatchObject({ found: false, library_matches: both })
+        expect(await play({ title: "Lantern Rood" })).toMatchObject({ playable: true, title: "Lantern Road" })
+      })
+
+      it.each([true, false])("says the names differ when Lantern Road is all there is (its search needs the words: %s)", async (needsWords) => {
+        seerrNeedsWords = needsWords; onJellyfin = []
+        expect(await play({ title: "Read Lantern" })).toMatchObject({ title: "Lantern Road", notes: [expect.stringContaining("This is about Lantern Road,")] })
+        expect((await play({ title: "Lantern Rood" })).notes).toBeUndefined()
+      })
+    })
+
+    it.each([
+      ["Papr Mth", "Paper Moth"], ["Paper Mth", "Paper Moth"], ["PaperMoth", "Paper Moth"], ["Papr Mth 2024", "Paper Moth"], ["Oats", "Oaks"], ["Ota", "Otar"], ["Copperlane", "Copper Lane"],
+    ])("%s is offered as %s", async (title, name) => {
+      onJellyfin.push(inJellyfin("oaks", "Movie", "Oaks", 54), inJellyfin("otar", "Movie", "Otar", 55))
+      shows = [show(2, "Copper Lane", 2)]
+      expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: name }] })
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false, library_matches: [{ title: name }], diagnosis: { stuck_reason: null } })
+      expect((await mod.mediaSearch({ query: title })).library_matches).toMatchObject([{ title: name }])
+      expect(changed).toEqual([])
+    })
+
+    it("offers no near name for a sequel, or for a title the catalogue has", async () => {
+      expect(await play({ title: "Paper Moth 2" })).toMatchObject({ reason: "not_on_shelf", next: "media_request" })
+      onJellyfin.push(inJellyfin("oaks", "Movie", "Oaks", 54)); alsoFound = [{ id: 77, mediaType: "movie", title: "Oats" }]
+      expect(await play({ title: "Oats" })).toMatchObject({ reason: "not_on_shelf", next: "media_request" })
+      expect((await mod.mediaRequestStatus({ title: "Oats" })).library_matches).toEqual([])
+    })
+
     it("a new title can still be requested when reading the whole shelf fails", async () => {
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://jellyfin/Items") && !new URL(url).searchParams.has("searchTerm") ? Promise.reject(new Error("timed out")) : answers(url, init)))
