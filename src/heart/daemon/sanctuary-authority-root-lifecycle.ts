@@ -751,7 +751,7 @@ export class SanctuaryAuthorityRootLifecycle {
   #verifyFreshRollback(): void {
     if (!this.#freshRollbackClean()) throw new Error("Sanctuary rollback readback failed")
     const active = `${ROOT}/active.json`
-    if (fs.existsSync(this.#p(active)) && JSON.parse(this.#private(active)).keyId !== this.#request.epochId) throw new Error("Sanctuary root configuration changed during rollback")
+    if (fs.existsSync(this.#p(active)) && JSON.stringify(JSON.parse(this.#private(active))) !== JSON.stringify(this.#configuration())) throw new Error("Sanctuary root configuration changed during rollback")
     const { text, mode } = this.#bootScript()
     if (text.split("\n").includes(BOOT_LINE)) this.#write("/boot/config/go", text.split("\n").filter((line) => line !== BOOT_LINE).join("\n"), mode)
     this.#remove(active)

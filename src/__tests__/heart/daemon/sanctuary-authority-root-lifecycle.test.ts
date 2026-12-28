@@ -1602,7 +1602,7 @@ describe("fresh install: no predecessor resident, token or cursor", () => {
       await f.lifecycle.effect(`rollback:${step}`).apply()
     }
     const active = f.p(`${rootPath}/active.json`)
-    fs.writeFileSync(active, JSON.stringify({ keyId: "another-epoch" }))
+    fs.writeFileSync(active, JSON.stringify({ ...JSON.parse(fs.readFileSync(active, "utf8")), botId: "999" }))
     await expect(f.lifecycle.effect("rollback:verify-rollback").apply()).rejects.toThrow(/configuration changed/u)
     expect(fs.existsSync(active)).toBe(true)
     expect(fs.readFileSync(f.p("/boot/config/go"), "utf8")).toContain("start.sh --boot")
