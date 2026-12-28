@@ -1,0 +1,8 @@
+A throwaway look at released fixes, for issue 205. Not for merging. Every title is made up and only released images are used. Sonarr, Radarr and Jellyfin are real, on a GitHub machine that is thrown away. Sonarr and Radarr each have a working indexer and a download client, and their own health pages are used. Jellyseerr, Prowlarr, the indexer's contents and the title catalogues are stand-ins. No model takes part. Built on the setup for issue 195.
+
+Ways to hit each fault, listed before anything was run:
+185, media_search: a season or an episode as a word or as 1st/3rd, before and after the name, the two together, several episodes or seasons, capitals, "the", a comma, a slip in the name; a year after from/of/in, short with either apostrophe, in brackets, first in the words, a wrong year, two titles that differ only by year; a download's name with dots, underscores, spaces, a group, a file ending, a year, a whole season, 1x03, a film, a folder, and the name Sonarr itself gives a file.
+188, media_request_status and media_play_or_resolve: the same, and with a kind or an id too, an episode that isn't there, one only Jellyfin has, a show only Jellyfin has, a show asked for and not added yet, one nobody added, Jellyseerr finding loosely, and an app that's away.
+Names the looser reading could spoil: "The Ninth Season", "Letters from 1950", "Muddy 4x4", "Summer '25", "Internal", and the numbered names used before.
+Tools that change things: the same words, counting what reaches Sonarr, Radarr, Jellyseerr and the indexer. The plain name must start a search, or the count proves nothing.
+Very long names, because the pull request says one made the tools hang.
