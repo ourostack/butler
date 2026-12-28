@@ -469,7 +469,10 @@ function looserTitles(query) {
   const text = query.trim().replace(/\s+/gu, " ")
   if (text.length > LONGEST) return []
   const tried = new Set(shorterTitles(query).map((x) => `${x.title}|${x.year}`))
-  return [...(fromFileName(text) ?? takenOff(text, LOOSER)), ...loosestTitles(text).slice(0, 12), ...yearWritten(text)].filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
+  const loosest = loosestTitles(text).slice(0, 12)
+  // "Finale of 1923" can be of the show 1923, which `loosestTitles` allows for.
+  const years = loosest.some((x) => x.show) ? [] : yearWritten(text)
+  return [...(fromFileName(text) ?? takenOff(text, LOOSER)), ...loosest, ...years].filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
 }
 
 // A download's file name, "Copper.Lane.S01E03.1080p.WEB.h264", has the title before its episodes, or before a film's year.
@@ -526,6 +529,7 @@ const TAGGED_EPISODE = new RegExp(`[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-
 // "[NONE] Copper Lane - 03 [1080p]" counts its episodes without a season.
 const NUMBERED = new RegExp(`^(.+?)\\s+-\\s+(\\d{1,4})(?:v\\d)?(?=\\s*(?:$|[[(])|${VIDEO})`, "iu")
 const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
+const NAME_LIKE = /\b(\d{1,2})x\1\b/iu // "4x4" next to another episode is likely the title's own: "Extreme 4x4 season finale"
 const spaced = (text) => (/\s/u.test(text) ? text : text.replace(/[._]+/gu, " "))
 
 // The name at the end of a path. When a file's own name gives no episode, its folder's comes next if that is a season's or
@@ -553,25 +557,34 @@ function loosestTitles(query, withEpisode = true) {
     const numbered = NUMBERED.exec(untagged)
     if (numbered) return [as(numbered[1], `episode ${numbered[2]}`), ...allShorter(numbered[1])]
   }
-  // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
-  const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
-  if (some !== text) return [as(some, "episodes"), ...allShorter(some).map((x) => ({ ...x, episode: true, cut: "episodes" }))]
-  const [, first, latest, rest] = SOME_AROUND.exec(text) ?? []
-  if (rest) return [as(first + rest, "episodes"), ...(latest ? [{ ...as(rest, "episodes"), unsure: true }] : [])]
-  // "the 2025 Copper Lane S01E03" has its episode off first.
-  // The longest comes first: "the 2025 Extreme 4x4 S01E03" isn't an episode of "Extreme".
-  const bare = withEpisode ? shorterTitles(text).filter((x) => x.episode && !x.year).slice(-3) : []
-  const fromBare = bare.flatMap(({ title, cut }) => loosestTitles(title, false).map((x) => ({ ...x, episode: true, cut: x.cut || cut })))
-  if (fromBare.length) return fromBare
-  const dated = OF_YEAR.exec(text) ?? THE_YEAR.exec(text)
+  const dated = OF_YEAR.exec(text) ?? THE_YEAR.exec(text), ofYear = []
   if (dated) {
     const undated = text.replace(dated[0], ""), short = undated.replace(KIND_BEFORE, "")
-    return [as(undated, "", yearOf(dated)), ...(short !== undated && dated.index === 0 ? [{ ...as(short, "", yearOf(dated)), unsure: !/\sof\s+$/iu.test(undated.slice(0, undated.length - short.length)) }] : [])]
+    ofYear.push(as(undated, "", yearOf(dated)))
+    if (short !== undated && dated.index === 0) ofYear.push({ ...as(short, "", yearOf(dated)), unsure: !/\sof\s+$/iu.test(undated.slice(0, undated.length - short.length)) })
   }
+  // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
+  const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
+  if (some !== text) {
+    // Only a year left: "The Finale of 2015" may be The Finale, and "latest episode of 1923" is of the show 1923.
+    const [, show] = /^(?:the\s+)?(\d{4})$/iu.exec(some) ?? []
+    return [as(some, "episodes"), ...(show ? ofYear.map((x) => ({ ...x, show })) : []),
+      ...allShorter(some).map((x) => ({ ...x, episode: true, cut: "episodes", unsure: x.unsure || NAME_LIKE.test(x.cut) }))]
+  }
+  const [, first, latest, rest] = SOME_AROUND.exec(text) ?? []
+  if (rest) return [as(first + rest, "episodes"), ...(latest ? [{ ...as(rest, "episodes"), unsure: true }] : [])]
+  // "the 2025 Copper Lane S01E03" has its episode off first. The longest comes first: "the 2025 Extreme 4x4 S01E03" isn't an episode of "Extreme".
+  const bare = withEpisode ? shorterTitles(text).filter((x) => x.episode && !x.year).slice(-3) : []
+  const fromBare = bare.flatMap(({ title, cut }) => loosestTitles(title, false)
+    .map((x) => ({ ...x, episode: true, cut: x.cut || cut, unsure: x.unsure || (NAME_LIKE.test(cut) && cut.trim().split(/\s+/u).length > 1) })))
+  if (dated || fromBare.length) return [...ofYear, ...fromBare]
   const season = FILE_SEASON.exec(words)
   if (season) return [as(`${season[1]} ${season[2]}`), as(season[1], season[2])]
   const named = fromFileName(text) ? null : BEFORE_FORMAT.exec(words)
-  return named ? [as(named[1])] : []
+  if (!named) return []
+  // The last word can look like a language, "Vive.la.Fra.srt", so the name with it goes first.
+  const whole = words.replace(/\s(?:srt|vtt)$/iu, "")
+  return [...(whole !== words && whole !== named[1] ? [as(whole)] : []), as(named[1])]
 }
 
 // Other ways to write a year: "Copper Lane - 2025", "Copper Lane (2025-2026)", "Copper Lane (2025 TV series)", "the show Copper Lane (2025)".
@@ -2140,10 +2153,13 @@ async function libraryMatches(a, { library, titled, notes }) {
     const dated = base ? await titledYear(base, year) : []
     if (itself) return dated.some((c) => c.match === "exact" && c.year === year) ? dated : found
     let near = dated.length ? dated : found
-    if (near.some((c) => c.match === "exact") || shorterTitles(a.title).some((x) => x.episode)) return near
+    if (near.some((c) => c.match === "exact")) return near
     for (const x of allShorter(a.title).filter((t) => !t.episode && !(t.title === base && t.year === year))) {
       const more = (await titledYear(x.title, x.year)).map((c) => (c.match === "exact" ? { ...c, match: saysOther(x, c) ?? c.match } : c)).map((c) => (x.unsure && c.match === "exact" ? { ...c, match: "token" } : c))
-      if (more.some((c) => c.match === "exact")) return more
+      const exact = more.some((c) => c.match === "exact")
+      const shows = x.show && more.length ? (await titledYear(x.show, null)).filter((c) => c.kind === "series" && c.match === "exact") : []
+      if (shows.length && !exact) continue
+      if (exact) return shows.length ? [...more, ...shows].map((c) => ({ ...c, match: "token" })) : more
       if (!near.length) near = more
     }
     return near
