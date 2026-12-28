@@ -641,7 +641,8 @@ function sameWithTypo(a, b) {
   const left = normalizeTitle(a).split(" "), right = normalizeTitle(b).split(" ")
   if (left.length < 2 || left.length !== right.length) return false
   const different = left.map((word, i) => [word, right[i]]).filter(([x, y]) => x !== y)
-  return different.length === 1 && different.every(([x, y]) => x.length >= 3 && y.length >= 4 && !/\d/u.test(x + y) && editDistance(x, y) === 1)
+  return different.length === 1 && different.every(([x, y]) => x.length >= 3 && y.length >= 4 && x.length <= LONGEST && y.length <= LONGEST
+    && Math.abs(x.length - y.length) <= 1 && !/\d/u.test(x + y) && editDistance(x, y) === 1)
 }
 function namesOther(asked, title, kind, year) {
   if (!asked || !title || onlyEpisode(asked)) return false
@@ -2000,7 +2001,8 @@ async function resolveLibraryItem(a) {
     const items = (Array.isArray(list) ? list : []).map((i) => { const { overview, ...c } = libraryCandidate(a.kind, i); return c })
     const hit = items.filter((i) => (a.service_id !== undefined && a.service_id !== null ? i.service_id === Number(a.service_id) : i.tmdb_id === Number(a.tmdb_id)))
     if (hit.length === 1) {
-      if (namesOther(a.title, hit[0].title, a.kind, hit[0].year)) return { result: "ambiguous", candidates: hit }
+      if (namesOther(a.title, hit[0].title, a.kind, hit[0].year)) return { result: "ambiguous", candidates: hit,
+        message: `Nothing was changed. The id is for "${hit[0].title}", and the title given with it was "${a.title}". Ask which they mean.` }
       return { item: { id: hit[0].service_id, title: hit[0].title } }
     }
     candidates = hit
@@ -2230,7 +2232,7 @@ export async function mediaQueue(a) {
   let unread = false
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id || a.title) {
     const found = await resolveLibraryItem(a)
-    if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates }
+    if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates, ...(found.message ? { message: found.message } : {}) }
     item = found.item
     rows = await itemQueue(a.kind, item.id)
   } else {
@@ -2301,7 +2303,7 @@ async function runSearch(kind, serviceId) {
 export async function mediaSearchNow(a) {
   if (a.kind !== "series" && a.kind !== "movie") return { result: "invalid_kind", message: "kind must be 'series' or 'movie'." }
   const found = await resolveLibraryItem(a)
-  if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates }
+  if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates, ...(found.message ? { message: found.message } : {}) }
   const { item } = found
   const early = await notOutYet(a.kind, item.id)
   const tooBig = a.kind === "movie" && !early ? await filmOverLimit(item.id) : null
@@ -3317,7 +3319,7 @@ const FILL_ACTION_GRACE_MS = 45_000
 
 export async function mediaFillMissing(a, opts = {}) {
   const found = await resolveLibraryItem({ kind: "series", service_id: a.service_id, title: a.series })
-  if (!found.item) return { result: found.result, candidates: found.candidates, message: "Name the series by its Sonarr service_id or exact title." }
+  if (!found.item) return { result: found.result, candidates: found.candidates, message: found.message ?? "Name the series by its Sonarr service_id or exact title." }
   const seriesId = found.item.id
   // One pass per series at a time: a retry after a timeout must not grab beside a pass still running.
   if (fillRunning.has(seriesId)) return { result: "already_running", series_id: seriesId, message: "A media_fill_missing call for this series is still running; its result covers this request." }
