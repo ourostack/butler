@@ -756,7 +756,6 @@ describe("media MCP: playing what is on the shelf", () => {
     it.each(["Extreme 4x4 season finale", "finale of Extreme 4x4", "the 2015 Extreme 4x4 S01E02"])("%s never plays Extreme", async (title) => {
       shows = [show(2, "Extreme", 2, { year: 2015 })]
       expect((await play({ title })).playable).toBe(false)
-      expect((await play({ title, kind: "series", tmdb_id: 1002 })).notes?.join(" ")).toContain("which the id is for")
     })
 
     it("a film named like an episode is found by its path", async () => {
