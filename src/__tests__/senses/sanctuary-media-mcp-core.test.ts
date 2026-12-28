@@ -1252,6 +1252,49 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(posts).toEqual(Array(2).fill({ mediaType: "movie", mediaId: 43 }))
     })
 
+    it("asks when the year given isn't the id's, and takes a title's other right names", async () => {
+      const base = (globalThis as any).fetch
+      let detail: any
+      const posts: any[] = []
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        if (/^http:\/\/seerr\/api\/v1\/(tv|movie)\/44$/.test(url)) return json(detail)
+        if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+          posts.push(JSON.parse(init.body))
+          return json({ id: 12, status: 2, media: {} })
+        }
+        return base(url, init)
+      })
+      const asks = async (args: any, said: string) => {
+        const before = posts.length
+        expect(await mod.mediaRequest({ tmdb_id: 44, ...args })).toMatchObject({ resolved: false, reason: "which_title", human_action_reason: `Nothing was requested. ${said} Ask which they mean.` })
+        expect(posts).toHaveLength(before)
+      }
+      const goes = async (args: any, title: string) => {
+        const before = posts.length
+        expect(await mod.mediaRequest({ tmdb_id: 44, ...args })).toMatchObject({ resolved: true, title })
+        expect(posts).toHaveLength(before + 1)
+      }
+
+      detail = { title: "Brass Heron", releaseDate: "2015-03-01", originalTitle: "La Garza de Latón" }
+      for (const title of ["Brass Heron", undefined]) await asks({ kind: "movie", title, year: 1961 }, 'The id is for "Brass Heron" from 2015, and the year given with it was 1961.')
+      for (const year of [2015, 2014]) await goes({ kind: "movie", title: "Brass Heron", year }, "Brass Heron") // years are often one off
+      for (const title of ["La Garza de Latón", "la garza de laton (2015)"]) await goes({ kind: "movie", title }, "Brass Heron")
+      await asks({ kind: "movie", title: "La Garza de Latón (1961)" }, 'The id is for "Brass Heron", and the title given with it was "La Garza de Latón (1961)".')
+      detail = { title: "Brass Heron", originalTitle: "Brass Heron" }
+      await goes({ kind: "movie", title: "Brass Heron", year: 2027 }, "Brass Heron") // no date yet
+
+      detail = { name: "Quarry Row", firstAirDate: "2005-01-01", originalName: "Quarry Row", originCountry: ["US"] }
+      for (const title of ["Quarry Row (US)", "Quarry Row US", "Quarry Row U.S.", "Quarry Row (USA)", "Quarry Row (US) (2005)"]) await goes({ kind: "series", title }, "Quarry Row")
+      for (const title of ["Quarry Row (UK)", "Quarry Row (US) (1999)", "Quarry (US)"]) await asks({ kind: "series", title }, `The id is for "Quarry Row", and the title given with it was "${title}".`)
+      detail = { ...detail, originCountry: ["GB"] }
+      await goes({ kind: "series", title: "Quarry Row (UK)" }, "Quarry Row")
+      await asks({ kind: "series", title: "Quarry Row (US)" }, 'The id is for "Quarry Row", and the title given with it was "Quarry Row (US)".')
+
+      detail = { title: "Tin Compass: Vol. 1", releaseDate: "2003-01-01" }
+      await goes({ kind: "movie", title: "Tin Compass Volume 1" }, "Tin Compass: Vol. 1")
+      await asks({ kind: "movie", title: "Tin Compass Volume 2" }, 'The id is for "Tin Compass: Vol. 1", and the title given with it was "Tin Compass Volume 2".')
+    })
+
     it("media_search reports lookup candidates when nothing is in the library", async () => {
       lookups.series = [{ title: "Zebra Show", tvdbId: 3 }]
       const base = (globalThis as any).fetch
