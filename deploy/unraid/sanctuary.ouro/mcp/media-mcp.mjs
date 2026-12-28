@@ -738,6 +738,8 @@ const FROM_EPISODE = new RegExp(`[\\s([-]+(?:${S01E02}(?![a-z\\d])|${FORMAT}).*$
 const NEWEST = "(?:the\\s+)?(?:last|latest|newest|new|next|final)\\s+(?:season|series|episode|ep)|(?:the\\s+)?(?:season|series)\\s+finale"
 const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE = new RegExp(`^(?:${NEWEST})\\s+of\\s+`, "iu")
 const unspaced = (title) => normalizeTitle(title ?? "").replace(/\bvolume\b/gu, "vol").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", "911" is "9-1-1", and "Volume 1" is "Vol. 1"
+// A name in other letters keeps them all: "呪怨2" and "リング2" are different films, and the 2 is all normalizeTitle leaves of either.
+const everyLetter = (title) => String(title ?? "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "")
 function namesOther(asked, title, kind, year) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
@@ -749,7 +751,8 @@ function namesOther(asked, title, kind, year) {
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
   const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
   const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
-  return !whole.some((t) => unspaced(t) && (unspaced(t) === unspaced(title) || unspaced(t) === unspaced(actual)))
+  const key = /(?!\p{Script=Latin})\p{L}/u.test(title) ? everyLetter : unspaced
+  return !whole.some((t) => key(t) && (key(t) === key(title) || key(t) === key(actual)))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
@@ -1009,7 +1012,9 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false) {
       type: k === "series" ? "tv" : "movie",
       media: { ...info, tmdbId, title: detail.title ?? detail.name ?? null,
         ...(includeUnrequested ? { year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null,
-          original: detail.originalTitle ?? detail.originalName ?? null, countries: detail.originCountry ?? [] } : {}) },
+          original: detail.originalTitle ?? detail.originalName ?? null, seasons: detail.seasons ?? [],
+          // A film has only the countries that made it, and several can't tell two films apart.
+          countries: detail.originCountry ?? (detail.productionCountries?.length === 1 ? [detail.productionCountries[0].iso_3166_1] : []) } : {}) },
       hasRequest: requests.length > 0,
     }
   }
@@ -1019,12 +1024,22 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false) {
 
 const shelfOfTitle = async (kind, media) => shelfOf(await readLibrary(kind).catch(() => null), kind, media?.tmdbId, media?.tvdbId)
 
-// TMDB calls both shows "The Office", so the country in "The Office (US)" is checked against where the show is from. A year can follow it.
+// TMDB calls both shows "The Office", so the country in "The Office (US)" is checked against where it's from. A year or a season can follow it.
+const COUNTRY = /^(.+?)\s+(?:\(\s*([a-z]{2}|u\.[sk]\.|usa)\s*\)|([a-z]{2}|u\.[sk]\.|usa))(?=\s*$|\s+[([-]*\s*(?:\d{4}(?!\d)|(?:the\s+)?(?:s\d|(?:season|series|episode|ep|last|latest|newest|new|next|final)(?![a-z]))))(.*)$/iu
 function withoutItsCountry(asked, countries) {
-  const [, name, given, year] = /^(.+?)\s+(?:\(\s*)?([a-z]{2}|u\.[sk]\.|usa)(?:\s*\))?((?:\s+\(?\d{4}\)?)?)\s*$/iu.exec(asked ?? "") ?? []
+  const [, name, bracketed, bare, after] = COUNTRY.exec(asked ?? "") ?? []
   if (!name) return asked
-  const code = given.replace(/\./gu, "").toUpperCase()
-  return countries.includes({ UK: "GB", USA: "US" }[code] ?? code) ? `${name}${year}` : asked
+  const code = (bracketed ?? bare).replace(/\./gu, "").toUpperCase()
+  return countries.includes({ UK: "GB", USA: "US" }[code] ?? code) ? `${name}${after}` : asked
+}
+
+// What is wrong with the year given, if anything. With a season, it can be that season's year.
+function otherYear({ year, season_number }, media) {
+  if (!year) return null
+  if (!media.year) return year < new Date().getFullYear() ? `The id is for "${media.title}", which has no release date, and the year given with it was ${year}.` : null
+  const season = season_number && media.seasons.find((s) => s.seasonNumber === season_number)
+  if (sameYear(year, media.year) || (season?.airDate && sameYear(year, Number(season.airDate.slice(0, 4))))) return null
+  return `The id is for "${media.title}" from ${media.year}, and the year given with it was ${year}.`
 }
 
 export async function mediaRequest(a) {
@@ -1062,8 +1077,7 @@ export async function mediaRequest(a) {
     resolvedYear = existing.media.year
     const { original, countries } = existing.media
     const other = [a.title, withoutItsCountry(a.title, countries)].every((asked) => namesOther(asked, title, kind, resolvedYear) && (!original || namesOther(asked, original, kind, resolvedYear)))
-    const differs = other ? `The id is for "${title}", and the title given with it was "${a.title}".`
-      : sameYear(a.year, resolvedYear) ? null : `The id is for "${title}" from ${resolvedYear}, and the year given with it was ${a.year}.`
+    const differs = other ? `The id is for "${title}", and the title given with it was "${a.title}".` : otherYear(a, existing.media)
     if (differs) return { resolved: false, reason: "which_title", title, year: resolvedYear, kind, tmdb_id: tmdbId,
       human_action_required: true, human_action_reason: `Nothing was requested. ${differs} Ask which they mean.` }
   }
