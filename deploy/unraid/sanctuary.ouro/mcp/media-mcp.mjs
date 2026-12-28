@@ -529,7 +529,8 @@ const TAGGED_EPISODE = new RegExp(`[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-
 // "[NONE] Copper Lane - 03 [1080p]" counts its episodes without a season.
 const NUMBERED = new RegExp(`^(.+?)\\s+-\\s+(\\d{1,4})(?:v\\d)?(?=\\s*(?:$|[[(])|${VIDEO})`, "iu")
 const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
-const NAME_LIKE = /\b(\d{1,2})x\1\b(?!\s*[-\u2013]\s*\d)/iu // "4x4" next to another episode is likely the title's own: "Extreme 4x4 season finale"
+const NAME_LIKE = /\b(\d{1,2})x\1\b/iu // "4x4" next to another episode is likely the title's own: "Extreme 4x4 season finale"
+const FROM_THE_FIRST = /\b1x1[-\u2013](?:1x)?\d/iu // "1x1-1x2" is a range
 const spaced = (text) => (/\s/u.test(text) ? text : text.replace(/[._]+/gu, " "))
 
 // The name at the end of a path. When a file's own name gives no episode, its folder's comes next if that is a season's or
@@ -580,12 +581,14 @@ function loosestTitles(query, withEpisode = true) {
   // "the 2025 Copper Lane S01E03" has its episode off first. The longest comes first: "the 2025 Extreme 4x4 S01E03" isn't an episode of "Extreme".
   const bare = withEpisode ? shorterTitles(text).filter((x) => x.episode && !x.year).slice(-3) : []
   const fromBare = bare.flatMap(({ title, cut }) => loosestTitles(title, false)
-    .map((x) => ({ ...x, episode: true, cut: x.cut || cut, unsure: x.unsure || (NAME_LIKE.test(cut) && cut.trim().split(/\s+/u).length > 1) })))
+    .map((x) => ({ ...x, episode: true, cut: x.cut || cut, unsure: x.unsure || (NAME_LIKE.test(cut) && !FROM_THE_FIRST.test(text) && cut.trim().split(/\s+/u).length > 1) })))
   if (dated || fromBare.length) return [...ofYear, ...fromBare]
   const season = FILE_SEASON.exec(words)
   if (season) return [as(`${season[1]} ${season[2]}`), as(season[1], season[2])]
   const named = fromFileName(text) ? null : BEFORE_FORMAT.exec(words)
   if (!named) return []
+  // In "Vive la.fra.srt" only the language has a dot before it.
+  if (/\s/u.test(text) && /\.[a-z]{2,3}(?:\.(?:forced|sdh))?\.(?:srt|vtt)$/iu.test(text)) return [as(named[1])]
   // The last word can look like a language, "Vive.la.Fra.srt", so the name with it goes first.
   const whole = words.replace(/[\s.](?:srt|vtt)$/iu, ""), wholes = whole === words ? [] : [whole, whole.replace(/[\s.](?:forced|sdh)$/iu, "")]
   return [...new Set([...wholes, named[1]])].map((x) => as(x))
@@ -622,22 +625,24 @@ const ABOUT_KIND = new Set("tv television show shows series film films movie mov
 const AROUND = new Set([..."the a an my our this that last final latest newest new next recent most penultimate all every any each some whole entire full complete rest other version".split(" "), ...ORDINALS])
 const JOINERS = new Set("of from in and to called named".split(" "))
 const A_NUMBER = new RegExp(`^(?:${NUMBER}|(?:19|20)\\d\\d|${ORDINAL}|s\\d{1,2}(?:e\\d{1,3})?|e\\d{1,3}|\\d{1,2}x\\d{1,3})$`, "iu")
-const PLAIN_FOLDER = /^(?:tv|tv ?shows|shows|series|movies|films|media|data|downloads|complete)$/iu
-const EXTRAS_FOLDER = /^(?:extras?|trailers?|featurettes|interviews|scenes|deleted scenes|behind the scenes|shorts|samples?|subs|subtitles|other)$/iu
+const PLAIN_FOLDER = /^(?:tv|tv ?shows|shows|series|movies|films|media|data|downloads)$/iu
+const EXTRAS_FOLDER = /^(?:extras?|trailers?|featurettes|interviews|scenes|deleted scenes|behind the scenes|shorts|samples?|subs|subtitles|other|complete)$/iu
+const COLLECTION = /\b(?:collection|trilogy|saga|anthology|box ?set)$/iu
 function spokenTitles(query) {
   const all = query.replace(/[\s?!]+$/u, "").trim().replace(/\s+/gu, " ")
   if (!all || all.length > LONGEST) return []
   const out = [], tried = new Set([query, ...allShorter(query).map((x) => x.title)].map(normalizeTitle))
-  const add = (title, { year = null, episode = false, kind } = {}) => {
+  const add = (title, { year = null, episode = false, kind, likely = false } = {}) => {
     const name = normalizeTitle(title)
     if (!name || NO_TITLE.test(name) || tried.has(name) || onlyEpisode(title)) return
     tried.add(name)
-    out.push({ title, year: year ?? yearInBrackets(title), episode, cut: episode ? "episodes" : "", unsure: true, ...(kind ? { kind } : {}) })
+    out.push({ title, year: year ?? yearInBrackets(title), episode, cut: episode ? "episodes" : "", unsure: true, likely, ...(kind ? { kind } : {}) })
   }
   const isPath = A_PATH.test(all)
-  // A film's own folder comes before what is in it, and what is above the library's folder names nothing.
+  // A film's own folder comes before what is in it and before its collection's, and what is above the library's folder names nothing.
   const folders = isPath ? all.split(/[/\\]+/u).filter(Boolean) : []
-  const parts = isPath ? folders.slice(folders.findLastIndex((x) => PLAIN_FOLDER.test(x)) + 1).filter((x) => !SEASON_FOLDER.test(x) && !EXTRAS_FOLDER.test(x)).slice(-3) : [all]
+  const own = folders.slice(folders.findLastIndex((x) => PLAIN_FOLDER.test(x)) + 1).filter((x, n) => !SEASON_FOLDER.test(x) && !(n && EXTRAS_FOLDER.test(x))).slice(-3)
+  const parts = isPath ? [...own.filter((x) => !COLLECTION.test(x)), ...own.filter((x) => COLLECTION.test(x))] : [all]
   for (const part of parts) {
     const plain = spaced(part.replace(/\s*[[{](?:tmdb|tvdb|imdb)(?:id)?[-=]\w+[\]}]/giu, "").replace(TAGS, ""))
     const words = (BEFORE_FORMAT.exec(plain)?.[1] ?? plain).trim()
@@ -671,10 +676,10 @@ function withoutTalk(text) {
     if (!off.length || !kept[0] || !kept.at(-1) || JOINERS.has(kept[0]) || JOINERS.has(kept.at(-1))) continue
     // "The Ninth Season" is a title when it's what comes after "of".
     if (talk.slice(i, j).every(Boolean) && !kept.every((w) => A_NUMBER.test(w)) && !(from && i === from && j === words.length)) continue
-    const episode = off.some((w) => ABOUT_EPISODES.has(w)), kind = off.find((w) => ABOUT_KIND.has(w))
+    const episode = off.some((w) => ABOUT_EPISODES.has(w)), kind = off.find((w) => /^(?:film|movie)/u.test(w)) ?? off.find((w) => ABOUT_KIND.has(w))
     if (!episode && !kind && !/^the (?:new|newest|latest)$/u.test(off.join(" "))) continue
     const whole = words.slice(i, j).join(" "), title = j < words.length ? whole.replace(/(?:['\u2019]s)?[\s,:;-]*$/u, "") : whole
-    out.push({ title, year: Number(off.find((w) => /^(?:19|20)\d\d$/u.test(w))) || null, episode, ...(kind ? { kind: /^(?:film|movie)/u.test(kind) ? "movie" : "series" } : {}) })
+    out.push({ title, year: Number(off.find((w) => /^(?:19|20)\d\d$/u.test(w))) || null, episode, likely: j === last + 1, ...(kind ? { kind: /^(?:film|movie)/u.test(kind) ? "movie" : "series" } : {}) })
   }
   out.sort((x, y) => y.title.length - x.title.length)
   return out.length > 40 ? [...out.slice(0, 20), ...out.slice(-20)] : out
@@ -692,12 +697,13 @@ async function spokenMatch({ title, kind }, tracked, notes) {
   const ask = async (query) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, query: { IncludeItemTypes: "Series,Movie", Recursive: true, Fields: "ProviderIds", ...query } }))?.Items ?? []
   let silent = null
   const search = (query) => seerr("/search", { query: { query, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).then((b) => b?.results ?? [], (e) => { silent = e; return [] })
-  const asked = [...new Set([...readings.slice(0, 3), ...readings.slice(-3)])]
+  // The likeliest have no such words left at the end: "The Last Harbour" in "The Last Harbour tv show all episodes".
+  const asked = [...new Set([...readings.slice(0, 3), ...readings.filter((x) => x.likely).slice(0, 4), ...readings.slice(-3)])]
   const [shelf, itself, ...results] = await Promise.all([
     askJellyfin ? jellyfinShelf(tracked, ask).catch((e) => { notes.push(jellyfinSilent(e)); return [] }) : [],
     search(title), ...asked.map((x) => search(x.title))])
   const kindOf = (r) => (r.mediaType === "tv" ? "series" : "movie"), named = (x) => (r) => r.mediaType !== "person" && namesOf(r).includes(bareTitle(x.title))
-  if (silent) notes.push(`requests_unavailable: Jellyseerr didn't answer a search for part of this title (${silent.message}), so a request for it may be missing here.`)
+  if (silent && !notes.some((n) => n.startsWith("requests_unavailable"))) notes.push(`requests_unavailable: Jellyseerr didn't answer a search for part of this title (${silent.message}), so a request for it may be missing here.`)
   // "The New Mutants" is a film's whole name, not the newest Mutants.
   if (itself.some((r) => named({ title })(r) && (!kind || kind === "any" || kindOf(r) === kind))) return null
   const here = [...tracked, ...shelf.map((j) => ({ kind: j.Type === "Series" ? "series" : "movie", title: j.Name }))]
@@ -1588,7 +1594,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
       notes.push(...heard.filter((n) => !notes.includes(n) && !resolution.notes?.includes(n)))
     }
     if (resolution) resolution.library_matches = withPassed(resolution.library_matches, passed)
-    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.length > 0 || said.some((n) => n.startsWith("jellyfin_unavailable"))
+    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.some((n) => !n.startsWith("requests_unavailable")) || said.some((n) => n.startsWith("jellyfin_unavailable"))
     return { found: false, reason: "no_matching_request", ...(requestedOnly ? { passed } : {}), ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
              ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates } : {}),
