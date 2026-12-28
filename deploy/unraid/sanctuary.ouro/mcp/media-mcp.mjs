@@ -1612,7 +1612,12 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       const names = [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
       return !names.length || names.some((n) => readings.some((t) => matchKind(t, n) || unspaced(t) === unspaced(n)))
     }
+    // When a title has the very name they gave, one that only comes close isn't the one: "Vive la" is a film, and Vive la Fra another.
+    const isNamed = (names) => names.some((n) => normalizeTitle(n) === normalizeTitle(a.title) || (unspaced(n) && unspaced(n) === unspaced(a.title)))
+    const veryName = results.filter((r) => ["movie", "tv"].includes(r.mediaType) && ofKind(r) && (isNamed(namesOf(r)) || (year && called(r) && (releasedIn(r) === year || (!ownNumber && sameYear(releasedIn(r), year))))))
+    passed.veryName = veryName.map((r) => ({ kind: r.mediaType === "tv" ? "series" : "movie", title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id }))
     const close = once(async () => (await matches().catch(() => [])).filter((c) => c.match !== "subject"))
+    const nearest = once(async () => nearlyNamed(a, await library(), []).catch(() => []))
     const gap = (names, by) => Math.min(...names.flatMap((n) => by.map((t) => apart(t, n))))
     const spelledAs = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
     const kindOf = (r) => (r.mediaType === "tv" ? "series" : "movie")
@@ -1620,28 +1625,36 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     // Only its spelling comes close.
     const loose = (names, by = readings) => names.length > 0 && names.every((n) => by.every((t) => [null, "fuzzy"].includes(matchKind(t, n)) && unspaced(t) !== unspaced(n)))
     // Then it's only the one when it differs by slips alone, no other title is exactly what they said, and none here or requested is as close.
-    const slipFor = async (names, isIt) => {
+    const slipFor = async (names, from, isIt) => {
       if (!names.some((n) => readings.some((t) => onlySlips(t, n)))) return false
       // "Harbor 2049" is a slip for Harbour 2049, whatever is called Harbor: nothing shorter is compared than what it fits best.
       const most = gap(names, readings), by = readings.slice(0, readings.findIndex((t) => gap(names, [t]) === most) + 1)
       const asClose = (theirs) => (theirs.some((n) => by.some((t) => matchKind(t, n))) && !loose(theirs, by)) || gap(theirs, by) <= most
-      const others = results.filter((r) => r.mediaType !== "person" && ofKind(r) && spelledAs(r).length && !isIt({ kind: kindOf(r), tmdb_id: r.id, title: r.title ?? r.name }))
-      return !others.some((r) => spelledAs(r).some((n) => by.some((t) => unspaced(t) === unspaced(n))) || (r.mediaInfo && asClose(spelledAs(r))))
-        && !(await close()).some((c) => !isIt(c) && (c.match === "other_name" || asClose([c.title])))
+      // With the year they gave, one of another year is no rival.
+      const rival = (c) => !isIt(c) && !(year && from && yearFits({ kind: c.kind, year: from }, year) && c.year && !yearFits(c, year))
+      if ((await close()).some((c) => rival(c) && (c.match === "other_name" || asClose([c.title])))) return false
+      for (const r of results.filter((x) => ["movie", "tv"].includes(x.mediaType) && ofKind(x) && spelledAs(x).length && rival({ kind: kindOf(x), tmdb_id: x.id, title: x.title ?? x.name, year: releasedIn(x) }))) {
+        if (spelledAs(r).some((n) => by.some((t) => unspaced(t) === unspaced(n)))) return false
+        if (r.mediaInfo && asClose(spelledAs(r)) && (await findExistingRequest(r.id, kindOf(r)))?.hasRequest) return false
+      }
+      return true
     }
     // Only titles Jellyseerr already knows about can have a request behind them.
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y))) {
       const kind = kindOf(pick)
       // One of another year may not be theirs, and saying it's requested would be wrong, so they are asked.
-      const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (called(pick) && await showToo()) ? "request" : null
-      const guessed = !unsure && fits(pick) && loose(spelledAs(pick)) && !(await slipFor(spelledAs(pick), (c) => same(pick, c)))
-      const nearer = unsure || guessed || fits(pick) ? null : await close()
+      const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (called(pick) && await showToo()) || (veryName.length && !veryName.includes(pick)) ? "request" : null
+      const guessed = !unsure && fits(pick) && loose(spelledAs(pick)) && !(await slipFor(spelledAs(pick), releasedIn(pick), (c) => same(pick, c)))
+      // "Oats" fits nothing word by word, so a request its search gives may not be the closest.
+      const nearly = unsure || fits(pick) || (await close()).length ? [] : await nearest()
+      if (nearly.length) passed.push(...nearly.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))))
+      const nearer = unsure || guessed || fits(pick) ? null : nearly.length ? nearly : await close()
       const listed = !nearer || nearer.some((c) => c.match === "exact" && sameTmdb(c, { kind, tmdb_id: pick.id }))
       const aside = unsure || guessed || (!listed && nearer.length)
       if (aside && passed.length >= 3) continue
       const found = await findExistingRequest(pick.id, kind)
       if (aside) {
-        if (found?.hasRequest) passed.push({ kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
+        if (found?.hasRequest && !passed.some((p) => p.kind === kind && p.tmdb_id === pick.id)) passed.push({ kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
         continue
       }
       if (found?.hasRequest) return listed ? found : { ...found, otherName: true }
@@ -1653,13 +1666,17 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const spelled = (c) => c.source !== "jellyfin" || normalizeTitle(c.title).includes(normalizeTitle(a.title))
     const best = (await titled().catch(() => [])).find((c) => c.tmdb_id && c.match !== "subject" && spelled(c))
     // With other requests set aside, a close name alone doesn't make this the one.
-    if (best && (best.match === "exact" || passed.every((p) => sameTmdb(p, best)))) {
+    const itsName = (c) => !veryName.length || isNamed([bareTitle(c.title)]) || passed.veryName.some((v) => sameTmdb(v, c))
+    if (best && itsName(best) && (best.match === "exact" || passed.every((p) => sameTmdb(p, best)))) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
-      const sure = !loose([best.title]) || await slipFor([best.title], (c) => sameTmdb(c, best))
+      const sure = !loose([best.title]) || await slipFor([best.title], best.year, (c) => sameTmdb(c, best))
       if (found?.hasRequest && sure) return found
       if (found?.hasRequest && !passed.length) passed.push({ kind: best.kind, title: best.title, tmdb_id: best.tmdb_id, match: "request" })
     }
     if (missed && !passed.length && !(await close()).length) throw missed // so nobody is told it was never requested
+    // The library can have it under another name, so that one is offered too.
+    const has = passed.veryName.length ? await library().catch(() => []) : []
+    passed.unshift(...has.filter((c) => passed.veryName.some((v) => sameTmdb(v, c)) && !passed.some((p) => sameTmdb(p, c))).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
   }
   return null
 }
@@ -1745,6 +1762,11 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
     }
     if (resolution) resolution.library_matches = withPassed(resolution.library_matches, passed)
     const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.some((n) => !n.startsWith("requests_unavailable")) || said.some((n) => n.startsWith("jellyfin_unavailable"))
+    if (some && !silentLibrary && !said.some((n) => n.startsWith("library_unavailable")) && !resolution.library_matches.some((c) => c.match === "exact")) {
+      const elsewhere = (passed.veryName ?? []).filter((v) => ![...resolution.library_matches, ...passed].some((c) => sameTmdb(c, v)))
+      said.push(...elsewhere.slice(0, 3).map(({ kind, title, year, tmdb_id }) =>
+        `"${title}" is a ${kind === "series" ? "show" : "film"} of its own (${year ? `${year}, ` : ""}tmdb_id ${tmdb_id}), and it isn't on the shelf. If that's the one they mean, media_request gets it.`))
+    }
     return { found: false, reason: "no_matching_request", ...(requestedOnly ? { passed } : {}), ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
              ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates } : {}),
@@ -2432,9 +2454,10 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     }
   }
   if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
-  // One requested by nearly that name is offered too when it isn't here yet.
+  // One of that very name was requested and hasn't come, so there is nothing to ask. One of nearly that name is offered too.
+  const requestedItself = Boolean(a.title && status) && [bareTitle(status.request?.title), normalizeTitle(status.request?.title)].some((n) => [a.title, ...datedNames(a.title).map((x) => x.title)].some((t) => normalizeTitle(t) === n))
   const awaited = asked.found && asked.request.tmdb_id && !near.some(sameTitle) ? [{ kind: asked.request.kind, title: asked.request.title ?? null, tmdb_id: asked.request.tmdb_id, match: "request" }] : []
-  if (!exact.length && near.length) return whichTitle([...awaited, ...near], notes)
+  if (!exact.length && near.length && !requestedItself) return whichTitle([...awaited, ...near], notes)
 
   const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
   return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
