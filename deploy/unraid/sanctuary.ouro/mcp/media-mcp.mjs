@@ -448,7 +448,7 @@ const LOOSER = {
   before: new RegExp(`^(?:the\\s+)?(?:(?:seasons|episodes|eps)\\s+${NUMBER}(?:\\s*(?:,\\s*and|,|-|\u2013|&|and|to|through)\\s*${NUMBER})+(?=\\s+of\\s)|${EPISODE}|${WHICH})${BETWEEN}+(?:of\\s+|${JOINS}(?=(?:the\\s+)?${LOOSE}))?(?=\\S)`, "iu"),
   dated: /[\s,.([]+(?:from\s+)?(?:((?:19|20)\d\d)|['\u2018\u2019](\d\d))[)\]]*$/iu,
 }
-const NO_TITLE = /^(?:the|an?|my|our)$/u // "The Fifth Season" isn't a season of "The"
+const NO_TITLE = /^(?:the|an?|my|our|season|series|episode)$/u // "The Fifth Season" isn't a season of "The"
 const LONGEST = 255 // a file name can't be longer, and the patterns are slow on more
 
 const allShorter = (query) => [...shorterTitles(query), ...looserTitles(query)]
@@ -456,11 +456,13 @@ function looserTitles(query) {
   const text = query.trim().replace(/\s+/gu, " ")
   if (text.length > LONGEST) return []
   const tried = new Set(shorterTitles(query).map((x) => `${x.title}|${x.year}`))
-  return [...(fromFileName(text) ?? takenOff(text, LOOSER)), ...loosestTitles(text).slice(0, 12).map((x) => ({ ...x, loosest: true }))].filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
+  return [...(fromFileName(text) ?? takenOff(text, LOOSER)), ...loosestTitles(text).slice(0, 12)].filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
 }
 
 // A download's file name, "Copper.Lane.S01E03.1080p.WEB.h264", has the title before its episodes, or before a film's year.
-const VIDEO = "[\\s.](?:mkv|mp4|m4v|avi|ts)$"
+// "In", "out" and "spa" are words of a title, "Inside.Out.srt", so only these languages come off a subtitle's name.
+const LANGUAGE = "(?:en|eng|es|fr|fre|fra|de|deu|pt|nl|nld|sv|swe|ja|jpn|ko|kor|zh|zho|ru|rus)"
+const VIDEO = `[\\s.](?:mkv|mp4|m4v|avi|ts|(?:${LANGUAGE}[\\s.](?:(?:forced|sdh)[\\s.])?)?(?:srt|vtt))$`
 const FORMAT = `(?:\\b(?:\\d{3,4}p|blu-?ray|web-?(?:dl|rip)|hdtv|dvdrip|remux|[xh][\\s.]?26[45])\\b|${VIDEO})`
 const S01E02 = "s\\d{1,2}[\\s.]*e\\d{1,3}(?:-?e?\\d{1,3})?"
 const DAY = "(?:19|20)\\d\\d[\\s.-]\\d\\d[\\s.-]\\d\\d" // a daily show's episodes go by date
@@ -489,28 +491,70 @@ const EPISODES = "(?:seasons?|series|episodes?|eps?)"
 const LATEST = "(?:latest|newest|most\\s+recent)"
 const SEVERAL = `${ORDINAL}(?:\\s*(?:,\\s*and\\s|,|&|(?:and|or|to|through)\\s)\\s*(?:the\\s+)?${ORDINAL})+`
 // "Last season" counts only with "of" after it: "Football: The Last Season" is a title.
-const SOME_OF = new RegExp(`^(?:the\\s+)?(?:${LATEST}|last|final|next|penultimate|${ORDINAL}[\\s-]+to[\\s-]+last|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}\\s+of\\s+(?=\\S)`, "iu")
-const SOME_AFTER = new RegExp(`(?:['\u2019]s)?[\\s,:-]+(?:the\\s+)?(?:${LATEST}|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}$`, "iu")
-const OF_YEAR = /[\s,]+(?:of|in|from)\s+(?:the\s+year\s+)?((?:19|20)\d\d)$/iu
-const THE_YEAR = /^the\s+((?:19|20)\d\d)\s+(?=\S)/iu
+const FINALE = `(?:season|series)\\s+(?:${NUMBER}\\s+)?finale`
+const SOME_OF = new RegExp(`^(?:the\\s+)?(?:(?:${LATEST}|last|final|next|new|penultimate|${ORDINAL}[\\s-]+to[\\s-]+last|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}|(?:${FINALE}|finale))\\s+of\\s+(?=\\S)`, "iu")
+// After ":", "-" or "the", so do "last" and "final episode": "Football: The Final Episode".
+const SOME_AFTER = new RegExp(`(?:['\u2019]s)?(?:[\\s,:-]+(?:the\\s+)?(?:(?:${LATEST}|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}|${FINALE})|(?<![:-]|\\bthe)\\s+(?:last|final|next|new)(?:\\s+${NUMBER})?\\s+(?:episodes?|eps?))$`, "iu")
+// "Latest Copper Lane episode". The first word can be the title's own, as in "New Girl episode", so only "latest" ever comes off.
+const SOME_AROUND = new RegExp(`^((?:the\\s+)?(?:(${LATEST})|last|final|next|new)\\s+)(\\S.*?)(?:['\u2019]s)?\\s+(?:episodes?|eps?)$`, "iu")
+const OF_YEAR = /[\s,]+(?:of|in|from)\s+(?:the\s+year\s+)?(?:((?:19|20)\d\d)|['\u2018\u2019](\d\d))$/iu
+const THE_YEAR = /^(?:the\s+)?(?:(?<=the\s+)|(?=\d{4}['\u2019]s\s))((?:19|20)\d\d)(?:['\u2019]s)?\s+(?=\S)/iu
+const KIND_BEFORE = /^(?:(?:tv\s+)?(?:show|series)|film|movie|version)\s+(?:of\s+)?(?=\S)/iu
 // One reading per separator, or a long list would take forever.
 const FILE_MORE = `(?:(?:${AND}|\\s+)?(?:${EPISODES}\\s?${NUMBER}|[se]\\d{1,3})(?![a-z\\d])|${AND}${NUMBER}(?![a-z\\d]))*`
 const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:seasons?|series)\\s?\\d{1,2}(?!\\d)${FILE_MORE})(?=[\\s)\\]].*${FORMAT}|${VIDEO})`, "iu")
-// "Face/Off.mkv" is no path, and "[REC]" is a name: only a path of folders is cut, and only a tag on an episode comes off.
-const A_PATH = new RegExp(`^(?:[/\\\\~]|[a-z]:[/\\\\]|[^/\\\\]*[/\\\\][^/\\\\]*[/\\\\]).*${VIDEO}`, "iu")
-const TAGGED = new RegExp(`^(?:\\[[^\\]]*\\]\\s*)+(?=[^\\s[].*[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d]))`, "iu")
+// "Face/Off.mkv" is no path: only a path of folders is cut, or one that starts at the top.
+const A_PATH = new RegExp(`^(?:(?:[/\\\\]|~[/\\\\]|[a-z]:[/\\\\]|file:[/\\\\]).*[^/\\\\]|[^/\\\\]*[/\\\\][^/\\\\]*[/\\\\].*${VIDEO})[/\\\\]*$`, "iu")
+const SEASON_FOLDER = /^(?:(?:season|series|s)\s*\d{1,2}|specials)$/iu
+const CODE_FIRST = new RegExp(`^(?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d])`, "iu") // "Season 1/S01E03.mkv"
+// "[REC]" is a name, so a tag comes off only in front of an episode.
+const TAGS = /^(?:\[[^\]]*\]\s*)+(?=[^\s[])/u
+const TAGGED_EPISODE = new RegExp(`[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d])`, "iu")
+// "[NONE] Copper Lane - 03 [1080p]" counts its episodes without a season.
+const NUMBERED = new RegExp(`^(.+?)\\s+-\\s+(\\d{1,4})(?:v\\d)?(?=\\s*(?:$|[[(])|${VIDEO})`, "iu")
 const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
-function loosestTitles(query) {
+const spaced = (text) => (/\s/u.test(text) ? text : text.replace(/[._]+/gu, " "))
+
+// The name at the end of a path. When a file's own name gives no episode, its folder's comes next if that is a season's or
+// a release's: "tv" and "downloads" are neither.
+function namesInPath(text) {
+  const parts = text.split(/[/\\]+/u).filter(Boolean), name = parts.pop() ?? "", folder = parts.pop() ?? "", show = parts.pop()
+  if (SEASON_FOLDER.test(name)) return folder ? [`${folder} ${name}`] : []
+  // The film "4x4" has a name like an episode's, so the name alone comes after.
+  if (CODE_FIRST.test(name)) return [`${SEASON_FOLDER.test(folder) ? show ?? "" : folder} ${name}`.trim(), name]
+  if (!new RegExp(VIDEO, "iu").test(name) || allShorter(name).some((x) => x.episode)) return [name]
+  if (SEASON_FOLDER.test(folder)) return show ? [name, `${show} ${folder}`] : [name]
+  return new RegExp(`${FORMAT}|[\\s.](?:${S01E02})|\\((?:19|20)\\d\\d\\)`, "iu").test(folder) ? [name, folder] : [name]
+}
+
+/** `unsure` marks a reading without a word that may be the title's own. What it finds is asked about, never played, and it doesn't show that an id is for it. */
+function loosestTitles(query, withEpisode = true) {
   const text = query.replace(/[\s?!]+$/u, "")
   const as = (title, cut = "", year = yearInBrackets(title)) => ({ title: title.trim(), year, episode: cut !== "", cut })
-  const bare = (A_PATH.test(text) ? text.split(/[/\\]/u).at(-1) : text).replace(TAGGED, "")
-  if (bare !== text) return [as(bare), ...allShorter(bare)]
-  const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
+  const withShorter = (title) => [as(title), ...allShorter(title)]
+  if (A_PATH.test(text)) return namesInPath(text).flatMap(withShorter)
+  const words = spaced(text)
+  const untagged = words.replace(TAGS, "")
+  if (untagged !== words) {
+    if (TAGGED_EPISODE.test(untagged)) return withShorter(untagged)
+    const numbered = NUMBERED.exec(untagged)
+    if (numbered) return [as(numbered[1], `episode ${numbered[2]}`), ...allShorter(numbered[1])]
+  }
   // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
+  const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
   if (some !== text) return [as(some, "episodes"), ...allShorter(some).map((x) => ({ ...x, episode: true, cut: "episodes" }))]
+  const [, first, latest, rest] = SOME_AROUND.exec(text) ?? []
+  if (rest) return [as(first + rest, "episodes"), ...(latest ? [{ ...as(rest, "episodes"), unsure: true }] : [])]
+  // "the 2025 Copper Lane S01E03" has its episode off first.
+  // The longest comes first: "the 2025 Extreme 4x4 S01E03" isn't an episode of "Extreme".
+  const bare = withEpisode ? shorterTitles(text).filter((x) => x.episode && !x.year).slice(-3) : []
+  const fromBare = bare.flatMap(({ title, cut }) => loosestTitles(title, false).map((x) => ({ ...x, episode: true, cut: x.cut || cut })))
+  if (fromBare.length) return fromBare
   const dated = OF_YEAR.exec(text) ?? THE_YEAR.exec(text)
-  if (dated) return [as(text.replace(dated[0], ""), "", Number(dated[1]))]
-  const words = /\s/u.test(text) ? text : text.replace(/[._]+/gu, " ")
+  if (dated) {
+    const undated = text.replace(dated[0], ""), short = undated.replace(KIND_BEFORE, "")
+    return [as(undated, "", yearOf(dated)), ...(short !== undated && dated.index === 0 ? [{ ...as(short, "", yearOf(dated)), unsure: !/\sof\s+$/iu.test(undated.slice(0, undated.length - short.length)) }] : [])]
+  }
   const season = FILE_SEASON.exec(words)
   if (season) return [as(`${season[1]} ${season[2]}`), as(season[1], season[2])]
   const named = fromFileName(text) ? null : BEFORE_FORMAT.exec(words)
@@ -596,7 +640,7 @@ async function showOf(a, library, titles, look) {
   const shorter = titles.filter((x) => x.episode), { askSeerr, preferShelved } = look
   const sonarrRead = sonarrWasRead(library.notes)
   let films = null, { askJellyfin } = look
-  for (const { title, year, cut } of shorter) {
+  for (const { title, year, cut, unsure } of shorter) {
     const found = await findLibraryCandidates(title, a.kind, library, { askJellyfin })
     if (silentJellyfin(found.notes)) look.askJellyfin = askJellyfin = false
     const titled = found.filter((c) => c.match !== "subject")
@@ -610,16 +654,18 @@ async function showOf(a, library, titles, look) {
     // "The Office (US)" picks that one. Plain "The Office" can mean either, so it doesn't pick the one without a bracket.
     const bracketed = normalizeTitle(title) !== bareTitle(title)
     const only = [sure, bracketed ? sure.filter((c) => normalizeTitle(c.title) === normalizeTitle(title)) : [], preferShelved ? sure.filter(shelved) : []].find((l) => l.length === 1)
-    if (only) return { cut, show: only[0], askJellyfin, sonarrRead }
-    return { cut, askJellyfin, near: titled.map((c) => ({ ...c, match: c.kind !== "series" ? "other_kind" : named(c) && !sure.includes(c) ? "other_year" : c.match })) }
+    if (only && !unsure) return { cut, show: only[0], askJellyfin, sonarrRead }
+    return { cut, askJellyfin, near: titled.map((c) => ({ ...c, match: c.kind !== "series" ? "other_kind" : named(c) && !sure.includes(c) ? "other_year" : unsure ? "token" : c.match })) }
   }
   // Known to Jellyseerr: by another of its names, or requested and not in Sonarr yet.
-  for (const { title, year, cut } of askSeerr ? shorter : []) {
+  for (const { title, year, cut, unsure } of askSeerr ? shorter : []) {
     const results = await seerr("/search", { query: { query: title, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).then((b) => b?.results ?? [], () => null)
     if (!results) break
     const hit = results.filter((x) => x.mediaInfo && x.mediaType === "tv").map((x) => ({ ...shelfItem(x, null), original: x.originalName }))
       .find((i) => [i.title, i.original].some((n) => normalizeTitle(n ?? "") === normalizeTitle(title)) && sameYear(i.year, year))
-    if (hit) return { cut, askJellyfin, sonarrRead, show: library.find((c) => c.kind === "series" && c.tmdb_id && c.tmdb_id === hit.tmdb_id) ?? { kind: "series", service_id: null, title: hit.title, year: hit.year, tmdb_id: hit.tmdb_id } }
+    if (!hit) continue
+    const show = library.find((c) => c.kind === "series" && c.tmdb_id && c.tmdb_id === hit.tmdb_id) ?? { kind: "series", service_id: null, title: hit.title, year: hit.year, tmdb_id: hit.tmdb_id }
+    return { cut, askJellyfin, ...(unsure ? { near: [{ ...show, match: "token" }] } : { sonarrRead, show }) }
   }
   return films
 }
@@ -646,7 +692,7 @@ function namesOther(asked, title, kind, year) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
   const latest = new Date().getFullYear() + 2 // the 2049 of "Blade Runner 2049" is no year
-  const read = allShorter(asked).filter((x) => !(x.year > latest))
+  const read = allShorter(asked).filter((x) => !(x.year > latest) && !x.unsure)
   const shorter = read.filter((x) => !x.year || (year && x.year === year)).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
   const fits = [asked, start, ...shorter]
   // With words like these gone, what is left has to be the whole title: "Epic Movie" is not Epic Tails.
@@ -1183,7 +1229,8 @@ async function resolveTarget(a, titled, matches) {
     }
     // Jellyseerr's own search missed it: try the partial/typo-tolerant library
     // match, and follow its best candidate back to a request by TMDB id.
-    const best = (await titled().catch(() => [])).find((c) => c.tmdb_id)
+    // A title whose description has the words is only a suggestion.
+    const best = (await titled().catch(() => [])).find((c) => c.tmdb_id && c.match !== "subject")
     if (best) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
       if (found?.hasRequest) return found
@@ -1989,7 +2036,7 @@ async function libraryMatches(a, { library, titled, notes }) {
     let near = dated.length ? dated : found
     if (near.some((c) => c.match === "exact") || shorterTitles(a.title).some((x) => x.episode)) return near
     for (const x of looserTitles(a.title).filter((t) => !t.episode)) {
-      const more = await titledYear(x.title, x.year)
+      const more = (await titledYear(x.title, x.year)).map((c) => (x.unsure && c.match === "exact" ? { ...c, match: "token" } : c))
       if (more.some((c) => c.match === "exact")) return more
       if (!near.length) near = more
     }
