@@ -45,7 +45,7 @@ It asks a few questions, reads secrets with the terminal's echo off, and says wh
 - **Restarting an app** waits for your yes too, unless you've told him he may restart that one.
 - **Your Telegram bot's token** stays with the root service, and he talks through it.
 
-He does look after downloads by himself: if you [connect Sonarr or Radarr](https://github.com/ourostack/butler/blob/main/deploy/unraid/INSTALL.md#connect-your-media-apps), he clears stuck ones, asks for another copy, fetches what you monitor but don't have, and deletes a file that is plainly fake. [Security](https://github.com/ourostack/butler/blob/main/SECURITY.md) says what is enforced from outside and what rests on his own rules.
+He does look after downloads by himself: if you [connect Sonarr or Radarr](https://github.com/ourostack/butler/blob/main/deploy/unraid/INSTALL.md#connect-your-media-apps), he clears stuck ones, asks for another copy, fetches what you monitor but don't have, and deletes a file that is plainly fake. Ask him for a book too: with Bookshelf and Prowlarr connected, he can download one he finds on your indexers. [Security](https://github.com/ourostack/butler/blob/main/SECURITY.md) says what is enforced from outside and what rests on his own rules.
 
 ## Updates
 

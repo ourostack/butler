@@ -95,7 +95,6 @@ A Butler that was installed from `ghcr.io/ourostack/ouroboros-butler` moves here
 - Unraid only, version 7.2 or newer. No docker compose or other hosts yet.
 - Anthropic is the supported model provider.
 - One owner per Butler: the Telegram account that messaged him during install.
-- The installer doesn't connect books yet.
 - If the installer stops partway, fix the reported problem and run it again; it reuses the files and vault it already made. On a server that already has a Butler it changes nothing unless you pass `--update`, `--media` or `--uninstall`.
 - The vault uses port 8743 on the server's own loopback address. If something else already uses that port, the installer stops and says so.
 
