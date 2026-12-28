@@ -488,8 +488,9 @@ const SOME_OF = new RegExp(`^(?:the\\s+)?(?:${LATEST}|last|final|next|penultimat
 const SOME_AFTER = new RegExp(`(?:['\u2019]s)?[\\s,:-]+(?:the\\s+)?(?:${LATEST}|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}$`, "iu")
 const OF_YEAR = /[\s,]+(?:of|in|from)\s+(?:the\s+year\s+)?((?:19|20)\d\d)$/iu
 const THE_YEAR = /^the\s+((?:19|20)\d\d)\s+(?=\S)/iu
-const FILE_MORE = `(?:${AND}(?:(?:seasons?|series|episodes?|eps?)\\s?)?${NUMBER}(?![a-z\\d]))*`
-const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:seasons?|series)\\s?\\d{1,2}(?!\\d)${FILE_MORE}(?:[\\s,-]*(?:episodes?|eps?)\\s?\\d{1,3}(?!\\d)${FILE_MORE})?)(?=[\\s)\\]].*${FORMAT}|${VIDEO})`, "iu")
+// One reading per separator, or a long list would take forever.
+const FILE_MORE = `(?:(?:${AND}|\\s+)?(?:${EPISODES}\\s?${NUMBER}|[se]\\d{1,3})(?![a-z\\d])|${AND}${NUMBER}(?![a-z\\d]))*`
+const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:seasons?|series)\\s?\\d{1,2}(?!\\d)${FILE_MORE})(?=[\\s)\\]].*${FORMAT}|${VIDEO})`, "iu")
 // "Face/Off.mkv" is no path, and "[REC]" is a name: only a path of folders is cut, and only a tag on an episode comes off.
 const A_PATH = new RegExp(`^(?:[/\\\\~]|[a-z]:[/\\\\]|[^/\\\\]*[/\\\\][^/\\\\]*[/\\\\]).*${VIDEO}`, "iu")
 const TAGGED = new RegExp(`^(?:\\[[^\\]]*\\]\\s*)+(?=[^\\s[].*[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d]))`, "iu")
