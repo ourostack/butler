@@ -1,9 +1,11 @@
+import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import type { ProductRelationshipRole, ProductToolSelectionInput } from "@harness/heart/product/types"
 import { product, selectButlerTools } from "../../products/butler"
+import { withApps } from "../../products/butler-apps"
 import { withSharedFolders } from "../../products/butler-shared-folders"
 import { houseCareToolDefinitions } from "../../repertoire/tools-house-care"
 import { stewardPolicyToolDefinition } from "../../repertoire/tools-steward-policy"
@@ -78,6 +80,33 @@ describe("the Butler's tools", () => {
     fs.chmodSync(path.join(media, "tv"), 0)
     expect(words([withSharedFolders(shell, media)])).toEqual(["Run a command. The owner shares these folders with you, to read: /media/films. ffprobe shows a video's audio and subtitle tracks. The owner shares these, but their permissions on the server don't let you open them: /media/tv."])
     expect(withSharedFolders(shell, media).handler).toBe(shell.handler)
+  })
+
+  it("say in his shell's description that it reaches the server's apps and which are connected, and never a key", () => {
+    const shell = { tool: { type: "function", function: { name: "shell", description: "Run a command." } }, handler: vi.fn() } as unknown as ToolDefinition
+    const agentRoot = fs.mkdtempSync(path.join(os.tmpdir(), "butler-apps-"))
+    onTestFinished(() => { fs.rmSync(agentRoot, { recursive: true, force: true }) })
+    const file = path.join(agentRoot, "mcp/media-credentials.json")
+    const words = () => withApps(shell, file).tool.function.description
+    const none = "Run a command. The server's apps answer this shell. Before you say you can't see or change something in an app, or that a tool for it is missing, ask that app's own web API with curl. Find its paths in its own API docs or web page instead of guessing. A blank or refused reply is a failed call, never an answer. Unmanic needs no key: http://127.0.0.1:8888. Another app on this server is usually at http://127.0.0.1 and its port. Where a tool of yours does the job, use that tool."
+    expect(words()).toBe(none)
+    fs.mkdirSync(path.dirname(file))
+    for (const broken of ["{", "null", '{"sonarr":null,"radarr":{"apiKey":"hush"},"deluge":{"url":""}}']) {
+      fs.writeFileSync(file, broken)
+      expect(words()).toBe(none)
+    }
+    fs.writeFileSync(file, JSON.stringify({ unmanic: { url: "http://media.lan:8888" }, sonarr: { url: "http://127.0.0.1:8989", apiKey: "hush" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" } }))
+    expect(words()).toContain(` ${file} has the url and apiKey (or password) of deluge, sonarr. Never print`)
+    expect(words()).toContain("Unmanic needs no key: http://media.lan:8888.")
+    const example = words().slice(words().indexOf("KEY="), words().indexOf(" Unmanic needs"))
+    expect(spawnSync("bash", ["-c", `${example}; printf %s "$KEY"`], { encoding: "utf8" }).stdout).toBe("hush")
+    expect(words()).not.toContain("hush")
+    expect(withApps(shell, file).handler).toBe(shell.handler)
+    vi.spyOn(identity, "getAgentRoot").mockReturnValue(agentRoot)
+    const relationship = input({ channel: "telegram", relationshipScoped: true, core: [shell], context: { agentName: "butler", relationshipAuthorization: { profileId: product.relationships!.owner, advertisedToolNames: [] } } })
+    for (const turn of [input({ core: [shell] }), relationship]) {
+      expect(selectButlerTools(turn).find((definition) => definition.tool.function.name === "shell")?.tool.function.description).toContain("of deluge, sonarr. Never print")
+    }
   })
 
   it("offer the root-host tool in Telegram only to a turn bound to the owner's verified request", () => {
