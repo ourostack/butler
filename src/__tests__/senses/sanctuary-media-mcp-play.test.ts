@@ -233,8 +233,8 @@ describe("media MCP: playing what is on the shelf", () => {
 
     it.each([
       "Moss Harbour - 2022", "Moss Harbour-2022", "Moss_Harbour_2022", "Moss Harbour ( 2022 )", "Moss Harbour {2022}", "Moss Harbour (2022-2023)", "Moss Harbour (2022-)",
-      "2022 Moss Harbour", "(2022) Moss Harbour", "Moss Harbour released in 2022", "Moss Harbour (2022 TV series)", "Moss Harbour (TV series 2022)", "Moss Harbour 2022 TV series",
-      "Paper Moth (2024 film)", "Paper Moth (film, 2024)", "Paper Moth (2024) {tmdb-770099}", "Paper Moth {tmdb-770099}",
+      "2022 Moss Harbour", "(2022) Moss Harbour", "Moss Harbour released in 2022", "Moss Harbour (2022 TV series)", "Moss Harbour (TV series 2022)",
+      "Paper Moth (2024 film)", "Paper Moth (film, 2024)", "Paper Moth (2024) {tmdb-52}",
     ])("%s is found on the Jellyfin shelf, however the year is written", async (title) => {
       const name = title.includes("Moth") ? "Paper Moth" : "Moss Harbour"
       expect(await play({ title })).toMatchObject({ playable: true, title: name })
@@ -249,6 +249,22 @@ describe("media MCP: playing what is on the shelf", () => {
 
     it("doesn't play the show when they said the film", async () => {
       expect(await play({ title: "Moss Harbour (2022 film)" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Moss Harbour", match: "other_kind" }] })
+    })
+
+    it("doesn't play the one with another id than they gave", async () => {
+      expect(await play({ title: "Paper Moth (2024) {tmdb-770099}" })).toMatchObject({ playable: false, candidates: [{ title: "Paper Moth", match: "title_only" }] })
+    })
+
+    it("keeps a word like released or out in the name", async () => {
+      films = [film(20, "Lantern", true, { year: 2015 })]
+      expect(await play({ title: "Lantern Out 2015" })).toMatchObject({ playable: false, title: null })
+      expect(await mod.mediaRequestStatus({ title: "Lantern Out 2015" })).toMatchObject({ found: false, diagnosis: { stuck_reason: "never_requested" } })
+    })
+
+    it("search says which one is of the kind they said", async () => {
+      films = [film(21, "Glass Vale", true, { year: 2024 })]; shows = [show(22, "Glass Vale", 2, { year: 2024 })]
+      const { library_matches } = await mod.mediaSearch({ query: "Glass Vale (2024 TV series)" })
+      expect(library_matches).toEqual([expect.objectContaining({ kind: "series", match: "exact" }), expect.objectContaining({ kind: "movie", match: "other_kind" })])
     })
 
     describe("requested, and in no library yet, with a Jellyseerr that finds nothing by a year", () => {
@@ -268,6 +284,27 @@ describe("media MCP: playing what is on the shelf", () => {
         requests = [request]
         expect(await mod.mediaRequestStatus({ title: "Tin Compass 1927" })).toMatchObject({ found: false, library_matches: [{ tmdb_id: 4000, match }], diagnosis: { stuck_reason: null } })
         expect(await play({ title: "Tin Compass 1927" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 4000, match }] })
+      })
+
+      it.each([["tv", "1978-09-17"], ["movie", "2005-01-10"]])("asks when only another %s of that name is requested, and Jellyseerr knows the one of that year", async (type, releaseDate) => {
+        requests = [asked("Amber Fleet", type, releaseDate)]
+        alsoFound = [{ id: 4100, mediaType: "tv", name: "Amber Fleet", firstAirDate: "2004-10-18" }]
+        expect(await mod.mediaRequestStatus({ title: "Amber Fleet 2004" })).toMatchObject({ found: false, library_matches: [{ tmdb_id: 4000, match: "other_year" }] })
+      })
+
+      it("goes by a slip in a name with a year in it before a shorter name", async () => {
+        requests = [asked("Harbor", "tv", "2010-01-10")]
+        alsoFound = [{ id: 4200, mediaType: "movie", title: "Harbour 2049", releaseDate: "2017-10-04", mediaInfo: { status: 3 } }]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/movie/4200") ? json({ mediaInfo: { tmdbId: 4200, requests: [{ id: 12, status: 2 }] } }) : answers(url, init)))
+        expect(await mod.mediaRequestStatus({ title: "Harbor 2049" })).toMatchObject({ found: true, request: { id: "jellyseerr:12" } })
+      })
+
+      it("still offers what's on the shelf when the search without the year fails", async () => {
+        onJellyfin = [inJellyfin("show", "Series", "Moss Harbour", undefined, 2, 2022)]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/search?query=Moss%20Harbour&") ? json({}, 500) : answers(url, init)))
+        expect(await mod.mediaRequestStatus({ title: "Moss Harbour 2022" })).toMatchObject({ found: false, library_matches: [{ title: "Moss Harbour" }] })
       })
 
       it("doesn't offer a longer name of another year", async () => {
