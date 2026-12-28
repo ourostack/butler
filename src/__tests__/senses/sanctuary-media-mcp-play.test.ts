@@ -803,6 +803,11 @@ describe("media MCP: playing what is on the shelf", () => {
         "Copper Lane season premiere", "premiere of Copper Lane", "pilot of Copper Lane", "Copper Lane's pilot episode", "all episodes of Copper Lane", "an episode of Copper Lane", "Copper Lane episodes", "the show Copper Lane", "Copper Lane tv show",
         "the 2025 Copper Lane series", "/tv/Copper Lane {tvdb-990002}/Season 1/S01E03.mkv", "[NONE] Copper Lane [1080p]", "/tv/Copper Lane/x.mkv"]
 
+      it("a name that is a number isn't only a year", async () => {
+        shows = [show(1, "1931", 2)]
+        expect(await play({ title: "pilot of 1931" })).toMatchObject({ reason: "which_title", candidates: [{ title: "1931" }] })
+      })
+
       it.each(wordings)("%s asks about Copper Lane, and plays and changes nothing", async (title) => {
         shows = [show(1, "Copper Lane", 2, { year: 2025 })]; seerrNeedsWords = true
         expect((await mod.mediaSearch({ query: title })).library_matches).toEqual([expect.objectContaining({ title: "Copper Lane" })])
@@ -812,14 +817,14 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it.each(["pilot of Copper Lane", "Copper Lane tv show"])("%s finds what only Jellyfin has, and what is only requested", async (title) => {
-        seerrNeedsWords = true
+        shows = []; seerrNeedsWords = true
         onJellyfin = [inJellyfin("j1", "Series", "Copper Lane", 1001)]
         expect(await play({ title })).toMatchObject({ reason: "which_title", candidates: [{ title: "Copper Lane" }] })
         onJellyfin = []; requests = [{ id: 9, title: "Copper Lane", type: "tv", media: { tmdbId: 1001 } }]
         expect(await status(title)).toMatchObject({ found: false, library_matches: [{ title: "Copper Lane", match: "request" }] })
       })
 
-      it.each([["New Girl pilot", "New Girl", "Girl"], ["last season of The Ninth Season", "The Ninth Season", "Ninth"], ["pilot of 1931", "1931", "Pilot"]])("%s is about %s, not %s", async (title, whole, short) => {
+      it.each([["New Girl pilot", "New Girl", "Girl"], ["last season of The Ninth Season", "The Ninth Season", "Ninth"]])("%s is about %s, not %s", async (title, whole, short) => {
         shows = [show(1, short, 2), show(2, whole, 2)]
         const answer = await play({ title })
         expect([answer.title, ...(answer.candidates ?? []).map((c: { title: string }) => c.title)]).toContain(whole)
@@ -1057,10 +1062,11 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title })).toMatchObject({ playable: true, tmdb_id: 3007 })
     })
 
-    it.each([["[REC] Winter", "Winter"], ["[REC] Winter 1080p", "Winter"], ["Face/Off.mkv", "Off"]])("%s isn't taken for %s", async (title, other) => {
+    // A bracket can be a release group's or the title's own, so the rest of the name is asked about.
+    it.each([["[REC] Winter", "Winter", "which_title"], ["[REC] Winter 1080p", "Winter", "which_title"], ["Face/Off.mkv", "Off", "not_on_shelf"]])("%s isn't taken for %s", async (title, other, reason) => {
       shows = []
       films = [film(7, other, true, { year: 2019 })]
-      expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+      expect(await play({ title })).toMatchObject({ playable: false, reason })
       expect(await status(title)).toMatchObject({ found: false })
     })
 
