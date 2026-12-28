@@ -838,7 +838,9 @@ describe("media MCP: playing what is on the shelf", () => {
     describe("words around a title that no other reading knows (#185, #188)", () => {
       const wordings = ["last Copper Lane episode", "new Copper Lane episode", "the new Copper Lane", "Copper Lane new season", "Copper Lane last season", "Copper Lane S01 finale", "Copper Lane finale", "Copper Lane - last episode",
         "Copper Lane season premiere", "premiere of Copper Lane", "pilot of Copper Lane", "Copper Lane's pilot episode", "all episodes of Copper Lane", "an episode of Copper Lane", "Copper Lane episodes", "the show Copper Lane", "Copper Lane tv show",
-        "the 2025 Copper Lane series", "/tv/Copper Lane {tvdb-990002}/Season 1/S01E03.mkv", "[NONE] Copper Lane [1080p]", "/tv/Copper Lane/x.mkv"]
+        "the 2025 Copper Lane series", "/tv/Copper Lane {tvdb-990002}/Season 1/S01E03.mkv", "[NONE] Copper Lane [1080p]", "/tv/Copper Lane/x.mkv",
+        "pilot of Coper Lane", "season opener of Copper Lane", "Copper Lane miniseries", "Copper Lane Christmas special", "the original Copper Lane", "Copper Lane 4k", "Copper Lane in Italian", "[NONE] Copper Lane [BD 1080p][x265]",
+        "watch the pilot of Copper Lane", "Copper Lane from the start", "episodio pilota di Copper Lane"]
 
       it("a name that is a number isn't only a year", async () => {
         shows = [show(1, "1931", 2)]
@@ -864,6 +866,26 @@ describe("media MCP: playing what is on the shelf", () => {
       it.each([["New Girl pilot", "New Girl", "Girl"], ["The Last of Us finale", "The Last of Us", "Us"], ["all episodes of The Last of Us", "The Last of Us", "Us"], ["Lanterns of Copper finale", "Lanterns of Copper", "Copper"]])("%s is about %s, not %s", async (title, whole, short) => {
         shows = [show(1, short, 2), show(2, whole, 2)]
         expect((await play({ title })).candidates).toMatchObject([{ title: whole }])
+      })
+
+      it("lists a film once when its overview has its name too", async () => {
+        shows = []; films = [film(7, "Tin Compass", true, { overview: "Tin Compass follows a sailor." })]; seerrNeedsWords = true
+        for (const title of ["the new Tin Compass", "Tin Compass movie"]) {
+          expect((await mod.mediaSearch({ query: title })).library_matches).toEqual([expect.objectContaining({ title: "Tin Compass", match: "token" })])
+          expect((await status(title)).library_matches).toEqual([expect.objectContaining({ title: "Tin Compass", match: "token" })])
+        }
+      })
+
+      it("knows a show without its subtitle, and one with a single word in a whole request", async () => {
+        shows = [show(1, "Kite Wars: The Long Wind", 2), show(2, "Misty", 2)]
+        expect((await play({ title: "pilot of Kite Wars" })).candidates).toMatchObject([{ title: "Kite Wars: The Long Wind" }])
+        expect((await play({ title: "watch Misty in Italian" })).candidates).toMatchObject([{ title: "Misty" }])
+      })
+
+      it.each(["Copper Lane Christmas movie", "Tin Compass 2", "Zinc Meadow season finale", "The Last of Us 4k", "Brass Lane"])("%s isn't taken for a title that shares some of its words", async (title) => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Season Finale", 2), show(3, "Us", 2)]; films = [film(7, "Tin Compass", true)]
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
+        expect(await status(title)).toMatchObject({ found: false, library_matches: [] })
       })
 
       it("a path's folder is the film, and not what is in it", async () => {
