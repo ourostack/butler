@@ -17,6 +17,7 @@ describe("media MCP: playing what is on the shelf", () => {
   let down: string[]
   let episodes: any[]
   let changed: string[]
+  let fetched: string[]
   let hangs: string[]
   let seerrNeedsWords: boolean
   const show = (id: number, title: string, files: number, over: object = {}) => ({ id, title, tmdbId: 1000 + id, tvdbId: 2000 + id, path: `/media/tv/${title}`, monitored: true, statistics: { episodeFileCount: files, episodeCount: 3, sizeOnDisk: files * 100 }, ...over })
@@ -24,13 +25,14 @@ describe("media MCP: playing what is on the shelf", () => {
   const inJellyfin = (Id: string, Type: string, Name: string, Tmdb?: number, files = 1, ProductionYear?: number) => ({ Id, Type, Name, files, ProductionYear, ProviderIds: Tmdb ? { Tmdb: String(Tmdb) } : {}, Path: `/media/${Name}`, MediaSources: [{ Size: 500 }] })
 
   beforeEach(async () => {
-    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []; episodes = []; changed = []; hangs = []; seerrNeedsWords = false
+    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []; episodes = []; changed = []; fetched = []; hangs = []; seerrNeedsWords = false
     const path = join(mkdtempSync(join(tmpdir(), "media-play-")), "c.json")
     const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
     writeFileSync(path, JSON.stringify({ jellyseerr: service("seerr"), sonarr: service("sonarr"), radarr: service("radarr"), prowlarr: service("prowlarr"), jellyfin: service("jellyfin"), jellyfinWebUrl: "https://watch.example" }))
     process.env.SANCTUARY_MEDIA_CREDENTIALS = path
     process.env.SANCTUARY_MEDIA_STATE = join(mkdtempSync(join(tmpdir(), "media-play-state-")), "progress.json")
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+      fetched.push(url)
       if ((init.method ?? "GET") !== "GET") changed.push(`${init.method} ${url}`)
       const { host, pathname, searchParams: asked } = new URL(url)
       if (down.includes(host)) return json({}, 503)
@@ -429,6 +431,51 @@ describe("media MCP: playing what is on the shelf", () => {
       const status = await mod.mediaRequestStatus({ title })
       expect(status).toMatchObject({ found: false, library_matches: expect.arrayContaining([expect.objectContaining({ title: near })]) })
       expect(status.notes.join(" ")).toContain(id)
+    })
+
+    it.each([
+      ["search", "movie", "Vive la", "Vive la Fra", 77],
+      ["search", "series", "The Finale", "The Finale of 2015", 78],
+      ["search", "series", "2015", "The Finale of 2015", 79],
+      ["fill", "series", "The Finale", "The Finale of 2015", 78],
+      ["fill", "series", "2015", "The Finale of 2015", 79],
+    ])("does not %s %s %s when it is another title", async (operation, kind, title, near, id) => {
+      const expected = { result: "ambiguous", candidates: expect.arrayContaining([
+        expect.objectContaining({ title: near, in_library: true }),
+        expect.objectContaining({ title, tmdb_id: id, not_in_library: true }),
+      ]) }
+      const result = operation === "search" ? await mod.mediaSearchNow({ kind, title }) : await mod.mediaFillMissing({ series: title })
+      expect(result).toMatchObject(expected)
+      expect(changed).toEqual([])
+      expect(fetched.some((url) => /\/(?:episode|release|search\?[^/]*seriesId=)/u.test(url) && !url.includes("http://seerr/"))).toBe(false)
+    })
+
+    it("still searches an abbreviation that is no title and an exact library title", async () => {
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale of 2015" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale of" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
+      expect(await mod.mediaFillMissing({ series: "The Finale of" })).toMatchObject({ series: "The Finale of 2015" })
+    })
+
+    it("does not mistake the library title's other name or another kind for a missing title", async () => {
+      alsoFound = [
+        { id: 1009, mediaType: "tv", name: "The Finale" },
+        { id: 78, mediaType: "movie", title: "The Finale" },
+      ]
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
+    })
+
+    it("offers a title tracked under another name instead of calling it missing", async () => {
+      shows.push(show(10, "Other Name", 2, { tmdbId: 78 }))
+      const answer = await mod.mediaSearchNow({ kind: "series", title: "The Finale" })
+      expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([
+        expect.objectContaining({ title: "Other Name", service_id: 10, in_library: true, match: "other_name" }),
+      ]) })
+      expect(changed).toEqual([])
+    })
+
+    it("keeps abbreviations working if the catalog cannot be reached", async () => {
+      down = ["seerr"]
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
     })
 
     const notes = (x: any) => (x.notes ?? []).join(" ")
