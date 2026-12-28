@@ -1834,12 +1834,18 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
   const notes = []
   const library = once(() => readOnce().catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
   const titled = once(async () => findLibraryCandidates(a.title, a.kind, await library()))
-  let matches = a.request_id ? [] : await libraryMatches(a, { library, titled, notes })
-  const theirs = a.title && !a.tmdb_id && !a.request_id && !a.jellyfin_id ? await requestOfThatYear(a, matches.filter((m) => m.match === "exact")).catch(() => null) : null
-  // They asked for another film of that name, and it has been requested, so the one a year off isn't played for it.
-  if (theirs && !matches.some((m) => m.match === "exact" && m.tmdb_id === theirs.media?.tmdbId)) matches = matches.map((m) => (m.match === "exact" ? { ...m, match: "other_year" } : m))
+  const matches = a.request_id ? [] : await libraryMatches(a, { library, titled, notes })
   const exact = matches.filter((m) => m.match === "exact")
   const onShelf = (m) => m.has_file || m.in_jellyfin
+  const theirs = a.title && !a.tmdb_id && !a.request_id && !a.jellyfin_id ? await requestOfThatYear(a, exact).catch(() => null) : null
+  if (theirs && !exact.some((m) => (m.tmdb_id && m.tmdb_id === theirs.media?.tmdbId) || (m.service_id && m.service_id === theirs.media?.externalServiceId))) {
+    // They asked for another film of that name, and it has been requested, so the one a year off isn't played for it.
+    const kind = theirs.type === "tv" ? "series" : "movie", tmdb_id = theirs.media.tmdbId
+    // Without an id, the one on the shelf may be the very film, with its year noted differently.
+    if (exact.some((m) => !m.tmdb_id && m.kind === kind)) return whichTitle([...exact.map((m) => ({ ...m, match: "other_year" })), { kind, title: theirs.media.title ?? a.title, tmdb_id, match: "request" }], notes)
+    const said = await mediaPlayOrResolve({ kind, tmdb_id })
+    return { ...said, other_library_matches: [...exact, ...(said.other_library_matches ?? [])].slice(0, 5) }
+  }
   const there = exact.filter(onShelf)
   if (there.length > 1) return whichTitle(there, notes)
 
