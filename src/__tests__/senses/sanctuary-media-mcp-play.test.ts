@@ -1088,7 +1088,22 @@ describe("media MCP: playing what is on the shelf", () => {
         expect((await play({ title: "watch Misty in Italian" })).candidates).toMatchObject([{ title: "Misty" }])
       })
 
-      it.each(["Copper Lane Christmas movie", "Tin Compass 2", "Zinc Meadow season finale", "The Last of Us 4k", "Brass Lane"])("%s isn't taken for a title that shares some of its words", async (title) => {
+      it("asks about each title the words can mean, and the longest reading first", async () => {
+        shows = [show(1, "Watch Copper Lane", 2), show(2, "Copper Lane Pilot", 2)]
+        expect((await play({ title: "Watch Copper Lane pilot" })).candidates).toMatchObject([{ title: "Watch Copper Lane" }])
+        shows = [show(1, "Copper Lane", 2), show(2, "Lane Christmas", 2)]
+        expect((await play({ title: "Coper Lane Christmas special" })).candidates.map((c: any) => c.title).sort()).toEqual(["Copper Lane", "Lane Christmas"])
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane Christmass", 2)]
+        expect((await play({ title: "Copper Lane Christmas special" })).candidates.map((c: any) => c.title)).toContain("Copper Lane")
+        for (const title of ["episodio pilota di Copper Lane: S01E02", "episodio pilota di Copper Lane: 4k"]) expect((await play({ title })).candidates).toMatchObject([{ title: "Copper Lane" }])
+      })
+
+      it("play lists a show once when it has no TMDB id and its overview has its name", async () => {
+        shows = [show(1, "Copper Lane", 2, { tmdbId: undefined, overview: "Copper Lane is a quiet village." })]
+        expect((await play({ title: "the new Copper Lane" })).candidates).toHaveLength(1)
+      })
+
+      it.each(["Copper Lane Christmas movie", "Tin Compass 2", "Copper Lane: Red Moon", "Zinc Meadow season finale", "The Last of Us 4k", "Brass Lane"])("%s isn't taken for a title that shares some of its words", async (title) => {
         shows = [show(1, "Copper Lane", 2), show(2, "Season Finale", 2), show(3, "Us", 2)]; films = [film(7, "Tin Compass", true)]
         expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
         expect(await status(title)).toMatchObject({ found: false, library_matches: [] })

@@ -633,7 +633,10 @@ export class SanctuaryAuthorityRootLifecycle {
     if (!this.#configured() || !await this.#ready()) throw new Error("Sanctuary gateway must be ready before resident startup")
     if (this.#containers().some((container) => container.Name !== "/ouro-butler" && container.State.Running)) throw new Error("Sanctuary rollback resident is running")
     if (!this.#target().State.Running) this.#docker(["start", "ouro-butler"])
-    await this.#wait(() => this.#target().State.Running && this.#target().State.Health?.Status === "healthy", RESIDENT_READY_TIMEOUT_MS, () => this.#residentErrorNote())
+    await this.#wait(() => {
+      this.#refuseCrashedStart()
+      return this.#target().State.Running && this.#target().State.Health?.Status === "healthy"
+    }, RESIDENT_READY_TIMEOUT_MS, () => this.#residentErrorNote())
   }
   async #active(): Promise<boolean> {
     if (!fs.existsSync(this.#p(`${ROOT}/activation.json`))) return false
@@ -1132,12 +1135,25 @@ export class SanctuaryAuthorityRootLifecycle {
       log = execFileSync("/bin/sh", ["-c", "/usr/bin/docker logs --tail 200 ouro-butler 2>&1"], { encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"] })
     } catch { return "its log could not be read" }
     // An entry runs until the next line that starts with a time; the tombstone's entry only repeats the error as JSON.
-    const entries = log.replace(/\u001b\[[0-9;]*m/gu, "").split(/\n(?=\d{2}:\d{2}:\d{2} )/u)
-    const errors = entries.filter((entry) => / ERROR /u.test(entry) && !entry.includes("daemon tombstone written"))
+    const entries = log.replace(/\u001b\[[0-9;]*m/gu, "").split(/\n(?=\d{2}:\d{2}:\d{2} |[A-Za-z]*Error:)/u)
+    const errors = entries.filter((entry) => (/ ERROR /u.test(entry) && !entry.includes("daemon tombstone written")) || /^[A-Za-z]*Error:/u.test(entry))
     // Why a part of him keeps exiting says more than what was logged since, such as an alert that follows from it.
     const error = errors.filter((entry) => entry.includes(" stopped because of an error: ")).at(-1) ?? errors.at(-1)
     if (error === undefined) return "none in its log"
-    return error.replace(/^\S+ ERROR \[[^\]]*\] /u, "").replace(/ \{"error":[\s\S]*$/u, "").replace(/[0-9]{5,}:[A-Za-z0-9_-]{20,}/gu, "[token]").split("\n").map((line) => line.trim()).filter(Boolean).join("; ")
+    const message = /^[A-Za-z]*Error:/u.test(error) ? error.split("\n")[0] : error.replace(/^\S+ ERROR \[[^\]]*\] /u, "")
+    const metadata = message.indexOf(' {"error":')
+    let reason = metadata < 0 ? message : message.slice(0, metadata)
+    if (metadata >= 0) {
+      try {
+        const detail: unknown = JSON.parse(message.slice(metadata + 1).split("\n")[0]).error
+        if (typeof detail === "string" && !reason.includes(detail.split("\n")[0])) reason += `: ${detail}`
+      } catch { /* An incomplete metadata object cannot safely contribute a reason. */ }
+    }
+    return reason
+      .replace(/(authorization["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}]+)/giu, "$1[token]")
+      .replace(/((?:password|token|secret|api[_-]?key)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/giu, "$1[token]")
+      .replace(/\bBearer\s+[^\s"'\\,;}]+|[0-9]{5,}:[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+/giu, "[token]")
+      .split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).join("; ")
   }
 
   #removeTree(absolute: string): void {
