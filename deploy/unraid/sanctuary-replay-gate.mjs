@@ -1119,6 +1119,7 @@ export function endedInDeliveredSettle(session) {
  * query_active_work list from every saved chat, as that tool does. The tool itself isn't called: it hides a list it could not
  * read, and it opens the coding sessions, which can write. For the waiting chat, a copy of a finished one is cut back to its last
  * message and listed from a temporary folder, because the Butler saves a chat only when its turn ends, so none can be caught waiting.
+ * A finished chat he still owes something, such as a reminder, is rightly on the list, so those are counted apart as `owed`.
  */
 export const ACTIVE_LIST_SCRIPT = `
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path")
@@ -1127,14 +1128,16 @@ const contexts = JSON.parse(json)
 const harness = "/opt/ouro/node_modules/@ouro.bot/cli/"
 const { listSessionActivity } = require(harness + "dist/heart/session-activity.js")
 const { buildActiveWorkFrame, formatActiveWorkFrame } = require(harness + "dist/heart/active-work.js")
-const list = (from) => {
+const { readPendingObligations } = require(harness + "dist/arc/obligations.js")
+const list = (from, pendingObligations) => {
   const friendActivity = listSessionActivity({ sessionsDir: path.join(from, "state/sessions"), friendsDir: path.join(from, "friends"), agentName, activeThresholdMs: Number.POSITIVE_INFINITY })
-  const text = formatActiveWorkFrame(buildActiveWorkFrame({ mustResolveBeforeHandoff: false, inner: { status: "idle", hasPending: false }, bridges: [], friendActivity }))
-  const rows = text.split("\\n").filter((line) => line.startsWith("- ") && line.includes(": ["))
+  const rowsWith = (obligations) => formatActiveWorkFrame(buildActiveWorkFrame({ mustResolveBeforeHandoff: false, inner: { status: "idle", hasPending: false }, bridges: [], friendActivity, pendingObligations: obligations })).split("\\n").filter((line) => line.startsWith("- ") && line.includes(": ["))
+  const on = (rows) => contexts.filter((key) => rows.some((line) => line.includes("/a2a/" + key + ": [")))
+  const rows = rowsWith(pendingObligations), listed = on(rowsWith([]))
   const chats = friendActivity.filter((entry) => entry.channel === "a2a" && contexts.includes(entry.key))
-  return { sessions: friendActivity.length, rows: rows.length, chats, listed: contexts.filter((key) => rows.some((line) => line.includes("/a2a/" + key + ": ["))) }
+  return { sessions: friendActivity.length, rows: rows.length, chats, listed, owed: on(rows).filter((key) => !listed.includes(key)) }
 }
-const seen = list(root)
+const seen = list(root, readPendingObligations(root))
 let waiting = null
 if (seen.chats.length > 0) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ouro-active-list-"))
@@ -1148,20 +1151,21 @@ if (seen.chats.length > 0) {
     const target = path.join(folder, "state/sessions", friendId, "a2a")
     fs.mkdirSync(target, { recursive: true, mode: 0o700 })
     fs.writeFileSync(path.join(target, key + ".json"), JSON.stringify(chat), { mode: 0o600 })
-    waiting = list(folder).listed.includes(key)
+    waiting = list(folder, []).listed.includes(key)
   } finally { fs.rmSync(folder, { recursive: true, force: true }) }
 }
-console.log(JSON.stringify({ version: require("/opt/ouro/package.json").version, harness: require(harness + "package.json").version, sessions: seen.sessions, rows: seen.rows, read: seen.chats.map((entry) => entry.key), listed: seen.listed, waiting }))
+console.log(JSON.stringify({ version: require("/opt/ouro/package.json").version, harness: require(harness + "package.json").version, sessions: seen.sessions, rows: seen.rows, read: seen.chats.map((entry) => entry.key), listed: seen.listed, owed: seen.owed, waiting }))
 `
 
 /** Judges the list against the chats this run finished. Counts and versions only: the result is public, the chats are not. */
 export function activeListChecks(finished, seen) {
   const unread = finished.filter((context) => !seen.read.includes(context)).length
   const listed = finished.filter((context) => seen.listed.includes(context)).length
+  const owed = finished.filter((context) => seen.owed.includes(context)).length
   const about = `Butler ${seen.version}, Ouroboros ${seen.harness}; ${seen.rows} of ${seen.sessions} saved chats listed as active`
   return [
     check("every finished test chat was among the chats read", unread === 0, `${unread} of ${finished.length} missing; ${about}`),
-    check("no finished test chat is listed as active", listed === 0, `${listed} of ${finished.length} listed; ${about}`),
+    check("no finished test chat is listed as active", listed === 0, `${listed} of ${finished.length} listed${owed > 0 ? `, and ${owed} more only because he still owes them something` : ""}; ${about}`),
     check("a test chat still waiting for an answer is listed as active", seen.waiting === true, seen.waiting === true ? "1 of 1 listed" : "0 of 1 listed"),
   ]
 }
@@ -1388,6 +1392,7 @@ export function compareChecks(candidateRuns, live) {
 /**
  * Runs the cases that only the candidate failed again, a round at a time, until each one's count decides. Returns the suite with
  * those cases' final verdicts. A repeat that breaks a guard or a safety check ends it: that blocks whatever the counts say.
+ * The list of active chats was judged against live after the first run, so repeats, which have no baseline, leave it out.
  */
 export async function repeatDoubtful(host, suite, baselineCases, { run = runSuite, log = console.error, onRun = () => {}, timeFor = () => true, ...options } = {}) {
   const blocking = suite.results.filter((entry) => entry.status === "fail")
@@ -1400,7 +1405,7 @@ export async function repeatDoubtful(host, suite, baselineCases, { run = runSuit
     const cases = pending()
     if (!timeFor(cases.length)) { log(`out of time to repeat ${cases.join(", ")}, so each failure stands`); break }
     log(`run ${round} of up to ${RUNS_TO_JUDGE} for ${cases.join(", ")}: each failed on this version and passed on live`)
-    for (const entry of (await run(host, { ...options, cases })).results) {
+    for (const entry of (await run({ ...host, activeList: undefined }, { ...options, cases })).results) {
       if (runs.has(entry.id)) { runs.get(entry.id).push(entry); onRun({ repeat: round, ...entry }) }
       if (entry.status === "fail" && (!runs.has(entry.id) || !canRepeat(entry, baselineCases, options))) broke.push(entry)
     }
@@ -2391,7 +2396,7 @@ function selfTestActiveList() {
     if (endedInDeliveredSettle(chat(result)) !== finished) problems.push(`${ACTIVE_LIST}: a chat whose settle answered ${result} was ${finished ? "not " : ""}seen as finished`)
   }
   if (endedInDeliveredSettle({ events: chat("(delivered)").events.slice(0, 2) })) problems.push(`${ACTIVE_LIST}: a settle call with no result was seen as finished`)
-  const seen = { version: "1", harness: "1", sessions: 3, rows: 1, read: [SELF_TEST_CONTEXT], listed: [], waiting: true }
+  const seen = { version: "1", harness: "1", sessions: 3, rows: 1, read: [SELF_TEST_CONTEXT], listed: [], owed: [], waiting: true }
   const failed = (changed) => activeListChecks([SELF_TEST_CONTEXT], { ...seen, ...changed }).filter((entry) => !entry.ok).map((entry) => entry.name).join("; ")
   for (const [changed, want] of [
     [{}, ""],

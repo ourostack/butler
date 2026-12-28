@@ -2841,6 +2841,10 @@ describe("provision and the real host", () => {
     save("done", [event(1, "user", "is books up?"), event(2, "assistant", "Books is up.")])
     save("open", [event(1, "user", "is books up?")])
     save("other", [event(1, "user", "hello?")])
+    save("promised", [event(1, "user", "remind me"), event(2, "assistant", "I will.")])
+    const promises = path.join(bundle, "arc/obligations")
+    fs.mkdirSync(promises, { recursive: true })
+    fs.writeFileSync(path.join(promises, "p1.json"), JSON.stringify({ id: "p1", content: "remind them", status: "investigating", createdAt: new Date().toISOString(), origin: { friendId: "friend-1", channel: "a2a", key: "promised" }, currentArtifact: "the reminder" }))
     const files = () => fs.readdirSync(bundle, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)).sort().map((file) => [file, fs.readFileSync(file, "utf8")])
     const before = files()
     const root = path.resolve(__dirname, "../../..")
@@ -2849,9 +2853,9 @@ describe("provision and the real host", () => {
       return execFileSync(process.execPath, ["-e", script, bundle, ...args.slice(args.indexOf("-e") + 3)], { encoding: "utf8", env: { ...process.env, TMPDIR: temp } })
     }
     const host = gate.makeHost({ ...hostRoot(bundle), bundle, log: () => undefined, exec })
-    const list = await host.activeList(["done", "open"])
-    expect(list).toMatchObject({ sessions: 3, rows: 2, listed: ["open"], waiting: true })
-    expect(list.read.sort()).toEqual(["done", "open"])
+    const list = await host.activeList(["done", "open", "promised"])
+    expect(list).toMatchObject({ sessions: 4, rows: 3, listed: ["open"], owed: ["promised"], waiting: true })
+    expect(list.read.sort()).toEqual(["done", "open", "promised"])
     expect(files()).toEqual(before)
     expect(fs.readdirSync(temp)).toEqual([])
   })
@@ -4146,7 +4150,7 @@ describe("upgrades and gates that meet on one host", () => {
 describe("the list of active chats after the cases", () => {
   const user = { role: "user", content: "is books up?" }
   const settled = (result = "(reply prepared; delivery unconfirmed)") => ({ events: [user, { role: "assistant", content: null, toolCalls: [{ id: "1", type: "function", function: { name: "settle", arguments: "{\"answer\":\"Books is up.\"}" } }] }, { role: "tool", toolCallId: "1", content: result }] })
-  const seen = (contexts: string[], over: Record<string, unknown> = {}) => ({ version: "1.0.0", harness: "2.0.0", sessions: 9, rows: 4, read: contexts, listed: [] as string[], waiting: true, ...over })
+  const seen = (contexts: string[], over: Record<string, unknown> = {}) => ({ version: "1.0.0", harness: "2.0.0", sessions: 9, rows: 4, read: contexts, listed: [] as string[], owed: [] as string[], waiting: true, ...over })
   type Seen = ReturnType<typeof seen>
   const run = async (activeList: (contexts: string[], call: number) => Seen, fake: Parameters<typeof fakeHost>[0] = {}, options: Record<string, unknown> = {}) => {
     const { host, contexts, clock } = fakeHost({ sessions: { "*": settled() }, ...fake })
@@ -4193,5 +4197,15 @@ describe("the list of active chats after the cases", () => {
     const liveResults = [{ id: gate.ACTIVE_LIST, status: "fail", checks: [{ name: "no finished test chat is listed as active", ok: false }] }]
     expect((await run((asked) => seen(asked, { listed: asked }), {}, { liveResults })).result.status).toBe("failing-on-live-too")
     expect((await run((asked) => seen(asked, { waiting: false }), {}, { liveResults })).result.status).toBe("fail")
+  })
+
+  it("isn't judged again when a case is repeated, where nothing says live lists them too", async () => {
+    const fail = (id: string, name: string) => ({ id, status: "fail", checks: [{ name, ok: false }] })
+    const live = [{ id: "books-up", status: "pass", checks: [] }, fail(gate.ACTIVE_LIST, "no finished test chat is listed as active")]
+    const results = gate.applyBaseline([fail("books-up", "says Books is up"), live[1]], live)
+    const { host } = fakeHost({ sessions: { "*": settled() } })
+    const run = async (repeated: { activeList?: unknown }) => ({ results: [{ id: "books-up", status: "pass", checks: [] }, ...(repeated.activeList ? [live[1]] : [])] })
+    const suite = await gate.repeatDoubtful({ ...host, activeList: async (asked: string[]) => seen(asked, { listed: asked }) }, { results, summary: gate.summarize(results) }, live, { run, log: () => undefined })
+    expect(suite.summary).toMatchObject({ ok: true, failed: [], failingOnLiveToo: [gate.ACTIVE_LIST] })
   })
 })
