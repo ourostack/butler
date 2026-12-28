@@ -1201,7 +1201,7 @@ async function requestOfThatYear(a, exact, results) {
   return null
 }
 
-// `passed` gets the request it would have been, when the library has something closer.
+// `passed` gets the first few requests it could have been, when the library has something closer.
 async function resolveTarget(a, titled, matches, passed = []) {
   if (a.tmdb_id) {
     const r = await findExistingRequest(a.tmdb_id, a.kind).catch((e) => { if (!a.request_id && !a.title) throw e })
@@ -1248,9 +1248,9 @@ async function resolveTarget(a, titled, matches, passed = []) {
     for (const pick of (body.results ?? []).filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie"))).sort((x, y) => rank(x) - rank(y))) {
       const kind = pick.mediaType === "tv" ? "series" : "movie"
       const nearer = fits(pick) ? null : await close()
-      const listed = !nearer || nearer.some((c) => c.kind === kind && c.tmdb_id === pick.id)
+      const listed = !nearer || nearer.some((c) => c.match === "exact" && sameTmdb(c, { kind, tmdb_id: pick.id }))
       const aside = !listed && nearer.length
-      if (aside && passed.length) continue
+      if (aside && passed.length >= 3) continue
       const found = await findExistingRequest(pick.id, kind)
       if (aside) {
         if (found?.hasRequest) passed.push({ kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, match: "request" })
@@ -1264,13 +1264,17 @@ async function resolveTarget(a, titled, matches, passed = []) {
     // A misspelled name of something only Jellyfin has can be another title's name ("Heart" and Heat), so they are asked about it.
     const spelled = (c) => c.source !== "jellyfin" || normalizeTitle(c.title).includes(normalizeTitle(a.title))
     const best = (await titled().catch(() => [])).find((c) => c.tmdb_id && c.match !== "subject" && spelled(c))
-    if (best) {
+    // With other requests set aside, a close name alone doesn't make this the one.
+    if (best && (best.match === "exact" || passed.every((p) => sameTmdb(p, best)))) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
       if (found?.hasRequest) return found
     }
   }
   return null
 }
+
+const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
+const withPassed = (near, passed) => [...near.slice(0, 10 - passed.length), ...passed.filter((p) => !near.some((c) => sameTmdb(c, p)))]
 
 const once = (fn) => { let made; return () => (made ??= fn()) }
 
@@ -1338,7 +1342,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
   }
   if (!request) {
     const resolution = near ? { library_matches: near, lookup_candidates: [], notes: [] } : a.title ? await matchesByTitle().catch(() => null) : null
-    if (resolution?.library_matches.length) resolution.library_matches = [...resolution.library_matches.slice(0, 9), ...passed]
+    if (resolution?.library_matches.length) resolution.library_matches = withPassed(resolution.library_matches, passed)
     const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.length > 0 || said.some((n) => n.startsWith("jellyfin_unavailable"))
     return { found: false, reason: "no_matching_request", ...(requestedOnly ? { passed } : {}), ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
@@ -2014,7 +2018,8 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     const copy = await inJellyfin(status.request.kind, { title: status.request.title, tmdbId: status.request.tmdb_id, tvdbId: status.request.tvdb_id })
     if (copy) return answer({ ...copy, title: status.request.title ?? copy.title, link: copy.title, tmdb_id: status.request.tmdb_id }, null)
   }
-  if (!exact.length && !asked.found) near.push(...(asked.passed ?? []))
+  // The closer title is offered too when it has no file yet.
+  if (!exact.length && !asked.found && asked.passed?.length) return whichTitle(withPassed([...matches.filter((m) => m.match !== "subject"), ...near.filter((m) => m.match === "subject")], asked.passed), notes)
   if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
   if (!exact.length && near.length) return whichTitle(near, notes)
 

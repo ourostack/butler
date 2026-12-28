@@ -523,6 +523,22 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(kite.notes).toBeUndefined()
     })
 
+    it("offers every request set aside, and plays none of them", async () => {
+      const asked = (id: number, title: string, tmdbId: number) => ({ id, status: 2, type: "movie", title, media: { tmdbId } })
+      onJellyfin = [inJellyfin("two", "Movie", "Le Verger de Verre 2", 3010)]
+      requests = [asked(8, "Harbour 2049", 3007), asked(9, "Glass Orchard", 3009), asked(10, "Glass Orchard 2", 3010)]
+      const all = [{ title: "Le Verger de Verre 2", tmdb_id: 3010 }, { tmdb_id: 3007 }, { tmdb_id: 3009 }]
+      expect(await play({ title: "le verger de verre" })).toMatchObject({ playable: false, reason: "which_title", candidates: all })
+      expect(await mod.mediaRequestStatus({ title: "le verger de verre" })).toMatchObject({ found: false, library_matches: all })
+    })
+
+    it("offers the closer title too when it has no file yet", async () => {
+      onJellyfin = []; requests = [harbour]; films = [film(7, "Harbour 2049", true), film(8, "Moss Harbour", false)]
+      const both = [{ title: "Moss Harbour" }, { title: "Harbour 2049" }]
+      expect(await play({ title: "Mos Harbour" })).toMatchObject({ playable: false, reason: "which_title", candidates: both })
+      expect(await mod.mediaRequestStatus({ title: "Mos Harbour" })).toMatchObject({ found: false, library_matches: both })
+    })
+
     it("a new title can still be requested when reading the whole shelf fails", async () => {
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://jellyfin/Items") && !new URL(url).searchParams.has("searchTerm") ? Promise.reject(new Error("timed out")) : answers(url, init)))
