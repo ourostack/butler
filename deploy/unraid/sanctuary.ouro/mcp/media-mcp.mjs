@@ -1529,20 +1529,21 @@ async function searchRequests(title, kind) {
   const added = new Set(), guesses = new Set(), names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
   // "Blade Runner 2049" is a name of its own.
   if (names.length && !yearSetApart(title) && results.some((r) => normalizeTitle(r.title ?? r.name) === normalizeTitle(title))) return { results, added, guesses, missed: null }
-  // "Vive.la" can find nothing where "Vive la" does, and then a longer title here would be taken for it.
+  // "Vive.la" and "the Vive la" can miss what "Vive la" finds, and then a longer title here would be taken for it.
   // Only a title of that very name counts, because a search for the bare words can find anything.
   const plain = (t) => t.replace(/[^\p{L}\p{M}\p{N}'\u2019]+/gu, " ").replace(/(?<![\p{L}\p{M}\p{N}])['\u2019]+|['\u2019]+(?![\p{L}\p{M}\p{N}])/gu, "").trim()
   // Without its own letters, "Брат 2" and "Сестра 2" are both just "2".
   const otherLetters = (t) => t.normalize("NFKD").toLowerCase().replace(/[^\p{L}]|\p{ASCII}/gu, "")
   const isIt = (r) => (r.mediaType === "movie" || r.mediaType === "tv") && (!kind || kind === (r.mediaType === "tv" ? "series" : "movie"))
     && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && otherLetters(n) === otherLetters(title) && (bareTitle(n) === bareTitle(title) || (unspaced(n) && unspaced(n) === unspaced(title))))
-  const bare = plain(title), again = bare && bare !== title.trim() && !yearSetApart(title) && !results.some(isIt)
-  const others = names.map(plain).filter((n) => n && !names.includes(n))
+  const barer = (t) => [plain(t), plain(t).replace(/^the /iu, "")].filter((n) => n && n !== t.trim())
+  const again = yearSetApart(title) || results.some(isIt) ? [] : [...new Set(barer(title))]
+  const others = names.flatMap(barer)
   let missed = null, unlooked = false
   const look = (name) => ask(name, SHORTER_SEARCH_MS).catch((e) => { missed = e; return [] })
-  const [unmarked, ...found] = await Promise.all([again ? ask(bare, SHORTER_SEARCH_MS).catch((e) => { missed = e; unlooked = true; return [] }) : [], ...[...new Set([...names, ...others])].map(look)])
+  const [unmarked, ...found] = await Promise.all([Promise.all(again.map((name) => ask(name, SHORTER_SEARCH_MS).catch((e) => { missed = e; unlooked = true; return [] }))), ...[...new Set([...names, ...others])].map(look)])
   const more = found.flat()
-  for (const r of unmarked) if (isIt(r) && !results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) results.push(r)
+  for (const r of unmarked.flat()) if (isIt(r) && !results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) results.push(r)
   for (const r of more) {
     if (results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) continue
     const called = dated.filter((x) => namesOf(r).includes(normalizeTitle(x.title)))

@@ -453,6 +453,15 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
     })
 
+    it.each(["the Vive la", "The Vive-la", "the Vive la 2010"])("%s: asks, when Jellyseerr finds it only without the article", async (title) => {
+      const real = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => /[?&]query=the\b/iu.test(url) ? new Response(JSON.stringify({ results: [unrelated] }), { headers: { "content-type": "application/json" } }) : real(url, init))
+      const asks = await play({ title })
+      expect(asks).toMatchObject({ playable: false, reason: "which_title" })
+      expect(notes(asks)).toContain("tmdb_id 77")
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
+    })
+
     it("a name with an apostrophe in it is looked up with the apostrophe", async () => {
       films = [film(9, "L'Aria Alta", true)]; requests = [longer(31, "L'Aria Alta", "movie", 3009)]
       alsoFound = [{ id: 77, mediaType: "movie", title: "L'Aria", releaseDate: "2010-03-04" }]
