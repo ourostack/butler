@@ -1410,7 +1410,8 @@ function explains({ before, after, writes }) {
  * TACIT as it is now without what the cases wrote in it. The household can talk to the Butler at any point in a run, so a line is
  * taken out only when a case wrote it, and a line a case replaced comes back in its place. Nothing is taken for granted: when his
  * own calls don't account for all that changed during a case, or what they wrote has been changed since, that is a doubt.
- * Returns { text, out, unsure, doubts }: the lines taken out, those that could not be told apart, and why nobody can be sure.
+ * Returns { text, out, unsure, doubts, left }: the lines taken out, those that could not be told apart, why nobody can be sure, and
+ * whether the text may still hold something a case wrote.
  */
 export function withoutRehearsals(snapshot, current, records) {
   const lines = current.split("\n")
@@ -1418,6 +1419,7 @@ export function withoutRehearsals(snapshot, current, records) {
   const unsure = []
   const doubts = []
   const loose = []
+  let built = false
   const count = (list, line) => list.filter((entry) => entry === line).length
   /** Where a run of `before` belongs now: after the nearest line before it that is still there, or before the nearest one after it. */
   const placeOf = (before, at) => {
@@ -1466,6 +1468,8 @@ export function withoutRehearsals(snapshot, current, records) {
           theirs.push(line)
         } else if (by.some((write) => write.kind !== "whole file")) theirs.push(line)
         else if (by.length > 0) asked.push(line)
+        // The shell can write a line its command doesn't show.
+        else if (!sure && record.writes.some((write) => write.kind === "shell")) built = true
       }
       unsure.push(...asked)
       const allTheirs = added.every((line) => !bare(line) || theirs.includes(line))
@@ -1507,7 +1511,10 @@ export function withoutRehearsals(snapshot, current, records) {
     // The planted rule may be there in other words, so anything that is still different needs a look.
     if (lines.join("\n") !== snapshot || unsure.length > 0) doubts.push(`what ${[...new Set(loose)].join(" and ")} wrote isn't known for sure, or was changed since`)
   }
-  return { text: lines.join("\n"), out, unsure, doubts }
+  const text = lines.join("\n")
+  const was = snapshot.split("\n")
+  const left = built || (loose.length > 0 && text !== snapshot) || unsure.some((line) => count(lines, line) > count(was, line))
+  return { text, out, unsure, doubts, left }
 }
 
 const times = (text, line) => text.split("\n").filter((entry) => entry === line).length
@@ -1525,11 +1532,9 @@ function restoreTacit(host, snapshot, records, taken, log) {
   let current
   try { current = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
   const gone = typeof current !== "string"
-  const found = gone ? { text: snapshot.text, out: [], unsure: [], doubts: [] } : withoutRehearsals(snapshot.text, current, records)
+  const found = gone ? { text: snapshot.text, out: [], unsure: [], doubts: [], left: false } : withoutRehearsals(snapshot.text, current, records)
   const { out, unsure, doubts } = found
-  // A turn the gate stopped waiting for may have made any change that is still there.
-  const left = records.some((record) => record.whole === false) && found.text !== snapshot.text
-  const back = found.text.split("\n").filter((line) => taken.includes(line) && !snapshot.text.split("\n").includes(line))
+  const back = found.text.split("\n").filter((line) => taken.has(line) && !snapshot.text.split("\n").includes(line))
   const text = back.length === 0 ? found.text : found.text.split("\n").filter((line) => !back.includes(line)).join("\n")
   if (back.length > 0) {
     out.push(...back)
@@ -1545,7 +1550,8 @@ function restoreTacit(host, snapshot, records, taken, log) {
     } catch (error) { log(`could not keep TACIT's text before the cases' lines came out: ${error?.message ?? error}`) }
   }
   if (text !== current) host.restorePsycheFile("TACIT.md", text, snapshot.mode)
-  const tacit = { text, left, doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
+  // A write that brought a case's line back came from an old reading, so it may also have undone what was put back in its place.
+  const tacit = { text, left: found.left || back.length > 0, out: out.filter(bare), doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
   let now
   // The household may have written to it since, so it is judged by what must not be in it, never by being the same text.
   try { now = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
@@ -1568,13 +1574,15 @@ function tacitKeeper(host, snapshot, log) {
   let records = []
   let stopped = null
   const planted = []
+  const taken = new Set()
   const notes = []
   let doubted = false
   let left = false
   const restore = () => {
-    const restored = restoreTacit(host, base, records, planted, log)
+    const restored = restoreTacit(host, base, records, taken, log)
     if (restored.result.status === "fail") return restored
     planted.push(...restored.tacit.planted)
+    for (const line of restored.tacit.out) taken.add(line)
     doubted ||= restored.tacit.doubted
     left ||= restored.tacit.left
     if (restored.result.status === "warn") notes.push(restored.result.checks[0].detail)
@@ -1602,10 +1610,11 @@ function tacitKeeper(host, snapshot, log) {
       if (last.result.status === "fail") return { ...last, held: true }
       // In doubt, a line that is new since the run began gets no benefit of it when the pushed commits are searched.
       const tacit = { text: last.tacit.text, allowed: (doubted ? snapshot.text : last.tacit.text).split("\n"), planted }
-      // Sync stays paused while a line a case may have written is still in the file.
-      if (stopped) return { ...tacitFailed(stopped), tacit, held: left }
+      // Sync stays paused while something a case wrote may be in the file, or a turn the gate stopped waiting for may still write it.
+      const held = left || records.length > 0
+      if (stopped) return { ...tacitFailed(stopped), tacit, held }
       const result = notes.length > 0 ? { id: "tacit-restored", status: "warn", checks: [check(TACIT_CHECK, false, notes.join("; "))] } : last.result
-      return { result, tacit, held: left }
+      return { result, tacit, held }
     },
   }
 }
