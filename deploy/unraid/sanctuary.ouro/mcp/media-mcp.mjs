@@ -2918,7 +2918,7 @@ async function grabBook(a, found) {
   // Bookshelf judges a copy it is handed by its name, and an indexer's name for a book is often one it can't read.
   const title = bookCopyName(book, found.title ?? "")
   const grabs = async () => ((await bookshelf("/history", { query: { pageSize: 50, sortKey: "date", sortDirection: "descending", bookId: book.id } }))?.records ?? []).filter((h) => h.bookId === book.id && h.eventType === "grabbed")
-  const before = new Set((await grabs()).map((h) => h.id))
+  const earlier = await grabs(), before = new Set(earlier.map((h) => h.id))
   const setAuthor = async (monitored) => bookshelf(`/author/${book.authorId}`, { method: "PUT", body: { ...(await bookshelf(`/author/${book.authorId}`)), monitored } })
   const authorOff = (await bookshelf(`/author/${book.authorId}`)).monitored === false
   let answer, failed, pending
@@ -2937,9 +2937,10 @@ async function grabBook(a, found) {
   const result = { ...about(), title: found.title, changed }
   if (held) return { result: "held", ...result, reasons: pending ? [whyPending(pending)] : rejectionTexts(answer), message: heldBook }
   if (!answer?.approved) {
-    // Bookshelf's downloads list lags its grabs, and until it catches up a second push reads as a refusal.
+    // For 12 hours after a grab Bookshelf refuses another copy that is no better, and its downloads list lags its grabs a little.
     if (rejectionTexts(answer ?? {}).some((reason) => /^recent grab event/iu.test(reason))) {
-      return { result: "already_grabbed", ...result, reasons: rejectionTexts(answer), message: "Bookshelf grabbed this book not long ago, so it took nothing more. Its list of downloads can be a minute behind: call this again the same way then to see how far it is." }
+      const at = earlier[0]?.date, behind = Date.now() - Date.parse(at) < 120_000
+      return { result: "already_grabbed", ...about(), changed, grabbed_at: at ?? null, message: `Bookshelf grabbed a copy of this book ${behind ? "moments ago, which may not be the one you asked for now. Its list of downloads can be a minute behind: call this again the same way then to see how far it is." : "within the last 12 hours, but it isn't in the downloads now, so somebody may have removed it. Until those hours are over, Bookshelf takes no other copy that is no better."} Nothing more was grabbed.` }
     }
     const wanted = authorOff ? ` The book is monitored in Bookshelf, but ${book.authors} isn't, so Bookshelf won't look for a copy by itself.` : " The book stays wanted there, so Bookshelf may find a copy by itself."
     return { result: "rejected_by_bookshelf", ...result, reasons: rejectionTexts(answer ?? {}), message: `Bookshelf didn't take this copy, for those reasons. Nothing was grabbed.${changed.length ? wanted : ""}` }
@@ -2951,7 +2952,7 @@ async function grabBook(a, found) {
     if (Date.now() + GRAB_LOOK.everyMs > until) break
     await new Promise((r) => setTimeout(r, GRAB_LOOK.everyMs))
   }
-  return { result: "not_seen", ...result, not_shown_yet: "Bookshelf's rules allow this copy, but no download of it has shown up, so fetching it may have failed. Call this again with the same title and author in a minute: if it doesn't say already_downloading or already_there, it wasn't taken." }
+  return { result: "not_seen", ...result, not_shown_yet: "Bookshelf's rules allow this copy, but no download of it has shown up, so fetching it may have failed. Call this again with the same title and author in a minute: if it doesn't say already_grabbed, already_downloading or already_there, it wasn't taken." }
 }
 
 export async function mediaReleaseGrab(a) {
