@@ -164,11 +164,13 @@ describe("media MCP: a book copy found on the indexers", () => {
     expect([posts, puts]).toEqual([[], []])
   })
 
-  it("says why when Bookshelf refuses the copy, or when no download shows up", async () => {
+  it("says why when Bookshelf refuses the copy, has only just grabbed one, or shows no download", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "Date"] })
     try {
       answer = { approved: false, temporarilyRejected: false, rejections: ["PDF is not wanted in profile"] }
       expect(await take()).toMatchObject({ result: "rejected_by_bookshelf", reasons: ["PDF is not wanted in profile"] })
+      answer = { approved: false, temporarilyRejected: false, rejections: ["Recent grab event in history already meets cutoff: EPUB v1"] }
+      expect(await take()).toMatchObject({ result: "already_grabbed" })
       answer = { approved: true }; fetched = false
       const waiting = take()
       await vi.advanceTimersByTimeAsync(120_000)

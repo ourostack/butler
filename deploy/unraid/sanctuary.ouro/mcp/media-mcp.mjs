@@ -2937,6 +2937,10 @@ async function grabBook(a, found) {
   const result = { ...about(), title: found.title, changed }
   if (held) return { result: "held", ...result, reasons: pending ? [whyPending(pending)] : rejectionTexts(answer), message: heldBook }
   if (!answer?.approved) {
+    // Bookshelf's downloads list lags its grabs, and until it catches up a second push reads as a refusal.
+    if (rejectionTexts(answer ?? {}).some((reason) => /^recent grab event/iu.test(reason))) {
+      return { result: "already_grabbed", ...result, reasons: rejectionTexts(answer), message: "Bookshelf grabbed this book not long ago, so it took nothing more. Its list of downloads can be a minute behind: call this again the same way then to see how far it is." }
+    }
     const wanted = authorOff ? ` The book is monitored in Bookshelf, but ${book.authors} isn't, so Bookshelf won't look for a copy by itself.` : " The book stays wanted there, so Bookshelf may find a copy by itself."
     return { result: "rejected_by_bookshelf", ...result, reasons: rejectionTexts(answer ?? {}), message: `Bookshelf didn't take this copy, for those reasons. Nothing was grabbed.${changed.length ? wanted : ""}` }
   }
