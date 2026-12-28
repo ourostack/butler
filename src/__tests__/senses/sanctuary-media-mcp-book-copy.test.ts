@@ -55,7 +55,7 @@ describe("media MCP: a book copy found on the indexers", () => {
       if (at === "/rootfolder") return json([{ path: "/books", defaultQualityProfileId: 2, defaultMetadataProfileId: 3 }])
       if (at === "/indexer") return json([{ name: "Tracker (Prowlarr)", fields: [{ name: "baseUrl", value: "http://prowlarr:9696/4/" }] }])
       if (at === "/queue") return json({ records: queue, totalRecords: queue.length })
-      if (at === "/history") return json({ records: fetched ? posts.filter((p) => p.at === "/release/push").map((_, n) => ({ id: 70 + n, bookId: 9, eventType: "grabbed", downloadId: `DL-${n}` })) : [] })
+      if (at === "/history") return json({ records: fetched ? posts.filter((p) => p.at === "/release/push").map((_, n) => ({ id: 70 + n, bookId: 9, eventType: "grabbed", date: "2026-11-02T10:00:00Z", downloadId: `DL-${n}` })) : [] })
       return json({}, 404)
     })
     await load()
@@ -164,11 +164,18 @@ describe("media MCP: a book copy found on the indexers", () => {
     expect([posts, puts]).toEqual([[], []])
   })
 
-  it("says why when Bookshelf refuses the copy, or when no download shows up", async () => {
+  it("says why when Bookshelf refuses the copy, has only just grabbed one, or shows no download", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "Date"] })
     try {
       answer = { approved: false, temporarilyRejected: false, rejections: ["PDF is not wanted in profile"] }
       expect(await take()).toMatchObject({ result: "rejected_by_bookshelf", reasons: ["PDF is not wanted in profile"] })
+      answer = { approved: false, temporarilyRejected: false, rejections: ["Recent grab event in history already meets cutoff: EPUB v1"] }
+      vi.setSystemTime("2026-11-02T10:01:00Z")
+      const again = await take()
+      expect(again).toMatchObject({ result: "already_grabbed", grabbed_at: "2026-11-02T10:00:00Z", message: expect.stringContaining("may not be the one you asked for") })
+      expect(again).not.toHaveProperty("title")
+      vi.setSystemTime("2026-11-02T13:00:00Z")
+      expect(await take()).toMatchObject({ result: "already_grabbed", message: expect.stringContaining("isn't in the downloads now") })
       answer = { approved: true }; fetched = false
       const waiting = take()
       await vi.advanceTimersByTimeAsync(120_000)
