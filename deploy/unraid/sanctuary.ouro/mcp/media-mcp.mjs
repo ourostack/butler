@@ -1289,6 +1289,9 @@ async function resolveTarget(a, titled, matches, passed = []) {
       }
     }
     const called = (r) => dated.some((x) => namesOf(r).includes(normalizeTitle(x.title)))
+    // "Finale of 1923" is as likely the show 1923's, when there is one.
+    const ofShow = dated.find((x) => x.show)?.show
+    const showToo = Boolean(ofShow) && ([...results.filter((r) => r.mediaType === "tv").flatMap(namesOf), ...(await titled().catch(() => [])).filter((c) => c.kind === "series").map((c) => bareTitle(c.title))].includes(ofShow))
     // With one of that very year, requested or not, one a year off isn't it.
     const ofKind = (r) => !a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")
     const thatYear = results.some((r) => ofKind(r) && releasedIn(r) === year && called(r))
@@ -1317,7 +1320,7 @@ async function resolveTarget(a, titled, matches, passed = []) {
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y))) {
       const kind = pick.mediaType === "tv" ? "series" : "movie"
       // One of another year may not be theirs, and saying it's requested would be wrong, so they are asked.
-      const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) ? "request" : null
+      const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (showToo && called(pick)) ? "request" : null
       const nearer = unsure || fits(pick) ? null : await close()
       const listed = !nearer || nearer.some((c) => c.match === "exact" && sameTmdb(c, { kind, tmdb_id: pick.id }))
       const aside = unsure || (!listed && nearer.length)
