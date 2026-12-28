@@ -1105,7 +1105,8 @@ async function resolveTarget(a, titled) {
     }
     // Jellyseerr's own search missed it: try the partial/typo-tolerant library
     // match, and follow its best candidate back to a request by TMDB id.
-    const best = (await titled().catch(() => [])).find((c) => c.tmdb_id)
+    const candidates = await titled().catch(() => [])
+    const best = candidates.find((c) => c.tmdb_id && c.match === "exact") ?? candidates.find((c) => c.tmdb_id && c.match !== "other_year")
     if (best) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
       if (found?.hasRequest) return found
@@ -1124,7 +1125,8 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
   if (again) return again.episode ? statusWithEpisode(again.found, again.episode) : again.found
   const library = once(() => readOnce().catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
   let silent = null
-  let request = await resolveTarget(a, titled).catch((e) => {
+  const requestTitles = once(() => a.title ? libraryMatches({ title: a.title, kind: a.kind }, { library, titled, notes: [] }) : titled())
+  let request = await resolveTarget(a, requestTitles).catch((e) => {
     if (requestedOnly || (!a.title && !a.tmdb_id)) throw e
     silent = e
     return null
@@ -1174,7 +1176,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
   }
   if (!request && silent && !near) throw silent
   if (!request) {
-    const resolution = near ? { library_matches: near, lookup_candidates: [], notes: [] } : a.title ? await titled().then((library) => resolutionOf(library, a.title)).catch(() => null) : null
+    const resolution = near ? { library_matches: near, lookup_candidates: [], notes: [] } : a.title ? await libraryMatches(a, { library, titled, notes }).then((matches) => resolutionOf(matches, a.title)).catch(() => null) : null
     const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.length > 0
     return { found: false, reason: "no_matching_request", ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
@@ -1881,13 +1883,15 @@ async function libraryMatches(a, { library, titled, notes }) {
 
   // People write the year after a title, with or without brackets. Some titles end in one of their own, so that is tried first.
   async function byTitle() {
-    const [, base, year] = String(a.title).match(/^(.*\S)\s*\(?((?:19|20)\d\d)\)?\s*$/u) ?? []
     const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
     const found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
     if (found.some((c) => c.match === "exact")) return found
-    let near = base ? await titledYear(base, Number(year)) : found
-    if (near.some((c) => c.match === "exact") || shorterTitles(a.title).some((x) => x.episode)) return near
-    for (const x of looserTitles(a.title).filter((t) => !t.episode)) {
+    let near = found
+    if (shorterTitles(a.title).some((x) => x.episode)) return near
+    const shorter = allShorter(a.title).filter((t) => !t.episode)
+    const [, base, year] = String(a.title).match(/^(.*\S)\s*\(?((?:19|20)\d\d)\)?\s*$/u) ?? []
+    if (!shorter.length && base) shorter.push({ title: base.replace(/[\s(.-]+$/u, ""), year: Number(year) })
+    for (const x of shorter) {
       const more = await titledYear(x.title, x.year)
       if (more.some((c) => c.match === "exact")) return more
       if (!near.length) near = more
@@ -1895,7 +1899,9 @@ async function libraryMatches(a, { library, titled, notes }) {
     return near
 
     async function titledYear(title, wanted) {
-      return judged(await findLibraryCandidates(title, a.kind, await library()), (c) => bareTitle(c.title) === normalizeTitle(title) && (!wanted || (c.year && sameYear(c.year, wanted))))
+      const found = await findLibraryCandidates(title, a.kind, await library(), { askJellyfin: !silentJellyfin(notes) })
+      const exactYear = wanted && found.some((c) => bareTitle(c.title) === normalizeTitle(title) && c.year === wanted)
+      return judged(found, (c) => bareTitle(c.title) === normalizeTitle(title) && (!wanted || (c.year && (exactYear ? c.year === wanted : sameYear(c.year, wanted)))))
     }
   }
 }

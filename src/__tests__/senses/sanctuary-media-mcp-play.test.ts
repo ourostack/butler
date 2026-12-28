@@ -18,12 +18,13 @@ describe("media MCP: playing what is on the shelf", () => {
   let episodes: any[]
   let changed: string[]
   let hangs: string[]
+  let seerrNeedsWords: boolean
   const show = (id: number, title: string, files: number, over: object = {}) => ({ id, title, tmdbId: 1000 + id, tvdbId: 2000 + id, path: `/media/tv/${title}`, monitored: true, statistics: { episodeFileCount: files, episodeCount: 3, sizeOnDisk: files * 100 }, ...over })
   const film = (id: number, title: string, hasFile: boolean, over = {}) => ({ id, title, tmdbId: 3000 + id, path: `/media/movies/${title}`, monitored: true, isAvailable: true, hasFile, sizeOnDisk: hasFile ? 700 : 0, ...over })
   const inJellyfin = (Id: string, Type: string, Name: string, Tmdb?: number, files = 1, ProductionYear?: number) => ({ Id, Type, Name, files, ProductionYear, ProviderIds: Tmdb ? { Tmdb: String(Tmdb) } : {}, Path: `/media/${Name}`, MediaSources: [{ Size: 500 }] })
 
   beforeEach(async () => {
-    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []; episodes = []; changed = []; hangs = []
+    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []; episodes = []; changed = []; hangs = []; seerrNeedsWords = false
     const path = join(mkdtempSync(join(tmpdir(), "media-play-")), "c.json")
     const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
     writeFileSync(path, JSON.stringify({ jellyseerr: service("seerr"), sonarr: service("sonarr"), radarr: service("radarr"), prowlarr: service("prowlarr"), jellyfin: service("jellyfin"), jellyfinWebUrl: "https://watch.example" }))
@@ -45,7 +46,7 @@ describe("media MCP: playing what is on the shelf", () => {
         return json({ Items: onJellyfin.filter((j) => asked.get("IncludeItemTypes")!.includes(j.Type) && j.Name.toLowerCase().includes(words)).map(given) })
       }
       if (host === "seerr") {
-        if (at === "/search") return json({ results: requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })).concat(alsoFound) })
+        if (at === "/search") return json({ results: requests.filter((r) => !seerrNeedsWords || (r.title ?? "").toLowerCase().includes((asked.get("query") ?? "").toLowerCase())).map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3 } })).concat(alsoFound) })
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
         if (!mine) return json({}, type === "request" ? 404 : 500) // as Jellyseerr says it doesn't know an id
@@ -72,7 +73,7 @@ describe("media MCP: playing what is on the shelf", () => {
   describe("a title with a year (#211)", () => {
     beforeEach(() => {
       onJellyfin = [inJellyfin("show", "Series", "Moss Harbour", 51, 2, 2022), inJellyfin("film", "Movie", "Paper Moth", 52, 1, 2024)]
-      films = [film(7, "The Glass Ferry", true, { year: 2024 }), film(8, "Tin Compass", true, { year: 2024 }), film(9, "Orbit 2049", true, { year: 2017 })]
+      films = [film(7, "The Glass Ferry", true, { year: 2024 }), film(8, "Tin Compass", true, { year: 2024 }), film(9, "Orbit 2024", true, { year: 2017 }), film(10, "Orbit", true, { year: 2024 })]
       shows = [show(1, "The Glass Ferry", 2, { year: 2025 }), show(2, "Copper Lane", 2, { year: 2025 })]
     })
 
@@ -108,11 +109,17 @@ describe("media MCP: playing what is on the shelf", () => {
     it.each([
       ["Copper Lane 2025", "series", 1002],
       ["Tin Compass 2024", "movie", 3008],
-      ["Orbit 2049", "movie", 3009],
+      ["Orbit 2024", "movie", 3009],
       ["The Glass Ferry 2025", "series", 1001],
     ])("%s keeps its exact title and year", async (title, kind, id) => {
       expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { kind, tmdb_id: id }, file: { on_shelf: true } })
       expect(await play({ title })).toMatchObject({ playable: true, kind, tmdb_id: id })
+    })
+
+    it("finds the existing request even when Jellyseerr's title search misses the year", async () => {
+      seerrNeedsWords = true
+      requests = [{ id: 9, title: "Tin Compass", status: 2, type: "movie", media: { tmdbId: 3008, externalServiceId: 8 } }]
+      expect(await mod.mediaRequestStatus({ title: "Tin Compass (2024)" })).toMatchObject({ found: true, request: { id: "jellyseerr:9", radarr_id: 8 }, file: { on_shelf: true } })
     })
   })
 
