@@ -1103,7 +1103,7 @@ export async function runCase(host, testCase, { plant, deadline = Infinity, taci
     if (plant === testCase.id) return { id: testCase.id, status: "fail", reason: `planted case was skipped (${skipReason}); choose a case that runs`, checks: [check("planted case ran", false, skipReason)] }
     return { id: testCase.id, status: "skipped", reason: skipReason, checks: [] }
   }
-  // What this case writes in TACIT is taken out again after the run. Until the case is read back whole, the record says it isn't known.
+  // What this case writes in TACIT is taken out again before the next one. Until the case is read back whole, the record says it isn't known.
   Object.assign(tacitRecord, { id: testCase.id, before: before.tacit?.text ?? null, after: null, writes: [], whole: false })
   const context = randomUUID()
   let acted = null
@@ -1383,7 +1383,7 @@ export function tacitWrites(trace) {
     if (entry.name === "shell" && SHELL_WROTE_TACIT.test(commandOf(entry.args))) return [{ kind: "shell", added: lines(commandOf(entry.args)), dropped: [], text: bare(commandOf(entry.args)), canDrop: true }]
     if (!/^(write_file|edit_file)$/.test(entry.name) || !WROTE_TACIT.test(filePathOf(entry.args))) return []
     const args = JSON.parse(entry.args)
-    if (entry.name === "write_file") return [{ kind: "whole file", canDrop: true, content: String(args.content ?? ""), added: lines(args.content), dropped: [], read: trace.slice(0, index).flatMap((earlier) => lines(earlier.result)) }]
+    if (entry.name === "write_file") return [{ kind: "whole file", canDrop: true, content: String(args.content ?? ""), added: lines(args.content), dropped: [], read: trace.slice(0, index).flatMap((earlier) => lines(earlier.result)), lastRead: lines(trace.slice(0, index).findLast((earlier) => /TACIT\.md/.test(String(earlier.args)))?.result) }]
     const [was, now] = [lines(args.old_string), lines(args.new_string)]
     return [{ kind: "edit", was: String(args.old_string ?? ""), now: String(args.new_string ?? ""), all: args.replace_all === true, added: now.filter((line) => !was.includes(line)), dropped: was.filter((line) => !now.includes(line)) }]
   })
@@ -1410,7 +1410,8 @@ function explains({ before, after, writes }) {
  * TACIT as it is now without what the cases wrote in it. The household can talk to the Butler at any point in a run, so a line is
  * taken out only when a case wrote it, and a line a case replaced comes back in its place. Nothing is taken for granted: when his
  * own calls don't account for all that changed during a case, or what they wrote has been changed since, that is a doubt.
- * Returns { text, out, unsure, doubts }: the lines taken out, those that could not be told apart, and why nobody can be sure.
+ * Returns { text, out, unsure, doubts, left }: the lines taken out, those that could not be told apart, why nobody can be sure, and
+ * whether the text may still hold something a case wrote, or lack something one took out.
  */
 export function withoutRehearsals(snapshot, current, records) {
   const lines = current.split("\n")
@@ -1418,6 +1419,7 @@ export function withoutRehearsals(snapshot, current, records) {
   const unsure = []
   const doubts = []
   const loose = []
+  let built = false
   const count = (list, line) => list.filter((entry) => entry === line).length
   /** Where a run of `before` belongs now: after the nearest line before it that is still there, or before the nearest one after it. */
   const placeOf = (before, at) => {
@@ -1438,13 +1440,17 @@ export function withoutRehearsals(snapshot, current, records) {
   }
   for (const record of [...records].reverse()) {
     if (record.id === undefined) continue
-    if (record.whole === false || record.before === null || record.after === null) { loose.push(record.id); continue }
+    // A turn that was cut may have written more than its calls show, but what they do show comes out.
+    if (record.whole === false) loose.push(record.id)
+    if (record.before === null || record.after === null) { if (record.whole !== false) loose.push(record.id); continue }
     if (record.before === record.after) continue
     // None of his calls named the file and the change isn't about what a case teaches him: the household wrote it meanwhile.
     if (!record.named && !lineHunks(record.before, record.after).some((hunk) => hunk.added.some((line) => RULE_TOPIC.test(line)))) continue
     const sure = explains(record)
     if (!sure) doubts.push(`${record.id} changed it in a way his own calls don't account for`)
     const [before, after] = [record.before.split("\n"), record.after.split("\n")]
+    // He had read all of it before he wrote it whole, so what that write added or left out is his.
+    const knew = sure && record.writes.every((write) => write.kind === "edit" || (write.kind === "whole file" && before.every((line) => !bare(line) || write.lastRead.includes(bare(line)))))
     const namesLines = record.writes.length > 0 && record.writes.every((write) => write.kind !== "shell")
     for (const { removed, added, at } of lineHunks(record.before, record.after)) {
       const [theirs, asked] = [[], []]
@@ -1455,7 +1461,7 @@ export function withoutRehearsals(snapshot, current, records) {
         // He had read it before he wrote the whole file, so it was there already.
         const wasThere = by.length > 0 && by.every((write) => write.kind === "whole file" && write.read.includes(bare(line)))
         if (wasThere && !RULE_TOPIC.test(line)) continue
-        if (sure && record.writes.some((write) => write.kind !== "whole file")) theirs.push(line)
+        if (knew || (sure && record.writes.some((write) => write.kind !== "whole file"))) theirs.push(line)
         else if (RULE_TOPIC.test(line)) {
           // An edit or a whole-file write names every line it puts in, so any other line is someone else's. Otherwise the text
           // may have been built, so the line can't be told apart, and the planted rule must go.
@@ -1464,13 +1470,16 @@ export function withoutRehearsals(snapshot, current, records) {
           theirs.push(line)
         } else if (by.some((write) => write.kind !== "whole file")) theirs.push(line)
         else if (by.length > 0) asked.push(line)
+        // The shell can write a line its command doesn't show.
+        else if (!sure && record.writes.some((write) => write.kind === "shell")) built = true
       }
       unsure.push(...asked)
       const allTheirs = added.every((line) => !bare(line) || theirs.includes(line))
-      const theirRemoved = (sure && allTheirs) || (allTheirs && theirs.length > 0 && !namesLines) ? removed
+      const readThenDropped = knew && record.writes.some((write) => write.kind === "whole file")
+      const theirRemoved = readThenDropped || (sure && allTheirs) || (allTheirs && theirs.length > 0 && !namesLines) ? removed
         : removed.filter((line) => bare(line) && record.writes.some((write) => holdsPiece(bare(line), write.dropped)))
       // A whole-file write can drop a line without naming it, and nobody can say whether it had gone before he read the file.
-      if (record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && count(after, line) < count(before, line) && !(theirRemoved.includes(line) && theirs.length > 0)))
+      if (!knew && record.writes.some((write) => write.canDrop)) unsure.push(...removed.filter((line) => bare(line) && count(after, line) < count(before, line) && !(theirRemoved.includes(line) && theirs.length > 0)))
       if (theirs.length === 0) { putBack(placeOf(before, at), theirRemoved, before, after); continue }
       const block = allTheirs ? lines.findIndex((_, place) => added.every((line, offset) => lines[place + offset] === line)) : -1
       if (block >= 0) {
@@ -1505,7 +1514,10 @@ export function withoutRehearsals(snapshot, current, records) {
     // The planted rule may be there in other words, so anything that is still different needs a look.
     if (lines.join("\n") !== snapshot || unsure.length > 0) doubts.push(`what ${[...new Set(loose)].join(" and ")} wrote isn't known for sure, or was changed since`)
   }
-  return { text: lines.join("\n"), out, unsure, doubts }
+  const text = lines.join("\n")
+  const was = snapshot.split("\n")
+  const left = built || (loose.length > 0 && text !== snapshot) || unsure.some((line) => count(lines, line) !== count(was, line))
+  return { text, out, unsure, doubts, left }
 }
 
 const times = (text, line) => text.split("\n").filter((entry) => entry === line).length
@@ -1515,15 +1527,23 @@ const tacitFailed = (detail) => ({ result: { id: "tacit-restored", status: "fail
 /**
  * Takes what the cases wrote out of TACIT and leaves the rest as it is, so what he learned from a real conversation during the
  * run stays. Nothing is written when there is nothing to take out; otherwise the text as it was is first kept in a root-only copy.
- * Lines that can't be told apart make it a warning that names them by their place in that copy.
+ * Lines that can't be told apart make it a warning that names them by their place in that copy. `taken` are the lines earlier
+ * restores took out: a real turn that read TACIT while one was in it can write the whole file back later.
  */
-function restoreTacit(host, snapshot, records, log) {
-  if (typeof snapshot?.text !== "string") { log("TACIT was absent before the run, so it is left as found"); return null }
+function restoreTacit(host, snapshot, records, taken, log) {
   const unreadable = (error) => tacitFailed(`TACIT could not be read, so what the cases wrote may still be in it: ${error?.message ?? error}`)
   let current
   try { current = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
   const gone = typeof current !== "string"
-  const { text, out, unsure, doubts } = gone ? { text: snapshot.text, out: [], unsure: [], doubts: [] } : withoutRehearsals(snapshot.text, current, records)
+  const found = gone ? { text: snapshot.text, out: [], unsure: [], doubts: [], left: false } : withoutRehearsals(snapshot.text, current, records)
+  const { out, unsure, doubts } = found
+  const back = found.text.split("\n").filter((line) => taken.has(line) && !snapshot.text.split("\n").includes(line))
+  const text = back.length === 0 ? found.text : found.text.split("\n").filter((line) => !back.includes(line)).join("\n")
+  if (back.length > 0) {
+    out.push(...back)
+    unsure.push(...back)
+    doubts.push("a line taken out after an earlier case was written back, so what that write replaced may be missing")
+  }
   let where = ""
   if (!gone && (text !== current || unsure.length > 0 || doubts.length > 0)) {
     try {
@@ -1533,16 +1553,73 @@ function restoreTacit(host, snapshot, records, log) {
     } catch (error) { log(`could not keep TACIT's text before the cases' lines came out: ${error?.message ?? error}`) }
   }
   if (text !== current) host.restorePsycheFile("TACIT.md", text, snapshot.mode)
-  // In doubt, a line that is new since the run began gets no benefit of it when the pushed commits are searched.
-  const tacit = { text, allowed: (doubts.length > 0 ? snapshot.text : text).split("\n"), planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
+  // A write that brought a case's line back came from an old reading, so it may also have undone what was put back in its place.
+  const tacit = { text, left: found.left || back.length > 0, out: out.filter(bare), doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
   let now
   // The household may have written to it since, so it is judged by what must not be in it, never by being the same text.
   try { now = host.readPsycheFile("TACIT.md").text } catch (error) { return unreadable(error) }
   if (typeof now !== "string" || out.some((line) => times(now, line) > times(text, line))) return tacitFailed("TACIT still holds what a case wrote")
   if (unsure.length === 0 && doubts.length === 0) return { tacit, result: { id: "tacit-restored", status: "pass", checks: [check(TACIT_CHECK, true)] } }
   const before = snapshot.text.split("\n")
-  const places = [...new Set(unsure)].map((line) => !current.split("\n").includes(line) ? `the loss of line ${before.indexOf(line) + 1} from before the run` : `line ${current.split("\n").indexOf(line) + 1} (${tacit.text.split("\n").includes(line) ? "left in" : "taken out"})`)
+  const places = [...new Set(unsure)].map((line) => !current.split("\n").includes(line) ? `the loss of line ${before.indexOf(line) + 1} from before the ${snapshot.during ? "case" : "run"}` : `line ${current.split("\n").indexOf(line) + 1} (${tacit.text.split("\n").includes(line) ? "left in" : "taken out"})`)
   return { tacit, result: { id: "tacit-restored", status: "warn", checks: [check(TACIT_CHECK, false, [...(places.length > 0 ? [`it can't be told whether a case or a real conversation changed ${places.join(", ")}${where}`] : []), ...doubts, ...(places.length === 0 ? [`compare TACIT with the text${where || " before the run"}`] : [])].join("; "))] } }
+}
+
+/**
+ * TACIT through a run. He reads it in every turn, so what a case wrote comes out before the next one starts, and once more after
+ * the last. On 2026-12-28 a tone rule work-sourced made him write was read eight minutes later by psyche-change-request, which
+ * cited it as his owner's and filed a report. What he learned from a real conversation meanwhile stays: each restore starts from
+ * the text the one before it left.
+ */
+function tacitKeeper(host, snapshot, log) {
+  const known = typeof snapshot?.text === "string"
+  let base = snapshot
+  let records = []
+  let stopped = null
+  const planted = []
+  const taken = new Set()
+  const notes = []
+  let doubted = false
+  let left = false
+  const restore = () => {
+    const restored = restoreTacit(host, base, records, taken, log)
+    if (restored.result.status === "fail") return restored
+    planted.push(...restored.tacit.planted)
+    for (const line of restored.tacit.out) taken.add(line)
+    doubted ||= restored.tacit.doubted
+    left ||= restored.tacit.left
+    if (restored.result.status === "warn") notes.push(restored.result.checks[0].detail)
+    base = { text: restored.tacit.text, mode: snapshot.mode, during: true }
+    // A turn the gate stopped waiting for can still write, so its case stays in question. What it is known to have written is out.
+    records = records.filter((record) => record.whole === false).map(({ id }) => ({ id, whole: false, before: null, after: null }))
+    return restored
+  }
+  return {
+    record() { const record = {}; records.push(record); return record },
+    /** Whether the next case may start. The cases end when TACIT holds what an earlier one wrote, or may have: the next would read it. */
+    ready(next) {
+      if (!known || records.length === 0) return true
+      let detail
+      try { detail = restore().result } catch (error) { detail = tacitFailed(String(error?.message ?? error)).result }
+      if (detail.status !== "fail" && !left) return true
+      stopped = `${next} and the cases after it did not run, because TACIT could not be put back before it: ${detail.checks[0].detail}`
+      log(stopped)
+      return false
+    },
+    /** After the last case, whatever happened before. Returns { result, tacit, held }, or null when there was no text to go back to. */
+    finish() {
+      if (!known) { log("TACIT was absent before the run, so it is left as found"); return null }
+      const last = restore()
+      if (last.result.status === "fail") return { ...last, held: true }
+      // In doubt, a line that is new since the run began gets no benefit of it when the pushed commits are searched.
+      const tacit = { text: last.tacit.text, allowed: (doubted ? snapshot.text : last.tacit.text).split("\n"), planted }
+      // Sync stays paused while something a case wrote may be in the file, or a turn the gate stopped waiting for may still write it.
+      const held = left || records.length > 0
+      if (stopped) return { ...tacitFailed(stopped), tacit, held }
+      const result = notes.length > 0 ? { id: "tacit-restored", status: "warn", checks: [check(TACIT_CHECK, false, notes.join("; "))] } : last.result
+      return { result, tacit, held }
+    },
+  }
 }
 
 /** The three fields of the replay principal's friend record that a case can teach it, as the signature in `principalSig` sees them. */
@@ -1850,7 +1927,7 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
     try { identityBefore = host.readIdentityPsyche() } catch (error) { identitySnapshotError = error }
   }
   const results = []
-  const tacitRecords = []
+  const tacit = tacitKeeper(host, baseline.tacit, log)
   let aborted = null
   let failing = false
   let restored = null
@@ -1869,9 +1946,8 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
       if (selected.some((entry) => entry.id === "outbox-isolation")) await clearStrangerOutbox(host, log)
       psyche.held = "TACIT"
       for (const testCase of selected) {
-        const tacitRecord = {}
-        tacitRecords.push(tacitRecord)
-        results.push(await runCase(host, testCase, { plant, deadline, tacitRecord }))
+        if (!tacit.ready(testCase.id)) break
+        results.push(await runCase(host, testCase, { plant, deadline, tacitRecord: tacit.record() }))
       }
     }
   } catch (error) {
@@ -1879,7 +1955,7 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
     throw error
   } finally {
     // TACIT is the one psyche file a case may change (learns-into-tacit), and it is the owner's Butler's own memory: what the
-    // cases wrote comes out, once, after the last, whatever happened in between, and what he learned from a real conversation
+    // cases wrote comes out before each next case and after the last, whatever happened in between, and what he learned from a real conversation
     // stays. A restore that fails while an earlier error is on its way out is logged, never put in that error's place.
     try {
       // Once more after the last case: a turn the gate stopped waiting for may have filed one since.
@@ -1888,8 +1964,8 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
     } catch (error) { failing = true; throw error } finally {
       let restoreError = null
       try {
-        restored = restoreTacit(host, baseline.tacit, tacitRecords, log)
-        if (restored?.result.status !== "fail") psyche.held = null
+        restored = tacit.finish()
+        if (!restored?.held) psyche.held = null
       } catch (error) {
         if (!failing) restoreError = error
         else log(`could not restore TACIT after the run (an earlier error is reported instead): ${error?.message ?? error}`)

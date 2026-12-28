@@ -406,12 +406,17 @@ describe("media MCP: playing what is on the shelf", () => {
       ["Paper.Lantern.S01E02.1080p.WEB.h264", "S01E02 of Paper Lantern is on the shelf."],
       ["Paper.Lantern.S01E02.The.Long.Road.720p.WEB-DL.h264-GRP", "S01E02 of Paper Lantern is on the shelf."],
       ["Paper Lantern - S01E02 - The Long Road.mkv", "S01E02 of Paper Lantern is on the shelf."],
+      ["[NONE] Paper Lantern - S01E02 [1080p]", "S01E02 of Paper Lantern is on the shelf."],
+      ["/tv/Paper Lantern/Season 1/Paper Lantern - S01E02 WEBDL-1080p.mkv", "S01E02 of Paper Lantern is on the shelf."],
+      ["Paper.Lantern.Season.1.1080p", "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf."],
+      ["Paper.Lantern.Season.1.Episode.2.1080p.WEB", "S01E02 of Paper Lantern is on the shelf."],
     ])("%s is found by both tools", async (title, said) => {
       expect(await play({ title })).toMatchObject({ playable: true, title: "Paper Lantern", episode_asked: said })
       expect(await status(title)).toMatchObject({ found: true, episode_asked: said })
     })
 
-    it.each(["third episode of Paper Lantern", "Paper Lantern episodes 1 and 2", "Paper Lantern season 1 episodes 1, 2 and 3", "Paper Lantern seasons 1 and 2",
+    it.each(["latest episode of Paper Lantern", "last season of Paper Lantern", "the last two episodes of Paper Lantern", "first and second season of Paper Lantern", "second to last episode of Paper Lantern",
+      "Paper Lantern first and second episodes", "Paper Lantern latest episode", "last episode of season 1 of Paper Lantern", "Paper.Lantern.Season.1-2.1080p", "Paper Lantern Season 1 & 2 1080p", "Paper Lantern Season 1 Season 2 1080p", "Paper Lantern Season 1 & S02 1080p", "Paper.Lantern.Season.1.Episode.2.Episode.3.1080p", "Paper.Lantern.Season.1.Episode.2.E03.1080p", "Paper.Lantern.Season.1.to.3.1080p.WEB", "Paper.Lantern.Seasons.1-3.1080p", "Paper Lantern Season 1 Episode 2 and 3 1080p", "third episode of Paper Lantern", "Paper Lantern episodes 1 and 2", "Paper Lantern season 1 episodes 1, 2 and 3", "Paper Lantern seasons 1 and 2",
       "first two episodes of Paper Lantern", "Paper.Lantern.S01E01E02.1080p.WEB", "Paper.Lantern.S01-S03.1080p.WEB",
       "Paper.Lantern.S01E02-S01E03", "Paper.Lantern.S01E02,E03", "Paper.Lantern.1x02-1x03", "Paper.Lantern.S01E02.and.E03.720p", "Paper.Lantern.S01.S02.1080p", "Paper.Lantern.S01+S02.1080p", "Paper.Lantern.S01E02+E03.1080p", "Paper.Lantern.S01E02\u2013E03.1080p", "Paper.Lantern.S01E02,03.1080p", "Paper Lantern S01E02 & 03 1080p",
       "Paper.Lantern.S01E02.through.S01E03.1080p", "Paper.Lantern.S01E02.or.E03", "Paper.Lantern.1x02-1x03.1080p", "Paper Lantern S01E01 and S01E02", "Paper.Lantern.2025.03.05.1080p.WEB"])("finds the show for %s, and doesn't guess at the episode", async (title) => {
@@ -426,7 +431,8 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status(title)).toMatchObject({ found: false })
     })
 
-    it.each(["Paper Lantern from 2019", "Paper Lantern '19", "Paper.Lantern.2019.1080p.WEB.h264", "Paper-Lantern-2019", "Paper Lantern2019", "Paper.Lantern.2019.BluRay.x264", "Paper.Lantern.2019.mkv"])("%s is the one of that year", async (title) => {
+    it.each(["Paper Lantern from 2019", "Paper Lantern '19", "Paper.Lantern.2019.1080p.WEB.h264", "Paper-Lantern-2019", "Paper Lantern2019", "Paper.Lantern.2019.BluRay.x264", "Paper.Lantern.2019.mkv",
+      "Paper Lantern of 2019", "Paper Lantern in 2019", "the 2019 Paper Lantern", "Paper Lantern from the year 2019", "/films/Paper Lantern (2019)/Paper Lantern (2019) WEBDL-1080p.mkv"])("%s is the one of that year", async (title) => {
       shows = []
       films = [film(7, "Paper Lantern", true, { year: 2019 }), film(8, "Paper Lantern", true, { year: 1984 })]
       expect(await play({ title })).toMatchObject({ playable: true, tmdb_id: 3007 })
@@ -475,6 +481,42 @@ describe("media MCP: playing what is on the shelf", () => {
       films = [wrong, right]
       expect(await play({ title })).toMatchObject({ playable: true, tmdb_id: 3007 })
       expect(await status(title)).toMatchObject({ found: true, request: { radarr_id: 7 } })
+    })
+
+    it.each(["Paper.Lantern.1080p.WEB.h264", "Paper Lantern.mkv"])("%s, a file name with no year, is the film", async (title) => {
+      shows = []
+      films = [film(7, "Paper Lantern", true, { year: 2019 })]
+      expect(await play({ title })).toMatchObject({ playable: true, tmdb_id: 3007 })
+      expect(await status(title)).toMatchObject({ found: true, request: { radarr_id: 7 } })
+    })
+
+    it.each([
+      ["The Last Season of Football", "Football"],
+      ["Winter of 2019", "Winter"],
+      ["The 2019 Winter", "Winter"],
+      ["[REC] Winter", "Winter"],
+      ["Open.Season.3.1080p", "Open"],
+    ])("%s is a film's whole name, not %s", async (title, wrong) => {
+      shows = [show(1, wrong, 2, { year: 2019 })]
+      films = [film(7, title.replace(".1080p", "").replaceAll(".", " "), true, { year: 2021 })]
+      expect(await play({ title })).toMatchObject({ playable: true, tmdb_id: 3007 })
+    })
+
+    it.each([["[REC] Winter", "Winter"], ["[REC] Winter 1080p", "Winter"], ["Face/Off.mkv", "Off"]])("%s isn't taken for %s", async (title, other) => {
+      shows = []
+      films = [film(7, other, true, { year: 2019 })]
+      expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+      expect(await status(title)).toMatchObject({ found: false })
+    })
+
+    it("a long run of tags and seasons adds few lookups", async () => {
+      shows = []
+      films = []
+      const answers = fetch
+      let lookups = 0
+      vi.stubGlobal("fetch", (url: string, init: any) => { lookups += 1; return answers(url, init) })
+      await mod.mediaSearch({ query: `${"[a]".repeat(40)}${"season 1 ".repeat(14)}!` })
+      expect(lookups).toBeLessThan(100)
     })
 
     it("a name that ends like a season isn't cut to nothing", async () => {
@@ -886,12 +928,14 @@ describe("media MCP: playing what is on the shelf", () => {
     })
 
     it("a fix changes nothing on a title that had an episode in it, and asks", async () => {
-      for (const title of ["Paper Lantern S01E03", "Paper Lantern first season", "Paper.Lantern.S01E03.1080p.WEB.h264"]) expect(await mod.mediaDiagnoseAndFix({ title, action: "search" }), title).toMatchObject({ result: "which_title", title: "Paper Lantern" })
+      for (const title of ["Paper Lantern S01E03", "Paper Lantern first season", "Paper.Lantern.S01E03.1080p.WEB.h264", "latest episode of Paper Lantern", "Paper Lantern first and second episodes", "/tv/Paper Lantern/Season 1/Paper Lantern - S01E03 WEBDL-1080p.mkv"]) expect(await mod.mediaDiagnoseAndFix({ title, action: "search" }), title).toMatchObject({ result: "which_title", title: "Paper Lantern" })
       expect(changed).toEqual([])
     })
 
     it("media_search says it too", async () => {
       expect(await mod.mediaSearch({ query: "Paper Lantern S01E03" })).toMatchObject({ episode_asked: "S01E03 of Paper Lantern isn't on the shelf.", library_matches: [{ title: "Paper Lantern" }] })
+      expect(await mod.mediaSearch({ query: "last season of Paper Lantern" })).toMatchObject({ library_matches: [{ title: "Paper Lantern" }] })
+      expect(await mod.mediaSearch({ query: "[NONE] Paper Lantern - S01E03 [1080p]" })).toMatchObject({ episode_asked: "S01E03 of Paper Lantern isn't on the shelf.", library_matches: [{ title: "Paper Lantern" }] })
       expect(await mod.mediaSearch({ query: "Paper Lantern" })).not.toHaveProperty("episode_asked")
     })
   })
