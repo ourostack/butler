@@ -798,6 +798,8 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await play({ title: "Lantrn Road 2049" })).toMatchObject({ playable: true, title: "Lantern Road 2049" })
         films = [film(7, "Lantern Road", true, { year: 2025 }), film(8, "Lantern Road", true, { year: 1990 })]; requests = [{ ...road, releaseDate: "2025-01-01" }]
         expect(await play({ title: "Lantrn Road 2025" })).toMatchObject({ playable: true, tmdb_id: 3007 })
+        films = [films[1]]; requests = [{ ...road, media: { tmdbId: 3008, externalServiceId: 8 }, releaseDate: "1990-01-01" }]
+        expect(await play({ title: "Lantrn Road 2025" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3008 }] })
       })
 
       it("one that Jellyseerr knows and nobody requested doesn't make him ask", async () => {

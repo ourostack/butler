@@ -1625,13 +1625,15 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     // Only its spelling comes close.
     const loose = (names, by = readings) => names.length > 0 && names.every((n) => by.every((t) => [null, "fuzzy"].includes(matchKind(t, n)) && unspaced(t) !== unspaced(n)))
     // Then it's only the one when it differs by slips alone, no other title is exactly what they said, and none here or requested is as close.
-    const slipFor = async (names, from, isIt) => {
+    const slipFor = async (names, it, isIt) => {
       if (!names.some((n) => readings.some((t) => onlySlips(t, n)))) return false
       // "Harbor 2049" is a slip for Harbour 2049, whatever is called Harbor: nothing shorter is compared than what it fits best.
       const most = gap(names, readings), by = readings.slice(0, readings.findIndex((t) => gap(names, [t]) === most) + 1)
       const asClose = (theirs) => (theirs.some((n) => by.some((t) => matchKind(t, n))) && !loose(theirs, by)) || gap(theirs, by) <= most
-      // With the year they gave, one of another year is no rival.
-      const rival = (c) => !isIt(c) && !(year && from && yearFits({ kind: c.kind, year: from }, year) && c.year && !yearFits(c, year))
+      // A number in the name it fits best is the title's own. Otherwise it's the year they gave: this has to be of that year, and one of another year is no rival.
+      const dated = by.length > 1 && year && it.year
+      if (dated && !yearFits(it, year)) return false
+      const rival = (c) => !isIt(c) && !(dated && c.year && !yearFits(c, year))
       if ((await close()).some((c) => rival(c) && (c.match === "other_name" || asClose([c.title])))) return false
       for (const r of results.filter((x) => ["movie", "tv"].includes(x.mediaType) && ofKind(x) && spelledAs(x).length && rival({ kind: kindOf(x), tmdb_id: x.id, title: x.title ?? x.name, year: releasedIn(x) }))) {
         if (spelledAs(r).some((n) => by.some((t) => unspaced(t) === unspaced(n)))) return false
@@ -1644,7 +1646,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       const kind = kindOf(pick)
       // One of another year may not be theirs, and saying it's requested would be wrong, so they are asked.
       const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (called(pick) && await showToo()) || (veryName.length && !veryName.includes(pick)) ? "request" : null
-      const guessed = !unsure && fits(pick) && loose(spelledAs(pick)) && !(await slipFor(spelledAs(pick), releasedIn(pick), (c) => same(pick, c)))
+      const guessed = !unsure && fits(pick) && loose(spelledAs(pick)) && !(await slipFor(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c)))
       // "Oats" fits nothing word by word, so a request its search gives may not be the closest.
       const nearly = unsure || fits(pick) || (await close()).length ? [] : await nearest()
       if (nearly.length) passed.push(...nearly.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))))
@@ -1669,7 +1671,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const itsName = (c) => !veryName.length || isNamed([bareTitle(c.title)]) || passed.veryName.some((v) => sameTmdb(v, c))
     if (best && itsName(best) && (best.match === "exact" || passed.every((p) => sameTmdb(p, best)))) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
-      const sure = !loose([best.title]) || await slipFor([best.title], best.year, (c) => sameTmdb(c, best))
+      const sure = !loose([best.title]) || await slipFor([best.title], best, (c) => sameTmdb(c, best))
       if (found?.hasRequest && sure) return found
       if (found?.hasRequest && !passed.length) passed.push({ kind: best.kind, title: best.title, tmdb_id: best.tmdb_id, match: "request" })
     }
