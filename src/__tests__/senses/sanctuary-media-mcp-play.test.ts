@@ -758,6 +758,23 @@ describe("media MCP: playing what is on the shelf", () => {
       expect((await play({ title })).playable).toBe(false)
     })
 
+    it.each(["the 2015 Copper Lane 1x01-1x02", "the 2015 Copper Lane season 1 1x02", "Copper Lane 1x02 season finale", "finale of Copper Lane 1x02"])("%s is Copper Lane", async (title) => {
+      shows = [show(1, "Copper Lane", 2, { year: 2015 })]
+      expect(await play({ title })).toMatchObject({ playable: true, title: "Copper Lane" })
+    })
+
+    it.each([["finale of 1923", "The Finale"], ["season finale of 1923", "Season Finale"], ["last episode of 1923", "The Last Episode"]])("%s is of the show 1923, though %s is there", async (title, other) => {
+      shows = [show(1, "1923", 2, { year: 2022 }), show(2, other, 2, { year: 2015 })]
+      expect(await play({ title })).toMatchObject({ playable: true, title: "1923" })
+    })
+
+    it("a finale of a year that is also a show's name is asked about", async () => {
+      shows = [show(1, "2015", 2, { year: 2020 }), show(2, "Finale", 2, { year: 2015 })]
+      const answer = await play({ title: "finale of 2015" })
+      expect(answer).toMatchObject({ playable: false, reason: "which_title" })
+      expect(answer.candidates.map((c: { title: string }) => c.title).sort()).toEqual(["2015", "Finale"])
+    })
+
     it("a film named like an episode is found by its path", async () => {
       shows = []
       films = [film(7, "4x4", true, { year: 2015 })]

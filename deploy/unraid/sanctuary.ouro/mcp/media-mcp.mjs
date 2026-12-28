@@ -526,7 +526,7 @@ const TAGGED_EPISODE = new RegExp(`[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-
 // "[NONE] Copper Lane - 03 [1080p]" counts its episodes without a season.
 const NUMBERED = new RegExp(`^(.+?)\\s+-\\s+(\\d{1,4})(?:v\\d)?(?=\\s*(?:$|[[(])|${VIDEO})`, "iu")
 const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
-const NAME_LIKE = /\b\d{1,2}x\d{1,3}\b/iu // "4x4" next to another episode is likely the title's own: "Extreme 4x4 season finale"
+const NAME_LIKE = /\b(\d{1,2})x\1\b/iu // "4x4" next to another episode is likely the title's own: "Extreme 4x4 season finale"
 const spaced = (text) => (/\s/u.test(text) ? text : text.replace(/[._]+/gu, " "))
 
 // The name at the end of a path. When a file's own name gives no episode, its folder's comes next if that is a season's or
@@ -563,8 +563,9 @@ function loosestTitles(query, withEpisode = true) {
   // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
   const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
   if (some !== text) {
-    // Only a year left: "The Finale of 2015" may be The Finale, and "latest episode of 1923" is of 1923.
-    return [as(some, "episodes"), ...(/^(?:the\s+)?\d{4}$/iu.test(some) ? ofYear : []),
+    // Only a year left: "The Finale of 2015" may be The Finale, and "latest episode of 1923" is of the show 1923.
+    const [, show] = /^(?:the\s+)?(\d{4})$/iu.exec(some) ?? []
+    return [as(some, "episodes"), ...(show ? ofYear.map((x) => ({ ...x, show })) : []),
       ...allShorter(some).map((x) => ({ ...x, episode: true, cut: "episodes", unsure: x.unsure || NAME_LIKE.test(x.cut) }))]
   }
   const [, first, latest, rest] = SOME_AROUND.exec(text) ?? []
@@ -2093,7 +2094,10 @@ async function libraryMatches(a, { library, titled, notes }) {
     if (near.some((c) => c.match === "exact")) return near
     for (const x of looserTitles(a.title).filter((t) => !t.episode)) {
       const more = (await titledYear(x.title, x.year)).map((c) => (x.unsure && c.match === "exact" ? { ...c, match: "token" } : c))
-      if (more.some((c) => c.match === "exact")) return more
+      const exact = more.some((c) => c.match === "exact")
+      const shows = x.show && more.length ? (await titledYear(x.show, null)).filter((c) => c.kind === "series" && c.match === "exact") : []
+      if (shows.length && !exact) continue
+      if (exact) return shows.length ? [...more, ...shows].map((c) => ({ ...c, match: "token" })) : more
       if (!near.length) near = more
     }
     return near
