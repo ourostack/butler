@@ -119,6 +119,27 @@ describe("the Butler's tools", () => {
     }
   })
 
+  it("name every saved key and password for the harness to hide, and hold output back when the file can't be read", () => {
+    const agentRoot = fs.mkdtempSync(path.join(os.tmpdir(), "butler-keys-"))
+    onTestFinished(() => { fs.rmSync(agentRoot, { recursive: true, force: true }) })
+    const file = path.join(agentRoot, "mcp/media-credentials.json")
+    const named = () => product.tools!.hiddenValues!({ agentName: "butler", agentRoot })
+    expect(named()).toEqual([])
+    fs.mkdirSync(path.dirname(file))
+    fs.writeFileSync(file, "null")
+    expect(named()).toEqual([])
+    fs.writeFileSync(file, JSON.stringify({
+      unmanic: { url: "http://media.lan:8888/" }, radarr: null, lidarr: { url: "not an address", apiKey: "" },
+      sonarr: { url: "http://owner:h%40sh&+%@127.0.0.1:8989/tv?apikey=quiet&page=2", apiKey: "3f9a0c77" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" },
+    }))
+    expect(named()).toEqual([
+      { name: "sonarr's apiKey", value: "3f9a0c77" }, { name: "the password in sonarr's url", value: "h@sh&+%" }, { name: "the apikey in sonarr's url", value: "quiet" },
+      { name: "deluge's password", value: "hush" },
+    ])
+    fs.writeFileSync(file, "{")
+    expect(named).toThrow()
+  })
+
   it("offer the root-host tool in Telegram only to a turn bound to the owner's verified request", () => {
     // By name: the selector offers a frozen copy of the definition, never the definition itself.
     expect(selectButlerTools(input({ channel: "telegram", relationshipScoped: true })).map((definition) => definition.tool.function.name)).not.toContain(rootHostToolDefinition.tool.function.name)

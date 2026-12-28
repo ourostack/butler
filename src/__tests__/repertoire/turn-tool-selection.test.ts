@@ -261,7 +261,8 @@ describe("turn-local canonical tool selection", () => {
     vi.spyOn(identity, "getAgentRoot").mockImplementation(() => { throw new Error("ambient identity absent") })
     const context = { signin: async () => undefined, context: { isGroupChat: true, friend: { id: "reader", trustLevel: "family" } } } as any
     const executor = vi.fn(async () => "fixture response")
-    expect(await executeTool("stripe_create_card", {}, context, executor)).toEqual({ kind: "handler_succeeded", text: "fixture response" })
+    // With no agent folder to read the saved keys from, the tool still runs, but what it returned is held back (#226).
+    expect(await executeTool("stripe_create_card", {}, context, executor)).toEqual({ kind: "handler_succeeded", text: expect.stringContaining("its output is held back") })
     expect(guard).toHaveBeenCalledWith("stripe_create_card", {}, expect.objectContaining({ isGroupChat: true, friendId: "reader", agentRoot: undefined }))
     expect(executor).toHaveBeenCalledWith("stripe_create_card", {}, context)
   })
