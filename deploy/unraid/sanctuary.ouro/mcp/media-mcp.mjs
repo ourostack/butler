@@ -633,34 +633,40 @@ function onlyEpisode(title) {
   return true
 }
 // Nothing in the title given fits the one the id is for. It can still be the same one under another name.
-const TAG = /\s*(?:\([^()]*\)|\[[^[\]]*\])\s*$/u // "House of Cards (US)"
 const FROM_EPISODE = new RegExp(`[\\s([-]+(?:${S01E02}(?![a-z\\d])|${FORMAT}).*$`, "iu") // "Copper Lane S01E05 The Heist" names its episode too
 const NEWEST = "(?:the\\s+)?(?:last|latest|newest|new|next|final)\\s+(?:season|series|episode|ep)|(?:the\\s+)?(?:season|series)\\s+finale"
 const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE = new RegExp(`^(?:${NEWEST})\\s+of\\s+`, "iu")
-// "The Truman Show" is no show called Truman, so only a show's id drops "show", and only a film's drops "film".
-const around = (word) => [new RegExp(`\\s+${word}\\s*$`, "iu"), new RegExp(`^(?:the\\s+)?${word}\\s+`, "iu")]
-const KIND_WORDS = { series: around("(?:tv\\s+)?(?:show|series)"), movie: around("(?:movie|film)") }
-const unspaced = (title) => normalizeTitle((title ?? "").replace(TAG, "")).replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
-function namesOther(asked, title, kind) {
+const unspaced = (title) => normalizeTitle(title ?? "").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
+function sameWithTypo(a, b) {
+  const left = normalizeTitle(a).split(" "), right = normalizeTitle(b).split(" ")
+  if (left.length < 2 || left.length !== right.length) return false
+  const different = left.map((word, i) => [word, right[i]]).filter(([x, y]) => x !== y)
+  return different.length === 1 && different.every(([x, y]) => x.length >= 3 && y.length >= 4 && !/\d/u.test(x + y) && editDistance(x, y) === 1)
+}
+function namesOther(asked, title, kind, year) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
   const latest = new Date().getFullYear() + 2 // the 2049 of "Blade Runner 2049" is no year
   const read = allShorter(asked).filter((x) => !(x.year > latest))
-  const shorter = read.filter((x) => !x.loosest).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
-  const fits = [asked, start, start.replace(TAG, ""), ...shorter]
-  if (fits.some((t) => matchKind(t, title))) return false
+  const shorter = read.filter((x) => !x.year || (year && x.year === year)).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
+  const fits = [asked, start, ...shorter]
   // With words like these gone, what is left has to be the whole title: "Epic Movie" is not Epic Tails.
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
-  const whole = [...fits, ...read.filter((x) => x.loosest && !x.year).map((x) => x.title), ...[NEWEST_AFTER, NEWEST_BEFORE, ...(KIND_WORDS[kind] ?? [])].map((words) => start.replace(words, ""))]
-  return !whole.some((t) => unspaced(t) && unspaced(t) === unspaced(title))
+  const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
+  const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
+  return !whole.some((t) => unspaced(t) && (unspaced(t) === unspaced(title) || unspaced(t) === unspaced(actual) || sameWithTypo(t, title)))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
 /** Asked with an id and a title that has an episode in it: the id says which show, and the title which episode. */
 async function byIdWithEpisode(a, ask, library) {
-  if (!a.title || a.kind === "movie" || !(a.tmdb_id || a.jellyfin_id || a.request_id)) return null
+  if (!a.title || !(a.tmdb_id || a.jellyfin_id || a.request_id)) return null
   const bare = onlyEpisode(a.title)
-  const steps = bare ? [{ title: "", year: null, episode: true, cut: a.title }] : allShorter(a.title).filter((x) => x.episode)
+  const first = EPISODE_BEFORE.exec(a.title)
+  const steps = bare ? [{ title: "", year: null, episode: true, cut: a.title }] : [
+    ...(first ? [{ title: a.title.slice(first[0].length).trim(), year: null, episode: true, cut: first[0] }] : []),
+    ...allShorter(a.title).filter((x) => x.episode),
+  ]
   if (!steps.length) return null
   // Some names end like a season, as "Open Season 2" does.
   const whole = (title) => [normalizeTitle(title ?? ""), bareTitle(title)].includes(normalizeTitle(a.title))
@@ -677,12 +683,13 @@ async function byIdWithEpisode(a, ask, library) {
   if (kind !== "series" || found.reason === "which_title") return { found }
   const title = what(found).title ?? (tmdb_id ? (await findExistingRequest(tmdb_id, "series").catch(() => null))?.media.title : null)
   if (whole(title)) return { found }
-  const named = bare ? steps[0] : steps.find((x) => title && matchKind(x.title, title))
-  const { cut } = named ?? steps.findLast((x) => episodeIn(x.cut)) ?? steps[0]
   const tracked = await library().catch((e) => withNotes([], [`library_unavailable: ${e.message}`]))
   const show = tracked.find((c) => c.kind === "series" && tmdb_id && c.tmdb_id === tmdb_id) ?? { service_id: null, jellyfin_id: a.jellyfin_id ?? jellyfin_id, title: title ?? "that show", tmdb_id, tvdb_id }
+  const year = what(found).year ?? show.year
+  const named = bare ? steps[0] : steps.find((x) => title && (!x.year || (year && x.year === year)) && !namesOther(x.title, title, "series", year))
+  const { cut } = named ?? steps.findLast((x) => episodeIn(x.cut)) ?? steps[0]
   // It can be the same show under another name, so this only says so.
-  if (!named && namesOther(a.title, title, "series")) found = { ...found, notes: [...(found.notes ?? []), idIsFor(a.title, title)] }
+  if (!named && namesOther(a.title, title, "series", year)) found = { ...found, notes: [...(found.notes ?? []), idIsFor(a.title, title)] }
   return { found, episode: await episodeAsked(cut, show, { askJellyfin: !silentJellyfin(found.notes), sonarrRead: sonarrWasRead(tracked.notes) }) }
 }
 // Jellyseerr's search is loose, so a request it finds for a title with an episode in it needn't be the show, or even a show.
@@ -1198,11 +1205,11 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
   }
   if (!request && !requestedOnly && a.tmdb_id && !a.request_id) {
     const there = (await libraryMatches({ ...a, title: undefined }, { library, titled, notes })).filter((c) => c.in_jellyfin && !c.service_id)
-    const fitting = there.filter((c) => !namesOther(a.title, c.title, c.kind)) // a film and a show can have the same TMDB number
+    const fitting = there.filter((c) => !namesOther(a.title, c.title, c.kind, c.year)) // a film and a show can have the same TMDB number
     if (there.length && allAnswered()) onlyInJellyfin = fitting.length ? fitting : there
   }
   if (onlyInJellyfin) {
-    if (a.tmdb_id && namesOther(a.title, onlyInJellyfin[0].title, onlyInJellyfin[0].kind)) notes.push(idIsFor(a.title, onlyInJellyfin[0].title))
+    if (a.tmdb_id && namesOther(a.title, onlyInJellyfin[0].title, onlyInJellyfin[0].kind, onlyInJellyfin[0].year)) notes.push(idIsFor(a.title, onlyInJellyfin[0].title))
     return { found: false, reason: "only_in_jellyfin", ...(nearEpisode ? { episode_asked: nearEpisode } : {}), library_matches: onlyInJellyfin,
              note: "It's on the shelf, and only Jellyfin knows it, so there is no request or download to report. media_play_or_resolve says how to watch it.",
              ...(notes.length ? { notes: [...new Set(notes)] } : {}), diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false } }
@@ -1220,7 +1227,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
                           likely_fix: some ? "Pick the one they mean from library_matches; if it is none of them, submit it with media_request." : silentLibrary ? "Try again when the library answers (see notes): it may be there already." : "Submit it with media_request.", human_action_required: false } }
   }
   const status = await statusOf(request, { language, byTitle: a.title && !a.tmdb_id && !a.request_id ? titled : null })
-  if (requestedOnly || !foundById(a, status.request) || !namesOther(a.title, status.request.title, status.request.kind)) return status
+  if (requestedOnly || !foundById(a, status.request) || !namesOther(a.title, status.request.title, status.request.kind, status.request.year)) return status
   return { ...status, notes: [...(status.notes ?? []), idIsFor(a.title, status.request.title)] }
 }
 
@@ -1277,7 +1284,10 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       result.request.title = entity.title
       result.file = { on_shelf: Boolean(entity.hasFile), size_bytes: entity.sizeOnDisk ?? 0, path: entity.path ?? null }
     }
-    if (entity) result.request.shelf_state = shelfStateOf(libraryCandidate(kind, entity, queueRecs.length > 0))
+    if (entity) {
+      result.request.shelf_state = shelfStateOf(libraryCandidate(kind, entity, queueRecs.length > 0))
+      if (entity.year) result.request.year = entity.year
+    }
   } catch (e) {
     result.chain_error = e.message
   }
@@ -1525,8 +1535,8 @@ export async function mediaDiagnoseAndFix(a) {
                               human_action_reason: null, next: before.reason === "only_in_jellyfin" ? null : before.library_matches?.length ? "media_diagnose_and_fix" : before.diagnosis.stuck_reason === "library_unreadable" ? null : "media_request" }
   const { title, kind: k } = before.request
   // Reading about a title that only comes close does no harm. Changing it would.
-  const byId = foundById(a, before.request), other = byId && namesOther(a.title, title, k)
-  const sure = !a.title || (byId && !other) || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title)))
+  const byId = foundById(a, before.request), other = byId && namesOther(a.title, title, k, before.request.year)
+  const sure = !other && (!a.title || byId || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title))))
   if (!sure && a.action !== "report_only" && !a.dry_run) {
     return { result: "which_title", title, kind: k, before, after: null, message: other ? `Nothing was changed. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean, then call again with only the kind and tmdb_id for "${title}", or with only the title for the other.`
                : `Nothing was changed. "${a.title}" may mean "${title ?? "this request"}" or another title. Call again with only the kind and tmdb_id of the one they mean.`,
@@ -1804,7 +1814,7 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     const others = found.other_library_matches ?? matches.filter((m) => m !== chosen).slice(0, 5)
     const { file } = found
     const byId = (a.jellyfin_id && exact.length) || foundById(a, { id: asked.request?.id, tmdb_id })
-    if (byId && namesOther(a.title, title, kind)) notes.push(idIsFor(a.title, title))
+    if (byId && namesOther(a.title, title, kind, found.request?.year ?? chosen?.year)) notes.push(idIsFor(a.title, title))
     return { playable: Boolean(file?.on_shelf), title: title ?? null, kind, tmdb_id: tmdb_id ?? null,
              ...(file ? { episodes_on_disk: file.episodes_on_disk ?? null, episodes_total: file.episodes_total ?? null, path: file.path, size_bytes: file.size_bytes } : {}),
              ...(file?.starts_in ? { starts_in: file.starts_in } : {}),
@@ -1989,7 +1999,10 @@ async function resolveLibraryItem(a) {
     const list = await arrFor(a.kind)(a.kind === "series" ? "/series" : "/movie")
     const items = (Array.isArray(list) ? list : []).map((i) => { const { overview, ...c } = libraryCandidate(a.kind, i); return c })
     const hit = items.filter((i) => (a.service_id !== undefined && a.service_id !== null ? i.service_id === Number(a.service_id) : i.tmdb_id === Number(a.tmdb_id)))
-    if (hit.length === 1) return { item: { id: hit[0].service_id, title: hit[0].title } }
+    if (hit.length === 1) {
+      if (namesOther(a.title, hit[0].title, a.kind, hit[0].year)) return { result: "ambiguous", candidates: hit }
+      return { item: { id: hit[0].service_id, title: hit[0].title } }
+    }
     candidates = hit
   } else if (a.title) {
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
