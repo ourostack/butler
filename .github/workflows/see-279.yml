@@ -1,0 +1,25 @@
+# Throwaway check of issue 279's fix against real Sonarr, Radarr and Jellyfin. Not for merging. Every name is made up.
+name: see-279
+on: { push: { branches: [probe/see-279] } }
+permissions: { contents: read }
+jobs:
+  look:
+    name: ${{ matrix.arm }}
+    strategy: { fail-fast: false, matrix: { arm: [released, fixed] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - run: bash see265/up.sh 174 sonarr radarr jellyfin
+      - if: matrix.arm == 'fixed'
+        run: sudo cp deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /srv/see/bundle/mcp/media-mcp.mjs && sudo chown 10001:10001 /srv/see/bundle/mcp/media-mcp.mjs && sudo chmod a+r /srv/see/bundle/mcp/media-mcp.mjs
+      - run: sudo sha256sum /srv/see/bundle/mcp/media-mcp.mjs deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs
+      - env: { LIB: few }
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see265/look.mjs 2>&1 | tee /srv/see/out/look.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.arm }}", path: /srv/see/out }
