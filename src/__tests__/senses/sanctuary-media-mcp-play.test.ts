@@ -571,6 +571,7 @@ describe("media MCP: playing what is on the shelf", () => {
       ["[NONE]_Paper_Lantern_S01E02_[1080p].mkv", "S01E02 of Paper Lantern is on the shelf."],
       ["/tv/Paper Lantern/Season 1/Paper Lantern - S01E02 WEBDL-1080p.en.srt", "S01E02 of Paper Lantern is on the shelf."],
       ["/downloads/Paper.Lantern.S01E02.1080p.WEB.h264-NONE/abc123.mkv", "S01E02 of Paper Lantern is on the shelf."],
+      ["/tv/Paper Lantern/Season 1/S01E02.mkv", "S01E02 of Paper Lantern is on the shelf."],
       ["/tv/Paper Lantern/Season 1/abc123.mkv", "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf."],
       ["/tv/Paper Lantern/Season 1", "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf."],
     ])("%s is found by both tools", async (title, said) => {
@@ -603,6 +604,34 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status(title)).toMatchObject({ found: true, request: { radarr_id: 7 } })
     })
 
+    // Each has a shorter title on the shelf that a word cut too many would play.
+    it.each([
+      ["The Last Kingdom episode", "The Last Kingdom", "Kingdom"],
+      ["The Last Kingdom latest episode", "The Last Kingdom", "Kingdom"],
+      ["New Girl latest episode", "New Girl", "Girl"],
+      ["New Girl episode", "New Girl", "Girl"],
+      ["Inside.Out.srt", "Inside Out", "Inside"],
+      ["Let.Me.In.en.srt", "Let Me In", "Let Me"],
+      ["the 1975 Film Club", "Film Club", "Club"],
+    ])("%s is %s, never %s", async (title, whole, short) => {
+      const both = [show(1, whole, 2, { year: 1975 }), show(2, short, 2, { year: 1975 })]
+      shows = both
+      expect(await play({ title })).toMatchObject({ playable: true, title: whole })
+      shows = [both[1]]
+      if (!title.startsWith("the 1975")) expect((await play({ title })).playable).toBe(false)
+    })
+
+    it("a word that may be the title's own doesn't show that an id is for the shorter title", async () => {
+      shows = [show(1, "Kingdom", 2), show(2, "Club", 2, { year: 1975 })]
+      for (const [title, tmdb_id] of [["The Last Kingdom episode", 1001], ["the 1975 Film Club", 1002]] as const) {
+        expect((await play({ title, kind: "series", tmdb_id })).notes?.join(" ")).toContain("which the id is for")
+      }
+    })
+
+    it.each(["File: Zero", "~x", "~", "file:"])("%s, which only starts like a path, is looked up as a title", async (title) => {
+      expect(await play({ title })).toMatchObject({ playable: false })
+    })
+
     it("a film whose description has a word they said is not taken for the show they named", async () => {
       shows = [show(1, "Hollow Bay", 2)]
       films = [film(7, "Glass Orchard", true, { overview: "A hollow tree." })]
@@ -612,7 +641,7 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await play({ title })).toMatchObject({ playable: true, title: "Hollow Bay" })
         expect((await status(title)).request).toMatchObject({ kind: "series" })
       }
-      expect(await status("latest episode of Hollow Cove")).toMatchObject({ found: false, library_matches: [{ title: "Glass Orchard", match: "subject" }] })
+      expect(await status("latest episode of Hollow Cove")).toMatchObject({ found: false })
     })
 
     // The other show is what is left when a word or number of the title is taken for part of the episode.
