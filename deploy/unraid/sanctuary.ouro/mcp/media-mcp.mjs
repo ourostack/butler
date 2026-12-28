@@ -738,6 +738,14 @@ const FROM_EPISODE = new RegExp(`[\\s([-]+(?:${S01E02}(?![a-z\\d])|${FORMAT}).*$
 const NEWEST = "(?:the\\s+)?(?:last|latest|newest|new|next|final)\\s+(?:season|series|episode|ep)|(?:the\\s+)?(?:season|series)\\s+finale"
 const NEWEST_AFTER = new RegExp(`\\s+(?:${NEWEST})\\s*$`, "iu"), NEWEST_BEFORE = new RegExp(`^(?:${NEWEST})\\s+of\\s+`, "iu")
 const unspaced = (title) => normalizeTitle(title ?? "").replace(/\s+/gu, "") // "SWAT" is "S.W.A.T.", and "911" is "9-1-1"
+// normalizeTitle leaves only the 2 of "Брат 2", so names in another script are compared letter for letter.
+const inAnotherScript = (title) => /(?!\p{Script=Latin})\p{L}/u.test(title)
+const letters = (title) => title.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "")
+function sameName(a, b) {
+  if (!unspaced(a) || unspaced(a) !== unspaced(b)) return false
+  if (inAnotherScript(a) && inAnotherScript(b)) return letters(a) === letters(b)
+  return inAnotherScript(a) === inAnotherScript(b) || /[a-z]/u.test(unspaced(a))
+}
 function namesOther(asked, title, kind, year) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
@@ -749,14 +757,7 @@ function namesOther(asked, title, kind, year) {
   // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
   const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE].map((words) => start.replace(words, ""))]
   const actual = String(title).replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
-  return !whole.some((t) => unspaced(t) && (unspaced(t) === unspaced(title) || unspaced(t) === unspaced(actual)))
-}
-/** The title given is this one's original name. In another script it has to match letter for letter: normalizeTitle leaves only the 2 of "Брат 2". */
-function namesOriginal(asked, original, kind, year) {
-  if (!original || namesOther(asked, original, kind, year)) return false
-  if (!/(?!\p{Script=Latin})\p{L}/u.test(original)) return true
-  const letters = (t) => t.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, "")
-  return [asked, asked.replace(/\s*\(?(?:19|20)\d\d\)?\s*$/u, "")].some((t) => letters(t) === letters(original))
+  return !whole.some((t) => sameName(t, String(title)) || sameName(t, actual))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
@@ -1053,11 +1054,7 @@ export async function mediaRequest(a) {
 
   let existing = await findExistingRequest(tmdbId, kind, true)
   if (a.tmdb_id) {
-    const named = (found) => {
-      if (!found?.media.title) return false
-      const k = found.type === "tv" ? "series" : "movie", { title, originalTitle, year } = found.media
-      return !namesOther(a.title, title, k, year) || namesOriginal(a.title, originalTitle, k, year)
-    }
+    const named = (found) => found?.media.title && [found.media.title, found.media.originalTitle].some((t) => t && !namesOther(a.title, t, found.type === "tv" ? "series" : "movie", found.media.year))
     // A film and a show can have the same TMDB number, and "Season 2" is about the show.
     const ofAShow = a.title && onlyEpisode(a.title) && unspaced(a.title) !== unspaced(existing?.media.title)
     if (!a.kind && a.title && (ofAShow || !named(existing))) {
