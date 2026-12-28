@@ -425,6 +425,30 @@ echo "went on to install"`], { encoding: "utf8" })
     expect(source).toContain('die "no installed Butler to update; run this without --update to install one"')
   })
 
+  it("refuses update after an undone install and still refuses a real installation", () => {
+    const block = between('if test -n "$UPDATE"; then\n  docker container inspect', '\nif test -z "$VERSION"; then')
+    const host = fs.mkdtempSync(path.join(os.tmpdir(), "butler-install-check-"))
+    const run = (update: boolean, container: boolean, active: boolean) => {
+      const authority = path.join(host, "authority")
+      fs.mkdirSync(authority, { recursive: true })
+      if (active) fs.writeFileSync(path.join(authority, "active.json"), "{}")
+      else fs.rmSync(path.join(authority, "active.json"), { force: true })
+      return spawnSync("bash", ["-c", `set -euo pipefail
+UPDATE=${update ? "1" : '""'} CONTAINER=ouro-butler AUTHORITY=${JSON.stringify(authority)} BUNDLE=${JSON.stringify(host)}
+docker() { ${container ? "true" : "false"}; }
+die() { echo "$*"; exit 1; }; ok() { :; }; check_json() { :; }
+${block}
+echo accepted`], { encoding: "utf8" })
+    }
+    try {
+      expect(run(true, false, true).stdout).toContain("no installed Butler to update")
+      expect(run(false, false, true).stdout).toContain("a Butler is already installed")
+      expect(run(false, true, true).stdout).toContain("container already exists")
+      expect(run(false, false, false).stdout).toContain("accepted")
+      expect(run(true, true, true).stdout).toContain("accepted")
+    } finally { fs.rmSync(host, { recursive: true, force: true }) }
+  })
+
   // Until #165 was fixed, a release's own tool could not take him back to it from the release after it.
   it.each([
     ["forward, with the new one's", "fixed", "old", "fixed from new"],
@@ -499,6 +523,7 @@ echo "$staged, then $IMAGE"`], { encoding: "utf8" })
       put("boot/config/custom/ouro-butler/docker-man-template-transaction.json")
       put("boot/config/custom/mine.sh")
       put("mnt/user/appdata/ouro-authority/incoming-token")
+      put("mnt/user/appdata/ouro-authority/active.json", "{}")
       put("mnt/user/appdata/ouro-butler/agent/TACIT.md")
       put("mnt/user/appdata/jellyfin/data")
       put("run/cgroup2-unraid.pid", "")
