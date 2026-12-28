@@ -2620,34 +2620,52 @@ async function findGrab(kind, serviceId, guid, before) {
 
 const YEARS = /(?<![\p{L}\p{N}])(?:19|20)\d\d(?![\p{L}\p{N}])/gu
 
-/** The first year in a copy's name that isn't part of the film's own title ("Wonder Woman 1984"), and the name without the title and any year. */
+/** The first year in a copy's name that isn't a number in the film's own title ("Wonder Woman 1984"), which a copy can give in two languages, and the name without the title and any year. */
 function readFilmCopy(name, title) {
   const words = String(title).match(/[\p{L}\p{N}]+/gu) ?? []
   const own = words.length ? new RegExp(`(?<![\\p{L}\\p{N}])${words.join("[^\\p{L}\\p{N}]+")}(?![\\p{L}\\p{N}])`, "iu").exec(name) : null
   const others = own ? `${name.slice(0, own.index)} ${name.slice(own.index + own[0].length)}` : name
   const rest = others.replace(YEARS, " ").replace(/_/gu, " ").replace(/[([][\s.,]*[)\]]/gu, " ").replace(/([([])[\s,]+/gu, "$1").replace(/[.\s]*\s[.\s]*/gu, " ").replace(/^[\s.,)\]-]+/u, "").trim()
-  return { year: Number(others.match(YEARS)?.[0]) || null, rest }
+  return { year: Number(others.match(YEARS)?.find((y) => !words.includes(y))) || null, rest }
+}
+
+/**
+ * The name to give Radarr for a film it has no year for. It reads no name without a year, and "[x]" is the one it reads as "no year"; a number
+ * in the title that looks like a year would be read first, so that is split, and Radarr drops the space again. A German or TrueFrench name is
+ * the exception: Radarr takes all before that word as the title, so the word comes straight after it.
+ */
+function undatedName(title, rest) {
+  const split = String(title).replace(/(?<!\d)(1[89]|20)(\d\d)(?!\d)/gu, "$1 $2")
+  const language = /(?<![\p{L}\p{N}])(?:German|TrueFrench)[\p{L}\p{N}]*/iu.exec(rest)
+  return language ? `${split} ${language[0]} ${rest.slice(0, language.index)}${rest.slice(language.index + language[0].length).replace(/^[\s.]+/u, "")}` : `${split} [x] ${rest}`
+}
+
+/** Whether Radarr is keeping a copy it was handed for later: it turned it down for now, or approved it while its download client can't be reached. */
+async function isHeld(answer, film, title) {
+  if (!answer?.approved) return answer?.temporarilyRejected === true
+  const rows = await itemQueue("movie", film.id).catch(() => [])
+  return rows.some((r) => !r.downloadId && r.title === title && /^(?:delay|downloadClientUnavailable|fallback)$/iu.test(r.status ?? ""))
 }
 
 /**
  * Runs `push` with the film monitored and open to any copy, as a copy picked by hand is in Radarr's own screen, then puts both settings
  * back, unless Radarr is holding the copy: it would drop it again with them back. Radarr judges a pushed copy like one it found alone, and a film with no dates never counts as out.
  */
-async function asPicked(film, push) {
-  if (film.monitored !== false && film.isAvailable !== false) return { said: await push() }
+async function asPicked(film, push, held) {
+  const pushed = async () => { const said = await push(), answer = Array.isArray(said) ? said[0] : said; return { answer, held: await held(answer) } }
+  if (film.monitored !== false && film.isAvailable !== false) return pushed()
   const set = async (fields) => radarr(`/movie/${film.id}`, { method: "PUT", body: { ...(await radarr(`/movie/${film.id}`)), ...fields } })
   let said, failed
   try {
     await set({ monitored: true, minimumAvailability: "announced" })
-    said = await push()
+    said = await pushed()
   } catch (error) { failed = error }
   const back = { monitored: film.monitored, minimumAvailability: film.minimumAvailability }
-  const answer = Array.isArray(said) ? said[0] : said
-  if (answer?.temporarilyRejected && !answer.approved) return { said, kept: { settings_changed: { monitored: true, minimumAvailability: "announced" }, settings_before: back, settings_note: "The film keeps the changed settings, because Radarr would drop this copy without them." } }
+  if (said?.held) return { ...said, kept: { settings_changed: { monitored: true, minimumAvailability: "announced" }, settings_before: back, settings_note: "The film keeps the changed settings, because Radarr would drop this copy without them." } }
   const kept = await set(back).then(() => null, () => ({ settings_not_put_back: back }))
   if (failed && kept) throw new Error(`${failed.message} The film's settings in Radarr also couldn't be put back to ${JSON.stringify(back)}.`)
   if (failed) throw failed
-  return { said, ...(kept ? { kept } : {}) }
+  return { ...said, ...(kept ? { kept } : {}) }
 }
 
 /** Hands Radarr a copy its own search doesn't show, under the film's own name: Radarr matches a copy by name and year. */
@@ -2658,20 +2676,18 @@ async function pushToRadarr(found, movieId) {
   if (film.year > 0 && year && Math.abs(film.year - year) > 1) {
     return { result: "other_year", film: film.title, film_year: film.year, release_year: year, message: `That copy is of a film from ${year}, and ${film.title} is from ${film.year}. Nothing was grabbed.` }
   }
-  // Radarr reads no name without a year, and "[x]" is the one it reads as "no year".
-  const title = `${film.title} ${film.year > 0 ? film.year : "[x]"} ${rest}`
+  const title = film.year > 0 ? `${film.title} ${film.year} ${rest}` : undatedName(film.title, rest)
   // Prowlarr's link has the address the Butler uses, which Radarr may not reach, so it gets the one Radarr has for that indexer.
   const at = `/${found.indexer_id}/`
   const own = (await radarr("/indexer")).map((i) => ({ name: i.name, url: String(i.fields?.find((f) => f.name === "baseUrl")?.value ?? "").replace(/\/*$/u, "/") })).find((i) => i.url.endsWith(at))
   const link = own && found.link?.includes(`${at}download`) ? own.url + found.link.slice(found.link.indexOf(`${at}download`) + at.length) : found.link
   if (!link) return { result: "no_download_link", message: "The indexer gave no link for this copy. Nothing was grabbed." }
   const before = await grabsSoFar("movie", movieId)
-  const { said, kept } = await asPicked(film, () => radarr("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(own ? { indexer: own.name } : {}) } }))
-  const answer = Array.isArray(said) ? said[0] : said
+  const { answer, held, kept } = await asPicked(film, () => radarr("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(own ? { indexer: own.name } : {}) } }), (reply) => isHeld(reply, film, title))
   const about = { film: film.title, ...kept }
-  if (!answer?.approved) {
-    const why = { ...about, kind: "movie", title: found.title, reasons: rejectionTexts(answer ?? {}) }
-    return answer?.temporarilyRejected ? { result: "held", ...why, message: "Radarr is holding this copy, for those reasons, and may download it by itself later. Take no other copy meanwhile." }
+  if (held || !answer?.approved) {
+    const why = { ...about, kind: "movie", title: found.title, reasons: answer?.approved ? ["Radarr can't reach its download client."] : rejectionTexts(answer ?? {}) }
+    return held ? { result: "held", ...why, message: "Radarr is holding this copy, for those reasons, and may download it by itself later. Take no other copy meanwhile." }
       : { result: "rejected_by_radarr", ...why, message: "Radarr didn't take it, for those reasons. Nothing was grabbed." }
   }
   const seen = await findGrab("movie", movieId, `PUSH-${link}`, before)

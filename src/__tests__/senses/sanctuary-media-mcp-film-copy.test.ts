@@ -9,9 +9,9 @@ const linkOf = (n: number) => `http://192.0.2.10:9696/${n}/download?apikey=${KEY
 const offer = (title: string, over: Record<string, unknown> = {}) => ({ guid: `g:${title}`, indexerId: 4, indexer: "Tracker", title, size: 2e9, seeders: 44, age: 3, protocol: "torrent", publishDate: "2026-11-01T00:00:00Z", downloadUrl: linkOf(4), ...over })
 
 describe("media MCP: a film copy Radarr can't match", () => {
-  let mod: any, posts: any[], offers: any[], releases: any[], indexers: any[], films: Record<number, any>, turnDown: string[], puts: any[], later: boolean, fetched: boolean
+  let mod: any, posts: any[], offers: any[], releases: any[], indexers: any[], films: Record<number, any>, turnDown: string[], puts: any[], later: boolean, fetched: boolean, clientDown: boolean
   beforeEach(async () => {
-    posts = []; releases = []; turnDown = []; puts = []; later = false; fetched = true
+    posts = []; releases = []; turnDown = []; puts = []; later = false; fetched = true; clientDown = false
     offers = [offer("Fern Signal 2026 1080p WEB-DL x264-MADE")]
     indexers = [{ name: "Tracker (Prowlarr)", fields: [{ name: "apiKey", value: KEY }, { name: "baseUrl", value: "http://prowlarr:9696/4/" }] }]
     films = { 7: { id: 7, title: "Fern Signal", year: 0, hasFile: false }, 8: { id: 8, title: "Moth Parade", year: 2019, hasFile: false } }
@@ -36,6 +36,7 @@ describe("media MCP: a film copy Radarr can't match", () => {
       if (at === "/indexer") return json(indexers)
       if (at.startsWith("/movie/")) { const film = films[Number(at.slice(7))]; return film ? json(film) : json({}, 404) }
       if (at === "/history/movie") return json(!fetched ? [] : posts.map((p, n) => ({ id: 70 + n, eventType: "grabbed", downloadId: `DL-${n}`, date: new Date().toISOString(), data: { guid: p.at === "/release/push" ? `PUSH-${p.body.downloadUrl}` : p.body.guid } })))
+      if (at === "/queue" && clientDown) { const records = posts.map((p, n) => ({ id: 900 + n, title: p.body.title, movieId: 7, status: "downloadClientUnavailable" })); return json({ records, totalRecords: records.length }) }
       if (at === "/queue") { const records = posts.map((_, n) => ({ id: 800 + n, downloadId: `DL-${n}`, movieId: Number(new URL(url).searchParams.get("movieIds") ?? 7), status: "queued" })); return json({ records, totalRecords: records.length }) }
       return json({ records: [], totalRecords: 0 })
     })
@@ -72,6 +73,18 @@ describe("media MCP: a film copy Radarr can't match", () => {
     expect(posts[0].body.title).toBe(sent)
   })
 
+  it.each([
+    ["Lantern Year 1984", "Lantern Year 1984 2026 1080p WEB", "Lantern Year 19 84 [x] 1080p WEB"],
+    ["Fern Signal", "Fern Signal 2026 German DL 1080p BluRay x264-MADE", "Fern Signal German DL 1080p BluRay x264-MADE"],
+    ["Fern Signal", "Fern.Signal.2026.Extended.TrueFrench.1080p.WEB", "Fern Signal TrueFrench Extended.1080p.WEB"],
+  ])("names %s so Radarr reads it as that film with no year, from %s", async (film, title, sent) => {
+    films[7] = { ...films[7], title: film }
+    offers = [offer(title)]
+    await look()
+    await take(title)
+    expect(posts[0].body.title).toBe(sent)
+  })
+
   it("gives the film's own year when Radarr has one, and refuses a copy from another year", async () => {
     offers = [offer("Moth Parade Extended Cut 2020 1080p"), offer("Moth Parade 1974 1080p")]
     await look()
@@ -92,6 +105,7 @@ describe("media MCP: a film copy Radarr can't match", () => {
     ["Lantern Year 1984", 2020, "Lantern Year 1984 1080p", "Lantern Year 1984 2020 1080p"],
     ["Lantern Year 1984", 2020, "Lantern.Year.1984.IMAX.2020.1080p", "Lantern Year 1984 2020 IMAX 1080p"],
     ["Lantern Year 2049", 2017, "Lantern Year 2049 (IMAX) (2017) 1080p", "Lantern Year 2049 2017 (IMAX) 1080p"],
+    ["Lantern Year 2049", 2017, "Фонарь 2049 / Lantern Year 2049 (2017) BDRip 1080p", "Lantern Year 2049 2017 Фонарь / BDRip 1080p"],
     ["Moth Parade", 2019, "Moth Parade 2019 2023 Remaster", "Moth Parade 2019 Remaster"],
     ["Moth Parade", 2019, "Moth.Parade.German.DL.2019.1080p.BluRay", "Moth Parade 2019 German.DL 1080p.BluRay"],
     ["Moth Parade", 2019, "Moth Parade 2160p HDR (2019)", "Moth Parade 2019 2160p HDR"],
@@ -128,6 +142,15 @@ describe("media MCP: a film copy Radarr can't match", () => {
     expect(puts).toEqual([])
     films[7] = { ...films[7], isAvailable: false, monitored: true, minimumAvailability: "released" }
     expect(await take(FERN)).toMatchObject({ result: "held", settings_before: { monitored: true, minimumAvailability: "released" } })
+    expect(films[7]).toMatchObject({ minimumAvailability: "announced" })
+  })
+
+  it("says Radarr is holding a copy it approved while its download client can't be reached, and keeps the settings that copy needs", async () => {
+    clientDown = true
+    fetched = false
+    films[7] = { ...films[7], isAvailable: false, monitored: true, minimumAvailability: "released" }
+    await look()
+    expect(await take(FERN)).toMatchObject({ result: "held", reasons: ["Radarr can't reach its download client."], settings_before: { monitored: true, minimumAvailability: "released" } })
     expect(films[7]).toMatchObject({ minimumAvailability: "announced" })
   })
 
