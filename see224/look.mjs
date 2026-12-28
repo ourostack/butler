@@ -3,10 +3,10 @@ import fs from "node:fs"; import { spawn } from "node:child_process"; import rea
 import { addFilm, addShow, command, env, HERE, http, radarr, say, setupArr, sh, sleep, sonarr, until, W } from "./lib.mjs"
 const rows = [], X = "0123456789abcdef0123456789abcdef", cred = `${W}/bundle/mcp/media-credentials.json`
 fs.writeFileSync(`${W}/files/pass.json`, "[]")
-sh("docker", ["run", "-d", "--name", "extra", "--network", "see", "-v", `${W}/files:/files:ro`, "-v", `${HERE}:/see205:ro`, "node:22-bookworm-slim", "node", "/see205/extra.mjs"])
+sh("docker", ["run", "-d", "--name", "extra", "--network", "see", "-v", `${W}/files:/files:ro`, "-v", `${HERE}:/see224:ro`, "node:22-bookworm-slim", "node", "/see224/extra.mjs"])
 const settings = (x) => fs.writeFileSync(cred, JSON.stringify({ sonarr: { url: "http://sonarr:8989", apiKey: X }, radarr: { url: "http://radarr:7878", apiKey: X }, jellyseerr: { url: "http://extra:5070/seerr", apiKey: "x" }, prowlarr: { url: "http://extra:5070/prowlarr", apiKey: "x" }, ...x }))
 function open() {
-  const c = spawn("docker", ["run", "--rm", "-i", "--network", "see", "--user", "10001:10001", "--mount", `type=bind,src=${W}/bundle,dst=/home/ouro/AgentBundles/${env.AGENT}.ouro`, "--mount", `type=bind,src=${HERE},dst=/see205,ro`, "--entrypoint", "node", env.IMG, "/see205/session.cjs", env.AGENT], { stdio: ["pipe", "pipe", "pipe"] })
+  const c = spawn("docker", ["run", "--rm", "-i", "--network", "see", "--user", "10001:10001", "--mount", `type=bind,src=${W}/bundle,dst=/home/ouro/AgentBundles/${env.AGENT}.ouro`, "--mount", `type=bind,src=${HERE},dst=/see224,ro`, "--entrypoint", "node", env.IMG, "/see224/session.cjs", env.AGENT], { stdio: ["pipe", "pipe", "pipe"] })
   let err = ""; c.stderr.on("data", (d) => err = (err + d).slice(-3000)); const lines = [], wait = []
   readline.createInterface({ input: c.stdout }).on("line", (l) => { if (!l.startsWith("@@")) return; const x = JSON.parse(l.slice(2)); wait.length ? wait.shift()(x) : lines.push(x) })
   const next = () => lines.length ? lines.shift() : new Promise((ok, no) => { wait.push(ok); c.once("close", () => no(new Error(`the Butler's program ended: ${err}`))) })
@@ -42,6 +42,9 @@ for (const [t, tm, tv] of [["Moss Harbour", 880017, 990017], ["Reed Lantern", nu
 seerr["tv/880017"] = { title: "Moss Harbour", lang: "en", year: 2022, tvdb: 990017 }
 seerr["tv/880012"] = { title: "Amber Wharf", lang: "en", year: 2023 } // exists, and nobody has added it
 put("dub", `${W}/media/movies/Paper Moth (2024)/Paper Moth (2024).mkv`); nfo(`${W}/media/movies/Paper Moth (2024)`, "movie", "Paper Moth", [["tmdb", 770099]], 2024) // only Jellyfin has it
+const onlyJellyfin = (kind, t, year, id) => { const film = kind === "movie", dir = film ? `${W}/media/movies/${t} (${year})` : `${W}/media/tv/${t} (${year})`; put("eng", film ? `${dir}/${t} (${year}).mkv` : `${dir}/Season 1/${t} - S01E01 WEBDL-1080p.mkv`); nfo(dir, film ? "movie" : "tvshow", t, id ? [["tmdb", id]] : [], year) }
+for (const [k, t, y, id] of [["movie", "Old Mill", 1950, 770041], ["movie", "Old Mill", 2020, 770042], ["series", "Silver Weir", 2019, 880041], ["movie", "Silver Weir", 2021, 770043]]) { onlyJellyfin(k, t, y, id); seerr[`${k === "movie" ? "movie" : "tv"}/${id}`] = { title: t, lang: "en", year: y } }
+for (const [k, t, y, id] of [["movie", "Night of the Living Dead", 1968, 10331], ["movie", "Nosferatu", 1922, 653], ["series", "Bonanza", 1959, 2442]]) onlyJellyfin(k, t, y) // real names, for the real Jellyseerr
 seerr["tv/880013"] = { title: "Zinc Meadow", lang: "en", year: 2023, asked: 880013, tvdb: 990013 } // asked for, and not in Sonarr yet
 fs.writeFileSync(`${W}/files/seerr.json`, JSON.stringify(seerr)); sh("chmod", ["-R", "777", `${W}/media`])
 for (const s of shows) await command(sonarr, { name: "RescanSeries", seriesId: s.id }); for (const f of films) await command(radarr, { name: "RescanMovie", movieId: f.id })
@@ -72,12 +75,29 @@ const hello = await begin(pass); console.log("TOOLS", JSON.stringify(hello.tools
 const T1 = "media_request_status", T2 = "media_play_or_resolve", D = "media_diagnose_and_fix"
 const loosely = [{ port: 5070, loose: true, match: "never" }]
 const log = () => sh("docker", ["logs", "extra"]).split("\n"), writes = () => log().filter((l) => /^50(70|81|83) (POST|PUT|DELETE)/.test(l)), hunts = () => log().filter((l) => /torznab\/api\?.*(t=(tvsearch|search|movie))/.test(l))
-// ---- a year in the title, as in issue 211
+// ---- a year in the title, for issue 224
 seerr["movie/770031"] = { title: "Salt Kettle", lang: "en", year: 2023, asked: 770031 }; fs.writeFileSync(`${W}/files/seerr.json`, JSON.stringify(seerr)) // asked for, not on the shelf
-const TABLE = [["Moss Harbour", 2022], ["Paper Moth", 2024], ["The Glass Ferry", 2024], ["Coper Lane", 2025]].flatMap(([t, y]) => [t, `${t} ${y}`, `${t} (${y})`, `${t} from ${y}`])
-const MORE = ["Moss Harbour [2022]", "Moss Harbour, 2022", "Moss-Harbour-2022", "moss harbour (2022)", "Moss Harbour 2023", "Moss Harbour 1999", "Paper Moth (1999)", "The Glass Ferry 2025", "The Glass Ferry (2025)", "The Glass Ferry (1999)", "Copper Lane 2025", "Copper Lane (2025)", "Tin Compass 2024", "Tin Compass (2024)", "Hollow Bay (2005)", "Hollow Bay (2021)", "Hollow Bay 2005", "Signal 1988", "Signal (2012)", "Comet Run 2000", "Comet Run (2000)", "Comet Run (1975)", "Harbour 2049", "Harbour (1982)", "Harbour 2017", "Letters from 1950", "Zinc Meadow (2023)", "Zinc Meadow 2023", "Salt Kettle (2023)", "Salt Kettle 2023", "Reed Lantern (2022)", "Amber Wharf (2023)", "Zebra Umbrella (2025)", "2022", "(2022)"]
-for (const [g, list] of [["the issue's table", TABLE], ["other ways and other names", MORE]]) await step(g, async () => { for (const x of list) { await ask(211, g, { query: x }); for (const t of [T1, T2]) await ask(211, g, { title: x }, t) } })
-await step("with the kind", async () => { for (const a of [{ title: "The Glass Ferry (2024)", kind: "movie" }, { title: "The Glass Ferry (2024)", kind: "series" }, { title: "Moss Harbour (2022)", kind: "series" }, { title: "Moss Harbour (2022)", kind: "movie" }]) for (const t of [T1, T2]) await ask(211, "with the kind", a, t) })
-await step("Jellyseerr finds loosely", async () => { rules(loosely); for (const title of TABLE) for (const t of [T1, T2]) await ask(211, "loose", { title }, t); rules([]) })
-await step("Jellyfin away", async () => { rules([{ port: 5082, match: ".", status: 500 }]); for (const title of ["Moss Harbour (2022)", "Paper Moth 2024", "Tin Compass (2024)"]) for (const t of [T1, T2]) await ask(211, "Jellyfin away", { title }, t); rules([]) })
+const both = async (part, args) => { for (const t of [T1, T2]) await ask(part, part, args, t) }
+const TABLE = ["Moss Harbour", "Moss Harbour 2022", "Moss Harbour (2022)", "Moss Harbour from 2022", "Paper Moth", "Paper Moth 2024", "Paper Moth (2024)", "The Glass Ferry 2024", "The Glass Ferry (2024)", "Coper Lane 2025", "Coper Lane (2025)", "Copper Lane 2025", "Tin Compass 2024"]
+const WRITTEN = ["Moss Harbour [2022]", "Moss Harbour {2022}", "Moss Harbour (2022", "Moss Harbour ( 2022 )", "Moss Harbour(2022)", "Moss Harbour, 2022", "Moss Harbour - 2022", "Moss Harbour-2022", "Moss.Harbour.2022", "Moss_Harbour_2022", "Moss.Harbour.(2022)", "2022 Moss Harbour", "(2022) Moss Harbour", "the 2022 Moss Harbour", "Moss Harbour '22", "Moss Harbour (2022-2023)", "Moss Harbour (2022-)", "Moss Harbour (2022 TV series)", "Moss Harbour (TV series 2022)", "Moss Harbour released in 2022", "the show Moss Harbour (2022)", "Paper Moth (2024 film)", "Paper Moth (film, 2024)", "the 2024 film Paper Moth", "the movie Paper Moth (2024)", "Paper Moth (2024) {tmdb-770099}", "Paper.Moth.2024.1080p.WEB.h264", "PAPER MOTH (2024)", "Reed Lantern (2022)"]
+const EPISODE = ["Moss Harbour (2022) S01E01", "Moss Harbour 2022 S01E01", "Moss Harbour S01E01 (2022)", "Moss Harbour (2022) S01E02", "Moss Harbour (2022) season 1", "Moss Harbour (2022) season 2", "Copper Lane (2025) S01E02", "Copper Lane (2025) S01E05"]
+const SLIPS = ["Mos Harbour", "Mos Harbour 2022", "Mos Harbour (2022)", "Papr Moth", "Papr Moth 2024", "Papr Moth (2024)"]
+const TWINS = ["Old Mill", "Old Mill 1950", "Old Mill (1950)", "Old Mill 2020", "Old Mill (2020)", "Old Mill (1999)", "Silver Weir", "Silver Weir 2019", "Silver Weir (2019)", "Silver Weir 2021", "Silver Weir (2021)", "Silver Weir (2005)"]
+const NOT = ["Paper Moth (1999)", "Paper Moth 2023", "Paper Moth (2025)", "Moss Harbour (1999)", "Moss Harbour (2023)", "Amber Wharf (2023)", "Zinc Meadow (2023)", "Salt Kettle", "Salt Kettle (2023)", "Zebra Umbrella (2025)", "Empty Quay (2024)", "Harbour 2049", "Harbour (1982)", "Signal 1988", "Signal (2012)", "Letters from 1950", "Comet Run 2000", "Comet Run (2000)", "Hollow Bay (2005)", "Hollow Bay (2021)", "Summer '25", "2022"]
+for (const [g, list] of [["as reported", TABLE], ["written otherwise", WRITTEN], ["with an episode", EPISODE], ["a slip", SLIPS], ["one name twice", TWINS], ["the wrong way round", NOT]]) await step(g, async () => { for (const title of list) await both(g, { title }) })
+await step("with a kind or an id", async () => { for (const a of [{ title: "Moss Harbour (2022)", kind: "series" }, { title: "Moss Harbour (2022)", kind: "movie" }, { title: "Paper Moth (2024)", kind: "movie" }, { title: "Silver Weir (2021)", kind: "movie" }, { title: "Silver Weir (2019)", kind: "series" }, { title: "Moss Harbour (2022)", tmdb_id: 880017, kind: "series" }, { title: "Paper Moth (2024)", tmdb_id: 770099, kind: "movie" }]) await both("with a kind or an id", a) })
+const FEW = ["Moss Harbour 2022", "Moss Harbour (2022)", "Paper Moth 2024", "Paper Moth (2024)", "The Glass Ferry (2024)", "Coper Lane (2025)", "Amber Wharf (2023)", "Old Mill (1950)"]
+for (const [g, r] of [["Jellyseerr finds loosely", loosely], ["Jellyseerr away", [{ port: 5070, match: "never", status: 500 }]], ["Jellyfin away", [{ port: 5082, match: ".", status: 500 }]]]) await step(g, async () => { rules(r); try { for (const title of FEW) await both(g, { title }) } finally { rules([]) } })
+await step("a real Jellyseerr", async () => {
+  const S = "http://seerr:5055/api/v1", H = { "X-Api-Key": "see224see224see224" }
+  sh("docker", ["run", "-d", "--name", "seerr", "--network", "see", "-p", "5056:5055", "-e", "API_KEY=see224see224see224", "fallenbagel/jellyseerr:2.7.3"], { stdio: ["ignore", "pipe", "inherit"] })
+  const L = S.replace("seerr:5055", "127.0.0.1:5056")
+  console.log("Jellyseerr", JSON.stringify(await until("Jellyseerr", () => http(`${L}/status`))))
+  await http(`${L}/auth/jellyfin`, { method: "POST", body: { username: "Robin", password: "see", email: "robin@example.invalid", hostname: "jellyfin", port: 8096, useSsl: false, urlBase: "", serverType: 2 } })
+  await http(`${L}/settings/initialize`, { method: "POST", headers: H })
+  const REAL = ["Night of the Living Dead", "Night of the Living Dead 1968", "Night of the Living Dead (1968)", "Night of the Living Dead from 1968", "Night of the Living Dead (1990)", "Night of the Living Dead 1990", "Nosferatu", "Nosferatu 1922", "Nosferatu (1922)", "Nosferatu (2024)", "Bonanza", "Bonanza 1959", "Bonanza (1959)", "Bonanza (1959) S01E01", "Moss Harbour (2022)", "Paper Moth 2024"]
+  for (const q of REAL.slice(0, 13)) { const r = await http(`${L}/search?query=${encodeURIComponent(q)}`, { headers: H, ok: true }); console.log("Jellyseerr itself |", q, "|", r.totalResults, "|", (r.results ?? []).slice(0, 4).map((x) => `${x.title ?? x.name} (${(x.releaseDate ?? x.firstAirDate ?? "").slice(0, 4)})`).join("; ")) }
+  await begin({ ...pass, jellyseerr: { url: "http://seerr:5055", apiKey: "see224see224see224" } })
+  for (const title of REAL) await both("a real Jellyseerr", { title })
+})
 fs.writeFileSync(`${W}/out/look.json`, JSON.stringify(rows)); process.exit(0)

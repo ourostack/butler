@@ -1,30 +1,31 @@
-name: see-211
+name: see-224
 on:
   push:
-    branches: [probe/see-211]
+    branches: [probe/see-224]
 permissions:
   contents: read
 jobs:
   look:
     name: a year in the title on alpha.${{ matrix.v }}
-    strategy: { fail-fast: false, matrix: { v: [145, 146] } }
+    strategy: { fail-fast: false, matrix: { v: [145, 146, 148] } }
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: bash see205/up.sh ${{ matrix.v }} sonarr radarr jellyfin
+      - run: bash see224/up.sh ${{ matrix.v }} sonarr radarr jellyfin
       - name: Look
-        timeout-minutes: 80
+        timeout-minutes: 60
         run: |
           set -o pipefail
-          sudo -E env "PATH=$PATH" node see205/look.mjs 2>&1 | tee /srv/see/out/look.txt
+          sudo -E env "PATH=$PATH" node see224/look.mjs 2>&1 | tee /srv/see/out/look.txt
       - name: Which copy, and anything that did not run
         if: always()
         run: |
           { cat /srv/see/out/which-copy.txt; grep -c . /srv/see/out/look.txt; grep '!!' /srv/see/out/look.txt; } | tee -a "$GITHUB_STEP_SUMMARY" || true
           docker logs extra > /srv/see/out/extra.log 2>&1 || true
+          docker logs seerr > /srv/see/out/seerr.log 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "see-${{ matrix.v }}", path: /srv/see/out }
