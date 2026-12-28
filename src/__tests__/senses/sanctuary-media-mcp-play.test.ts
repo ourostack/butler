@@ -298,6 +298,15 @@ describe("media MCP: playing what is on the shelf", () => {
         const answers = globalThis.fetch
         vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/movie/4200") ? json({ mediaInfo: { tmdbId: 4200, requests: [{ id: 12, status: 2 }] } }) : answers(url, init)))
         expect(await mod.mediaRequestStatus({ title: "Harbor 2049" })).toMatchObject({ found: true, request: { id: "jellyseerr:12" } })
+        delete alsoFound[0].mediaInfo
+        expect(await mod.mediaRequestStatus({ title: "Harbor 2049" })).toMatchObject({ found: false, library_matches: [{ title: "Harbor", match: "other_year" }] })
+      })
+
+      it("goes by the name a year off before another title Jellyseerr finds", async () => {
+        requests = [asked("Tin Compass", "movie", "1927-01-10"), asked("Salt Odyssey", "movie", "2025-01-10", { id: 10, media: { tmdbId: 4001 } })]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => answers(url.replace("query=Tin%20Compass%201928", "query=Salt"), init))
+        expect(await mod.mediaRequestStatus({ title: "Tin Compass 1928" })).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
       })
 
       it("still offers what's on the shelf when the search without the year fails", async () => {

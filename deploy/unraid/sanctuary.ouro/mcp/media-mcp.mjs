@@ -582,7 +582,7 @@ const YEAR_LAST = new RegExp(`[\\s,:\u2013\u2014-]+(?:(?:from|of|(?:(?:was|came)
 const ID_TAGS = /(?:\s*[[{](?:tmdb|tvdb|imdb)(?:id)?[-=]\w+[\]}])+$/iu
 const KIND_FIRST = new RegExp(`^(?:the\\s+)?(${KIND_WORD})\\s+(?:(?:called|named)\\s+)?(?=\\S)`, "iu")
 // What the words say besides the name: "(2025 film)" is no show, and "{tmdb-7}" is only that one.
-const saysOther = (x, c) => (x.kind && c.kind !== x.kind ? "other_kind" : x.tmdb && c.tmdb_id && c.tmdb_id !== x.tmdb ? "title_only" : null)
+const saysOther = (x, c) => (x.kind && c.kind !== x.kind ? "other_kind" : (x.tmdb && c.tmdb_id && c.tmdb_id !== x.tmdb) || (x.tvdb && c.tvdb_id && c.tvdb_id !== x.tvdb) ? "title_only" : null)
 const kindSaid = (word) => (word ? { kind: /show|series/iu.test(word) ? "series" : "movie" } : {})
 function yearWritten(text) {
   const all = spaced(text.replace(/_+/gu, " ")).replace(/[\s?!]+$/u, ""), words = all.replace(ID_TAGS, "")
@@ -593,7 +593,8 @@ function yearWritten(text) {
   const before = words.slice(0, at.index).trim(), after = words.slice(at.index + at[0].length).trim()
   if (before && after) return []
   const title = before || after, short = title.replace(KIND_FIRST, "")
-  const as = { year, episode: false, cut: "", tmdb: Number(/tmdb(?:id)?[-=](\d+)/iu.exec(all.slice(words.length))?.[1]) || null }
+  const idOf = (site) => Number(new RegExp(`${site}(?:id)?[-=](\\d+)`, "iu").exec(all.slice(words.length))?.[1]) || null
+  const as = { year, episode: false, cut: "", tmdb: idOf("tmdb"), tvdb: idOf("tvdb") }
   return [{ ...as, title, ...said }, ...(short !== title ? [{ ...as, title: short, ...kindSaid(KIND_FIRST.exec(title)[1]), unsure: true }] : [])]
 }
 
@@ -1276,7 +1277,10 @@ async function resolveTarget(a, titled, matches, passed = []) {
     }
     const called = (r) => dated.some((x) => namesOf(r).includes(normalizeTitle(x.title)))
     // With one of that very year, requested or not, one a year off isn't it.
-    const thatYear = results.some((r) => releasedIn(r) === year && called(r))
+    const ofKind = (r) => !a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie")
+    const thatYear = results.some((r) => ofKind(r) && releasedIn(r) === year && called(r))
+    // "Harbor 2049" is Harbour 2049, not a show called "Harbor".
+    const slip = results.some((r) => !added.has(r) && ofKind(r) && matchKind(a.title, r.title ?? r.name) === "fuzzy")
     // The name decides which to try first, then the year. A number at the end can be the title's own: "Blade Runner 2049".
     const rank = (r) => {
       const names = namesOf(r), own = releasedIn(r)
@@ -1285,8 +1289,8 @@ async function resolveTarget(a, titled, matches, passed = []) {
       // "Pokemon 2000" is "Pokémon the Movie 2000" before it is a show called "Pokémon".
       if (!called(r)) return ["prefix", "token"].includes(matchKind(a.title, r.title ?? r.name)) ? 3 : 6
       if (own === year) return 1
-      if (thatYear || !yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year)) return OTHER_YEAR
-      return added.has(r) ? 7 : 4 // "Harbor 2049" is Harbour 2049 before it is a show called "Harbor"
+      if (thatYear || (slip && added.has(r)) || !yearFits({ kind: r.mediaType === "tv" ? "series" : "movie", year: own }, year)) return OTHER_YEAR
+      return 4
     }
     // Its search goes by names we can't see, and by single words: "Mos Harbour" finds Harbour 2049. So a hit whose own names
     // don't fit is only offered when the libraries have something closer, and is said to differ when they have nothing closer.
@@ -1297,7 +1301,7 @@ async function resolveTarget(a, titled, matches, passed = []) {
     }
     const close = once(async () => (await matches().catch(() => [])).filter((c) => c.match !== "subject"))
     // Only titles Jellyseerr already knows about can have a request behind them.
-    for (const pick of results.filter((r) => r.mediaInfo && (!a.kind || a.kind === (r.mediaType === "tv" ? "series" : "movie"))).sort((x, y) => rank(x) - rank(y))) {
+    for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y))) {
       const kind = pick.mediaType === "tv" ? "series" : "movie"
       // One of another year may not be theirs, and saying it's requested would be wrong, so they are asked.
       const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) ? "request" : null
