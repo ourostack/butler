@@ -1115,6 +1115,56 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(JSON.stringify(out)).not.toContain("never_requested")
       })
 
+      const seerrAnswers = (answer: (url: string) => any) => {
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") && answer(decodeURIComponent(url))) || base(url, init))
+      }
+      const unknownNotUnrequested = (out: any) => {
+        expect(out).toMatchObject({ found: false, reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" } })
+        expect(out.notes.filter((n: string) => n.startsWith("requests_unavailable"))).toHaveLength(1)
+        expect(JSON.stringify(out)).not.toMatch(/never_requested|Submit it with media_request/u)
+      }
+
+      it("says so when the id got no answer and the title's search found another title's request", async () => {
+        seerrAnswers((url) => (url.includes("/search?") ? json({ results: [{ id: 990, mediaType: "movie", title: "Paper Tide", mediaInfo: { status: 2 } }] })
+          : url.includes("/movie/990") ? json({ title: "Paper Tide", mediaInfo: { status: 2, tmdbId: 990, requests: [{ id: 7, status: 2 }] } }) : null))
+        unknownNotUnrequested(await mod.mediaRequestStatus({ tmdb_id: 991, kind: "movie", title: "Paper Tide" }))
+      })
+
+      it("says so when a request id got no answer and the title names an episode", async () => {
+        seerrAnswers((url) => (url.includes("/search?") ? json({ results: [] }) : null))
+        unknownNotUnrequested(await mod.mediaRequestStatus({ request_id: "jellyseerr:42", title: "Copper Lane S01E02" }))
+      })
+
+      it("says so when only the shorter search for the show got no answer", async () => {
+        for (const title of ["Copper Lane S01E02", "Copper Lane pilot"]) {
+          seerrAnswers((url) => (url.includes("/search?") ? (url.replaceAll("+", " ").includes(`query=${title}&`) ? json({ results: [] }) : { ok: false, status: 503, text: async () => "unavailable" }) : null))
+          unknownNotUnrequested(await mod.mediaRequestStatus({ title }))
+        }
+      })
+
+      it("still says never requested when TMDB has no such id, which Jellyseerr reports as an error", async () => {
+        seerrAnswers((url) => (url.includes("/search?") ? json({ results: [] }) : { ok: false, status: 500, text: async () => "Unable to retrieve movie." }))
+        expect(await mod.mediaRequestStatus({ tmdb_id: 991, title: "nothing known" })).toMatchObject({ reason: "no_matching_request", diagnosis: { stuck_reason: "never_requested" } })
+      })
+
+      it("waits once for a hanging Jellyseerr, however many ways the title is looked for", async () => {
+        const waits: number[] = []
+        const limits = new WeakMap<AbortSignal, number>()
+        const timeout = AbortSignal.timeout.bind(AbortSignal)
+        vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const signal = timeout(20); limits.set(signal, ms); return signal })
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          if (!url.startsWith("http://seerr")) return base(url, init)
+          waits.push(limits.get(init.signal)!)
+          return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }))
+        })
+        try {
+          unknownNotUnrequested(await mod.mediaRequestStatus({ request_id: "jellyseerr:42", tmdb_id: 5, title: "Nothing Known S01E02" }))
+          expect(waits).toEqual([5000])
+        } finally { vi.restoreAllMocks() }
+      })
+
       it("stops waiting for a hanging Jellyseerr and returns library results", async () => {
         const base = (globalThis as any).fetch
         const timeout = AbortSignal.timeout.bind(AbortSignal)
