@@ -1,0 +1,32 @@
+import * as fs from "node:fs"
+import type { ToolDefinition } from "@ouro.bot/cli/repertoire/tools-base"
+
+type Saved = Record<string, { url?: unknown; apiKey?: unknown } | null>
+
+/** The apps the owner connected, by the names their entries have. An unreadable file or an entry without an address counts as none. */
+function connectedApps(credentialsPath: string): { name: string; url: string; secret: string }[] {
+  try {
+    const saved = JSON.parse(fs.readFileSync(credentialsPath, "utf8")) as Saved
+    return Object.keys(saved).sort().flatMap((name) => {
+      const url = saved[name]?.url
+      return typeof url === "string" && url !== "" ? [{ name, url, secret: saved[name]?.apiKey ? "apiKey" : "password" }] : []
+    })
+  } catch { return [] }
+}
+
+/**
+ * The shell tool, saying that it reaches the server's own apps and where their addresses and keys are. The connected apps are
+ * read each time, so the list is never out of date. How each app works is left to the app, and no key is ever quoted.
+ */
+export function withApps(shell: ToolDefinition, credentialsPath: string): ToolDefinition {
+  const connected = connectedApps(credentialsPath)
+  const unmanic = connected.find((app) => app.name === "unmanic")?.url ?? "http://127.0.0.1:8888"
+  const [first, ...rest] = connected.filter((app) => app.name !== "unmanic")
+  const words = [
+    "The server's apps answer this shell. Before you say you can't see or change something in an app, or that a tool for it is missing, ask that app's own web API with curl.",
+    "Find its paths in its own API docs or web page instead of guessing. A blank or refused reply is a failed call, never an answer.",
+    first && `${credentialsPath} has the url and apiKey (or password) of ${[first, ...rest].map((app) => app.name).join(", ")}. Never print that file or a key. Read it into a variable in the same command: KEY=$(node -p 'require("${credentialsPath}")["${first.name}"].${first.secret}')`,
+    `Unmanic needs no key: ${unmanic}. Another app on this server is usually at http://127.0.0.1 and its port. Where a tool of yours does the job, use that tool.`,
+  ].filter(Boolean).join(" ")
+  return { ...shell, tool: { ...shell.tool, function: { ...shell.tool.function, description: `${shell.tool.function.description} ${words}` } } }
+}

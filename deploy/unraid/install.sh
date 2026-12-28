@@ -23,7 +23,7 @@
 #
 # Options:
 #   --update                    move the installed Butler to the newest release; he goes back to the old one if it fails
-#   --media                     connect Sonarr, Radarr, Prowlarr, Jellyseerr and Jellyfin; every one is optional
+#   --media                     connect Sonarr, Radarr, Prowlarr, Jellyseerr, Jellyfin, SABnzbd and Deluge; every one is optional
 #   --uninstall                 remove him and everything this installer set up; it asks before deleting his files
 #   --version <0.2.0-alpha.N>   use this release instead of the newest one
 #   --vault-server <url>        keep his secrets on your own Vaultwarden server instead; it must allow new accounts
@@ -211,35 +211,44 @@ if test -n "$MEDIA"; then
   media_app() {
     FILE=$CREDENTIALS as_butler node -e '
       const fs = require("node:fs"), [action, app, address] = process.argv.slice(1)
-      const check = { sonarr: ["/api/v3/system/status", "X-Api-Key"], radarr: ["/api/v3/system/status", "X-Api-Key"], prowlarr: ["/api/v1/system/status", "X-Api-Key"], jellyseerr: ["/api/v1/settings/main", "X-Api-Key"], jellyfin: ["/System/Info", "X-Emby-Token"] }
-      const field = { sonarr: "version", radarr: "version", prowlarr: "version", jellyseerr: "applicationTitle", jellyfin: "Version" }
+      const check = { sonarr: ["/api/v3/system/status", "X-Api-Key"], radarr: ["/api/v3/system/status", "X-Api-Key"], prowlarr: ["/api/v1/system/status", "X-Api-Key"], jellyseerr: ["/api/v1/settings/main", "X-Api-Key"], jellyfin: ["/System/Info", "X-Emby-Token"], sabnzbd: ["/api?mode=queue&output=json"], deluge: ["/json"] }
+      const field = { sonarr: "version", radarr: "version", prowlarr: "version", jellyseerr: "applicationTitle", jellyfin: "Version", sabnzbd: "queue", deluge: "result" }
       const saved = fs.existsSync(process.env.FILE) ? JSON.parse(fs.readFileSync(process.env.FILE, "utf8")) : {}
       const url = (address ?? "").replace(/\/+$/, "")
+      // Deluge has a password where the others have a key, and SABnzbd takes its key in the address.
+      const secret = app === "deluge" ? "password" : "apiKey"
+      const request = () => app === "deluge" ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ method: "auth.login", params: [process.env.KEY], id: 1 }) }
+        : { headers: { Accept: "application/json", ...(check[app][1] && { [check[app][1]]: process.env.KEY }) } }
       const no = (why) => { console.log(why); process.exit(1) }
       if (action === "url") console.log(saved[app]?.url ?? "")
-      else if (action === "save") process.stdout.write(`${JSON.stringify({ ...saved, [app]: { url, apiKey: process.env.KEY } }, null, 2)}\n`)
+      else if (action === "save") process.stdout.write(`${JSON.stringify({ ...saved, [app]: { url, [secret]: process.env.KEY } }, null, 2)}\n`)
       else if (!URL.canParse(url)) no("that is not a valid address")
       else if (new URL(url).username || new URL(url).password) no("leave the user name and password out of the address")
-      else fetch(url + check[app][0], { headers: { [check[app][1]]: process.env.KEY, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(15000) }).then(async (r) => {
-        if (r.status === 401 || r.status === 403) no("it refused that key")
-        const body = await r.json().catch(() => null)
-        if (!r.ok || body === null || typeof body !== "object" || !(field[app] in body)) no(`something answered there (HTTP ${r.status}), but not as ${app} does`)
+      else fetch(url + check[app][0] + (app === "sabnzbd" ? `&apikey=${encodeURIComponent(process.env.KEY)}` : ""), { ...request(), redirect: "manual", signal: AbortSignal.timeout(15000) }).then(async (r) => {
+        const text = await r.text()
+        let body = null
+        try { body = JSON.parse(text) } catch {}
+        if (app === "sabnzbd" && r.status === 403 && /hostname/i.test(text)) no("it does not accept that name for the server; use its IP address, or add the name in SABnzbd under Config > Special > host_whitelist")
+        if (r.status === 401 || r.status === 403 || (app === "sabnzbd" && /api key/i.test(body?.error))) no("it refused that key")
+        if (app === "deluge" && body?.result === false) no("it refused that password")
+        if (!r.ok || body === null || typeof body !== "object" || !(field[app] in body) || (app === "deluge" && body.result !== true)) no(`something answered there (HTTP ${r.status}), but not as ${app} does`)
       }).catch((e) => no(e.name === "TimeoutError" ? "nothing answered within 15 seconds" : /CERT|SELF_SIGNED/.test(e.cause?.code) ? "this server does not trust its certificate; use its http:// address" : `nothing answered there (${e.cause?.code ?? e.name})`))
     ' "$@"
   }
   say "2. connecting your media apps"
   printf '\nOnce Sonarr or Radarr is connected, he does three things there without asking you:\n  - he clears stuck downloads and asks for another copy\n  - once a day he looks for films and episodes you monitor but don'\''t have, and downloads them\n  - he deletes a film or episode that is plainly fake: far too short, or a film from before its digital release\n' > "$TTY"
-  printf '\nGive the address you open each app at, on this server or another. Press Enter to leave an app as it is.\nEach API key is in that app under Settings > General (in Jellyfin: Dashboard > API Keys).\n' > "$TTY"
+  printf '\nGive the address you open each app at, on this server or another. Press Enter to leave an app as it is.\nEach API key is in that app under Settings > General (in Jellyfin: Dashboard > API Keys; in SABnzbd: Config > General). For Deluge, give the password of its web page.\n' > "$TTY"
   CONNECTED=""
-  for LINE in "Sonarr sonarr 8989" "Radarr radarr 7878" "Prowlarr prowlarr 9696" "Jellyseerr jellyseerr 5055" "Jellyfin jellyfin 8096"; do
+  for LINE in "Sonarr sonarr 8989" "Radarr radarr 7878" "Prowlarr prowlarr 9696" "Jellyseerr jellyseerr 5055" "Jellyfin jellyfin 8096" "SABnzbd sabnzbd 8080" "Deluge deluge 8112"; do
     read -r NAME APP PORT <<< "$LINE"
     printf '\n' > "$TTY"
     NOW=$(media_app url "$APP")
+    SECRET="API key"; test "$APP" != deluge || SECRET=password
     while true; do
       ask URL "$NAME address (${NOW:+now $NOW; }for example http://127.0.0.1:$PORT)" ""
       test -n "$URL" || break
       [[ "$URL" =~ ^https?://[^[:space:]]+$ ]] || { printf '  that address needs to start with http:// or https://\n' > "$TTY"; continue; }
-      ask_secret KEY "$NAME API key"
+      ask_secret KEY "$NAME $SECRET"
       if ! WHY=$(KEY=$KEY media_app check "$APP" "$URL"); then
         printf '  %s: %s. Try again, or press Enter to skip.\n' "$NAME" "$WHY" > "$TTY"
         continue
@@ -353,7 +362,7 @@ if test -n "$UNINSTALL"; then
   printf '\nThese live elsewhere, and only you can close them:\n'
   printf '  - his Telegram bot: send /deletebot to @BotFather\n'
   printf '  - his Anthropic key: delete it at https://console.anthropic.com/settings/keys\n'
-  printf '  - the API keys of any media apps you connected: make new ones in those apps\n'
+  printf '  - the API keys of any media apps you connected, and Deluge'\''s password: make new ones in those apps\n'
   test -z "$REMOTE_VAULT" || printf '  - his vault account: delete it at %s\n' "$REMOTE_VAULT"
   test -z "$LEFT" || exit 1
   exit 0

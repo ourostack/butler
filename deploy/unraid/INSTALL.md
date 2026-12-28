@@ -42,14 +42,14 @@ Edit them as root and keep the owner and mode (`chown 10001:10001`, `chmod 600`)
 
 ## Connect your media apps
 
-If you run Sonarr, Radarr, Prowlarr, Jellyseerr or Jellyfin, the Butler can answer questions about them, handle requests and look after downloads. Every one is optional, and they can be on this server or another. Run the installer again with `--media`:
+If you run Sonarr, Radarr, Prowlarr, Jellyseerr, Jellyfin, SABnzbd or Deluge, the Butler can answer questions about them, handle requests and look after downloads. Every one is optional, and they can be on this server or another. Run the installer again with `--media`:
 
 ```bash
 curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
 bash /tmp/ouro-butler-install.sh --media
 ```
 
-It asks for each app's address and API key, and checks that the app answers before it saves anything. Find the key in the app under **Settings → General**, or for Jellyfin under **Dashboard → API Keys**. Press Enter to leave an app as it is. Run it again whenever an address or a key changes.
+It asks for each app's address and API key (for Deluge, the password of its web page), and checks that the app answers before it saves anything. Find the key in the app under **Settings → General**, or for Jellyfin under **Dashboard → API Keys** and for SABnzbd under **Config → General**. Press Enter to leave an app as it is. Run it again whenever an address or a key changes.
 
 Once Sonarr or Radarr is connected, he does three things there without asking you first:
 
@@ -95,7 +95,7 @@ A Butler that was installed from `ghcr.io/ourostack/ouroboros-butler` moves here
 - Unraid only, version 7.2 or newer. No docker compose or other hosts yet.
 - Anthropic is the supported model provider.
 - One owner per Butler: the Telegram account that messaged him during install.
-- The installer doesn't connect books or a download client such as SABnzbd yet.
+- The installer doesn't connect books yet.
 - If the installer stops partway, fix the reported problem and run it again; it reuses the files and vault it already made. On a server that already has a Butler it changes nothing unless you pass `--update`, `--media` or `--uninstall`.
 - The vault uses port 8743 on the server's own loopback address. If something else already uses that port, the installer stops and says so.
 

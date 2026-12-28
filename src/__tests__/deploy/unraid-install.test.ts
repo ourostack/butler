@@ -79,6 +79,21 @@ describe("Unraid first-install script", () => {
     fs.writeFileSync(path.join(bundle, "agent.json"), JSON.stringify({ version: 2, mcpServers: { other: { command: "x" } } }))
     fs.writeFileSync(path.join(bundle, "mcp/media-credentials.json"), JSON.stringify({ jellyfin: { url: "http://kept", apiKey: "kept" } }))
     const server = http.createServer((request, response) => {
+      if (request.url === "/json") {
+        let sent = ""
+        request.on("data", (part) => { sent += part }).on("end", () => {
+          const { method, params } = JSON.parse(sent) as { method: string; params: string[] }
+          const failed = params[0] === "fault"
+          response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result: failed ? null : method === "auth.login" && params[0] === "right pass", error: failed ? { message: "Unknown method" } : null, id: 1 }))
+        })
+        return
+      }
+      if (request.url?.startsWith("/api?")) {
+        const key = new URL(request.url, "http://sab").searchParams.get("apikey"), good = key === "right&key"
+        if (key === "wrong-name") { response.writeHead(403).end("Access denied - Hostname verification failed: https://sabnzbd.org/hostname-check"); return }
+        response.writeHead(200, { "content-type": "application/json" }).end(good ? '{"queue":{}}' : '{"status":false,"error":"API Key Incorrect"}')
+        return
+      }
       const good = request.headers["x-api-key"] === "right-key" && request.url === "/api/v3/system/status"
       if (request.headers["x-api-key"] === "web-page") response.writeHead(200, { "content-type": "text/html" }).end("<html>hello</html>")
       else if (request.headers["x-api-key"] === "other-app") response.writeHead(200, { "content-type": "application/json" }).end('{"name":"other"}')
@@ -99,10 +114,10 @@ ask_secret() { answer "$1"; }\n`
       execFile("bash", ["-c", `${helpers}ANSWERS=(unused ${answers.map((a) => `'${a}'`).join(" ")})\n( ${part}\n) 2>&1 | cat`], (_error, stdout, stderr) => resolve(stdout + stderr))
     })
     try {
-      const nothing = await run(["", "", "", "", ""])
+      const nothing = await run(["", "", "", "", "", "", ""])
       expect(nothing).toContain("Nothing changed.")
       expect(nothing).not.toContain("restarted")
-      const output = await run(["sonarr.local", url, "wrong-key", url, "web-page", url, "other-app", "http://127.0.0.1:99999", "k", url.replace("//", "//me:hidden@"), "right-key", `${url}/`, "right-key", "http://127.0.0.1:1", "k", "", "", "", ""])
+      const output = await run(["sonarr.local", url, "wrong-key", url, "web-page", url, "other-app", "http://127.0.0.1:99999", "k", url.replace("//", "//me:hidden@"), "right-key", `${url}/`, "right-key", "http://127.0.0.1:1", "k", "", "", "", "", url, "wrong-name", url, "wrong-key", url, "right&key", url, "fault", url, "wrong pass", url, "right pass"])
       expect(output).toContain("needs to start with http://")
       expect(output).toContain("Sonarr: it refused that key")
       expect(output.match(/Sonarr: something answered there \(HTTP 200\), but not as sonarr does/gu)).toHaveLength(2)
@@ -113,9 +128,15 @@ ask_secret() { answer "$1"; }\n`
       expect(output.indexOf("he deletes a film or episode that is plainly fake")).toBeLessThan(output.indexOf("Sonarr address"))
       expect(output).toMatch(/Radarr: nothing answered there/u)
       expect(output).toContain("now http://kept")
+      expect(output).toContain("SABnzbd: it refused that key")
+      expect(output).toContain("SABnzbd: it does not accept that name for the server")
+      expect(output).toContain("ok SABnzbd is connected")
+      expect(output).toMatch(/Deluge: something answered there \(HTTP 200\), but not as deluge does/u)
+      expect(output).toContain("Deluge: it refused that password")
+      expect(output).toContain("ok Deluge is connected")
+      expect(output).not.toMatch(/right.(?:key|pass)/u)
       expect(output).toContain("restarted ouro-butler")
-      expect(output).not.toContain("right-key")
-      expect(JSON.parse(fs.readFileSync(path.join(bundle, "mcp/media-credentials.json"), "utf8"))).toEqual({ jellyfin: { url: "http://kept", apiKey: "kept" }, sonarr: { url, apiKey: "right-key" } })
+      expect(JSON.parse(fs.readFileSync(path.join(bundle, "mcp/media-credentials.json"), "utf8"))).toEqual({ jellyfin: { url: "http://kept", apiKey: "kept" }, sonarr: { url, apiKey: "right-key" }, sabnzbd: { url, apiKey: "right&key" }, deluge: { url, password: "right pass" } })
       expect(JSON.parse(fs.readFileSync(path.join(bundle, "agent.json"), "utf8"))).toEqual({ version: 2, mcpServers: { other: { command: "x" }, media: { command: "node", args: ["/home/ouro/AgentBundles/butler.ouro/mcp/media-mcp.mjs"] } } })
       // A file the owner broke by hand is named, kept as it is, and never quoted: it may hold a key.
       fs.writeFileSync(path.join(bundle, "agent.json"), '{\n  "secret": "hush",\n}')
@@ -127,7 +148,7 @@ ask_secret() { answer "$1"; }\n`
       server.close()
       fs.rmSync(root, { recursive: true, force: true })
     }
-  }, 60_000)
+  }, 120_000)
 
   it("never replaces one of his files with nothing, and never writes through a link he left", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "butler-write-"))
