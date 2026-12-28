@@ -88,16 +88,16 @@ describe("the Butler's tools", () => {
     onTestFinished(() => { fs.rmSync(agentRoot, { recursive: true, force: true }) })
     const file = path.join(agentRoot, "mcp/media-credentials.json")
     const words = () => withApps(shell, file).tool.function.description
-    const none = "Run a command. The server's apps answer this shell. Before you say you can't see or change something in an app, or that a tool for it is missing, ask that app's own web API with curl. Find its paths in its own API docs or web page instead of guessing. A blank or refused reply is a failed call, never an answer. Unmanic needs no key: http://127.0.0.1:8888. Another app on this server is usually at http://127.0.0.1 and its port. Where a tool of yours does the job, use that tool."
+    const none = "Run a command. The server's apps answer this shell. Before you say you can't see or change something in an app, or that a tool for it is missing, ask that app's own web API with curl. Find its paths in its own API docs or web page instead of guessing. A blank or refused reply is a failed call, never an answer. Unmanic needs no key. Its API is http://127.0.0.1:8888/unmanic/api/v2: GET /settings/libraries lists its libraries, and POST /settings/library/read with {\"id\":<library id>} gives the plugins each one runs, which are what it does to those files. http://127.0.0.1:8888/unmanic/swagger/swagger.json describes the rest; it's long, so list its paths first. Another app on this server is usually at http://127.0.0.1 and its port. Where a tool of yours does the job, use that tool."
     expect(words()).toBe(none)
     fs.mkdirSync(path.dirname(file))
     for (const broken of ["{", "null", '{"sonarr":null,"radarr":{"apiKey":"hush"},"deluge":{"url":""}}']) {
       fs.writeFileSync(file, broken)
       expect(words()).toBe(none)
     }
-    fs.writeFileSync(file, JSON.stringify({ unmanic: { url: "http://media.lan:8888" }, sonarr: { url: "http://127.0.0.1:8989", apiKey: "hush" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" } }))
-    expect(words()).toContain(` ${file} has the url and apiKey (or password) of deluge, sonarr. Never print`)
-    expect(words()).toContain("Unmanic needs no key: http://media.lan:8888.")
+    fs.writeFileSync(file, JSON.stringify({ unmanic: { url: "http://media.lan:8888/" }, sonarr: { url: "http://owner:hush@127.0.0.1:8989/tv?apikey=hush", apiKey: "hush" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" } }))
+    expect(words()).toContain(` The owner connected deluge at http://127.0.0.1:8112, sonarr at http://127.0.0.1:8989/tv. ${file} has the apiKey (or password) of each. Never print`)
+    expect(words()).toContain("Its API is http://media.lan:8888/unmanic/api/v2: ")
     const example = words().slice(words().indexOf("KEY="), words().indexOf(" Unmanic needs"))
     expect(spawnSync("bash", ["-c", `${example}; printf %s "$KEY"`], { encoding: "utf8" }).stdout).toBe("hush")
     expect(words()).not.toContain("hush")
@@ -105,7 +105,7 @@ describe("the Butler's tools", () => {
     vi.spyOn(identity, "getAgentRoot").mockReturnValue(agentRoot)
     const relationship = input({ channel: "telegram", relationshipScoped: true, core: [shell], context: { agentName: "butler", relationshipAuthorization: { profileId: product.relationships!.owner, advertisedToolNames: [] } } })
     for (const turn of [input({ core: [shell] }), relationship]) {
-      expect(selectButlerTools(turn).find((definition) => definition.tool.function.name === "shell")?.tool.function.description).toContain("of deluge, sonarr. Never print")
+      expect(selectButlerTools(turn).find((definition) => definition.tool.function.name === "shell")?.tool.function.description).toContain("The owner connected deluge at ")
     }
   })
 
