@@ -7,7 +7,7 @@ permissions:
 jobs:
   look:
     name: titles in other words on alpha.${{ matrix.v }}
-    strategy: { fail-fast: false, matrix: { v: [151, 152, 153] } }
+    strategy: { fail-fast: false, matrix: { v: [155, 156] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

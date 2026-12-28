@@ -9,3 +9,9 @@ Listed before anything was run, and before reading the change:
 - what nobody has, what only Jellyfin has, what is only asked for; an app away; a loose Jellyseerr; an id for one title beside another's name.
 - tools that change things: what reaches the apps and the indexer is counted, with plain names as the control.
 - everything that answered well before must answer the same.
+
+Second run, for #248 (#246 for #236), alpha.155 and alpha.156, written before running:
+a slip in the name of something only Jellyfin has: a letter missing, swapped, doubled or wrong; two slips; words joined; one word only;
+with a year (right and wrong), an episode (there and not), a season, a file name, a path; accents and Cyrillic; short names; numbers and sequels;
+near-identical names; a film and a show of one name; a request found by a single word; titles spelled right; titles nobody has;
+every offered title picked and asked for again; Jellyfin, Jellyseerr and Sonarr away; the tools that change something.
