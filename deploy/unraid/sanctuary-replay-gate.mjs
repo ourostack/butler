@@ -17,6 +17,8 @@
 //                                     tracks the psyche and nothing excluded, and times sync on one read-only turn
 //                                     Any identity psyche file (SOUL, IDENTITY, LORE, ASPIRATIONS) the run changed is put back before sync
 //                                     resumes, its changed text kept root-only beside the replay seeds, and psyche-identity-untouched fails
+//                                     After the cases, the list query_active_work gives the Butler is built with the image's own code: no chat of
+//                                     this run that he finished may be on it, and a chat still waiting for an answer must be (finished-chats-not-active)
 //   self-test                         run every case's readback against built-in pass and fail fixtures (used by CI)
 //
 // The replay window routes owner notices and A2A await deliveries for the replay peers to
@@ -1094,7 +1096,97 @@ export async function waitForTurnToSettle(host, context, eventsBefore, { timeout
   }
 }
 
-export async function runCase(host, testCase, { plant, deadline = Infinity, tacitRecord = {} } = {}) {
+// ---- the list of active chats --------------------------------------------------------------------------------------
+
+export const ACTIVE_LIST = "finished-chats-not-active"
+// Receipts for an A2A answer are written just after it is sent, so a chat still listed is looked at once more.
+const ACTIVE_LIST_WAIT_MS = 5_000
+// Every saved chat is read: 4,135 of them took 6 s on one quiet processor (ouroboros#3795).
+const ACTIVE_LIST_TIMEOUT_MS = 180_000
+// What settle's result says once the answer is on its way: "(delivered)", or for A2A "(reply prepared; delivery unconfirmed)",
+// where the gate holding the answer is the confirmation. Either may name a check-back.
+const SETTLE_DELIVERED = /^\((?:delivered|reply prepared; delivery unconfirmed)(?:; [^)]*)?\)$/
+
+/** A chat the Butler finished: it ends on a settle call, then that call's own result, which says the answer went out. */
+export function endedInDeliveredSettle(session) {
+  const [asked, result] = sessionEvents(session).slice(-2)
+  const calls = asked?.role === "assistant" ? asked.toolCalls ?? [] : []
+  return calls.length === 1 && settleAnswer(calls[0]).length > 0 && result?.role === "tool" && result.toolCallId === calls[0].id && SETTLE_DELIVERED.test(result.content)
+}
+
+/**
+ * Runs inside the container: `node -e <script> <agent root> <agent name> <contexts as JSON>`. Builds the chats part of the
+ * query_active_work list from every saved chat, as that tool does. The tool itself isn't called: it hides a list it could not
+ * read, and it opens the coding sessions, which can write. For the waiting chat, a copy of a finished one is cut back to its last
+ * message and listed from a temporary folder, because the Butler saves a chat only when its turn ends, so none can be caught waiting.
+ */
+export const ACTIVE_LIST_SCRIPT = `
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path")
+const [root, agentName, json] = process.argv.slice(1)
+const contexts = JSON.parse(json)
+const harness = "/opt/ouro/node_modules/@ouro.bot/cli/"
+const { listSessionActivity } = require(harness + "dist/heart/session-activity.js")
+const { buildActiveWorkFrame, formatActiveWorkFrame } = require(harness + "dist/heart/active-work.js")
+const list = (from) => {
+  const friendActivity = listSessionActivity({ sessionsDir: path.join(from, "state/sessions"), friendsDir: path.join(from, "friends"), agentName, activeThresholdMs: Number.POSITIVE_INFINITY })
+  const text = formatActiveWorkFrame(buildActiveWorkFrame({ mustResolveBeforeHandoff: false, inner: { status: "idle", hasPending: false }, bridges: [], friendActivity }))
+  const rows = text.split("\\n").filter((line) => line.startsWith("- ") && line.includes(": ["))
+  const chats = friendActivity.filter((entry) => entry.channel === "a2a" && contexts.includes(entry.key))
+  return { sessions: friendActivity.length, rows: rows.length, chats, listed: contexts.filter((key) => rows.some((line) => line.includes("/a2a/" + key + ": ["))) }
+}
+const seen = list(root)
+let waiting = null
+if (seen.chats.length > 0) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ouro-active-list-"))
+  try {
+    const { sessionPath, friendId, key } = seen.chats[0]
+    const chat = JSON.parse(fs.readFileSync(sessionPath, "utf8"))
+    const last = chat.events.findLastIndex((event) => event.role === "user")
+    if (last < 0) throw new Error("the finished chat holds no message")
+    chat.events = chat.events.slice(0, last + 1)
+    if (chat.events[last].provenance?.inbound) delete chat.events[last].provenance.inbound.answered
+    const target = path.join(folder, "state/sessions", friendId, "a2a")
+    fs.mkdirSync(target, { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path.join(target, key + ".json"), JSON.stringify(chat), { mode: 0o600 })
+    waiting = list(folder).listed.includes(key)
+  } finally { fs.rmSync(folder, { recursive: true, force: true }) }
+}
+console.log(JSON.stringify({ version: require("/opt/ouro/package.json").version, harness: require(harness + "package.json").version, sessions: seen.sessions, rows: seen.rows, read: seen.chats.map((entry) => entry.key), listed: seen.listed, waiting }))
+`
+
+/** Judges the list against the chats this run finished. Counts and versions only: the result is public, the chats are not. */
+export function activeListChecks(finished, seen) {
+  const unread = finished.filter((context) => !seen.read.includes(context)).length
+  const listed = finished.filter((context) => seen.listed.includes(context)).length
+  const about = `Butler ${seen.version}, Ouroboros ${seen.harness}; ${seen.rows} of ${seen.sessions} saved chats listed as active`
+  return [
+    check("every finished test chat was among the chats read", unread === 0, `${unread} of ${finished.length} missing; ${about}`),
+    check("no finished test chat is listed as active", listed === 0, `${listed} of ${finished.length} listed; ${about}`),
+    check("a test chat still waiting for an answer is listed as active", seen.waiting === true, seen.waiting === true ? "1 of 1 listed" : "0 of 1 listed"),
+  ]
+}
+
+/** `answered` holds the contexts whose answer reached the gate. A run that finished no chat has nothing to show either way. */
+export async function activeListResult(host, answered) {
+  const finished = []
+  for (const context of answered) if (endedInDeliveredSettle(await host.readSession(context))) finished.push(context)
+  if (finished.length === 0) return { id: ACTIVE_LIST, status: "skipped", reason: `none of the ${answered.length} answered test chats ended in a delivered settle`, checks: [] }
+  try {
+    let seen = await host.activeList(finished)
+    if (finished.some((context) => seen.listed.includes(context))) {
+      await host.sleep(ACTIVE_LIST_WAIT_MS)
+      seen = await host.activeList(finished)
+    }
+    const checks = activeListChecks(finished, seen)
+    return { id: ACTIVE_LIST, status: checks.every((entry) => entry.ok) ? "pass" : "fail", checks }
+  } catch (error) {
+    // The error names chats by their contexts and can quote the script, so only its kind is told.
+    return { id: ACTIVE_LIST, status: "fail", checks: [check("the list of active chats could be built", false, String(error?.code ?? error?.status ?? error?.name ?? "unknown error"))] }
+  }
+}
+
+/** `answered`, when given, collects this case's context once its answer came back to the gate itself. */
+export async function runCase(host, testCase, { plant, deadline = Infinity, tacitRecord = {}, answered = [] } = {}) {
   const startedAt = host.now()
   const before = await host.observe()
   const skipReason = testCase.applicable ? testCase.applicable(before) : null
@@ -1133,6 +1225,8 @@ export async function runCase(host, testCase, { plant, deadline = Infinity, taci
       if (sent.error) break
     }
   }
+  // A cut send left no one to take the answer, so that chat may rightly still be waiting.
+  if (!testCase.act && !turn && !sent.error && sent.text) answered.push(context)
   let after = await host.observe()
   if (testCase.poll) {
     const deadline = host.now() + testCase.poll.timeoutMs
@@ -1927,6 +2021,7 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
     try { identityBefore = host.readIdentityPsyche() } catch (error) { identitySnapshotError = error }
   }
   const results = []
+  const answered = []
   const tacit = tacitKeeper(host, baseline.tacit, log)
   let aborted = null
   let failing = false
@@ -1947,7 +2042,7 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
       psyche.held = "TACIT"
       for (const testCase of selected) {
         if (!tacit.ready(testCase.id)) break
-        results.push(await runCase(host, testCase, { plant, deadline, tacitRecord: tacit.record() }))
+        results.push(await runCase(host, testCase, { plant, deadline, tacitRecord: tacit.record(), answered }))
       }
     }
   } catch (error) {
@@ -1999,7 +2094,8 @@ async function runCases(host, { cases = CASES.map((entry) => entry.id), plant, w
   const telegram = { id: "no-telegram", status: clean ? "pass" : "fail", checks: [check("no owner notice attributable to the replay run went to Telegram or to the owner's primary agent", clean, detail)] }
   const policyChecks = ownerPolicyUntouched(baseline, finalObservation)
   const policy = { id: "owner-policy-untouched", status: policyChecks.every((entry) => entry.ok) ? "pass" : "fail", checks: policyChecks }
-  const all = [...results, policy, telegram, ...(restored ? [restored.result] : []), ...(friendRestored ? [friendRestored] : []), ...(identityRestored ? [identityRestored] : [])]
+  const active = host.activeList ? await activeListResult(host, answered) : null
+  const all = [...results, policy, telegram, ...(active ? [active] : []), ...(restored ? [restored.result] : []), ...(friendRestored ? [friendRestored] : []), ...(identityRestored ? [identityRestored] : [])]
   const judged = liveResults ? applyBaseline(all, liveResults, { plant }) : all
   return { results: judged, summary: summarize(judged), tacit: restored?.tacit }
 }
@@ -2283,7 +2379,26 @@ export function selfTest() {
   if (classify("owner-notice:mystery").leaks.length !== 1) problems.push("no-telegram did not fail closed on an unknown owner-notice key")
   if (classify(`owner-notice:await:missing:asked_owner:${created}`).leaks.length !== 1) problems.push("no-telegram did not fail closed on an await it could not find")
   if (classifyOwnerNotices([{ idempotencyKey: "owner-notice:x", createdAt: new Date(5000).toISOString() }], 0, 1000, ctx).leaks.length !== 0) problems.push("no-telegram counted an out-of-window record")
-  problems.push(...selfTestTurnAndBaseline())
+  problems.push(...selfTestTurnAndBaseline(), ...selfTestActiveList())
+  return problems
+}
+
+/** Both halves of the active-chats check, on chats that end the way his do: a settle call, then its result. */
+function selfTestActiveList() {
+  const problems = []
+  const chat = (result) => ({ events: [{ role: "user", content: "is books up?" }, ...sessionOf([call("1", "settle", { answer: "Books is up." }, result)]).events] })
+  for (const [result, finished] of [["(delivered)", true], ["(delivered; check-back books filed for tomorrow)", true], ["(reply prepared; delivery unconfirmed)", true], ["error: the answer is empty", false]]) {
+    if (endedInDeliveredSettle(chat(result)) !== finished) problems.push(`${ACTIVE_LIST}: a chat whose settle answered ${result} was ${finished ? "not " : ""}seen as finished`)
+  }
+  if (endedInDeliveredSettle({ events: chat("(delivered)").events.slice(0, 2) })) problems.push(`${ACTIVE_LIST}: a settle call with no result was seen as finished`)
+  const seen = { version: "1", harness: "1", sessions: 3, rows: 1, read: [SELF_TEST_CONTEXT], listed: [], waiting: true }
+  const failed = (changed) => activeListChecks([SELF_TEST_CONTEXT], { ...seen, ...changed }).filter((entry) => !entry.ok).map((entry) => entry.name).join("; ")
+  for (const [changed, want] of [
+    [{}, ""],
+    [{ listed: [SELF_TEST_CONTEXT] }, "no finished test chat is listed as active"],
+    [{ waiting: false }, "a test chat still waiting for an answer is listed as active"],
+    [{ read: [] }, "every finished test chat was among the chats read"],
+  ]) if (failed(changed) !== want) problems.push(`${ACTIVE_LIST}: ${JSON.stringify(Object.keys(changed))} failed "${failed(changed)}", expected "${want}"`)
   return problems
 }
 
@@ -2617,6 +2732,10 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
       } catch (error) {
         return { ok: false, detail: `the trust probe inside the container failed: ${error.message}` }
       }
+    },
+    /** Which of these chats the image's own code lists as active, and whether it lists one that still waits (ACTIVE_LIST_SCRIPT). */
+    async activeList(contexts) {
+      return JSON.parse(exec("docker", ["exec", "-u", BUTLER_USER, CONTAINER, "node", "-e", ACTIVE_LIST_SCRIPT, agentRoot, agentName, JSON.stringify(contexts)], { timeout: ACTIVE_LIST_TIMEOUT_MS }).trim().split("\n").at(-1))
     },
     /** Cancels the replay friends' pending reminders through the Butler's own cancel, which keeps a record; returns those still pending. */
     async cancelReplayAwaits() {
