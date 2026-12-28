@@ -655,13 +655,17 @@ function spokenTitles(query) {
       for (const x of allShorter(words)) add(x.title, x)
     }
     const plainly = words.replace(REQUEST_FIRST, "").replace(COPY_LAST, "")
+    const talkOff = (text) => {
+      for (const x of withoutTalk(text)) {
+        add(x.title, x)
+        for (const y of shorterTitles(x.title)) if (y.year && !y.episode) add(y.title, { ...x, year: y.year })
+      }
+    }
+    talkOff(words) // first, because "Watch Copper Lane pilot" can be of a show called Watch Copper Lane
     if (plainly !== words) {
       add(plainly, { likely: true })
       for (const x of allShorter(plainly)) add(x.title, x)
-    }
-    for (const x of [...withoutTalk(words), ...(plainly !== words ? withoutTalk(plainly) : [])]) {
-      add(x.title, x)
-      for (const y of shorterTitles(x.title)) if (y.year && !y.episode) add(y.title, { ...x, year: y.year })
+      talkOff(plainly)
     }
   }
   return out
@@ -701,6 +705,8 @@ function titlesWithin(query, items) {
   const said = normalizeTitle(query).split(" ")
   const about = (w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || AROUND.has(w) || JOINERS.has(w) || A_NUMBER.test(w)
   const slip = (q, t) => q.length >= 5 && t.length >= 5 && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
+  // "Copper Lane: Red Moon" is a title of its own, unless what follows only speaks of episodes or a kind.
+  const [, before, after] = /^(.+?):\s+(\S.*)$/u.exec(query) ?? [], ownName = after && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w)) ? normalizeTitle(before).split(" ").length : 0
   const found = []
   for (const item of items) {
     const main = /^(.+?)(?::\s|\s[\u2013\u2014-]\s)/u.exec(item.title ?? "")?.[1]
@@ -710,15 +716,17 @@ function titlesWithin(query, items) {
       for (let at = 0; at + words.length <= said.length; at += 1) {
         const here = said.slice(at, at + words.length), exact = here.join(" ") === name, off = [...said.slice(0, at), ...said.slice(at + words.length)]
         if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && here.some((w, n) => w === words[n]))) continue
+        if (ownName && at + words.length === ownName) continue
         if (/^(?:\d{1,3}|ii|iii|iv|v|vi)$/u.test(said[at + words.length] ?? "")) continue // "Tin Compass 2" is another film
         const kind = off.find((w) => ABOUT_KIND.has(w) && !/^(?:tv|television)$/u.test(w)), episode = off.some((w) => /^(?:seasons?|episodes?|eps?|pilot|finale|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w))
         if (kind && item.kind !== (/^(?:film|movie)/u.test(kind) ? "movie" : "series")) continue
         if (episode && item.kind !== "series") continue
-        found.push({ name, exact, episode, title: item.title, kind: item.kind, year: Number(off.find((w) => /^(?:19|20)\d\d$/u.test(w))) || null })
+        found.push({ name, exact, at, end: at + words.length, episode, title: item.title, kind: item.kind, year: Number(off.find((w) => /^(?:19|20)\d\d$/u.test(w))) || null })
       }
     }
   }
-  const sure = found.some((x) => x.exact) ? found.filter((x) => x.exact) : found
+  // A slip counts for less only where the same words are a title as they are: "Coper Lane Christmas special" may be Copper Lane or Lane Christmas.
+  const exact = found.filter((x) => x.exact), sure = [...exact, ...found.filter((x) => !x.exact && !exact.some((y) => y.at <= x.at && y.end >= x.end))]
   return sure.filter((x) => !sure.some((y) => y.name !== x.name && ` ${y.name} `.includes(` ${x.name} `)))
 }
 
@@ -757,8 +765,9 @@ async function spokenMatch({ title, kind }, tracked, notes) {
     return { asked: x, known, matches: requests.filter((r) => r?.hasRequest).map((r) => ({ kind: r.type === "tv" ? "series" : "movie", title: r.media.title ?? x.title, tmdb_id: r.media.tmdbId, match: "request" })) }
   }
   const within = titlesWithin(title, here), matches = []
-  for (const name of new Set(within.map((x) => x.title))) {
-    const found = await findLibraryCandidates(name, kind, tracked, { askJellyfin: Boolean(askJellyfin) && !silentJellyfin(notes) })
+  const names = [...new Set(within.map((x) => x.title))].slice(0, 5), stillAsk = Boolean(askJellyfin) && !silentJellyfin(notes)
+  for (const found of await Promise.all(names.map((name) => findLibraryCandidates(name, kind, tracked, { askJellyfin: stillAsk })))) {
+    for (const n of found.notes ?? []) if (!notes.includes(n)) notes.push(n)
     for (const c of found) {
       const x = within.find((w) => w.title === c.title && w.kind === c.kind)
       if (x && c.match !== "subject" && !matches.some((m) => candidateKey(m) === candidateKey(c))) matches.push({ ...c, match: yearFits(c, x.year) ? "token" : "other_year" })
@@ -2364,7 +2373,7 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     const spoken = a.tmdb_id || a.request_id || a.jellyfin_id ? null : await spokenMatch(a, await library(), notes).catch(() => null)
     if (spoken?.matches.length) {
       const others = near.length ? near : await knownAs(a, library), same = (c) => (m) => m.kind === c.kind && m.tmdb_id === c.tmdb_id
-      const asks = whichTitle([...spoken.matches, ...others.filter((c) => !c.tmdb_id || !spoken.matches.some(same(c)))], notes)
+      const asks = whichTitle([...spoken.matches, ...others.filter(notAmong(spoken.matches)).filter((c) => !c.tmdb_id || !spoken.matches.some(same(c)))], notes)
       return { ...asks, note: `${asks.note} If they mean none of these, media_request asks for theirs.` }
     }
   }
