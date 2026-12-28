@@ -1183,7 +1183,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
              ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates } : {}),
              ...(some ? { note: `None of these is surely the one asked for. Call again with ${near ? "the same title and" : "only"} the kind and tmdb_id of the one they mean, or use media_search_now with its service_id.` } : {}),
              ...(said.length ? { notes: said } : {}),
-             diagnosis: { stuck_stage: "request", stuck_reason: silentLibrary ? "library_unreadable" : "never_requested",
+             diagnosis: { stuck_stage: some ? null : "request", stuck_reason: some ? null : silentLibrary ? "library_unreadable" : "never_requested",
                           likely_fix: some ? "Pick the one they mean from library_matches; if it is none of them, submit it with media_request." : silentLibrary ? "Try again when the library answers (see notes): it may be there already." : "Submit it with media_request.", human_action_required: false } }
   }
   const status = await statusOf(request, { language, byTitle: a.title && !a.tmdb_id && !a.request_id ? titled : null })
