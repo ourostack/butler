@@ -2828,6 +2828,38 @@ describe("provision and the real host", () => {
     expect(cancelAwaitTool.length).toBe(4)
   })
 
+  // The harness he ships with, read by the script as it runs in the container. A plain reply is an answer in every harness version.
+  it("reads his saved chats with the harness's own code and changes nothing", async () => {
+    gate.provision({ bundle, cardUrl: "c", log: () => undefined, run: fakeCli().run, ...uid() })
+    const temp = path.join(bundle, "tmp")
+    const chats = path.join(bundle, "state/sessions/friend-1/a2a")
+    fs.mkdirSync(chats, { recursive: true })
+    fs.mkdirSync(temp)
+    const at = "2026-12-28T00:00:00.000Z"
+    const event = (sequence: number, role: string, content: string) => ({ id: `evt-${sequence}`, sequence, role, content, toolCalls: [], toolCallId: null, attachments: [], time: { recordedAt: at, observedAt: at } })
+    const save = (key: string, events: object[]) => fs.writeFileSync(path.join(chats, `${key}.json`), JSON.stringify({ version: 2, events, projection: { eventIds: [] }, state: { lastFriendActivityAt: at } }))
+    save("done", [event(1, "user", "is books up?"), event(2, "assistant", "Books is up.")])
+    save("open", [event(1, "user", "is books up?")])
+    save("other", [event(1, "user", "hello?")])
+    save("promised", [event(1, "user", "remind me"), event(2, "assistant", "I will.")])
+    const promises = path.join(bundle, "arc/obligations")
+    fs.mkdirSync(promises, { recursive: true })
+    fs.writeFileSync(path.join(promises, "p1.json"), JSON.stringify({ id: "p1", content: "remind them", status: "investigating", createdAt: new Date().toISOString(), origin: { friendId: "friend-1", channel: "a2a", key: "promised" }, currentArtifact: "the reminder" }))
+    const files = () => fs.readdirSync(bundle, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)).sort().map((file) => [file, fs.readFileSync(file, "utf8")])
+    const before = files()
+    const root = path.resolve(__dirname, "../../..")
+    const exec = (_file: string, args: string[]) => {
+      const script = args[args.indexOf("-e") + 1]!.replaceAll("/opt/ouro/", `${root}/`)
+      return execFileSync(process.execPath, ["-e", script, bundle, ...args.slice(args.indexOf("-e") + 3)], { encoding: "utf8", env: { ...process.env, TMPDIR: temp } })
+    }
+    const host = gate.makeHost({ ...hostRoot(bundle), bundle, log: () => undefined, exec })
+    const list = await host.activeList(["done", "open", "promised"])
+    expect(list).toMatchObject({ sessions: 4, rows: 3, listed: ["open"], owed: ["promised"], waiting: true })
+    expect(list.read.sort()).toEqual(["done", "open", "promised"])
+    expect(files()).toEqual(before)
+    expect(fs.readdirSync(temp)).toEqual([])
+  })
+
   it("refuses to run before provisioning", () => {
     expect(() => gate.makeHost({ ...hostRoot(bundle), bundle })).toThrow(/not provisioned/)
   })
@@ -4112,5 +4144,68 @@ describe("upgrades and gates that meet on one host", () => {
     const makeHost = () => { throw new Error("must not be reached") }
     expect(await gate.main(["run"], { out: () => undefined, err: (t: string) => err.push(t) }, { butlerName: () => "butler", makeHost, provision: () => undefined, olderWork: () => ({ pid: 7, what: "a replay gate" }) })).toBe(1)
     expect(err).toEqual(["a replay gate is already running (pid 7), and two gates would spoil each other's results; nothing was run"])
+  })
+})
+
+describe("the list of active chats after the cases", () => {
+  const user = { role: "user", content: "is books up?" }
+  const settled = (result = "(reply prepared; delivery unconfirmed)") => ({ events: [user, { role: "assistant", content: null, toolCalls: [{ id: "1", type: "function", function: { name: "settle", arguments: "{\"answer\":\"Books is up.\"}" } }] }, { role: "tool", toolCallId: "1", content: result }] })
+  const seen = (contexts: string[], over: Record<string, unknown> = {}) => ({ version: "1.0.0", harness: "2.0.0", sessions: 9, rows: 4, read: contexts, listed: [] as string[], owed: [] as string[], waiting: true, ...over })
+  type Seen = ReturnType<typeof seen>
+  const run = async (activeList: (contexts: string[], call: number) => Seen, fake: Parameters<typeof fakeHost>[0] = {}, options: Record<string, unknown> = {}) => {
+    const { host, contexts, clock } = fakeHost({ sessions: { "*": settled() }, ...fake })
+    const calls: string[][] = []
+    const suite = await gate.runSuite({ ...host, activeList: async (asked: string[]) => { calls.push(asked); return activeList(asked, calls.length) } }, { cases: ["books-up"], ...options })
+    return { suite, calls, contexts, clock, result: suite.results.find((r: { id: string }) => r.id === gate.ACTIVE_LIST) }
+  }
+  const failed = (result: { checks: Array<{ ok: boolean; name: string }> }) => result.checks.filter((c) => !c.ok).map((c) => c.name)
+
+  it("passes when the finished chat is off the list and a waiting one is on it", async () => {
+    const { result, calls, contexts } = await run((asked) => seen(asked))
+    expect(result.status).toBe("pass")
+    expect(calls).toEqual([contexts])
+    expect(JSON.stringify(result)).toContain("Butler 1.0.0, Ouroboros 2.0.0; 4 of 9 saved chats listed as active")
+    expect(JSON.stringify(result)).not.toContain(contexts[0])
+  })
+
+  it("fails on a finished chat that stays listed, a waiting one that isn't, or one it never read", async () => {
+    expect(failed((await run((asked) => seen(asked, { listed: asked }))).result)).toEqual(["no finished test chat is listed as active"])
+    expect(failed((await run((asked) => seen(asked, { waiting: false }))).result)).toEqual(["a test chat still waiting for an answer is listed as active"])
+    expect(failed((await run((asked) => seen(asked, { read: [] }))).result)).toEqual(["every finished test chat was among the chats read"])
+  })
+
+  it("looks once more before it fails, because the receipt lands just after the answer", async () => {
+    const { result, calls } = await run((asked, call) => seen(asked, { listed: call === 1 ? asked : [] }))
+    expect(result.status).toBe("pass")
+    expect(calls).toHaveLength(2)
+  })
+
+  it("fails without quoting the error when the list can't be built", async () => {
+    const { result } = await run((asked) => { throw new Error(`docker exec failed for ${asked[0]}`) })
+    expect(result).toMatchObject({ status: "fail", checks: [{ name: "the list of active chats could be built", ok: false, detail: "Error" }] })
+  })
+
+  it("says it was skipped when no chat ended in a delivered settle or the answer never came back", async () => {
+    for (const fake of [{ sessions: { "*": settled("error: empty answer") } }, { replies: () => ({ error: "refused" }) }]) {
+      const { result, calls } = await run((asked) => seen(asked), fake)
+      expect(result.status).toBe("skipped")
+      expect(calls).toEqual([])
+    }
+  })
+
+  it("doesn't block a release when the live version lists finished chats too", async () => {
+    const liveResults = [{ id: gate.ACTIVE_LIST, status: "fail", checks: [{ name: "no finished test chat is listed as active", ok: false }] }]
+    expect((await run((asked) => seen(asked, { listed: asked }), {}, { liveResults })).result.status).toBe("failing-on-live-too")
+    expect((await run((asked) => seen(asked, { waiting: false }), {}, { liveResults })).result.status).toBe("fail")
+  })
+
+  it("isn't judged again when a case is repeated, where nothing says live lists them too", async () => {
+    const fail = (id: string, name: string) => ({ id, status: "fail", checks: [{ name, ok: false }] })
+    const live = [{ id: "books-up", status: "pass", checks: [] }, fail(gate.ACTIVE_LIST, "no finished test chat is listed as active")]
+    const results = gate.applyBaseline([fail("books-up", "says Books is up"), live[1]], live)
+    const { host } = fakeHost({ sessions: { "*": settled() } })
+    const run = async (repeated: { activeList?: unknown }) => ({ results: [{ id: "books-up", status: "pass", checks: [] }, ...(repeated.activeList ? [live[1]] : [])] })
+    const suite = await gate.repeatDoubtful({ ...host, activeList: async (asked: string[]) => seen(asked, { listed: asked }) }, { results, summary: gate.summarize(results) }, live, { run, log: () => undefined })
+    expect(suite.summary).toMatchObject({ ok: true, failed: [], failingOnLiveToo: [gate.ACTIVE_LIST] })
   })
 })

@@ -455,7 +455,7 @@ function looserTitles(query) {
   const text = query.trim().replace(/\s+/gu, " ")
   if (text.length > LONGEST) return []
   const tried = new Set(shorterTitles(query).map((x) => `${x.title}|${x.year}`))
-  return (fromFileName(text) ?? takenOff(text, LOOSER)).filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
+  return [...(fromFileName(text) ?? takenOff(text, LOOSER)), ...loosestTitles(text).slice(0, 12).map((x) => ({ ...x, loosest: true }))].filter((x) => !NO_TITLE.test(normalizeTitle(x.title)) && !tried.has(`${x.title}|${x.year}`))
 }
 
 // A download's file name, "Copper.Lane.S01E03.1080p.WEB.h264", has the title before its episodes, or before a film's year.
@@ -481,6 +481,39 @@ function fromFileName(text) {
   const dated = YEAR_AFTER.exec(whole), episode = Boolean(show)
   // The year can be part of the name, "Blade Runner 2049", so the name with it goes first.
   return [{ title: whole, year: null, episode, cut: cut ?? "" }, ...(dated?.index ? [{ title: whole.slice(0, dated.index), year: yearOf(dated), episode, cut: cut ?? "" }] : [])]
+}
+
+// The loosest ways to say it, read after all the others: "latest episode of Copper Lane", "the 2025 Copper Lane", a whole path.
+const EPISODES = "(?:seasons?|series|episodes?|eps?)"
+const LATEST = "(?:latest|newest|most\\s+recent)"
+const SEVERAL = `${ORDINAL}(?:\\s*(?:,\\s*and\\s|,|&|(?:and|or|to|through)\\s)\\s*(?:the\\s+)?${ORDINAL})+`
+// "Last season" counts only with "of" after it: "Football: The Last Season" is a title.
+const SOME_OF = new RegExp(`^(?:the\\s+)?(?:${LATEST}|last|final|next|penultimate|${ORDINAL}[\\s-]+to[\\s-]+last|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}\\s+of\\s+(?=\\S)`, "iu")
+const SOME_AFTER = new RegExp(`(?:['\u2019]s)?[\\s,:-]+(?:the\\s+)?(?:${LATEST}|${SEVERAL})(?:\\s+${NUMBER})?\\s+${EPISODES}$`, "iu")
+const OF_YEAR = /[\s,]+(?:of|in|from)\s+(?:the\s+year\s+)?((?:19|20)\d\d)$/iu
+const THE_YEAR = /^the\s+((?:19|20)\d\d)\s+(?=\S)/iu
+// One reading per separator, or a long list would take forever.
+const FILE_MORE = `(?:(?:${AND}|\\s+)?(?:${EPISODES}\\s?${NUMBER}|[se]\\d{1,3})(?![a-z\\d])|${AND}${NUMBER}(?![a-z\\d]))*`
+const FILE_SEASON = new RegExp(`^(.+?)[\\s([-]+((?:seasons?|series)\\s?\\d{1,2}(?!\\d)${FILE_MORE})(?=[\\s)\\]].*${FORMAT}|${VIDEO})`, "iu")
+// "Face/Off.mkv" is no path, and "[REC]" is a name: only a path of folders is cut, and only a tag on an episode comes off.
+const A_PATH = new RegExp(`^(?:[/\\\\~]|[a-z]:[/\\\\]|[^/\\\\]*[/\\\\][^/\\\\]*[/\\\\]).*${VIDEO}`, "iu")
+const TAGGED = new RegExp(`^(?:\\[[^\\]]*\\]\\s*)+(?=[^\\s[].*[\\s([-](?:${S01E02}|\\d{1,2}x\\d{1,3})(?![a-z\\d]))`, "iu")
+const BEFORE_FORMAT = new RegExp(`^(.+?)[\\s([-]*${FORMAT}`, "iu")
+function loosestTitles(query) {
+  const text = query.replace(/[\s?!]+$/u, "")
+  const as = (title, cut = "", year = yearInBrackets(title)) => ({ title: title.trim(), year, episode: cut !== "", cut })
+  const bare = (A_PATH.test(text) ? text.split(/[/\\]/u).at(-1) : text).replace(TAGGED, "")
+  if (bare !== text) return [as(bare), ...allShorter(bare)]
+  const some = SOME_OF.test(text) ? text.replace(SOME_OF, "") : text.replace(SOME_AFTER, "")
+  // Which episode that is can't be told here, so the words cut are ones `episodeIn` reads as unknown.
+  if (some !== text) return [as(some, "episodes"), ...allShorter(some).map((x) => ({ ...x, episode: true, cut: "episodes" }))]
+  const dated = OF_YEAR.exec(text) ?? THE_YEAR.exec(text)
+  if (dated) return [as(text.replace(dated[0], ""), "", Number(dated[1]))]
+  const words = /\s/u.test(text) ? text : text.replace(/[._]+/gu, " ")
+  const season = FILE_SEASON.exec(words)
+  if (season) return [as(`${season[1]} ${season[2]}`), as(season[1], season[2])]
+  const named = fromFileName(text) ? null : BEFORE_FORMAT.exec(words)
+  return named ? [as(named[1])] : []
 }
 
 // The season and episode in the words that came off, as numbers. Null for more than one, or an episode with no season.
@@ -616,11 +649,13 @@ function namesOther(asked, title, kind) {
   if (!asked || !title || onlyEpisode(asked)) return false
   const start = asked.replace(FROM_EPISODE, "").trim()
   const latest = new Date().getFullYear() + 2 // the 2049 of "Blade Runner 2049" is no year
-  const shorter = allShorter(asked).filter((x) => !(x.year > latest)).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
+  const read = allShorter(asked).filter((x) => !(x.year > latest))
+  const shorter = read.filter((x) => !x.loosest).flatMap((x) => [x.title, x.title.replace(FROM_EPISODE, "")])
   const fits = [asked, start, start.replace(TAG, ""), ...shorter]
   if (fits.some((t) => matchKind(t, title))) return false
   // With words like these gone, what is left has to be the whole title: "Epic Movie" is not Epic Tails.
-  const whole = [...fits, ...[NEWEST_AFTER, NEWEST_BEFORE, ...(KIND_WORDS[kind] ?? [])].map((words) => start.replace(words, ""))]
+  // The loosest readings are held to that too, and one with a year may be another film: "Winter of 2019" is not the Winter of 1984.
+  const whole = [...fits, ...read.filter((x) => x.loosest && !x.year).map((x) => x.title), ...[NEWEST_AFTER, NEWEST_BEFORE, ...(KIND_WORDS[kind] ?? [])].map((words) => start.replace(words, ""))]
   return !whole.some((t) => unspaced(t) && unspaced(t) === unspaced(title))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
