@@ -1216,7 +1216,39 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await play({ title: "La Linterna" })).toMatchObject({ playable: true, title: "La Linterna" })
       })
 
-      it.each([["Spiderman", "Spider-Man: Homecoming"], ["SWAT", "S.W.A.T. Under Siege"], ["Seaside Story", "The Sea Side Story Two"], ["Rock n Roll", "Rock'n'Roll High"], ["10,000 Kites", "10000 Kites Fly"], ["Ghost busters", "Ghostbusters: Afterlife"], ["Bad Boy", "Bad Boys"], ["Star War", "Star Wars"], ["Suit", "Suits"], ["Cat", "Cats"]])("%s plays %s, however it's spaced or without its s", async (title, name) => {
+      it.each([["Spiderman", "Spider-Man: Homecoming"], ["SWAT", "S.W.A.T. Under Siege"], ["Seaside Story", "The Sea Side Story Two"], ["10,000 Kites", "10000 Kites Fly"], ["Together", "To Get Her Home"]])("%s asks about %s, which only has it spaced another way", async (title, name) => {
+        shows = []; films = [film(4, name, true)]; requests = [asked(4, name)]
+        for (const answer of await asksAbout(title, name)) expect(answer.notes).toBeUndefined()
+        const tools = [await mod.mediaSearchNow({ kind: "movie", title }), await mod.mediaQueue({ kind: "movie", title })]
+        for (const answer of tools) expect(JSON.stringify(answer)).not.toMatch(/search_started/u)
+        expect(changed).toEqual([])
+      })
+
+      it.each([["Spiderman", "Spider-Man", "Spider-Man: Homecoming"], ["PaperMoth", "Paper Moth", "Paper Moth Returns"]])("%s offers %s before %s, whichever was requested", async (title, whole, longer) => {
+        for (const onlyJellyfin of [false, true]) for (const wanted of [[], [asked(5, longer)]]) {
+          shows = []; requests = wanted; films = onlyJellyfin ? [] : [film(4, whole, true), film(5, longer, true)]
+          onJellyfin = onlyJellyfin ? [inJellyfin("a", "Movie", whole, 3004), inJellyfin("b", "Movie", longer, 3005)] : []
+          const plays = await play({ title }), status = await mod.mediaRequestStatus({ title })
+          expect(plays).toMatchObject({ playable: false, reason: "which_title" })
+          expect(plays.candidates[0].title).toBe(whole)
+          expect(status.found).toBe(false)
+          expect(status.library_matches[0].title).toBe(whole)
+        }
+      })
+
+      it.each(["La Linterna S01E01", "La Linterna season 1"])("%s offers the show also called that, not only the film of that name", async (title) => {
+        const lantern = asked(1, "Paper Lantern", "tv"), verde = asked(2, "La Linterna")
+        shows = [show(1, "Paper Lantern", 2, called("La Linterna"))]
+        for (const here of [true, false]) for (requests of [[lantern, verde], [verde, lantern]]) {
+          films = [film(2, "La Linterna", here)]
+          const plays = await play({ title }), status = await mod.mediaRequestStatus({ title })
+          expect(plays.playable && plays.title === "La Linterna").toBe(false)
+          expect(JSON.stringify([plays.title, plays.candidates])).toContain("Paper Lantern")
+          expect(JSON.stringify([status.request?.title, status.library_matches])).toContain("Paper Lantern")
+        }
+      })
+
+      it.each([["Ghost busters", "Ghostbusters: Afterlife"], ["Bad Boy", "Bad Boys"], ["Star War", "Star Wars"], ["Suit", "Suits"], ["Cat", "Cats"]])("%s plays %s, joined up or without its s", async (title, name) => {
         shows = []; films = [film(4, name, true)]; requests = [asked(4, name)]
         const plays = await play({ title })
         expect(plays).toMatchObject({ playable: true, title: name })
@@ -1254,14 +1286,9 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await mod.mediaDiagnoseAndFix({ title, ...kind, action: "report_only" })).toMatchObject({ result: "which_title", candidates: offered })
       })
 
-      it.each(["Spiderman", "Spider Man"])("%s finds what is on the shelf, requested or not, in Radarr or only in Jellyfin", async (title) => {
-        const home = "Spider-Man: Homecoming", away = "Spider-Man: Far Off", names = (l: any[]) => l.map((c) => c.title).sort()
-        shows = []; requests = [asked(4, home)]; onJellyfin = [inJellyfin("a", "Movie", home, 3004), inJellyfin("b", "Movie", away, 3005)]
-        expect(names((await play({ title })).candidates)).toEqual([away, home])
-        onJellyfin = []; films = [film(4, home, true)]; requests = [asked(9, "Tin Drum")]
-        expect((await play({ title })).candidates[0].title).toBe(home)
-        requests = []
-        expect((await play({ title })).candidates[0].title).toBe(home)
+      it("Spiderman offers the longer title here before an unrelated one that was requested", async () => {
+        shows = []; films = [film(4, "Spider-Man: Homecoming", true)]; requests = [asked(9, "Tin Drum")]
+        expect((await play({ title: "Spiderman" })).candidates.map((c: any) => c.title)).toEqual(["Spider-Man: Homecoming", "Tin Drum"])
       })
 
       it("says which one is only what the search gave, beside one that has that name", async () => {

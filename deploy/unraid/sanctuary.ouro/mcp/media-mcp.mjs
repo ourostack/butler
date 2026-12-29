@@ -284,9 +284,6 @@ export function matchKind(query, title) {
   const tt = nt.split(" ")
   if (qt.every((q) => tt.some((t) => t === q || (q.length >= 3 && t.includes(q))))) return "token"
   if (nq.length >= 3 && nt.includes(nq)) return "token"
-  // "Spiderman" is in Spider-Man: Homecoming, only spaced another way.
-  const joined = qt.join("")
-  if (joined.length >= 4 && joined !== tt.join("") && hasRun(tt, joined)) return "token"
   return misspelt(qt, tt) ? "fuzzy" : null
 }
 
@@ -1787,6 +1784,9 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const veryName = results.filter((r) => ["movie", "tv"].includes(r.mediaType) && ofKind(r) && (isNamed(namesOf(r)) || (year && called(r) && (releasedIn(r) === year || (!ownNumber && sameYear(releasedIn(r), year))))))
     passed.veryName = veryName.map((r) => ({ kind: r.mediaType === "tv" ? "series" : "movie", title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id }))
     const close = once(async () => (await matches().catch(() => [])).filter((c) => c.match !== "subject"))
+    // "Spiderman" is in Spider-Man: Homecoming, only spaced another way. "Together" is in To Get Her Home too, so that is always asked about.
+    const onlySpaced = (names) => names.length > 0 && names.some((n) => readings.some((t) => inWholeWords(t, n))) && !names.some((n) => readings.some((t) => matchKind(t, n) || unspaced(t) === unspaced(n)))
+    const respaced = once(async () => (await library().catch(() => [])).filter((c) => (!a.kind || c.kind === a.kind) && onlySpaced([c.title])).map(({ overview, ...c }) => ({ ...c, match: "token" })))
     const nearest = once(async () => nearlyNamed(a, await library(), []).catch(() => []))
     const gap = (names, by) => Math.min(...names.flatMap((n) => by.map((t) => apart(t, n))))
     const spelledAs = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
@@ -1841,7 +1841,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     // another one. It's the one when Radarr or Sonarr lists what they said as another name of that title, and of no other here.
     // What they said is also read without a quality or a release's tags, and then a title's own name still comes before another's other name.
     const said = [{ title: a.title }, ...allShorter(a.title).filter((x) => !x.unsure)]
-    const saidAs = (names, it) => names.some((n) => said.some((x) => (!x.year || yearFits(it, x.year)) && sameName(x.title, n, true)))
+    const saidAs = (names, it) => names.some((n) => said.some((x) => (!x.episode || it.kind === "series") && (!x.year || yearFits(it, x.year)) && sameName(x.title, n, true)))
     const alsoCalled = async () => (await library()).filter((c) => (!a.kind || c.kind === a.kind) && c.otherTitles && saidAs(c.otherTitles, c))
     // The best fits are tried first, so the others never crowd one out: its own name, the other name Radarr or Sonarr lists,
     // their words, only letters or a misspelling, and last those whose names don't fit.
@@ -1855,7 +1855,8 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       const kind = kindOf(pick)
       // One of another year may not be theirs, and saying it's requested would be wrong, so they are asked.
       const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (called(pick) && await showToo()) || (veryName.length && !veryName.includes(pick)) || (unlooked && !called(pick) && !isNamed(namesOf(pick))) ? "request" : null
-      const guessed = !unsure && fits(pick) && loose(spelledAs(pick)) && !(await slipFor(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c)))
+      const spaced = onlySpaced(spelledAs(pick))
+      const guessed = !unsure && (spaced || (fits(pick) && loose(spelledAs(pick)) && !(await slipFor(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c)))))
       // "Oats" fits nothing word by word, so a request its search gives may not be the closest.
       const nearly = unsure || fits(pick) || (await close()).length ? [] : await nearest()
       if (nearly.length) passed.push(...nearly.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))))
@@ -1868,6 +1869,8 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       const aside = unsure || guessed || unlike || rivals.length || (!listed && nearer.length) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
       // An id says which one they mean, so a name that doesn't fit has nothing to add.
       if ((aside && passed.length >= 3) || (unlike && a.tmdb_id)) continue
+      // What is here under the whole name comes first: Spider-Man, before what was requested.
+      if (aside && (spaced || unlike)) passed.push(...[...(spaced ? await nearest() : []), ...await respaced()].filter((c) => !same(pick, c) && !passed.some((p) => candidateKey(p) === candidateKey(c))))
       if (aside && (rivals.length || !fits(pick))) passed.push(...listing.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
       const found = await findExistingRequest(pick.id, kind, false, SHORTER_SEARCH_MS)
       if (aside) {
@@ -1921,9 +1924,9 @@ const withIds = (list, passed) => list.map((c) => ({ ...c, tmdb_id: c.tmdb_id ||
 const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
 function withPassed(near, passed) {
   const kept = withIds(near, passed).slice(0, 10 - passed.length)
-  // One requested whose name has their words comes before one here that only has the letters.
+  // One set aside whose name has their words comes before one here that only has the letters.
   const rest = passed.filter((p) => !kept.some((c) => sameTmdb(c, p))), sure = (c) => !passed.wholly || passed.wholly(c)
-  const ahead = rest.filter((p) => p.match === "request" && passed.wholly?.(p))
+  const ahead = rest.filter((p) => passed.wholly?.(p))
   return [...kept.filter(sure), ...ahead, ...kept.filter((c) => !sure(c)), ...rest.filter((p) => !ahead.includes(p))]
 }
 
