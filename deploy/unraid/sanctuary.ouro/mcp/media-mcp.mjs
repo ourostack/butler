@@ -1044,6 +1044,7 @@ function namesOther(asked, title, kind, year, media = null) {
   return ![...whole, ...whole.map((t) => withoutItsCountry(t, countries))].some((t) => names.some((name) => sameName(t, name, Boolean(media))))
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
+const spokenEpisodes = (asked) => asked ? [...allShorter(asked), ...spokenTitles(asked)].filter((x) => x.episode) : []
 
 /**
  * The title given isn't the id's, and still names it: with a slip, without its subtitle, or by its original name.
@@ -1052,6 +1053,7 @@ const idIsFor = (asked, title) => `This is about ${title}, which the id is for. 
 async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = readLibrary) {
   if (!asked || !title || !tmdb_id || asked.length > LONGEST) return false
   const shorter = allShorter(asked).filter((x) => !x.year || (year && x.year === year))
+  if (kind === "series" && (sameName(asked, title) || shorter.some((x) => x.longer && sameName(x.longer, title)))) return true
   // "Latest Copper Lane episode" can be of a show called Latest Copper Lane, so that name is looked for too.
   const uncertain = kind === "series" ? shorter.find((x) => x.longer && sameName(x.title, title)) : undefined
   const readings = [...new Set([asked, asked.replace(FROM_EPISODE, "").trim(), ...shorter.filter((x) => !x.unsure).map((x) => x.title)])].filter(Boolean)
@@ -1061,7 +1063,11 @@ async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = r
   const main = mainOf(title)
   // Only a year comes off: "Quarry Row" is not Quarry Row (UK).
   const close = (name, of) => misspelled(normalizeTitle(name).split(" "), normalizeTitle(of.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")).split(" "))
-  let name = uncertain?.title ?? readings.find((t) => !inAnotherScript(t + title) && (close(t, title) || (main && normalizeTitle(main).includes(" ") && sameName(t, main))))
+  const spoken = kind === "series" ? spokenTitles(asked) : []
+  const unsafe = shorter.filter((x) => x.unsure && !x.longer)
+  const episode = [...shorter, ...spoken].find((x) => x.episode && x.kind !== "movie" && (!x.year || (year && x.year === year))
+    && !unsafe.some((y) => sameName(x.title, y.title)) && (sameName(x.title, title) || (!inAnotherScript(x.title + title) && close(x.title, title))))
+  let name = episode?.title ?? uncertain?.title ?? readings.find((t) => !inAnotherScript(t + title) && (close(t, title) || (main && normalizeTitle(main).includes(" ") && sameName(t, main))))
   let original = null
   if (!name) {
     original = (await findExistingRequest(tmdb_id, kind, true).catch(() => null))?.media.originalTitle
@@ -1073,7 +1079,10 @@ async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = r
   const about = (n) => sameName(n, title) || Boolean(original && sameName(n, original))
   const fits = (of) => [of, mainOf(of)].some((n, isMain) => n && !(isMain && about(n)) && (sameName(name, n) || close(name, n)))
   const ours = (k, id) => k === kind && id === tmdb_id
-  const names = uncertain ? [name, uncertain.longer] : [name]
+  const names = episode ? [...new Set([name, asked, ...shorter.map((x) => x.title), ...spoken.map((x) => x.title)])] : uncertain ? [name, uncertain.longer] : [name]
+  const named = (n) => episode && names.some((t) => sameName(t, n))
+  // Episode wording identifies a show, not the film with the same name.
+  const filmOfShow = (k, n) => episode && k === "movie" && about(n)
   const here = async () => {
     const library = await read()
     if (library.notes?.length) return null
@@ -1085,9 +1094,10 @@ async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = r
     return answers.every((a) => Array.isArray(a?.results)) ? answers.flatMap((a) => a.results) : null
   }
   const [library, known] = await Promise.all([here().catch(() => null), searched().catch(() => null)])
-  if (!library || library.some((c) => !ours(c.kind, c.tmdb_id) && (fits(c.title) || !namesOther(asked, c.title, c.kind, c.year)))) return false
+  if (!library || library.some((c) => !ours(c.kind, c.tmdb_id) && !filmOfShow(c.kind, c.title) && (named(c.title) || fits(c.title) || !namesOther(asked, c.title, c.kind, c.year)))) return false
   return Boolean(known) && !known.some((r) => r.mediaType !== "person" && !ours(r.mediaType === "tv" ? "series" : "movie", r.id)
-    && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && (fits(n) || (uncertain && !namesOther(asked, n, r.mediaType === "tv" ? "series" : "movie", releasedIn(r) || null)))))
+    && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && !filmOfShow(r.mediaType === "tv" ? "series" : "movie", n)
+      && (named(n) || fits(n) || ((uncertain || episode) && !namesOther(asked, n, r.mediaType === "tv" ? "series" : "movie", releasedIn(r) || null)))))
 }
 
 /**
@@ -2288,7 +2298,7 @@ export async function mediaDiagnoseAndFix(a) {
   const { title, kind: k } = before.request
   // Reading about a title that only comes close does no harm. Changing it would.
   const byId = foundById(a, before.request), changes = a.action !== "report_only" && !a.dry_run
-  const other = byId && namesOther(a.title, title, k, before.request.year) && !(changes && await sameByAnotherName(a.title, before.request, readBoth))
+  const other = byId && ((k === "movie" && namesEpisode(a.title, title)) || ((namesOther(a.title, title, k, before.request.year) || (k === "series" && spokenEpisodes(a.title).length)) && !(changes && await sameByAnotherName(a.title, before.request, readBoth))))
   const sure = !other && (!a.title || (byId && (title || onlyEpisode(a.title))) || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title))))
   if (!sure && changes) {
     return { result: "which_title", title, kind: k, before, after: null, message: other ? `Nothing was changed. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean, then call again with only the kind and tmdb_id for "${title}", or with only the title for the other.`
@@ -2791,7 +2801,8 @@ function namesEpisode(asked, film) {
   const [said, name] = [asked, film].map(normalizeTitle)
   const rest = said.startsWith(`${name} `) ? said.slice(name.length) : null
   if (rest) return onlyEpisode(rest.trim()) || NEWEST_AFTER.test(rest) || EPISODE_WORD.test(rest)
-  return Boolean(onlyEpisode(asked) || NEWEST_BEFORE.test(asked) || NEWEST_AFTER.test(asked) || allShorter(asked).some((x) => x.episode && episodeIn(x.cut)))
+  return Boolean(onlyEpisode(asked) || NEWEST_BEFORE.test(asked) || NEWEST_AFTER.test(asked)
+    || allShorter(asked).some((x) => x.episode && (episodeIn(x.cut) || sameName(x.title, film))))
 }
 
 // How well a title has the words said: as its exact name, as its name but for a year, country or spacing, as whole words together, as whole words apart, or inside longer ones.
@@ -2814,13 +2825,14 @@ function howNamed(said, title) {
 async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" } = {}) {
   let candidates
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id) {
-    const list = await arrFor(a.kind)(a.kind === "series" ? "/series" : "/movie")
+    const list = await arrFor(a.kind)(a.kind === "series" ? "/series" : "/movie").catch(() => null)
+    if (!Array.isArray(list)) return { result: "ambiguous", candidates: [], message: "Nothing was changed. The library could not be read to check the id and title. Ask again when it is available." }
     const items = (Array.isArray(list) ? list : []).map((i) => { const { overview, ...c } = libraryCandidate(a.kind, i); return c })
     const hit = items.filter((i) => (a.service_id !== undefined && a.service_id !== null ? i.service_id === Number(a.service_id) : i.tmdb_id === Number(a.tmdb_id)))
     if (hit.length === 1) {
       if (a.kind === "movie" && namesEpisode(a.title, hit[0].title)) return { result: "ambiguous", candidates: hit,
         message: `Nothing was changed. The id is for the film "${hit[0].title}", and the title given with it, "${a.title}", names an episode. Ask which they mean.` }
-      if (namesOther(a.title, hit[0].title, a.kind, hit[0].year) && !(await sameByAnotherName(a.title, hit[0]))) return { result: "ambiguous", candidates: hit,
+      if ((namesOther(a.title, hit[0].title, a.kind, hit[0].year) || (a.kind === "series" && spokenEpisodes(a.title).length)) && !(await sameByAnotherName(a.title, hit[0]))) return { result: "ambiguous", candidates: hit,
         message: `Nothing was changed. The id is for "${hit[0].title}", and the title given with it was "${a.title}". Ask which they mean.` }
       return { item: { id: hit[0].service_id, title: hit[0].title } }
     }
