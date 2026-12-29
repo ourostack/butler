@@ -576,7 +576,7 @@ function namesInPath(text) {
   return new RegExp(`${FORMAT}|[\\s.](?:${S01E02})|\\((?:19|20)\\d\\d\\)`, "iu").test(folder) ? [name, folder] : [name]
 }
 
-/** `unsure` marks a reading without a word that may be the title's own. What it finds is asked about, never played, and it doesn't show that an id is for it. */
+/** `unsure` marks a reading without a word that may be the title's own. What it finds is asked about, never played, and it doesn't show that an id is for it. Only one with `longer`, the name with that word, can, once nothing is found under either name. */
 function loosestTitles(query, withEpisode = true) {
   const text = query.replace(/[\s?!]+$/u, "")
   const as = (title, cut = "", year = yearInBrackets(title)) => ({ title: title.trim(), year, episode: cut !== "", cut })
@@ -608,7 +608,7 @@ function loosestTitles(query, withEpisode = true) {
       ...allShorter(some).map((x) => ({ ...x, episode: true, cut: "episodes", unsure: x.unsure || NAME_LIKE.test(x.cut) }))]
   }
   const [, first, latest, rest] = SOME_AROUND.exec(text) ?? []
-  if (rest) return [as(first + rest, "episodes"), ...(latest ? [{ ...as(rest, "episodes"), unsure: true }] : [])]
+  if (rest) return [as(first + rest, "episodes"), ...(latest ? [{ ...as(rest, "episodes"), unsure: true, longer: first + rest }] : [])]
   // "the 2025 Copper Lane S01E03" has its episode off first. The longest comes first: "the 2025 Extreme 4x4 S01E03" isn't an episode of "Extreme".
   const bare = withEpisode ? shorterTitles(text).filter((x) => x.episode && !x.year).slice(-3) : []
   const fromBare = bare.flatMap(({ title, cut }) => loosestTitles(title, false)
@@ -1027,14 +1027,17 @@ const idIsFor = (asked, title) => `This is about ${title}, which the id is for. 
  */
 async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = readLibrary) {
   if (!asked || !title || !tmdb_id || asked.length > LONGEST) return false
-  const readings = [...new Set([asked, asked.replace(FROM_EPISODE, "").trim(), ...allShorter(asked).filter((x) => !x.unsure && (!x.year || (year && x.year === year))).map((x) => x.title)])].filter(Boolean)
+  const shorter = allShorter(asked).filter((x) => !x.year || (year && x.year === year))
+  // "Latest Copper Lane episode" can be of a show called Latest Copper Lane, so that name is looked for too.
+  const uncertain = kind === "series" ? shorter.find((x) => x.longer && sameName(x.title, title)) : undefined
+  const readings = [...new Set([asked, asked.replace(FROM_EPISODE, "").trim(), ...shorter.filter((x) => !x.unsure).map((x) => x.title)])].filter(Boolean)
   const slip = (q, t) => q.length >= 5 && t.length >= 5 && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
   const misspelled = (q, t) => q.length === t.length && q.every((w, n) => w === t[n] || slip(w, t[n])) && q.some((w, n) => w === t[n]) && q.some((w, n) => w !== t[n])
   const mainOf = (of) => /^(.+?)(?::\s|\s[\u2013\u2014-]\s)/u.exec(of)?.[1]
   const main = mainOf(title)
   // Only a year comes off: "Quarry Row" is not Quarry Row (UK).
   const close = (name, of) => misspelled(normalizeTitle(name).split(" "), normalizeTitle(of.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")).split(" "))
-  let name = readings.find((t) => !inAnotherScript(t + title) && (close(t, title) || (main && normalizeTitle(main).includes(" ") && sameName(t, main))))
+  let name = uncertain?.title ?? readings.find((t) => !inAnotherScript(t + title) && (close(t, title) || (main && normalizeTitle(main).includes(" ") && sameName(t, main))))
   let original = null
   if (!name) {
     original = (await findExistingRequest(tmdb_id, kind, true).catch(() => null))?.media.originalTitle
@@ -1046,16 +1049,21 @@ async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = r
   const about = (n) => sameName(n, title) || Boolean(original && sameName(n, original))
   const fits = (of) => [of, mainOf(of)].some((n, isMain) => n && !(isMain && about(n)) && (sameName(name, n) || close(name, n)))
   const ours = (k, id) => k === kind && id === tmdb_id
+  const names = uncertain ? [name, uncertain.longer] : [name]
   const here = async () => {
     const library = await read()
     if (library.notes?.length) return null
-    const found = await findLibraryCandidates(name, "any", library) // Jellyfin's too
-    return found.notes?.length ? null : [...library, ...found]
+    const found = await Promise.all(names.map((n) => findLibraryCandidates(n, "any", library))) // Jellyfin's too
+    return found.some((f) => f.notes?.length) ? null : [...library, ...found.flat()]
   }
-  const [library, known] = await Promise.all([here().catch(() => null), seerr("/search", { query: { query: name, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).catch(() => null)])
+  const searched = async () => {
+    const answers = await Promise.all(names.map((n) => seerr("/search", { query: { query: n, page: 1 }, timeoutMs: SHORTER_SEARCH_MS })))
+    return answers.every((a) => Array.isArray(a?.results)) ? answers.flatMap((a) => a.results) : null
+  }
+  const [library, known] = await Promise.all([here().catch(() => null), searched().catch(() => null)])
   if (!library || library.some((c) => !ours(c.kind, c.tmdb_id) && (fits(c.title) || !namesOther(asked, c.title, c.kind, c.year)))) return false
-  return Array.isArray(known?.results) && !known.results.some((r) => r.mediaType !== "person" && !ours(r.mediaType === "tv" ? "series" : "movie", r.id)
-    && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && fits(n)))
+  return Boolean(known) && !known.some((r) => r.mediaType !== "person" && !ours(r.mediaType === "tv" ? "series" : "movie", r.id)
+    && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && (fits(n) || (uncertain && !namesOther(asked, n, r.mediaType === "tv" ? "series" : "movie", releasedIn(r) || null)))))
 }
 
 /**
