@@ -2181,6 +2181,11 @@ describe("media MCP: playing what is on the shelf", () => {
               expect(commands).toEqual([{ name: "SeriesSearch", seriesId: 1 }])
             }
           }
+          commands.length = 0
+          const withoutKind = mod.mediaDiagnoseAndFix({ title, tmdb_id: 1001, action: "rescan" })
+          await vi.advanceTimersByTimeAsync(20_000)
+          expect(await withoutKind).toMatchObject({ title: name, result: "queued_for_search" })
+          expect(commands).toEqual([{ name: "SeriesSearch", seriesId: 1 }])
         } finally { vi.useRealTimers() }
       })
 
@@ -2188,6 +2193,14 @@ describe("media MCP: playing what is on the shelf", () => {
         shows = [show(1, name, 2), show(2, "Copper Hill", 2)]
         for (const tool of tools) {
           expect(await call(tool, title, 2)).toMatchObject({ result: tool === "mediaDiagnoseAndFix" ? "which_title" : "ambiguous" })
+        }
+        expect(changed).toEqual([])
+      })
+
+      it("does not discard title words in another script when allowing a slip", async () => {
+        shows = [show(1, "Сапер Copper Lane", 2)]
+        for (const tool of tools) {
+          expect(await call(tool, "latest Супер Coper Lane episode")).toMatchObject({ result: tool === "mediaDiagnoseAndFix" ? "which_title" : "ambiguous" })
         }
         expect(changed).toEqual([])
       })
@@ -2209,7 +2222,7 @@ describe("media MCP: playing what is on the shelf", () => {
           if (new URL(url).host === service && (service !== "sonarr" || new URL(url).pathname.endsWith("/series"))) return json({}, 503)
           return answers(url, init)
         })
-        for (const { title, name } of wordings.filter((x) => x.name === "Copper Lane" && (!x.title.includes(" of ") || x.title.endsWith(" please")))) {
+        for (const { title, name } of wordings.filter((x) => x.name === "Copper Lane")) {
           for (const tool of tools) {
             const answer = await call(tool, title)
             expect(answer.result, `${tool}: ${name}`).toMatch(/which_title|ambiguous|no_such_request/u)
