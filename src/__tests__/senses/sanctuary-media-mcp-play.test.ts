@@ -869,8 +869,18 @@ describe("media MCP: playing what is on the shelf", () => {
         films.push(film(8, "Slate Covehead", true))
         expect(await play({ title: "Slate Cove" })).toMatchObject({ playable: true, title: "Watch Slate Cove" })
         films = [film(7, "Watch Slate Cove", true, { year: 2019 }), film(8, "Slate Cove Pilot", true, { year: 2005 })]
-        requests = [{ ...watch, releaseDate: "2019-03-01" }, { ...pilot, releaseDate: "2005-03-01" }]
-        expect(await play({ title: "Slate Cove 2019" })).toMatchObject({ playable: true, title: "Watch Slate Cove" })
+        const dated = [{ ...watch, releaseDate: "2019-03-01" }, { ...pilot, releaseDate: "2005-03-01" }]
+        for (const order of [dated, [...dated].reverse()]) {
+          requests = order
+          for (const title of ["Slate Cove 2019", "Slate Cove (2019)"]) expect(await play({ title }), title).toMatchObject({ playable: true, title: "Watch Slate Cove" })
+          await asksWhich("Slate Cove 1990")
+        }
+      })
+
+      it("a show Sonarr has without a TMDB number, under a slightly different name, isn't a second title", async () => {
+        films = []; shows = [show(1, "Slate Cove: Watchers", 2, { tmdbId: 0 })]
+        requests = [{ id: 9, status: 2, type: "tv", title: "Slate Cove - The Watchers", media: { tmdbId: 1001, tvdbId: 2001, externalServiceId: 1 } }]
+        expect(await play({ title: "Slate Cove" })).toMatchObject({ playable: true })
       })
     })
 

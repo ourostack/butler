@@ -1643,7 +1643,8 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const gap = (names, by) => Math.min(...names.flatMap((n) => by.map((t) => apart(t, n))))
     const spelledAs = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
     const kindOf = (r) => (r.mediaType === "tv" ? "series" : "movie")
-    const same = (r, c) => c.kind === kindOf(r) && (c.tmdb_id ? c.tmdb_id === r.id : namesOf(r).includes(bareTitle(c.title)))
+    const same = (r, c) => c.kind === kindOf(r) && (c.tmdb_id ? c.tmdb_id === r.id : namesOf(r).includes(bareTitle(c.title))
+      || Boolean((c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId) || (c.service_id && c.service_id === r.mediaInfo?.externalServiceId)))
     // Only its spelling comes close.
     const loose = (names, by = readings) => names.length > 0 && names.every((n) => by.every((t) => [null, "fuzzy"].includes(matchKind(t, n)) && unspaced(t) !== unspaced(n)))
     // Then it's only the one when it differs by slips alone, no other title is exactly what they said, and none here or requested is as close.
@@ -1663,11 +1664,13 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       }
       return true
     }
-    // How well a title has the words they gave: by its whole name, by whole words of it, or by parts of words. A year they gave has to fit.
+    // How well a title has the words they gave: by its whole name, by whole words of it, or by parts of words. All they said
+    // counts before the same without its year or episode, and that year has to fit.
+    const NAMED = 3, ALL_OF_IT = 4
     const howWell = (names, it) => Math.max(0, ...[{ title: a.title }, ...allShorter(a.title)].flatMap((x, i) => names.map((n) => {
       if ((x.episode && it.kind !== "series") || (x.year && it.year && !yearFits(it, x.year))) return 0
-      const closer = i === 0 ? 0.5 : x.year && it.year === x.year ? 0.25 : 0
-      if (normalizeTitle(bareTitle(n)) === normalizeTitle(x.title) || (unspaced(n) && unspaced(n) === unspaced(x.title))) return 3 + closer
+      const closer = i === 0 ? ALL_OF_IT : x.year && it.year === x.year ? 0.5 : 0
+      if (normalizeTitle(bareTitle(n)) === normalizeTitle(x.title) || (unspaced(n) && unspaced(n) === unspaced(x.title))) return NAMED + closer
       if (!["exact", "prefix", "token"].includes(matchKind(x.title, n))) return 0
       const words = normalizeTitle(n).split(" ")
       return (normalizeTitle(x.title).split(" ").every((w) => words.includes(w)) ? 2 : 1) + closer
@@ -1675,11 +1678,14 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     // "Slate Cove" is part of Watch Slate Cove and of Slate Cove Pilot, so having requested one doesn't make it the one they mean.
     const shared = async (names, it, isIt) => {
       const own = howWell(names, it)
-      if (!own || own >= 3) return false
-      if ((await close()).some((c) => !isIt(c) && howWell([c.title], c) >= own)) return true
+      if (own % ALL_OF_IT >= NAMED) return false
+      // One of another year than they gave is only the one when no other title has those words.
+      if (!own && !howWell(names, { kind: it.kind })) return false
+      const asGood = (theirs, c) => (own ? howWell(theirs, c) >= own : howWell(theirs, { kind: c.kind }) > 0)
+      if ((await close()).some((c) => !isIt(c) && asGood([c.title], c))) return true
       for (const r of results.filter((x) => x.mediaInfo && ["movie", "tv"].includes(x.mediaType) && ofKind(x))) {
         const other = { kind: kindOf(r), tmdb_id: r.id, title: r.title ?? r.name, year: releasedIn(r) }
-        if (!isIt(other) && howWell(spelledAs(r), other) >= own && (await findExistingRequest(r.id, other.kind))?.hasRequest) return true
+        if (!isIt(other) && asGood(spelledAs(r), other) && (await findExistingRequest(r.id, other.kind))?.hasRequest) return true
       }
       return false
     }
