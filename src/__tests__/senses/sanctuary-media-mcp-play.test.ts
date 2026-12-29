@@ -1,6 +1,6 @@
 // Asking to play something is about what is on the shelf, not about who requested it (#137): a show added straight in
 // Sonarr, or a film put in the folder by hand, plays like any other, and "not on the shelf" is the libraries' word.
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -17,6 +17,7 @@ describe("media MCP: playing what is on the shelf", () => {
   let down: string[]
   let episodes: any[]
   let changed: string[]
+  let fetched: string[]
   let hangs: string[]
   let seerrNeedsWords: boolean
   const show = (id: number, title: string, files: number, over: object = {}) => ({ id, title, tmdbId: 1000 + id, tvdbId: 2000 + id, path: `/media/tv/${title}`, monitored: true, statistics: { episodeFileCount: files, episodeCount: 3, sizeOnDisk: files * 100 }, ...over })
@@ -24,13 +25,14 @@ describe("media MCP: playing what is on the shelf", () => {
   const inJellyfin = (Id: string, Type: string, Name: string, Tmdb?: number, files = 1, ProductionYear?: number) => ({ Id, Type, Name, files, ProductionYear, ProviderIds: Tmdb ? { Tmdb: String(Tmdb) } : {}, Path: `/media/${Name}`, MediaSources: [{ Size: 500 }] })
 
   beforeEach(async () => {
-    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []; episodes = []; changed = []; hangs = []; seerrNeedsWords = false
+    shows = []; films = []; onJellyfin = []; requests = []; alsoFound = []; down = []; episodes = []; changed = []; fetched = []; hangs = []; seerrNeedsWords = false
     const path = join(mkdtempSync(join(tmpdir(), "media-play-")), "c.json")
     const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
     writeFileSync(path, JSON.stringify({ jellyseerr: service("seerr"), sonarr: service("sonarr"), radarr: service("radarr"), prowlarr: service("prowlarr"), jellyfin: service("jellyfin"), jellyfinWebUrl: "https://watch.example" }))
     process.env.SANCTUARY_MEDIA_CREDENTIALS = path
     process.env.SANCTUARY_MEDIA_STATE = join(mkdtempSync(join(tmpdir(), "media-play-state-")), "progress.json")
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+      fetched.push(url)
       if ((init.method ?? "GET") !== "GET") changed.push(`${init.method} ${url}`)
       const { host, pathname, searchParams: asked } = new URL(url)
       if (down.includes(host)) return json({}, 503)
@@ -429,6 +431,89 @@ describe("media MCP: playing what is on the shelf", () => {
       const status = await mod.mediaRequestStatus({ title })
       expect(status).toMatchObject({ found: false, library_matches: expect.arrayContaining([expect.objectContaining({ title: near })]) })
       expect(status.notes.join(" ")).toContain(id)
+    })
+
+    it.each([
+      ["search", "movie", "Vive la", "Vive la Fra", 77],
+      ["search", "series", "The Finale", "The Finale of 2015", 78],
+      ["search", "series", "2015", "The Finale of 2015", 79],
+      ["fill", "series", "The Finale", "The Finale of 2015", 78],
+      ["fill", "series", "2015", "The Finale of 2015", 79],
+    ])("does not %s %s %s when it is another title", async (operation, kind, title, near, id) => {
+      const expected = { result: "ambiguous", candidates: expect.arrayContaining([
+        expect.objectContaining({ title: near, in_library: true }),
+        expect.objectContaining({ title, tmdb_id: id, not_in_library: true }),
+      ]) }
+      const result = operation === "search" ? await mod.mediaSearchNow({ kind, title }) : await mod.mediaFillMissing({ series: title })
+      expect(result).toMatchObject(expected)
+      expect(changed).toEqual([])
+      expect(fetched.some((url) => /\/(?:episode|release|search\?[^/]*seriesId=)/u.test(url) && !url.includes("http://seerr/"))).toBe(false)
+    })
+
+    it("still searches an abbreviation that is no title and an exact library title", async () => {
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale of 2015" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale of" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
+      expect(await mod.mediaFillMissing({ series: "The Finale of" })).toMatchObject({ series: "The Finale of 2015" })
+    })
+
+    it("does not mistake the library title's other name or another kind for a missing title", async () => {
+      alsoFound = [
+        { id: 1009, mediaType: "tv", name: "The Finale" },
+        { id: 78, mediaType: "movie", title: "The Finale" },
+      ]
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
+    })
+
+    it("offers a title tracked under another name instead of calling it missing", async () => {
+      shows.push(show(10, "Other Name", 2, { tmdbId: 78 }))
+      const answer = await mod.mediaSearchNow({ kind: "series", title: "The Finale" })
+      expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([
+        expect.objectContaining({ title: "Other Name", service_id: 10, in_library: true, match: "other_name" }),
+      ]) })
+      expect(changed).toEqual([])
+    })
+
+    it.each(["The-Finale", "911"])("does not search or fill %s, another spelling of a title it doesn't have", async (title) => {
+      shows.push(show(10, "911 Lone Star", 3))
+      alsoFound.push({ id: 80, mediaType: "tv", name: "9-1-1" })
+      for (const answer of [await mod.mediaSearchNow({ kind: "series", title }), await mod.mediaFillMissing({ series: title })]) expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ not_in_library: true })]) })
+      expect(changed).toEqual([])
+    })
+
+    it("asks before starting anything if Jellyseerr cannot say whether that is a title", async () => {
+      down = ["seerr"]
+      for (const answer of [await mod.mediaSearchNow({ kind: "series", title: "The Finale" }), await mod.mediaFillMissing({ series: "The Finale" })]) {
+        expect(answer).toMatchObject({ result: "ambiguous", candidates: [expect.objectContaining({ title: "The Finale of 2015", service_id: 9 })], message: expect.stringContaining("Nothing was started") })
+      }
+      expect(changed).toEqual([])
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale of 2015" })).toMatchObject({ result: "search_started" })
+    })
+
+    it("takes the show here by its plain name, whatever else has that name", async () => {
+      shows.push(show(10, "Harbour Doctor (2005)", 2), show(11, "Quay Office (US)", 2))
+      alsoFound = [[1963, 81, "Harbour Doctor"], [2005, 1010, "Harbour Doctor"], [2001, 82, "Quay Office"]].map(([year, id, name]) => ({ id, mediaType: "tv", name, firstAirDate: `${year}-03-04` }))
+      for (const [title, here] of [["Harbour Doctor", "Harbour Doctor (2005)"], ["Quay Office", "Quay Office (US)"]]) {
+        expect(await mod.mediaSearchNow({ kind: "series", title })).toMatchObject({ result: "search_started", title: here })
+        expect(await mod.mediaFillMissing({ series: title })).toMatchObject({ series: here })
+      }
+    })
+
+    it("doesn't take a title of another year for one with a year in its name", async () => {
+      films.push(film(12, "Gorgon 2000: Millennium", false))
+      alsoFound = [[1954, 83, "Gorgon"], [1998, 84, "Gorgon"], [1999, 3012, "Gorgon 2000: Millennium"]].map(([year, id, title]) => ({ id, mediaType: "movie", title, releaseDate: `${year}-03-04` }))
+      expect(await mod.mediaSearchNow({ kind: "movie", title: "Gorgon 2000" })).toMatchObject({ result: "search_started", title: "Gorgon 2000: Millennium" })
+      alsoFound.push({ id: 85, mediaType: "movie", title: "Gorgon", releaseDate: "2000-03-04" })
+      expect(await mod.mediaSearchNow({ kind: "movie", title: "Gorgon 2000" })).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ tmdb_id: 85 })]) })
+    })
+
+    it("takes the only match in a house without Jellyseerr", async () => {
+      const path = process.env.SANCTUARY_MEDIA_CREDENTIALS!, { jellyseerr, ...others } = JSON.parse(readFileSync(path, "utf8"))
+      expect(jellyseerr).toBeDefined()
+      writeFileSync(path, JSON.stringify(others))
+      vi.resetModules()
+      // @ts-expect-error - untyped hand-written module deployed verbatim
+      mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
     })
 
     const notes = (x: any) => (x.notes ?? []).join(" ")
