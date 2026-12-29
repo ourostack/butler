@@ -1240,8 +1240,17 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it.each(["pilot of Birc Point", "Birc Point Christmas special"])("finds a short-word slip in %s", async (query) => {
         shows = [show(1, "Birch Point", 2), show(2, "Point Christmas", 2)]; seerrNeedsWords = true
-        expect((await mod.mediaSearch({ query })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Birch Point" })]))
+        const matches = (await mod.mediaSearch({ query })).library_matches
+        expect(matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Birch Point" })]))
+        if (query.startsWith("Birc")) expect(matches.map((c: any) => c.title).sort()).toEqual(["Birch Point", "Point Christmas"])
         expect((await play({ title: query })).candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Birch Point" })]))
+      })
+
+      it("preserves the longer title and does not mistake a spin-off for its show in search", async () => {
+        shows = [show(1, "Watch Slate Cove", 2), show(2, "Slate Cove Pilot", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query: "Watch Slate Cove pilot" })).library_matches.map((c: any) => c.title)).toEqual(["Watch Slate Cove"])
+        shows = [show(1, "Copper Lane", 2)]
+        expect((await mod.mediaSearch({ query: "Copper Lane: Red Moon" })).library_matches).toEqual([])
       })
 
       it("finds a Jellyfin name different from the tracked name inside extra words", async () => {
@@ -1251,7 +1260,7 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it("keeps both Jellyfin titles already listed when subsequent title searches time out", async () => {
-        onJellyfin = [inJellyfin("j1", "Series", "Birch Point", 1001), inJellyfin("j2", "Series", "Point Christmas", 1002)]; seerrNeedsWords = true
+        shows = []; films = []; onJellyfin = [inJellyfin("j1", "Series", "Birch Point", 1001), inJellyfin("j2", "Series", "Point Christmas", 1002)]; seerrNeedsWords = true
         const answers = fetch
         vi.stubGlobal("fetch", (url: string, init: any) => {
           const u = new URL(url)
@@ -1260,7 +1269,7 @@ describe("media MCP: playing what is on the shelf", () => {
         })
         const result = await mod.mediaSearch({ query: "Birch Point Christmas special" })
         expect(result.library_matches.map((c: any) => c.title).sort()).toEqual(["Birch Point", "Point Christmas"])
-        expect(result.notes).toEqual(expect.arrayContaining([expect.stringContaining("jellyfin_unavailable")]))
+        expect(fetched.filter((url) => new URL(url).host === "jellyfin" && ["Birch Point", "Point Christmas"].includes(new URL(url).searchParams.get("searchTerm") ?? ""))).toEqual([])
       })
 
       it("a name that is a number isn't only a year", async () => {
