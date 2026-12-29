@@ -587,6 +587,58 @@ describe("media MCP: playing what is on the shelf", () => {
       }
     })
 
+    it.each([
+      ...["Road (1999–2005)", "Road (1999-2005)?", "Road (1999-2005).", "Road (1999 - 2005)", "Road(1999-2005)", "the Road (1999-2005)", "Road [1999-2005]"].map((said) => [said, "Road (1999-2005)", 2010, "Road", 1999] as const),
+      ["Ada's Road {2019}", "Ada’s Road {2019}", 2021, "Ada’s Road", 2019], ["Road {2019}", "The Road {2019}", 2021, "The Road", 2019],
+    ] as const)("%s is still %s, however it is typed", async (said, name, year, plain, its) => {
+      for (const kind of ["series", "movie"] as const) {
+        shelve(kind, [[name, year]])
+        await goesOn(kind, said, 11)
+        shelve(kind, [[name, year], [plain, 2015]])
+        await goesOn(kind, said, 11)
+        shelve(kind, [[name, year], [plain, its]])
+        await asks(kind, said, [11, 12])
+      }
+    })
+
+    it("takes an accent and a film label as they are typed", async () => {
+      shelve("movie", [["Café Road (2019 film)", 2019], ["Café Road", 2019]])
+      await asks("movie", "Cafe Road (2019 film)", [11, 12])
+    })
+
+    it.each([
+      ...["Away From (1999)", "Away From 1999", "Away From [1999]", "Away From 1999-2001"].map((said) => [said, "Away From", 2005, "Away", 1999] as const),
+      ["2017 Tin Hill 1999", "2017 Tin Hill", 2005, "Tin Hill 1999", 2017], ["2019 Tin Harbor 2020", "2019 Tin Harbor", 2021, "Tin Harbor 2020", 2019],
+    ] as const)("%s asks when %s is here from another year", async (said, name, year, other, its) => {
+      for (const kind of ["series", "movie"] as const) {
+        shelve(kind, [[name, year], [other, its]])
+        await asks(kind, said, [11, 12])
+      }
+    })
+
+    it("keeps picking by the year where only one title fits", async () => {
+      for (const kind of ["series", "movie"] as const) {
+        shelve(kind, [["Tin Hill 1999", 2017], ["Tin Hill", 1999]])
+        await goesOn(kind, "Tin Hill {1999}", 12)
+        shelve(kind, [["2019 Tin Harbor", 2020], ["Tin Harbor", 2019]])
+        await goesOn(kind, "2019 Tin Harbor 2020", 11)
+        shelve(kind, [["Tin Hill 1999", 2017]])
+        await goesOn(kind, "Tin Hill 1999 from 2017", 11)
+        shelve(kind, [["Road (1999-2005)", 2010]])
+        await goesOn(kind, "2010 Road (1999-2005)", 11)
+      }
+    })
+
+    it.each(["Harbour {YEAR}", "Harbour (YEAR)", "Harbour from YEAR", "Harbour YEAR", "YEAR Harbour"])("%s finds a title shelved with a run of years", async (form) => {
+      for (const kind of ["series", "movie"] as const) {
+        shelve(kind, [["Harbour (2019-2021)", 2019]])
+        await goesOn(kind, form.replace("YEAR", "2019"), 11)
+        await asks(kind, form.replace("YEAR", "2015"), [11])
+        shelve(kind, [["Harbour (2019-2021)", 2019], ["Harbour", 2019]])
+        await asks(kind, form.replace("YEAR", "2019"), [11, 12])
+      }
+    })
+
     it("asks about a film shelved with a film label beside the plain title", async () => {
       shelve("movie", [["Road (2019 film)", 2019]])
       await goesOn("movie", "Road (2019 film)", 11)

@@ -2830,13 +2830,14 @@ const YEAR_FIRST = /^(?:the\s+)?((?:19|20)\d\d)\s+(.+)$/iu
 const ONLY_A_KIND = /^(?:the\s+)?(?:films?|movies?|(?:tv\s+)?(?:shows?|series))$/iu // "1923 film" is about 1923, not a title called Film
 
 /** Every way the words can be a title and its year: "2017 Tin Hill 1999" is 2017 Tin Hill from 1999, or Tin Hill 1999 from 2017.
- *  `apart` when the year is in brackets, so it can't be the title's own unless the title is shelved just like that. */
+ *  `apart` when the year is in brackets, so it can't be the title's own unless the title is shelved with it there too. */
 function yearReadings(said, kind) {
   const text = said.trim().replace(/[\s?!.]+$/u, "")
   const named = (title, year) => [title, title.replace(/\s+from$/iu, "")].map((t) => ({ title: t.trim(), year: Number(year) })) // Away From is a name too
   const readings = [], inside = YEARS_IN_BRACKETS.exec(text), after = YEARS_AFTER.exec(text), first = YEAR_FIRST.exec(text)
   if (inside) {
     if (!inside[3] || kind === "movie") readings.push(...named(inside[1], inside[2]))
+    if (first) readings.push({ title: first[2], year: Number(first[1]) }) // "2010 Road (1999-2005)"
   } else {
     if (after) readings.push(...named(after[1], after[2]))
     else if (YEAR_AFTER.test(text)) readings.push(...shorterTitles(text).filter((x) => x.year && !x.episode).slice(0, 1))
@@ -2844,7 +2845,8 @@ function yearReadings(said, kind) {
   }
   return { apart: Boolean(inside), readings: readings.filter((x, i) => normalizeTitle(x.title) && readings.findIndex((y) => y.title === x.title && y.year === x.year) === i) }
 }
-const asShelved = (title) => title.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim()
+// The name and year in "Road (1999-2005)", for a title shelved that way.
+const shelvedYear = (title) => { const { apart, readings } = yearReadings(title, "movie"); return apart ? readings[0] : null }
 
 async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" } = {}) {
   let candidates
@@ -2867,11 +2869,11 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
     const { apart, readings } = yearReadings(a.title, a.kind)
     if (readings.length) {
-      const yearsOf = (c) => [c.year, yearInBrackets(c.title)].filter(Boolean) // they can differ, and people see the one in the title
-      const readAs = (c) => readings.filter((x) => howNamed(x.title, c.title) >= NAMED_SO)
+      const yearsOf = (c) => [c.year, shelvedYear(c.title)?.year].filter(Boolean) // they can differ, and people see the one in the title
+      const readAs = (c) => readings.filter((x) => [c.title, shelvedYear(c.title)?.title].some((name) => name && howNamed(x.title, name) >= NAMED_SO))
       const isNamed = (c) => readAs(c).length > 0
-      // "Orbit 2024" can be a title's whole name, or Orbit from 2024. "Orbit (2024)" is only the second, unless one is shelved just like that.
-      const whole = library.filter((c) => asShelved(c.title) === asShelved(a.title) || (!apart && howNamed(a.title, c.title) >= NAMED_SO))
+      // "Orbit 2024" can be a title's whole name, or Orbit from 2024. "Orbit (2024)" is only the second, unless one is shelved with its years in brackets too.
+      const whole = library.filter((c) => (apart ? shelvedYear(c.title) && normalizeTitle(c.title) === normalizeTitle(a.title) : howNamed(a.title, c.title) >= NAMED_SO))
       // "1999 Ferry" is in 1999 Ferry Disaster too, so a Ferry from 1999 isn't surely the one. A year in brackets isn't part of a name.
       const longer = apart ? [] : library.filter((c) => !whole.includes(c) && howNamed(a.title, bareTitle(c.title)))
       const exact = library.filter((c) => readAs(c).some((x) => yearsOf(c).includes(x.year)))
@@ -2882,7 +2884,9 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
         const listed = ({ overview, ...c }) => ranked.find((x) => x.service_id === c.service_id) ?? byName.find((x) => x.service_id === c.service_id) ?? { ...c, match: "spacing" }
         for (const c of library) if (readings.some((x) => howNamed(x.title, c.title)) && !has(byName, c)) byName.push(listed(c))
         const unknown = library.some((c) => isNamed(c) && !yearsOf(c).length)
-        if (exact.length === 1 && !whole.length && !unknown && longer.every((c) => c === exact[0])) return { item: { id: exact[0].service_id, title: exact[0].title } }
+        // "Away From 1999" names Away From, of whatever year, as much as it does an Away from 1999.
+        const otherwise = library.some((c) => isNamed(c) && !readAs(c).some((x) => readAs(exact[0] ?? c).includes(x)))
+        if (exact.length === 1 && !whole.length && !unknown && !otherwise && longer.every((c) => c === exact[0])) return { item: { id: exact[0].service_id, title: exact[0].title } }
         // Otherwise ask, unless the number is only part of a longer title's own words, which the rest of this settles.
         const partOfLonger = longer.length > 0 && readings.every((x) => x.yearFirst)
         if (library.some(isNamed) || !ranked.length || apart || (!partOfLonger && byName.some((c) => !has(ranked, c)))) {
