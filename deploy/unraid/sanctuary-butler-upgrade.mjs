@@ -1194,9 +1194,9 @@ function freshRollback() {
   killLeakedGateway()
   try { if (containerExists(CONTAINER)) docker(["rm", "-f", CONTAINER]) } catch (e) { complete = false; console.log(`   remove ${CONTAINER}: ${String(e.message).split("\n")[0]}`) }
   try {
-    if (containerExists(CONTAINER) || existsSync(JOURNAL)) complete = false
+    if (containerExists(CONTAINER) || existsSync(JOURNAL) || existsSync(`${ROOT}/active.json`)) complete = false
   } catch (e) { complete = false; console.log(`   check ${CONTAINER}: ${String(e.message).split("\n")[0]}`) }
-  console.log(complete ? "   rollback complete — no Butler container is left behind" : "   rollback incomplete — see the failed steps above")
+  console.log(complete ? "   rollback complete — no Butler container is left behind" : "   rollback incomplete — a step failed or installation state remains")
   return complete
 }
 

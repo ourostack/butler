@@ -14,7 +14,7 @@ const between = (text: string, from: string, to: string) => {
   return text.slice(start, end)
 }
 
-function failedInstall(fault: "health" | "retire" | "remove" | "supervisor") {
+function failedInstall(fault: "health" | "retire" | "remove" | "supervisor" | "active") {
   let journal = false, active = false, container = false, retired = false
   const calls: string[] = [], lines: string[] = []
   const context = {
@@ -43,12 +43,12 @@ function failedInstall(fault: "health" | "retire" | "remove" | "supervisor") {
       if (op === "authority-activate") active = true
       if (op === "authority-retire") {
         if (fault === "retire" || !journal) throw new Error("retirement failed")
-        active = false
+        if (fault !== "active") active = false
         retired = true
       }
       if (op === "authority-restore" && (!journal || !retired)) throw new Error("retirement incomplete")
       if (op === "rollback") {
-        if (active) throw new Error("authority still active")
+        if (active && fault !== "active") throw new Error("authority still active")
         journal = false
       }
     },
@@ -99,6 +99,14 @@ describe("recovery after a failed first install", () => {
     const result = failedInstall("remove")
     expect(result.container).toBe(true)
     expect(result.output).toContain("remove ouro-butler: remove failed")
+    expect(result.output).not.toMatch(/rollback complete|fresh install rolled back/u)
+    expect(result.output).toContain("bash /tmp/ouro-butler-install.sh --uninstall")
+  })
+
+  it("does not claim success if authority state remains despite completed steps", () => {
+    const result = failedInstall("active")
+    expect(result.journal).toBe(false)
+    expect(result.active).toBe(true)
     expect(result.output).not.toMatch(/rollback complete|fresh install rolled back/u)
     expect(result.output).toContain("bash /tmp/ouro-butler-install.sh --uninstall")
   })
