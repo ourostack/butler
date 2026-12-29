@@ -2,6 +2,7 @@
 # Does what an owner does with the newest release, with the commands the guide gives, and checks that he answers his owner:
 #   scripts/try-release.sh install             a first install
 #   scripts/try-release.sh update <version>    a home on that release, moved to the newest one
+#   scripts/try-release.sh update <version> if-it-installs    the same, but only a warning when that older release can't be installed
 # The machine is not Unraid. Telegram, the model and Unraid's API are stand-ins (try-release/stand-ins.mjs), so this can't show that
 # real Telegram, a real model or a real Unraid work. His image, installer and root service are the released ones, unchanged.
 # It writes to /boot, /etc and /mnt/user and takes over api.telegram.org: run it on a CI machine only, as root.
@@ -16,7 +17,11 @@ SITE=https://ouroboros.bot/butler/install.sh
 RELEASES=https://github.com/ourostack/butler/releases
 T=/srv/try
 OUT=$T/out
-fail() { echo "::error::$*"; exit 1; }
+OLD_ONE=
+fail() {
+  test -z "$OLD_ONE" || { echo "::warning::$FROM could not be installed, so no update from it was tried: $*"; exit 0; }
+  echo "::error::$*"; exit 1
+}
 newest() { basename "$(curl -fsSL --retry 5 --retry-all-errors -o /dev/null -w '%{url_effective}' "$RELEASES/latest")" | sed 's/^v//'; }
 running() { docker inspect --format '{{.Config.Image}}' ouro-butler | sed 's/.*://'; }
 
@@ -75,10 +80,12 @@ telegram_process() { docker exec ouro-butler pgrep -f telegram-entry.js | head -
 
 if test "$WAY" = update; then
   echo "== a home on $FROM"
+  test "${3:-}" != if-it-installs || OLD_ONE=yes
   curl -fsSL --retry 5 --retry-all-errors -o "$T/old.sh" "$RELEASES/download/v$FROM/install.sh"
   run "$T/old.sh" --version "$FROM"
   test "$(running)" = "$FROM" || fail "he runs $(running), not $FROM"
   answers "on $FROM"
+  OLD_ONE=
 fi
 
 echo "== the guide's own command"
