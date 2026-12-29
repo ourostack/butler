@@ -51,7 +51,7 @@ describe("media MCP: playing what is on the shelf", () => {
         if (at === "/search") return json({ results: requests.filter((r) => !seerrNeedsWords || (r.title ?? "").toLowerCase().includes((asked.get("query") ?? "").toLowerCase())).map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3, tvdbId: r.media.tvdbId }, title: r.title, releaseDate: r.releaseDate })).concat(alsoFound) })
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
-        if (!mine) return json({}, type === "request" ? 404 : 500) // as Jellyseerr says it doesn't know an id
+        if (!mine) return json({}, type === "request" ? 404 : 200)
         return json(type === "request" ? mine : { title: mine.title, mediaInfo: { ...mine.media, requests: [{ id: mine.id, status: 2 }] } })
       }
       if (at === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
@@ -338,7 +338,7 @@ describe("media MCP: playing what is on the shelf", () => {
       it("doesn't say never requested when the search without the year fails", async () => {
         const answers = globalThis.fetch
         vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/search?query=Tin%20Compass&") ? json({}, 500) : answers(url, init)))
-        await expect(mod.mediaRequestStatus({ title: "Tin Compass 1927" })).rejects.toThrow("500")
+        expect(await mod.mediaRequestStatus({ title: "Tin Compass 1927" })).toMatchObject({ found: false, reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" }, notes: [expect.stringContaining("500")] })
       })
     })
 
@@ -832,7 +832,7 @@ describe("media MCP: playing what is on the shelf", () => {
         films.push(film(10, "S.W.A.T.", true)); requests.push(longer(33, "S.W.A.T.", "movie", 3010))
         picky([], failing)
         expect(await play({ title: "S.W.A.T." })).toMatchObject({ playable: true, title: "S.W.A.T." })
-        await expect(mod.mediaRequestStatus({ title: "Salt-Kite" })).rejects.toThrow()
+        expect(await mod.mediaRequestStatus({ title: "Salt-Kite" })).toMatchObject({ found: false, reason: "requests_unavailable", notes: [expect.stringContaining("requests_unavailable")], diagnosis: { stuck_reason: "requests_unavailable" } })
       })
     })
 
@@ -1399,7 +1399,7 @@ describe("media MCP: playing what is on the shelf", () => {
     films = [film(7, "Glass Orchard", false)]
     down = ["seerr"]
     expect(await mod.mediaRequestStatus({ tmdb_id: 3007 })).toMatchObject({ found: true, request: { jellyseerr_status: "unknown" } })
-    await expect(mod.mediaRequestStatus({ tmdb_id: 4 })).rejects.toThrow("jellyseerr returned 503")
+    expect(await mod.mediaRequestStatus({ tmdb_id: 4 })).toMatchObject({ found: false, reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" }, notes: [expect.stringContaining("503")] })
     down = ["radarr"]
     expect(await mod.mediaDiagnoseAndFix({ tmdb_id: 3007 })).toMatchObject({ result: "no_such_request", next: null, before: { diagnosis: { stuck_reason: "library_unreadable" }, notes: [expect.stringContaining("library_unavailable")] } })
     down = ["sonarr"]
@@ -1667,7 +1667,7 @@ describe("media MCP: playing what is on the shelf", () => {
         expect((await play({ title: "the new Holmes movie" })).candidates).toMatchObject([{ title: "Paper Wings", match: "subject" }])
         const answers = fetch
         vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("query=Zinc") ? json({}, 503) : answers(url, init)))
-        expect(await status("pilot of Zinc Meadow")).toMatchObject({ notes: [expect.stringContaining("requests_unavailable")], diagnosis: { stuck_reason: "never_requested" } })
+        expect(await status("pilot of Zinc Meadow")).toMatchObject({ notes: [expect.stringContaining("requests_unavailable")], diagnosis: { stuck_reason: "requests_unavailable" } })
       })
     })
 
@@ -2484,7 +2484,8 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "no_matching_request", diagnosis: { stuck_reason: "library_unreadable" } })
       expect((await status("Paper Lantern S01E02")).reason).not.toBe("only_in_jellyfin")
       down = ["seerr"]; shows = []
-      await expect(status(undefined as any, { tmdb_id: 1001 })).rejects.toThrow(/jellyseerr/iu)
+      expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "requests_unavailable", library_matches: [{ title: "Paper Lantern" }], notes: [expect.stringContaining("Jellyseerr")] })
+      expect(await status("Paper Lantern S01E02")).toMatchObject({ found: false, reason: "requests_unavailable", library_matches: [{ title: "Paper Lantern", in_jellyfin: true }], episode_asked: "S01E02 of Paper Lantern is on the shelf.", notes: [expect.stringContaining("Jellyseerr")] })
       down = []
       requests = [{ id: 5, type: "tv", status: 1, media: { tmdbId: 1001 } }]
       expect(await status("Paper Lantern S01E02")).toMatchObject({ found: true, request: { id: "jellyseerr:5" }, episode_asked: "S01E02 of Paper Lantern is on the shelf." })
