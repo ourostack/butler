@@ -302,6 +302,23 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ tmdb_id: 4000, kind: "movie" })).toMatchObject({ playable: true, title: "Le Vent" })
     })
 
+    it("gives both names of a title that is here under another", async () => {
+      onJellyfin = [inJellyfin("j9", "Movie", "Le Vent", 4000)]
+      const film = await offered("Kite Wars")
+      for (const list of [film.said.status.library_matches, film.said.playing.candidates]) {
+        expect(list.filter((c: any) => c.tmdb_id === 4000)).toEqual([expect.objectContaining({ title: "Le Vent", also_called: "Kite Wars: The Long Wind" })])
+        expect(list.find((c: any) => c.title === "Kite")).not.toHaveProperty("also_called")
+      }
+      expect(film.said.playing.note).toContain("say both")
+      shows = [show(1, "Amber", 2), show(2, "Silver Meadow", 2)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => (new URL(url).pathname === "/api/v1/search" ? json({ results: [{ id: 1002, mediaType: "tv", name: "Amber Cliff" }] }) : answers(url, init)))
+      const both = await offered("Amber Cliffs")
+      for (const list of [both.said.status.library_matches, both.said.playing.candidates]) {
+        expect(list.filter((c: any) => c.tmdb_id === 1002)).toEqual([expect.objectContaining({ title: "Silver Meadow", also_called: "Amber Cliff" })])
+      }
+    })
+
     it("says so when Jellyfin's whole list can't be read", async () => {
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => {

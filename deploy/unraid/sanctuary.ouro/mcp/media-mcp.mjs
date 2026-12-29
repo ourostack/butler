@@ -1938,7 +1938,7 @@ async function catalogueAside(passed, offered, library, notes) {
   for (const c of beside) {
     const found = there.find((m) => isCatalogued(c, m))
     if (!found) elsewhere.push(c)
-    else if (![...offered, ...here].some((m) => candidateKey(m) === candidateKey(found))) { const { overview, ...item } = found; here.push({ ...item, match: "other_name" }) }
+    else if (![...offered, ...here].some((m) => candidateKey(m) === candidateKey(found))) { const { overview, ...item } = found; here.push({ ...item, match: "other_name", ...(normalizeTitle(item.title) === normalizeTitle(c.title) ? {} : { also_called: c.title }) }) }
   }
   return { here, elsewhere }
 }
@@ -2801,8 +2801,9 @@ const jellyfinSilent = (e) => `jellyfin_unavailable: ${e.message}, so anything o
 function whichTitle(candidates, notes, withEpisode = false, catalogue = []) {
   const beside = catalogue.slice(0, Math.max(3, 10 - candidates.length))
   const known = beside.length ? ` Those with source "jellyseerr_search" ${partUnread(notes) ? "may be in the part of the library that couldn't be read (see notes)" : "weren't found in the library"}.` : ""
+  const names = candidates.some((c) => c.also_called) ? " also_called is another name of that same title: say both." : ""
   return { playable: false, reason: "which_title", candidates: [...candidates.slice(0, 10), ...beside], human_action_required: false, next: "media_play_or_resolve",
-           note: `${candidates[0].match === "exact" ? "More than one title on the shelf has this name" : "Nothing on the shelf is exactly that, and these come close"}.${known} Call again with the kind and tmdb_id of the one they mean, or its jellyfin_id when it has no tmdb_id${withEpisode ? ", and the same title, so the episode is checked too" : ""}.`,
+           note: `${candidates[0].match === "exact" ? "More than one title on the shelf has this name" : "Nothing on the shelf is exactly that, and these come close"}.${known}${names} Call again with the kind and tmdb_id of the one they mean, or its jellyfin_id when it has no tmdb_id${withEpisode ? ", and the same title, so the episode is checked too" : ""}.`,
            ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
 }
 
