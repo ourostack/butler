@@ -756,8 +756,8 @@ function titlesWithin(query, items) {
         if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && (words.length === 1 ? here[0].length >= 4 : here.some((w, n) => w === words[n])))) continue
         const dated = off.some((w) => /^(?:19|20)\d\d$/u.test(w)) && off.some((w) => !about(w)) // "Lantern Out 2015" is a name of its own
         if (words.length === 1 && (!stands(at) || ((!exact || dated) && !off.some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w))))) continue
-        if (words.length === 1 && dated && /^(?:19|20)\d\d$/u.test(said[at + 1] ?? "")) continue // and so is "Harbour 2049"
-        if (ownName && (at + words.length <= ownName || (at >= ownName && words.length < said.length - ownName))) continue
+        if (words.length === 1 && dated && /^(?:19|20)\d\d$/u.test(said[at + 1] ?? "") && !query.includes(`(${said[at + 1]})`)) continue // and so is "Harbour 2049"
+        if (ownName && (at + words.length <= ownName || (at > 0 && !(at === ownName && at + words.length === said.length)))) continue
         if (/^(?:\d{1,3}|ii|iii|iv|v|vi)$/u.test(said[at + words.length] ?? "")) continue // "Tin Compass 2" is another film
         const kind = off.find((w) => ABOUT_KIND.has(w) && !/^(?:tv|television)$/u.test(w)), episode = off.some((w) => /^(?:seasons?|episodes?|eps?|pilot|finale|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w))
         if (kind && item.kind !== (/^(?:film|movie)/u.test(kind) ? "movie" : "series")) continue
