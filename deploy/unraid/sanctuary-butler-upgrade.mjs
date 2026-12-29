@@ -1159,7 +1159,7 @@ function install(version) {
     resumeCgroupReaper()
     console.log(`\n!! install failed:\n${e.message}\n!! auto-rolling back so the Butler is not left down`)
     if (fresh) {
-      freshRollback()
+      if (!freshRollback()) fail("fresh install undo did not finish. Run `bash /tmp/ouro-butler-install.sh --uninstall`, choose to keep his files, then fix the error above and install again.")
       fail("fresh install rolled back; nothing is left running. Fix the error above, then run prepare --fresh and install again.")
     }
     autoRollback(rollbackImage, version)
@@ -1187,12 +1187,17 @@ function killLeakedGateway() {
 // A fresh install rolls back to nothing: the authority retires and removes the resident it created, the template
 // transaction removes the template it wrote, and nothing is restarted because nothing ran before.
 function freshRollback() {
+  let complete = true
   for (const op of ["authority-retire", "authority-restore", "rollback"]) {
-    try { tx(op) } catch (e) { console.log(`   ${op}: ${String(e.message).split("\n")[0]}`) }
+    try { tx(op) } catch (e) { complete = false; console.log(`   ${op}: ${String(e.message).split("\n")[0]}`) }
   }
   killLeakedGateway()
-  try { if (containerExists(CONTAINER)) docker(["rm", "-f", CONTAINER]) } catch (e) { console.log(`   remove ${CONTAINER}: ${String(e.message).split("\n")[0]}`) }
-  console.log(containerExists(CONTAINER) ? `   ${CONTAINER} is still present — remove it by hand before retrying` : "   rollback complete — no Butler container is left behind")
+  try { if (containerExists(CONTAINER)) docker(["rm", "-f", CONTAINER]) } catch (e) { complete = false; console.log(`   remove ${CONTAINER}: ${String(e.message).split("\n")[0]}`) }
+  try {
+    if (containerExists(CONTAINER) || existsSync(JOURNAL)) complete = false
+  } catch (e) { complete = false; console.log(`   check ${CONTAINER}: ${String(e.message).split("\n")[0]}`) }
+  console.log(complete ? "   rollback complete — no Butler container is left behind" : "   rollback incomplete — see the failed steps above")
+  return complete
 }
 
 function autoRollback(rollbackImage, version) {

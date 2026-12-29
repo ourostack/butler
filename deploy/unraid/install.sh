@@ -200,6 +200,12 @@ command -v unraid-api >/dev/null || die "unraid-api is missing (Unraid 7.2 ships
 docker info >/dev/null 2>&1 || die "Docker is not running; start it in Settings > Docker"
 ok "node, unraid-api and Docker are available"
 
+# A pending transaction needs attention before any install, update or media questions.
+JOURNAL=/boot/config/custom/ouro-butler/docker-man-template-transaction.json
+if test -z "$UNINSTALL"; then
+  test ! -e "$JOURNAL" || die "a template transaction is pending. If a first install failed, run \`bash /tmp/ouro-butler-install.sh --uninstall\`, choose to keep his files, then install again. If this was an update, seek help before changing anything"
+fi
+
 if test -n "$MEDIA"; then
   docker container inspect "$CONTAINER" >/dev/null 2>&1 && test -f "$BUNDLE/agent.json" || die "no installed Butler to connect; run this without --media to install one"
   # The folder he sees his files at, which carries the name his image runs him as.
@@ -370,8 +376,8 @@ fi
 if test -n "$UPDATE"; then
   docker container inspect "$CONTAINER" >/dev/null 2>&1 && test -e "$AUTHORITY/active.json" || die "no installed Butler to update; run this without --update to install one"
 else
-  ! docker container inspect "$CONTAINER" >/dev/null 2>&1 || die "an $CONTAINER container already exists; to move it to a newer release, run this with --update"
-  test ! -e "$AUTHORITY/active.json" || die "a Butler is already installed on this host; to move it to a newer release, run this with --update"
+  ! docker container inspect "$CONTAINER" >/dev/null 2>&1 || die "an $CONTAINER container already exists; to move it to a newer release, run this with --update. If a first install failed instead, run \`bash /tmp/ouro-butler-install.sh --uninstall\`, choose to keep his files, then install again"
+  test ! -e "$AUTHORITY/active.json" || die "a Butler is already installed on this host; to move it to a newer release, run this with --update. If a first install failed instead, run \`bash /tmp/ouro-butler-install.sh --uninstall\`, choose to keep his files, then install again"
   check_json "$BUNDLE/agent.json"
   check_json "$BUNDLE/house/house.json"
   ok "no Butler installed yet"
@@ -667,7 +673,7 @@ ok "owner Telegram id found, and he knows you as his owner"
 "${UPGRADE[@]}" prepare "$VERSION" --fresh --owner-id "$OWNER_ID" || die "prepare found a problem (above)"
 LOG=/var/log/ouro-butler-install.log
 printf 'Installing the authority and starting the Butler.\n' > "$TTY"
-run_detached "$LOG" install "$VERSION" || die "install did not complete and was rolled back; the log is $LOG"
+run_detached "$LOG" install "$VERSION" || die "install did not complete; see the output above and $LOG for the undo result and next steps"
 "${UPGRADE[@]}" verify || die "the Butler is installed but verify found a problem (above)"
 
 say "done"
