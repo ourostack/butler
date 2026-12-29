@@ -2822,6 +2822,22 @@ function howNamed(said, title) {
   return ["prefix", "token"].includes(matchKind(said, title)) ? IN_WORDS : 0
 }
 
+function libraryYear(title, kind) {
+  const text = title.trim().replace(/[\s?!]+$/u, "")
+  const bracket = /^(.+?)\s*([(［[{（])\s*((?:19|20)\d\d)(?:\s*[-–—]\s*(?:(?:19|20)\d\d)?)?(?:\s+(film|movie))?\s*([)\]}\uFF3D）])\.?$/iu.exec(text)
+  if (bracket && { "(": ")", "[": "]", "{": "}", "（": "）", "［": "］" }[bracket[2]] === bracket[5] && (!bracket[4] || kind === "movie")) {
+    return { title: bracket[1].trim(), year: Number(bracket[3]), separated: true }
+  }
+  const after = /^(.+?)(?:\s+from\s+|\s*\/\s*)((?:19|20)\d\d)$/iu.exec(text)
+    ?? /^(.+?)\s+((?:19|20)\d\d)\s*[-–—]\s*(?:(?:19|20)\d\d)?$/u.exec(text)
+  if (after) return { title: after[1].trim(), year: Number(after[2]), separated: false }
+  const usual = YEAR_AFTER.test(text) && shorterTitles(text).find((x) => x.year && !x.episode)
+  if (usual) return { ...usual, separated: yearSetApart(text) }
+  const before = /^(?:the\s+)?((?:19|20)\d\d)\s+(.+)$/iu.exec(text)
+  if (before) return { title: before[2].trim(), year: Number(before[1]), separated: false }
+  return null
+}
+
 async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" } = {}) {
   let candidates
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id) {
@@ -2841,12 +2857,12 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
     const library = await readLibrary(a.kind)
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
-    const dated = YEAR_AFTER.test(a.title.trim().replace(/[\s?!]+$/u, "")) && shorterTitles(a.title).find((x) => x.year && !x.episode)
+    const dated = libraryYear(a.title, a.kind)
     if (dated) {
       const isNamed = (c) => howNamed(dated.title, c.title) >= NAMED_SO
       const yearsOf = (c) => [c.year, yearInBrackets(c.title)].filter(Boolean) // they can differ, and people see the one in the title
       // "Orbit 2024" can be a title's whole name, or Orbit from 2024. "Orbit (2024)" is only the second.
-      const whole = yearSetApart(a.title) ? [] : library.filter((c) => normalizeTitle(c.title) === normalizeTitle(a.title))
+      const whole = dated.separated ? [] : library.filter((c) => normalizeTitle(c.title) === normalizeTitle(a.title))
       const exact = library.filter((c) => isNamed(c) && yearsOf(c).includes(dated.year))
       if (!whole.length || exact.some((c) => !whole.includes(c))) {
         const has = (list, c) => list.some((x) => x.service_id === c.service_id)
@@ -2855,7 +2871,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
         const unknown = library.some((c) => isNamed(c) && !yearsOf(c).length)
         if (exact.length === 1 && !whole.length && !unknown) return { item: { id: exact[0].service_id, title: exact[0].title } }
         // Otherwise ask, unless the number is only part of a longer title's own words, which the rest of this settles.
-        if (library.some(isNamed) || !ranked.length || yearSetApart(a.title) || byName.some((c) => !has(ranked, c))) {
+        if (library.some(isNamed) || !ranked.length || dated.separated || byName.some((c) => !has(ranked, c))) {
           const first = [...ranked.filter((c) => has(whole, c)), ...byName.filter(isNamed)]
           const choices = [...first, ...byName, ...ranked].filter((c, i, all) => all.findIndex((x) => x.service_id === c.service_id) === i).slice(0, 10)
           if (choices.length) return { result: "ambiguous", candidates: choices,
