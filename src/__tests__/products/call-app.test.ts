@@ -1,15 +1,16 @@
-import { execFile } from "node:child_process"
 import * as fs from "node:fs"
 import * as http from "node:http"
 import type { AddressInfo } from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
-import { beforeEach, describe, expect, it, onTestFinished } from "vitest"
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest"
+import * as identity from "@harness/heart/identity"
+import { callAppToolDefinition } from "../../products/butler-apps"
 import { callApp } from "../../products/call-app"
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: string }
 
-/** The command his shell calls a connected app with (#85), against stand-ins that answer as the apps do. */
+/** What his call_app tool does (#85), against stand-ins that answer as the apps do. */
 describe("calling a connected app", () => {
   let seen: Seen[], file: string
 
@@ -39,24 +40,34 @@ describe("calling a connected app", () => {
     const url = await listen((_, response) => { response.end('{"version":"4"}') })
     save({ sonarr: { url: `${url}/tv/`, apiKey: "hush" }, jellyfin: { url, apiKey: "quiet" } })
     expect(await callApp(file, "sonarr", "/api/v3/system/status")).toMatchObject({ ok: true, text: '{"version":"4"}' })
-    await callApp(file, "jellyfin", `${url}/Items/1`, "post", '{"a":1}')
-    await callApp(file, "sonarr", "api/v3/queue")
+    await callApp(file, "jellyfin", `${url}/Items/1`, "", '{"a":1}')
+    await callApp(file, "sonarr", "'<api/v3/queue>'", "DELETE")
     expect(seen).toMatchObject([
       { method: "GET", url: "/tv/api/v3/system/status", headers: { "x-api-key": "hush" } },
       { method: "POST", url: "/Items/1", headers: { "x-emby-token": "quiet", "content-type": "application/json" }, body: '{"a":1}' },
-      { method: "GET", url: "/tv/api/v3/queue" },
+      { method: "DELETE", url: "/tv/api/v3/queue" },
     ])
   })
 
-  it("runs as the program his shell calls", async () => {
-    const url = await listen((_, response) => { response.end('{"version":"4"}') })
-    save({ sonarr: { url, apiKey: "hush" } })
-    const run = (...words: string[]) => new Promise((done) => {
-      execFile(process.execPath, [path.resolve(import.meta.dirname, "../../../dist/products/call-app.js"), file, ...words], (error, stdout, stderr) => { done([error?.code ?? 0, stdout, stderr]) })
-    })
-    expect(await run("sonarr", "/api/v3/command", "POST", '{"a":1}')).toEqual([0, '{"version":"4"}\n', ""])
-    expect(seen).toMatchObject([{ method: "POST", url: "/api/v3/command", body: '{"a":1}' }])
-    expect(await run("lidarr", "/")).toEqual([1, '"lidarr" isn\'t connected. These are: sonarr, unmanic.\n', ""])
+  it("answers as the call_app tool, for the agent whose turn it is", async () => {
+    const url = await listen((request, response) => { response.end(request.url === "/long" ? `{"key":"hush"}${"x".repeat(40_000)}` : '{"version":"4"}') })
+    const agentRoot = path.dirname(file)
+    fs.mkdirSync(path.join(agentRoot, "mcp"))
+    fs.writeFileSync(path.join(agentRoot, "mcp/media-credentials.json"), JSON.stringify({ sonarr: { url, apiKey: "hush" } }))
+    const call = (args: Record<string, string>, ctx?: object) => callAppToolDefinition.handler({ app: "sonarr", ...args }, ctx as never) as Promise<string>
+    vi.spyOn(identity, "getAgentRoot").mockReturnValue(agentRoot)
+    onTestFinished(() => { vi.restoreAllMocks() })
+    expect(await call({ path: "/api" })).toBe('{"version":"4"}')
+    expect(await call({ path: "/api", app: "lidarr" }, { agentRoot })).toBe('"lidarr" isn\'t connected. These are: sonarr, unmanic. (code: app-call-failed)')
+    expect(await call({ path: "/api" }, { agentRoot, signal: AbortSignal.abort() })).toMatch(/^The call to sonarr failed \(AbortError\)/u)
+    await expect(call({ path: "/api" }, { agentRoot, relationshipAuthorization: {} })).rejects.toThrow()
+
+    const long = await call({ path: "/long" }, { agentRoot })
+    const saved = /All of it is in (\S+), to search/u.exec(long)![1]
+    expect(path.dirname(saved)).toBe(path.join(agentRoot, "state/tool-output"))
+    expect(long.length).toBeLessThan(32_000)
+    expect(fs.readFileSync(saved, "utf8")).toBe(`{"key":"[hidden]"}${"x".repeat(40_000)}`)
+    expect(long).not.toContain("hush")
   })
 
   it("says what went wrong instead of passing off a failure as an answer", async () => {
@@ -70,7 +81,7 @@ describe("calling a connected app", () => {
     })
     save({ sonarr: { url, apiKey: "hush" }, radarr: null })
     const says = async (app: string, where: string) => { const { ok, text } = await callApp(file, app, where); return [ok, text] }
-    expect(await says("sonarr", "/moved")).toEqual([false, expect.stringContaining("isn't in its API")])
+    expect(await says("sonarr", "/moved")).toEqual([false, expect.stringMatching(/apikey=\[hidden\] .*isn't in its API/u)])
     expect(await says("sonarr", "/refused")).toEqual([false, "It refused this (HTTP 400). no such field"])
     expect(await says("sonarr", "/page")).toEqual([false, expect.stringContaining("its web page")])
     expect(await says("sonarr", "/dropped")).toEqual([false, expect.stringContaining("The call to sonarr failed")])
@@ -199,6 +210,12 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1 } })
       expect((await sab("mode=set_config&section=misc&keyword=email_pwd&value=new")).answer).toEqual({ name: "email_pwd", before: { email_pwd: "[hidden]" }, now: { email_pwd: "[hidden]" } })
       expect((await sab("mode=set_config&section=misc&keyword=bandwidth_perc&value=50")).answer).toEqual({ name: "bandwidth_perc", before: { bandwidth_perc: 100 }, now: { bandwidth_perc: 50 } })
+    })
+
+    it("takes a question however it's written", async () => {
+      const servers = (path: string, body?: string) => callApp(file, "sabnzbd", path, undefined, body).then(({ text }) => JSON.parse(text).length)
+      for (const path of ["mode=get_config&section=servers", "api?mode=get_config&section=servers", "/api/mode=get_config&section=servers", "<api?mode=get_config&section=servers>"]) expect(await servers(path)).toBe(2)
+      expect(await servers("/api", '{"mode":"get_config","section":"servers"}')).toBe(2)
     })
 
     it("reads without showing a key, and passes on every other question", async () => {

@@ -1,6 +1,5 @@
 /**
- * The command the Butler's shell calls a connected app with (#85). It adds the app's saved key itself, so he never handles one.
- *   node call-app.js <credentials file> <app> '<path>' [POST|PUT|DELETE] ['<JSON>']
+ * What the Butler's call_app tool does (#85): one call to an app on the server, with the app's saved key added here, so he never handles one.
  * SABnzbd's settings get more help than the other apps' do, because telling him how they work was tried twice and he still broke them: it names what exists, keeps a server's quota count, and says what each change replaced.
  */
 import * as fs from "node:fs"
@@ -12,8 +11,7 @@ const no = (text: string): Answer => ({ ok: false, text })
 const json = (value: unknown): string => JSON.stringify(value, null, 1)
 const parsed = (text: string): Entry | undefined => { try { return JSON.parse(text) as Entry } catch { return undefined } }
 
-/** One call, for as long as the shell gives it. A redirect may lead to another host, which must never get the key, so none is followed. */
-const send = (url: string, init: RequestInit = {}): Promise<Response> => fetch(url, { ...init, redirect: "manual" })
+type Send = (url: string, init?: RequestInit) => Promise<Response>
 
 async function answerOf(reply: Response): Promise<Answer> {
   const text = await reply.text()
@@ -54,7 +52,7 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
   return { ok: true, text: json({ name, before: pick(before), now: pick(now), ...(notes.length && { note: notes.join(" ") }) }) }
 }
 
-async function sabnzbd(base: string, key: string, path: string): Promise<Answer> {
+async function sabnzbd(send: Send, base: string, key: string, path: string, body: string): Promise<Answer> {
   const ask = async (question: URLSearchParams): Promise<Answer> => {
     const all = new URLSearchParams(question)
     all.set("output", "json")
@@ -64,8 +62,9 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
     if (answer.body.error === "not implemented") return no(`SABnzbd doesn't know that mode, or the name sent with it. mode=get_config reads its settings, mode=set_config changes them, and mode=queue lists its downloads.`)
     return { ok: answer.body.status !== false, text: json(withoutSecrets(answer.body)), body: answer.body }
   }
-  // Only the question is taken from the path: SABnzbd answers /api/ with a redirect that drops it.
-  const asked = new URLSearchParams(path.replace(/^[^?]*\??/u, ""))
+  // Only the question is taken from the path: SABnzbd answers /api/ with a redirect that drops it. It reads no JSON, so a body's fields join the question.
+  const asked = new URLSearchParams(path.replace(/^[^?]*\?|^\/(?:api\b\/?)?/u, ""))
+  for (const [field, value] of Object.entries(parsed(body) ?? {})) asked.set(field, String(value))
   const create = asked.get("create") === "1"
   asked.delete("create")
   const mode = String(asked.get("mode")), section = asked.get("section")
@@ -134,7 +133,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
-async function deluge(base: string, password: string, body: string): Promise<Answer> {
+async function deluge(send: Send, base: string, password: string, body: string): Promise<Answer> {
   const call = parsed(body)
   if (!call?.method) return no(`Deluge takes only POST /json with {"method":"<name>","params":[...]}.`)
   const post = (content: Entry, cookie: string) => send(`${base}/json`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie }, body: json({ params: [], id: 1, ...content }) })
@@ -144,19 +143,23 @@ async function deluge(base: string, password: string, body: string): Promise<Ans
   return answerOf(await post(call, login.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ")))
 }
 
-export async function callApp(credentialsPath: string, app: string, path: string, method = "GET", body = ""): Promise<Answer> {
+export async function callApp(credentialsPath: string, app: string, path: string, method = "", body = "", signal?: AbortSignal): Promise<Answer> {
+  // A redirect may lead to another host, which must never get the key, so none is followed.
+  const send: Send = (url, init) => fetch(url, { ...init, redirect: "manual", signal })
   try {
     // Unmanic has no key, so the installer doesn't ask for it.
     const saved = { unmanic: { url: "http://127.0.0.1:8888" }, ...(fs.existsSync(credentialsPath) ? JSON.parse(fs.readFileSync(credentialsPath, "utf8")) as object : {}) } as Record<string, { url?: string; apiKey?: string; password?: string } | null>
     const { url, apiKey = "", password = "" } = saved[app] ?? {}
     if (!url) return no(`"${app}" isn't connected. These are: ${Object.keys(saved).sort().join(", ")}.`)
     const base = url.replace(/\/\/[^/]*@/u, "//").replace(/[?#].*$/u, "").replace(/\/+$/u, "")
-    const within = path.startsWith(`${base}/`) ? path.slice(base.length) : path.replace(/^(?!\/)/u, "/")
+    // The small model copies the quotes and angle brackets that examples have around a path.
+    const plain = path.replace(/^['"<\s]+|['">\s]+$/gu, "")
+    const within = plain.startsWith(`${base}/`) ? plain.slice(base.length) : plain.replace(/^(?!\/)/u, "/")
     if (/^\/\w+:\/\//u.test(within)) return no(`Give only the path after ${base}.`)
-    if (app === "sabnzbd") return await sabnzbd(base, apiKey, within)
-    if (app === "deluge") return await deluge(base, password, body)
+    if (app === "sabnzbd") return await sabnzbd(send, base, apiKey, within, body)
+    if (app === "deluge") return await deluge(send, base, password, body)
     return await answerOf(await send(base + within, {
-      method: method.toUpperCase(),
+      method: method || (body ? "POST" : "GET"),
       headers: { Accept: "application/json", [app === "jellyfin" ? "X-Emby-Token" : "X-Api-Key"]: apiKey, ...(body && { "Content-Type": "application/json" }) },
       ...(body && { body }),
     }))
@@ -165,13 +168,4 @@ export async function callApp(credentialsPath: string, app: string, path: string
     const { name, cause } = error as Error & { cause?: { code?: string } }
     return no(`The call to ${app} failed (${cause?.code ?? name}). If this was a change, read it back before you try again.`)
   }
-}
-
-/* v8 ignore next 6 -- the entry point, which a test runs as a program once it's built @preserve */
-if (require.main === module) {
-  const [credentialsPath = "", app = "", path = "", ...rest] = process.argv.slice(2)
-  void callApp(credentialsPath, app, path, ...rest).then(({ ok, text }) => {
-    process.stdout.write(`${text}\n`)
-    process.exitCode = ok ? 0 : 1
-  })
 }
