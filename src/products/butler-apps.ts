@@ -48,10 +48,14 @@ export function savedKeys(agentRoot: string): { name: string; value: string }[] 
 /** What one answer shows at most; the harness cuts a tool's result at 32,000 characters. */
 const SHOWN = 30_000
 
+/** As the harness judges it: a password that could be an ordinary word, such as Deluge's own "deluge", would be hidden in folder names too. The harness hides those where they are labelled as a password. */
+const ordinary = (value: string): boolean => value.length < 8 || (value.length < 16 && /^[A-Za-z]?[a-z]*$/u.test(value))
+
 /** An answer too long to show whole is saved beside the shell's own long outputs, so he can search it there. Keys are hidden before either, since the cut could split one. */
 function fitted(text: string, agentRoot: string): string {
   if (text.length <= SHOWN) return text
-  const safe = savedKeys(agentRoot).reduce((left, { value }) => left.replaceAll(value, "[hidden]"), text)
+  const keys = savedKeys(agentRoot).filter(({ value }) => !ordinary(value)).flatMap(({ value }) => [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)])
+  const safe = keys.reduce((left, key) => left.replaceAll(key, "[hidden]"), text)
   const folder = path.join(agentRoot, "state", "tool-output")
   const file = path.join(folder, `${Date.now()}-${randomBytes(3).toString("hex")}.txt`)
   fs.mkdirSync(folder, { recursive: true })
@@ -105,7 +109,7 @@ export function withApps(shell: ToolDefinition, credentialsPath: string): ToolDe
   const connected = connectedApps(credentialsPath)
   const has = (name: string) => connected.some((app) => app.name === name)
   const words = [
-    "Before you say you can't see or change something in an app, or that a tool for it is missing, ask the app itself with this. It adds the app's saved key, so never look for a key or print one; a key shown as [hidden] is a saved one, not a missing one.",
+    "Before you say you can't see or change something in an app, or that a tool for it is missing, ask the app itself with this. It adds the app's saved key, so never look for a key or print one; [hidden] in an answer stands for a saved key, not a missing one, and is never sent back.",
     connected.length > 0 && `The owner connected ${connected.map((app) => `${app.name} at ${app.url}`).join(", ")}.`,
     "Find an app's paths in its API docs instead of guessing. A blank or refused reply is a failed call, never an answer. Before any change, read the setting and tell them what it was, so it can be put back exactly. Never do that with a key or password: say you can't show it or put it back. After it, read the setting back before you say it worked, except after SABnzbd's mode=set_config, whose answer is already read back.",
     has("sabnzbd") && "SABnzbd's settings are in sections. /api?mode=get_config&section=misc lists its general ones, and /api?mode=set_config&section=misc&keyword=NAME&value=NEW changes one. Its servers, and its categories with their priority, folder and script, are entries with fields: /api?mode=get_config&section=servers lists the servers, /api?mode=set_config&section=servers&keyword=NAME&FIELD=NEW changes a field, such as enable=0 to turn a server off, and mode=del_config with its section and keyword removes one. URL-encode names and values. The answer to a change gives each field before and now: tell them both, and any note with them.",

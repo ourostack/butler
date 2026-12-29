@@ -16,17 +16,24 @@ type Send = (url: string, init?: RequestInit) => Promise<Response>
 async function answerOf(reply: Response): Promise<Answer> {
   const text = await reply.text()
   if (reply.status >= 300 && reply.status < 400) return no(`It sent this on to ${withoutSecrets(reply.headers.get("location"))} instead of answering, so that path isn't in its API.`)
-  if (!reply.ok) return no(`It refused this (HTTP ${reply.status}). ${text.slice(0, 2000)}`)
-  if (/^\s*<(?:!doctype|html)/iu.test(text)) return no("It answered with its web page, so that path isn't in its API.")
+  const page = /^\s*<(?:!doctype|html)/iu.test(text)
+  if (!reply.ok) return no(`It refused this (HTTP ${reply.status}). ${page ? "It gave no reason, only a web page." : text}`)
+  if (page) return no("It answered with its web page, so that path isn't in its API.")
   return { ok: true, text: text.trim() || `It took this (HTTP ${reply.status}) and sent nothing back.`, body: parsed(text) }
 }
 
 /** SABnzbd keeps its settings in sections. These hold a list of named entries; the others hold plain settings. */
 const NAMED = ["servers", "categories", "rss", "sorters", "indexers"]
+const LISTS = ["sort_type", "sort_cats"]
+/** What a feed and each of its filters both have. */
+const SHARED = ["cat", "pp", "script", "priority"]
 const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
 /** Without this he read -100 as low, and set 0 when they asked for high. */
 const PRIORITY = "For a category or a feed, priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
+
+/** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
+const STAND_IN = /(?:\[|%5B)hidden(?:[\]:]|%5D|%3A)/iu
 
 /** A copy without keys and passwords, whether they are fields of their own or inside an address. */
 function withoutSecrets(value: unknown): unknown {
@@ -41,7 +48,9 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
   // A removed feed filter is in what was there before, and not in what is there now.
   const fields = Object.keys({ ...before, ...now }).filter((field) => asked.has(field) || differs(field))
   const pick = (from: Entry) => withoutSecrets(Object.fromEntries(fields.map((field) => [field, from[field] ?? null])))
-  const other = fields.filter((field) => asked.has(field) && !SECRET.test(field) && String(now[field]) !== asked.get(field))
+  // SABnzbd drops the spaces around the commas of a list.
+  const plain = (value: unknown) => String(value).replace(/\s*,\s*/gu, ",")
+  const other = fields.filter((field) => asked.has(field) && !SECRET.test(field) && plain(now[field]) !== plain(asked.get(field)))
   // A saved password reads as stars before and after, so it can't be compared.
   const notes = [
     fields.every((field) => !differs(field) && !SECRET.test(field)) && "Nothing is different from before.",
@@ -64,6 +73,8 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
   // Only the question is taken from the path: SABnzbd answers /api/ with a redirect that drops it. It reads no JSON, so a body's fields join the question.
   const asked = new URLSearchParams(path.replace(/^[^?]*\?|^\/(?:api\b\/?)?/u, ""))
+  // SABnzbd takes the last of a field sent twice, so that is the one to check.
+  for (const field of new Set(asked.keys())) if (!LISTS.includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   for (const [field, value] of Object.entries(parsed(body) ?? {})) asked.set(field, String(value))
   const create = asked.get("create") === "1"
   asked.delete("create")
@@ -81,7 +92,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (!keyword) return mode === "get_config" ? shows(config[section] ?? []) : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
-  if (mode === "set_config" && [...asked.values()].some((value) => /\[hidden\]|^\*{2,}$/u.test(value))) return refuse("[hidden] and stars stand for a saved key or password, so they can't be sent as a value. Leave that field out and it stays as it is.")
+  if (mode === "set_config" && [...asked.values()].some((value) => STAND_IN.test(value) || /^\*{2,}$/u.test(value))) return refuse("[hidden] and stars stand for a saved key or password, so they can't be sent as a value. Leave that field out and it stays as it is.")
 
   if (!named) {
     const before = config[section] as Entry
@@ -114,10 +125,12 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   // A feed also takes the fields of its filters, which it doesn't list.
   const strange = found && section !== "rss" ? fields.filter((field) => !(field in found)) : []
   if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${found ? ` It has ${Object.keys(found).join(", ")}.` : ""}`)
-  if (section === "categories" && !PRIORITIES.includes(asked.get("priority") ?? "0")) return refuse(PRIORITY)
+  // A filter may have no priority of its own.
+  const priority = asked.get("priority") ?? "0"
+  if (["categories", "rss"].includes(section) && !PRIORITIES.includes(priority) && !(priority === "" && asked.has("filter_action"))) return refuse(PRIORITY)
   if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Change one with filter_action=update&index=<its number> and its fields, such as filter_text, all of them, and remove one with filter_action=delete&index=<its number>.")
   // SABnzbd saves "0,1" as one item, and then can't read any of its settings.
-  for (const field of ["sort_type", "sort_cats"]) {
+  for (const field of LISTS) {
     const items = asked.getAll(field).flatMap((value) => value.split(",")).map((item) => item.trim())
     asked.delete(field)
     if (field === "sort_type" && items.some((item) => !/^\d+$/u.test(item))) return refuse("sort_type takes only numbers, with commas between them.")
@@ -127,9 +140,12 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (section === "servers" && found && !asked.has("quota")) asked.set("quota", String(found.quota))
   const answer = await ask(asked)
   if (!answer.ok) return answer
+  // SABnzbd gives what is sent for a filter to its feed as well, so the feed's own are put back.
+  const forFilter = found && asked.has("filter_action") ? SHARED.filter((field) => fields.includes(field)) : []
+  if (forFilter.length) await ask(new URLSearchParams({ mode, section, keyword: name, ...Object.fromEntries(forFilter.map((field) => [field, String(found![field])])) }))
   const now = ((await settings()).body?.config as Record<string, Entry[]> | undefined)?.[section]?.find((entry) => entry.name === name)
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
-  return found ? changed(name, found, now, new Map(fields.map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: withoutSecrets(now) }) }
+  return found ? changed(name, found, now, new Map(fields.filter((field) => !forFilter.includes(field)).map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: withoutSecrets(now) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
@@ -140,7 +156,9 @@ async function deluge(send: Send, base: string, password: string, body: string):
   const login = await post({ method: "auth.login", params: [password] }, "")
   const opened = await answerOf(login)
   if (opened.body?.result !== true) return no(`Deluge refused the saved password. ${opened.text}`)
-  return answerOf(await post(call, login.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ")))
+  const answer = await answerOf(await post(call, login.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ")))
+  // Deluge sends its errors as an ordinary answer.
+  return answer.body?.error ? no(`Deluge refused this. ${answer.text} If it doesn't know a core method, its web page has lost Deluge itself: web.connected says so, web.get_hosts lists it, and web.connect with its id connects it.`) : answer
 }
 
 export async function callApp(credentialsPath: string, app: string, path: string, method = "", body = "", signal?: AbortSignal): Promise<Answer> {
@@ -156,8 +174,10 @@ export async function callApp(credentialsPath: string, app: string, path: string
     const plain = path.replace(/^['"<\s]+|['">\s]+$/gu, "")
     const within = plain.startsWith(`${base}/`) ? plain.slice(base.length) : plain.replace(/^(?!\/)/u, "/")
     if (/^\/\w+:\/\//u.test(within)) return no(`Give only the path after ${base}.`)
+    if (app !== "sabnzbd" && STAND_IN.test(within + body)) return no(`Nothing was sent. [hidden] stands for a saved key, and the app could save it in place of the real one. Leave that field out if the app keeps what isn't sent. If it needs the whole entry, make this one call from the shell, with the key read from ${credentialsPath} into a variable and never printed.`)
     if (app === "sabnzbd") return await sabnzbd(send, base, apiKey, within, body)
     if (app === "deluge") return await deluge(send, base, password, body)
+    if (method === "GET" && body) return no("Nothing was sent. GET takes no body: put the question in the path, or name another method.")
     return await answerOf(await send(base + within, {
       method: method || (body ? "POST" : "GET"),
       headers: { Accept: "application/json", [app === "jellyfin" ? "X-Emby-Token" : "X-Api-Key"]: apiKey, ...(body && { "Content-Type": "application/json" }) },

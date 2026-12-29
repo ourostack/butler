@@ -50,15 +50,15 @@ describe("calling a connected app", () => {
   })
 
   it("answers as the call_app tool, for the agent whose turn it is", async () => {
-    const url = await listen((request, response) => { response.end(request.url === "/long" ? `{"key":"hush"}${"x".repeat(40_000)}` : '{"version":"4"}') })
+    const url = await listen((request, response) => { response.end(request.url === "/long" ? `/data/deluge/tv k3y/0f"s0narr k3y%2F0f%22s0narr k3y/0f\\"s0narr ${"x".repeat(40_000)}` : '{"version":"4"}') })
     const agentRoot = path.dirname(file)
     fs.mkdirSync(path.join(agentRoot, "mcp"))
-    fs.writeFileSync(path.join(agentRoot, "mcp/media-credentials.json"), JSON.stringify({ sonarr: { url, apiKey: "hush" } }))
+    fs.writeFileSync(path.join(agentRoot, "mcp/media-credentials.json"), JSON.stringify({ sonarr: { url, apiKey: 'k3y/0f"s0narr' }, deluge: { url, password: "deluge" }, radarr: { url, apiKey: "Ab1" } }))
     const call = (args: Record<string, string>, ctx?: object) => callAppToolDefinition.handler({ app: "sonarr", ...args }, ctx as never) as Promise<string>
     vi.spyOn(identity, "getAgentRoot").mockReturnValue(agentRoot)
     onTestFinished(() => { vi.restoreAllMocks() })
     expect(await call({ path: "/api" })).toBe('{"version":"4"}')
-    expect(await call({ path: "/api", app: "lidarr" }, { agentRoot })).toBe('"lidarr" isn\'t connected. These are: sonarr, unmanic. (code: app-call-failed)')
+    expect(await call({ path: "/api", app: "lidarr" }, { agentRoot })).toBe('"lidarr" isn\'t connected. These are: deluge, radarr, sonarr, unmanic. (code: app-call-failed)')
     expect(await call({ path: "/api" }, { agentRoot, signal: AbortSignal.abort() })).toMatch(/^The call to sonarr failed \(AbortError\)/u)
     await expect(call({ path: "/api" }, { agentRoot, relationshipAuthorization: {} })).rejects.toThrow()
 
@@ -66,8 +66,8 @@ describe("calling a connected app", () => {
     const saved = /All of it is in (\S+), to search/u.exec(long)![1]
     expect(path.dirname(saved)).toBe(path.join(agentRoot, "state/tool-output"))
     expect(long.length).toBeLessThan(32_000)
-    expect(fs.readFileSync(saved, "utf8")).toBe(`{"key":"[hidden]"}${"x".repeat(40_000)}`)
-    expect(long).not.toContain("hush")
+    expect(fs.readFileSync(saved, "utf8")).toBe(`/data/deluge/tv [hidden] [hidden] [hidden] ${"x".repeat(40_000)}`)
+    expect(long).not.toContain("s0narr")
   })
 
   it("says what went wrong instead of passing off a failure as an answer", async () => {
@@ -75,6 +75,7 @@ describe("calling a connected app", () => {
     const url = await listen((request, response) => {
       if (request.url === "/moved") response.writeHead(302, { Location: `${elsewhere}/?apikey=hush` }).end()
       else if (request.url === "/refused") response.writeHead(400).end("no such field")
+      else if (request.url === "/broken") response.writeHead(500).end("<!DOCTYPE html><html></html>")
       else if (request.url === "/page") response.end("<!DOCTYPE html><html></html>")
       else if (request.url === "/dropped") response.destroy()
       else response.end()
@@ -83,6 +84,7 @@ describe("calling a connected app", () => {
     const says = async (app: string, where: string) => { const { ok, text } = await callApp(file, app, where); return [ok, text] }
     expect(await says("sonarr", "/moved")).toEqual([false, expect.stringMatching(/apikey=\[hidden\] .*isn't in its API/u)])
     expect(await says("sonarr", "/refused")).toEqual([false, "It refused this (HTTP 400). no such field"])
+    expect(await says("sonarr", "/broken")).toEqual([false, "It refused this (HTTP 500). It gave no reason, only a web page."])
     expect(await says("sonarr", "/page")).toEqual([false, expect.stringContaining("its web page")])
     expect(await says("sonarr", "/dropped")).toEqual([false, expect.stringContaining("The call to sonarr failed")])
     expect(await says("sonarr", "/empty")).toEqual([true, expect.stringContaining("sent nothing back")])
@@ -95,14 +97,28 @@ describe("calling a connected app", () => {
     expect(seen.filter((request) => request.headers.host === new URL(elsewhere).host)).toEqual([])
   })
 
+  it("never sends an app what stands for a saved key, which it would save over the real one", async () => {
+    const url = await listen((_, response) => { response.end("{}") })
+    save({ jellyseerr: { url, apiKey: "hush" } })
+    for (const [where, body] of [
+      ["/api/v1/settings/radarr/0", '{"name":"Films","apiKey":"[hidden: radarr\'s apiKey; read it into a variable]"}'],
+      ["/api/v1/settings/main", '{"apiKey":"[hidden]"}'],
+      ["/api/v1/settings?key=%5Bhidden%5D", ""],
+    ]) expect(await callApp(file, "jellyseerr", where, "PUT", body)).toEqual({ ok: false, text: expect.stringMatching(/^Nothing was sent\. \[hidden\] stands for a saved key/u) })
+    expect(await callApp(file, "jellyseerr", "/api/v1/user", "GET", "{}")).toEqual({ ok: false, text: expect.stringContaining("GET takes no body") })
+    expect(seen).toEqual([])
+  })
+
   it("opens Deluge's session with its password first", async () => {
     const url = await listen((request, response) => {
       const { method, params } = JSON.parse(request.body)
       if (method === "auth.login") response.setHeader("Set-Cookie", "_session_id=abc; Path=/json").end(JSON.stringify({ result: params[0] === "hush" }))
-      else response.end(JSON.stringify({ result: request.headers.cookie }))
+      else if (method === "core.lost") response.end(JSON.stringify({ result: null, error: { message: "Unknown method", code: 2 } }))
+      else response.end(JSON.stringify({ result: request.headers.cookie, error: null }))
     })
     save({ deluge: { url, password: "hush" } })
-    expect((await callApp(file, "deluge", "/json", "POST", '{"method":"core.get_config"}')).text).toBe('{"result":"_session_id=abc"}')
+    expect((await callApp(file, "deluge", "/json", "POST", '{"method":"core.get_config"}')).text).toBe('{"result":"_session_id=abc","error":null}')
+    expect(await callApp(file, "deluge", "/json", "POST", '{"method":"core.lost"}')).toEqual({ ok: false, text: expect.stringMatching(/Unknown method.*web\.connect /u) })
     expect((await callApp(file, "deluge", "/json")).text).toContain("takes only POST /json")
     save({ deluge: { url, password: "wrong" } })
     expect((await callApp(file, "deluge", "/json", "POST", '{"method":"core.get_config"}')).text).toContain("refused the saved password")
@@ -128,7 +144,7 @@ describe("calling a connected app", () => {
           { name: "spare.example", displayname: "Spare News", connections: 2, enable: 1, quota: "", password: "" },
         ],
         categories: [{ name: "*", priority: 0 }, { name: "tv", priority: -100, dir: "" }],
-        rss: [{ name: "Feed", uri: ["https://feed.example/rss?t=5&apikey=hush"], filter0: ["a"], filter1: ["b"] }],
+        rss: [{ name: "Feed", uri: ["https://feed.example/rss?t=5&apikey=hush"], cat: "tv", pp: "", script: "", priority: -100, filter0: ["a"], filter1: ["b"] }],
       }
       // As SABnzbd 5.2.0 does: it makes an entry for a name it doesn't know, and takes a missing quota for a changed one.
       const url = await listen((request, response) => {
@@ -143,10 +159,13 @@ describe("calling a connected app", () => {
         if (broken === "refuses") return send({ status: false, error: "not now" })
         const values = Object.fromEntries([...query].filter(([field]) => !["mode", "section", "keyword", "output", "apikey"].includes(field)).map(([field, value]) => [field, /^-?\d+$/u.test(value) ? Number(value) : value]))
         const kept = config[section]
+        if (keyword === "cleanup_list") values.value = String(values.value).split(/, */u)
         if (!Array.isArray(kept)) { kept[keyword] = values.value; return send({ config: { [section]: { [keyword]: values.value } } }) }
         config[section] = kept.filter((entry) => entry.name !== keyword)
         if (mode === "del_config") return send({ status: true })
         if (values.filter_action === "delete") { const { filter1: _, ...left } = kept.find((entry) => entry.name === keyword)!; config[section].push(left); return send({ config: {} }) }
+        // It gives a filter's fields to the feed as well.
+        if (values.filter_action === "update") { config[section].push({ ...kept.find((entry) => entry.name === keyword)!, cat: values.cat, priority: values.priority, filter1: [values.filter_text, values.cat] }); return send({ config: {} }) }
         for (const list of ["sort_type", "sort_cats"]) if (list in values) values[list] = query.getAll(list)
         if (typeof values.connections === "string") values.connections = 1
         const was = kept.find((entry) => entry.name === keyword) ?? { name: keyword }
@@ -183,6 +202,9 @@ describe("calling a connected app", () => {
         ["section=servers&keyword=New&create=1", "No field was given"],
         ["section=servers&enable=0", "name of the entry"],
         ["section=categories&keyword=TV&priority=100", "-100 for default, "],
+        ["section=rss&keyword=Feed&priority=100", "-100 for default, "],
+        ["section=misc&section=servers&keyword=bandwidth_perc&value=4", 'There is no "bandwidth_perc" in servers'],
+        ["section=servers&keyword=news.example&password=[hidden: news password; read it into a variable]", "Leave that field out"],
         ["section=categories&keyword=films&priority=1", "It has: *, tv."],
         ["section=sorters&keyword=Films&is_active=1", "It has: nothing"],
         ["section=server&keyword=news.example&enable=0", 'no section "server". It has servers'],
@@ -205,6 +227,9 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=categories&keyword=TV&priority=1")).answer).toEqual({ name: "tv", before: { priority: -100 }, now: { priority: 1 }, note: expect.stringContaining("1 high") })
       expect((await sab("mode=set_config&section=categories&keyword=tv&dir=Shows")).answer).toEqual({ name: "tv", before: { dir: "" }, now: { dir: "Shows" } })
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=delete&index=1")).answer).toEqual({ name: "Feed", before: { filter1: ["b"] }, now: { filter1: null } })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=c&cat=films&priority=")).answer).toEqual({ name: "Feed", before: { filter1: null }, now: { filter1: ["c", "films"] } })
+      expect((config.rss as Fields[])[0]).toMatchObject({ cat: "tv", priority: -100 })
+      expect((await sab("mode=set_config&section=misc&keyword=cleanup_list&value=nfo,%20sfv")).answer.note).toBeUndefined()
       config.sorters = [{ name: "Films", sort_type: ["0"], sort_cats: ["tv"] }]
       expect((await sab("mode=set_config&section=sorters&keyword=Films&sort_type=0,1&sort_cats=tv&sort_cats=films")).answer).toEqual({ name: "Films", before: { sort_type: ["0"], sort_cats: ["tv"] }, now: { sort_type: ["0", "1"], sort_cats: ["tv", "films"] } })
       expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1 } })
