@@ -403,6 +403,137 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await play({ request_id: "jellyseerr:9" })).toMatchObject({ playable: false, title: "Paper Lantern Rising" })
   })
 
+  describe("search and fill, by words two titles share (#305)", () => {
+    beforeEach(() => {
+      shows = [show(1, "Watch Slate Cove", 1), show(2, "Slate Cove Pilot", 1), show(3, "Copper Lane", 1)]
+      films = [film(4, "Red Amber Kite", false), film(5, "Amber Kite Returns", false)]
+    })
+    const each = async (title: string, more = {}) => [await mod.mediaSearchNow({ kind: "series", title }), await mod.mediaFillMissing({ series: title, ...more })]
+    const both = (...titles: string[]) => expect.arrayContaining(titles.map((title) => expect.objectContaining({ title, service_id: expect.any(Number) })))
+
+    it.each(["Slate Cove", "slate cove", "Slate-Cove", "the Slate Cove", "Slate Cov"])("%s: starts nothing and offers both shows, in either order", async (title) => {
+      for (let i = 0; i < 2; i++, shows.reverse()) {
+        for (const answer of [...await each(title), (await each(title, { season_number: 1 }))[1]]) {
+          expect(answer).toMatchObject({ result: "ambiguous", candidates: both("Watch Slate Cove", "Slate Cove Pilot"), message: expect.stringContaining("Nothing was started") })
+          expect(answer.candidates).toHaveLength(2)
+        }
+      }
+      expect(changed).toEqual([])
+      expect(fetched.some((url) => /\/(?:episode|release)/u.test(url))).toBe(false)
+    })
+
+    it("asks about two films, and whose downloads are meant", async () => {
+      expect(await mod.mediaSearchNow({ kind: "movie", title: "Amber Kite" })).toMatchObject({ result: "ambiguous", candidates: both("Red Amber Kite", "Amber Kite Returns") })
+      expect(await mod.mediaQueue({ kind: "series", title: "Slate Cove" })).toMatchObject({ result: "ambiguous", candidates: both("Watch Slate Cove", "Slate Cove Pilot") })
+      expect(changed).toEqual([])
+    })
+
+    it("asks which of the two when Jellyseerr is down", async () => {
+      down = ["seerr"]
+      for (const answer of await each("Slate Cove")) expect(answer).toMatchObject({ result: "ambiguous", message: expect.stringContaining("More than one title") })
+      expect(changed).toEqual([])
+    })
+
+    it("offers the title that is only those words too, when it isn't here", async () => {
+      alsoFound = [{ id: 77, mediaType: "tv", name: "Slate Cove", firstAirDate: "2010-03-04" }]
+      for (const answer of await each("Slate Cove")) expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ tmdb_id: 77, not_in_library: true }), expect.objectContaining({ service_id: 1 }), expect.objectContaining({ service_id: 2 })]) })
+    })
+
+    it.each([[1, "Watch Slate Cove"], [2, "Slate Cove Pilot"]])("goes to show %i when the words are its other name, for its downloads too", async (id, title) => {
+      alsoFound = [{ id: 1000 + id, mediaType: "tv", name: "Slate Cove" }]
+      const [search, fill] = await each("Slate Cove")
+      expect(search).toMatchObject({ result: "search_started", title })
+      expect(fill).toMatchObject({ series: title })
+      expect(await mod.mediaQueue({ kind: "series", title: "Slate Cove" })).toMatchObject({ service_id: id })
+    })
+
+    it("still asks whose downloads are meant when Jellyseerr is down", async () => {
+      down = ["seerr"]
+      expect(await mod.mediaQueue({ kind: "series", title: "Slate Cove" })).toMatchObject({ result: "ambiguous", candidates: both("Watch Slate Cove", "Slate Cove Pilot") })
+    })
+
+    it.each([[1, "Watch Slate Cove"], [2, "Slate Cove Pilot"]])("starts show %i once they have chosen it, asked as he was told to", async (id, title) => {
+      expect((await mod.mediaSearchNow({ kind: "series", title: "Slate Cove" })).message).toContain("call again with its service_id and no title")
+      expect((await mod.mediaFillMissing({ series: "Slate Cove" })).message).toContain("call again with its service_id and no series")
+      expect(await mod.mediaSearchNow({ kind: "series", service_id: id })).toMatchObject({ result: "search_started", title })
+      expect(await mod.mediaFillMissing({ service_id: id })).toMatchObject({ series: title })
+    })
+
+    it.each([["with", false], ["without", true]])("doesn't let spacing choose, %s Jellyseerr", async (_, without) => {
+      if (without) {
+        const path = process.env.SANCTUARY_MEDIA_CREDENTIALS!, { jellyseerr: _gone, ...others } = JSON.parse(readFileSync(path, "utf8"))
+        writeFileSync(path, JSON.stringify(others))
+        vi.resetModules()
+        // @ts-expect-error - untyped hand-written module deployed verbatim
+        mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+      }
+      shows = [show(1, "Watch SlateCove", 1), show(2, "Slate Cove Pilot", 1), show(3, "\u5287\u5834\u7248\u9280\u306e\u6ce2", 1), show(4, "\u9280\u306e\u6ce2 \u7121\u9650", 1)]
+      for (const title of ["Slate Cove", "SlateCove", "\u9280\u306e\u6ce2"]) {
+        for (const answer of [...await each(title), await mod.mediaQueue({ kind: "series", title })]) {
+          expect(answer).toMatchObject({ result: "ambiguous" })
+          expect(answer.candidates).toHaveLength(2)
+        }
+      }
+      expect(changed).toEqual([])
+      // One whose whole name it is, but for the space, is the one they mean.
+      shows[0] = show(1, "SlateCove", 1)
+      expect(await mod.mediaSearchNow({ kind: "series", title: "Slate Cove" })).toMatchObject({ result: "search_started", title: "SlateCove" })
+      expect(await mod.mediaFillMissing({ series: "Slate Cove" })).toMatchObject({ series: "SlateCove" })
+      expect(await mod.mediaQueue({ kind: "series", title: "Slate Cove" })).toMatchObject({ service_id: 1 })
+    })
+
+    it.each([
+      ["two of a name, by year", [show(1, "Harbour Doctor (1963)", 1), show(2, "Harbour Doctor (2005)", 1)], ["Harbour Doctor"], [[1002, "Harbour Doctor"]]],
+      ["two of a name, by country", [show(1, "Quay Office (UK)", 1), show(2, "Quay Office (US)", 1)], ["Quay Office"], [[1002, "Quay Office"]]],
+      ["two of the very same name", [show(1, "Orbit", 1), show(2, "Orbit", 1)], ["Orbit"], [[1002, "Orbit"]]],
+      ["one Sonarr has no TMDB number for", [show(1, "Harbour Doctor (1963)", 1, { tmdbId: undefined }), show(2, "Harbour Doctor (2005)", 1)], ["Harbour Doctor"], [[1001, "Harbour Doctor"], [1002, "Harbour Doctor"]]],
+      ["one with the words apart, in another order", [show(1, "Harbour Doctor", 1), show(2, "Doc of Old Harbour", 1)], ["Harbour Doc"], []],
+      ["one with the words together and one with them apart", [show(1, "Old Red Kite", 1), show(2, "Red Amber Kite", 1)], ["Red Kite"], []],
+      ["one that begins with the words and one with them apart", [show(1, "Red Kite Returns", 1), show(2, "Red Amber Kite", 1)], ["Red Kite"], []],
+      ["vol. and volume", [show(1, "Slate Volume 1: Dawn", 1), show(2, "Watch Slate Vol. 1", 1)], ["Slate Vol 1", "Slate Volume 1"], []],
+    ] as [string, any[], string[], [number, string][]][])("asks between %s", async (_, here, titles, found) => {
+      shows = here
+      alsoFound = found.map(([id, name]) => ({ id, mediaType: "tv", name }))
+      for (let i = 0; i < 2; i++, shows.reverse()) {
+        for (const title of titles) {
+          for (const answer of [...await each(title), await mod.mediaQueue({ kind: "series", title })]) {
+            expect(answer).toMatchObject({ result: "ambiguous" })
+            expect(answer.candidates.map((c: any) => c.service_id)).toEqual(expect.arrayContaining(here.map((s) => s.id)))
+          }
+        }
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("offers the closest names first, and the one that isn't here, however many there are", async () => {
+      shows = [...Array.from({ length: 12 }, (_, i) => show(20 + i, `Long Story ${i} of Slate Cove`, 1)), show(2, "Slate Cove Two", 1)]
+      const [search] = await each("Slate Cove")
+      expect(search.candidates).toHaveLength(10)
+      expect(search.candidates[0]).toMatchObject({ title: "Slate Cove Two" })
+      alsoFound = [{ id: 77, mediaType: "tv", name: "Slate Cove" }]
+      expect((await mod.mediaSearchNow({ kind: "series", title: "Slate Cove" })).candidates.slice(0, 2)).toEqual([expect.objectContaining({ title: "Slate Cove Two" }), expect.objectContaining({ tmdb_id: 77, not_in_library: true })])
+    })
+
+    it("asks about a title that has the words only when they are spaced another way", async () => {
+      shows = [show(1, "To Get Her Home", 1)]
+      for (const answer of await each("Together")) expect(answer).toMatchObject({ result: "ambiguous", candidates: both("To Get Her Home"), message: expect.stringContaining("Nothing was started") })
+      expect(changed).toEqual([])
+    })
+
+    it.each([["Watch Slate Cove", "Watch Slate Cove"], ["Slate Cove Pilot", "Slate Cove Pilot"], ["Slate Cove Pil", "Slate Cove Pilot"], ["Watch Slate", "Watch Slate Cove"], ["Copper", "Copper Lane"], ["Watch Cove", "Watch Slate Cove"]])("%s still goes straight to %s", async (title, here) => {
+      const [search, fill] = await each(title)
+      expect(search).toMatchObject({ result: "search_started", title: here })
+      expect(fill).toMatchObject({ series: here })
+    })
+
+    it("goes straight to a show by its plain name, or by a word others have only inside longer ones", async () => {
+      shows.push(show(6, "Harbour Doctor (2005)", 1), show(7, "The Old Harbour Doctor", 1), show(8, "Harbour Doctor Extra", 1), show(9, "Reed Song", 1), show(10, "Tall Reedling", 1), show(11, "Tall Fern", 1), show(12, "Fernery", 1))
+      for (const [title, here] of [["Harbour Doctor", "Harbour Doctor (2005)"], ["Reed", "Reed Song"], ["Fern", "Tall Fern"]]) expect(await mod.mediaSearchNow({ kind: "series", title })).toMatchObject({ result: "search_started", title: here })
+      shows.push(show(13, "Old Reed", 1))
+      expect(await mod.mediaSearchNow({ kind: "series", title: "Reed" })).toMatchObject({ result: "ambiguous", candidates: both("Reed Song", "Old Reed") })
+    })
+  })
+
   describe("a title that isn't here, when a longer one with its words is (#266)", () => {
     const longer = (id: number, title: string, type: string, tmdbId: number) => ({ id, title, status: 2, type, media: { tmdbId, externalServiceId: 9 } })
     beforeEach(() => {
