@@ -3034,8 +3034,8 @@ exports[`every turn's tool menu > with the Butler's product loaded, as on its im
       "mailbox_deliver",
       "house_sweep",
       "house_digest_send",
-      "surface",
       "call_app",
+      "surface",
     ],
   },
   "butler / inner / sanctuary-agent-peer": {
@@ -4996,8 +4996,8 @@ exports[`every turn's tool menu > with the Butler's product loaded, as on its im
       "mailbox_deliver",
       "house_sweep",
       "house_digest_send",
-      "surface",
       "call_app",
+      "surface",
     ],
   },
   "sanctuary / inner / sanctuary-agent-peer": {
