@@ -1836,7 +1836,7 @@ describe("media MCP: playing what is on the shelf", () => {
       shows = [show(1, "Copper Lantern", 2)]
       let reads = 0
       const answers = globalThis.fetch
-      vi.stubGlobal("fetch", async (url: string, init: any) => { if (/\/series(\?|$)/u.test(url)) reads++; return answers(url, init) })
+      vi.stubGlobal("fetch", async (url: string, init: any) => { if (/\/v3\/series(\?|$)/u.test(url)) reads++; return answers(url, init) })
       alsoFound = [{ id: 70, mediaType: "tv", name: "Cooper Lantern" }]
       expect(await mod.mediaDiagnoseAndFix({ title: "Coper Lantern", tmdb_id: 1001, kind: "series", action: "rescan" })).toMatchObject({ result: "which_title" })
       expect(reads).toBe(1)

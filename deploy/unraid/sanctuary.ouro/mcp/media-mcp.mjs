@@ -1056,7 +1056,7 @@ async function byIdWithEpisode(a, ask, library, { whichOther = false } = {}) {
   const known = what(found).title || !tmdb_id ? null : (await findExistingRequest(tmdb_id, "series", true).catch(() => null))?.media
   const title = what(found).title ?? known?.title
   // The status keeps the title in its request, and playing keeps it on top.
-  if (known?.title) found = found.request ? { ...found, request: { ...found.request, title } } : { ...found, title }
+  if (known?.title) found = found.request ? { ...found, request: { ...found.request, title, year: found.request.year ?? known.year } } : { ...found, title }
   if (whole(title)) return { found }
   const tracked = await library().catch((e) => withNotes([], [`library_unavailable: ${e.message}`]))
   const show = tracked.find((c) => c.kind === "series" && tmdb_id && c.tmdb_id === tmdb_id) ?? { kind, service_id: null, jellyfin_id: a.jellyfin_id ?? jellyfin_id, title: title ?? "that show", tmdb_id, tvdb_id }
