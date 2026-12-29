@@ -1376,6 +1376,114 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(posts).toHaveLength(4)
     })
 
+    describe("a title requested without its id", () => {
+      const film = (id: number, title: string, year: number | null, more = {}) => ({ id, mediaType: "movie", title, releaseDate: year ? `${year}-05-01` : "", ...more })
+      const show = (id: number, name: string, year: number, more = {}) => ({ id, mediaType: "tv", name, firstAirDate: `${year}-05-01`, ...more })
+      const documentary = film(1, "Ada Quill: Becoming an Icon 1942–1984", 2017)
+      const sand2021 = film(2, "Sand", 2021), sand1984 = film(3, "Sand", 1984)
+      let answers: Record<string, any[] | number>, asked: string[], posts: any[], requested: number[]
+      beforeEach(() => {
+        [answers, asked, posts, requested] = [{}, [], [], []]
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+            posts.push(JSON.parse(init.body))
+            return json({ id: 12, status: 2, media: {} })
+          }
+          if (url.startsWith("http://seerr/api/v1/search?")) {
+            const query = /[?&]query=([^&]*)/.exec(url)![1]!
+            asked.push(decodeURIComponent(query))
+            const found = answers[asked.at(-1)!] ?? []
+            return typeof found === "number" ? { ok: false, status: found, text: async () => "no" } : json({ results: found })
+          }
+          const id = Number(/^http:\/\/seerr\/api\/v1\/(?:movie|tv)\/(\d+)$/.exec(url)?.[1])
+          if (id) return json(requested.includes(id) ? { mediaInfo: { requests: [{ id: 9, status: 2 }] } } : {})
+          return base(url, init)
+        })
+      })
+      const goes = async (args: any, id: number) => {
+        posts = []
+        expect(await mod.mediaRequest(args)).toMatchObject({ resolved: true, tmdb_id: id, approval_state: "approved" })
+        expect(posts.map((p) => p.mediaId)).toEqual([id])
+      }
+      const asks = async (args: any, ids: number[]) => {
+        posts = []
+        const out = await mod.mediaRequest(args)
+        expect(out).toMatchObject({ resolved: false, reason: "which_title", human_action_required: true, human_action_reason: expect.stringContaining("Nothing was requested.") })
+        expect(out.candidates.map((c: any) => c.tmdb_id)).toEqual(ids)
+        expect(posts).toEqual([])
+        return out
+      }
+
+      it("requests the one of that name and year, not the first thing found", async () => {
+        answers = { "Sand (1984)": [documentary], "Sand 1984": [documentary], Sand: [sand2021, sand1984] }
+        for (const args of [{ title: "Sand (1984)", kind: "movie" }, { title: "Sand (1984)" }, { title: "Sand 1984" }, { title: "Sand from 1984" }, { title: "Sand (1984 film)" }, { title: "Sand", year: 1984 }, { title: "Sand (1984)", year: 1984 }]) await goes(args, 3)
+        requested = [3]
+        posts = []
+        expect(await mod.mediaRequest({ title: "Sand (1984)", kind: "movie" })).toMatchObject({ resolved: true, tmdb_id: 3, approval_state: "already_requested", duplicate_of: "jellyseerr:9" })
+        expect(posts).toEqual([])
+      })
+
+      it("asks when what turns up is called something else, or is from another year", async () => {
+        answers = { "Sand (1984)": [documentary], Sand: [documentary, sand2021], "Sannd": [sand2021], "Paper Moth 2": [film(4, "Paper Moth", 2024)] }
+        expect((await asks({ title: "Sand (1984)", kind: "movie" }, [2, 1])).candidates[0]).toEqual({ title: "Sand", year: 2021, kind: "movie", tmdb_id: 2 })
+        await asks({ title: "Sand", year: 1984 }, [2, 1])
+        await asks({ title: "Sand (2021)", year: 1984 }, [2, 1])
+        await asks({ title: "Sannd" }, [2])
+        await asks({ title: "Paper Moth 2" }, [4])
+        expect(await mod.mediaRequest({ title: "Nothing Known (1984)" })).toMatchObject({ resolved: false, reason: "no_tmdb_match" })
+        expect(await mod.mediaRequest({ title: "Sand", kind: "series" })).toMatchObject({ resolved: false, reason: "no_tmdb_match" })
+      })
+
+      it("looks for that year's when the first page doesn't have it", async () => {
+        answers = { Sand: [sand2021], "Sand year:1984": [sand1984] }
+        await goes({ title: "Sand (1984)" }, 3)
+        await goes({ title: "Sand", year: 1984 }, 3)
+        asked = []
+        await goes({ title: "Sand" }, 2)
+        expect(asked).toEqual(["Sand"])
+      })
+
+      it("tells a name with a year in it from a name and its year", async () => {
+        const hero = film(5, "Marsh Heron", 2017), sequel = film(6, "Marsh Heron 1984", 2020)
+        answers = { "Marsh Heron 1984": [sequel], "Marsh Heron": [hero, sequel] }
+        for (const args of [{ title: "Marsh Heron 1984" }, { title: "Marsh Heron 1984 (2020)" }, { title: "Marsh Heron 1984", year: 2020 }]) await goes(args, 6)
+        await asks({ title: "Marsh Heron (1984)" }, [5, 6])
+        answers["Marsh Heron"] = [hero, sequel, film(7, "Marsh Heron", 1984)]
+        await goes({ title: "Marsh Heron (1984)" }, 7)
+        expect((await asks({ title: "Marsh Heron 1984" }, [6, 7])).human_action_reason).toContain("can be more than one of these")
+        answers["Ferry (1999)"] = [show(8, "Ferry (1999)", 2001)]
+        await goes({ title: "Ferry (1999)" }, 8)
+      })
+
+      it("asks when a film and a show have that name and year, unless the kind is given", async () => {
+        answers = { "Tin Compass": [film(9, "Tin Compass", 2024), show(9, "Tin Compass", 2024)] }
+        await asks({ title: "Tin Compass (2024)" }, [9, 9])
+        await goes({ title: "Tin Compass (2024)", kind: "series" }, 9)
+        expect(posts[0]).toMatchObject({ mediaType: "tv" })
+        await goes({ title: "Tin Compass (2024 film)" }, 9)
+        expect(posts[0]).toMatchObject({ mediaType: "movie" })
+      })
+
+      it("takes a title's other right names, and its own name before another's original one", async () => {
+        answers = {
+          "spider moth": [film(10, "Spider-Moth", 2002)], "La Linterna": [film(11, "The Lantern", 2011, { originalTitle: "La Linterna" })],
+          "錫の港": [show(12, "Tin Harbour", 2017, { originalName: "錫の港" })], "The Quay (US)": [show(13, "The Quay", 2001, { originCountry: ["GB"] }), show(14, "The Quay", 2005, { originCountry: ["US"] })],
+          Casa: [film(15, "Home", 2009, { originalTitle: "Casa" }), film(16, "Casa", 2012)],
+        }
+        for (const [title, id] of [["spider moth", 10], ["La Linterna", 11], ["錫の港", 12], ["The Quay (US)", 14], ["Casa", 16]] as const) await goes({ title }, id)
+      })
+
+      it("requests nothing when Jellyseerr couldn't be asked, and gets past words it can't search for", async () => {
+        answers = { "Sand (1984)": 400, Sand: [sand1984] }
+        await goes({ title: "Sand (1984)" }, 3)
+        answers = { "Sand (1984)": [documentary], Sand: 503 }
+        posts = []
+        await expect(mod.mediaRequest({ title: "Sand (1984)" })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
+        expect(posts).toEqual([])
+      })
+    })
+
     it("uses the film detail for id-only requests and asks when its name or year cannot be verified", async () => {
       const base = (globalThis as any).fetch
       let detail: any = { title: "Glass Orchard (UK)", releaseDate: "2020-04-01", mediaInfo: { requests: [] } }
