@@ -403,6 +403,132 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await play({ request_id: "jellyseerr:9" })).toMatchObject({ playable: false, title: "Paper Lantern Rising" })
   })
 
+  describe("search, fill and queue with a year (#317)", () => {
+    const calls = async (kind: string, title: string) => [
+      await mod.mediaSearchNow({ kind, title }),
+      ...(kind === "series" ? [await mod.mediaFillMissing({ series: title })] : []),
+      await mod.mediaQueue({ kind, title }),
+    ]
+
+    beforeEach(() => {
+      shows = [show(1, "Quiet Ember Road", 1, { year: 2019 })]
+      films = [film(2, "Red Amber Kite", false, { year: 2019 })]
+    })
+
+    it.each([
+      ["series", "Quiet Ember Road 2019", "Quiet Ember Road", 1],
+      ["series", "Quiet Ember Road (2019)", "Quiet Ember Road", 1],
+      ["series", "Quiet Ember Road [2019]", "Quiet Ember Road", 1],
+      ["series", "Quiet Ember Road 2019?", "Quiet Ember Road", 1],
+      ["movie", "Red Amber Kite 2019", "Red Amber Kite", 2],
+      ["movie", "Red Amber Kite (2019)", "Red Amber Kite", 2],
+    ])("%s %s selects the exact name and year", async (kind, title, name, id) => {
+      const answers = await calls(kind, title)
+      expect(answers[0]).toMatchObject({ result: "search_started", title: name, service_id: id })
+      if (kind === "series") expect(answers[1]).toMatchObject({ series: name })
+      expect(answers.at(-1)).toMatchObject({ service_id: id })
+    })
+
+    it.each([
+      ["series", "Quiet Ember 2019", "Quiet Ember Road"],
+      ["series", "Quiet Ember (2019)", "Quiet Ember Road"],
+      ["series", "Quiet Ember Road 2020", "Quiet Ember Road"],
+      ["movie", "Red Amber 2019", "Red Amber Kite"],
+      ["movie", "Red Amber Kite (2020)", "Red Amber Kite"],
+    ])("%s %s asks rather than guessing", async (kind, title, name) => {
+      for (const answer of await calls(kind, title)) {
+        expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ title: name })]) })
+      }
+      expect(changed).toEqual([])
+    })
+
+    it.each(["series", "movie"])("asks when two %s titles share a name and year", async (kind) => {
+      if (kind === "series") shows.push(show(3, "Quiet Ember Road", 1, { year: 2019 }))
+      else films.push(film(3, "Red Amber Kite", false, { year: 2019 }))
+      const title = kind === "series" ? "Quiet Ember Road 2019" : "Red Amber Kite 2019"
+      for (const answer of await calls(kind, title)) {
+        expect(answer).toMatchObject({ result: "ambiguous" })
+        expect(answer.candidates.map((c: any) => c.service_id)).toEqual(expect.arrayContaining([kind === "series" ? 1 : 2, 3]))
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("selects the exact year among same-name shows, but asks when another year is unknown", async () => {
+      shows.push(show(3, "Quiet Ember Road", 1, { year: 2021 }))
+      for (const answer of await calls("series", "Quiet Ember Road 2019")) expect(answer).not.toMatchObject({ result: "ambiguous" })
+      expect((await calls("series", "Quiet Ember Road 2019"))[0]).toMatchObject({ result: "search_started", service_id: 1 })
+      changed = []
+      shows[1] = show(3, "Quiet Ember Road", 1)
+      for (const answer of await calls("series", "Quiet Ember Road 2019")) {
+        expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ service_id: 1 }), expect.objectContaining({ service_id: 3 })]) })
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("offers both partial names even when only one has the year", async () => {
+      shows = [show(1, "Watch Slate Cove", 1, { year: 2021 }), show(3, "Slate Cove Pilot", 1, { year: 2018 })]
+      for (const answer of await calls("series", "Slate Cove 2021")) {
+        expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ service_id: 1 }), expect.objectContaining({ service_id: 3 })]) })
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("does not let a longer numbered title hide a wrong year or another partial match", async () => {
+      shows = [show(1, "Quiet Ember Road", 1, { year: 2019 }), show(3, "Quiet Ember Road 2020 Returns", 1, { year: 2017 })]
+      for (const title of ["Quiet Ember Road 2020", "Quiet Ember 2020"]) {
+        for (const answer of await calls("series", title)) {
+          expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ service_id: 1 }), expect.objectContaining({ service_id: 3 })]) })
+        }
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("does not overlook another title when its spacing differs", async () => {
+      shows = [show(1, "Slate Cove", 1, { year: 2021 }), show(3, "SlateCove", 1)]
+      for (const answer of await calls("series", "Slate Cove 2021")) {
+        expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ service_id: 1 }), expect.objectContaining({ service_id: 3 })]) })
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("recognizes a year written in a library title, and keeps a number that is the title", async () => {
+      shows = [show(1, "Quiet Ember Road (2019)", 1), show(3, "Signal 42", 1)]
+      for (const [title, id] of [["Quiet Ember Road 2019", 1], ["Signal 42", 3]] as const) {
+        const answers = await calls("series", title)
+        expect(answers[0]).toMatchObject({ result: "search_started", service_id: id })
+        expect(answers.at(-1)).toMatchObject({ service_id: id })
+      }
+    })
+
+    it("asks when the words are one title's whole name and another's name and year", async () => {
+      films = [film(2, "Orbit 2024", false, { year: 2017 }), film(3, "Orbit", false, { year: 2024 })]
+      for (const answer of await calls("movie", "Orbit 2024")) {
+        expect(answer).toMatchObject({ result: "ambiguous" })
+        expect(answer.candidates.map((c: any) => c.service_id)).toEqual([2, 3])
+      }
+      expect(changed).toEqual([])
+      expect((await calls("movie", "Orbit (2024)"))[0]).toMatchObject({ result: "search_started", service_id: 3 })
+    })
+
+    it("goes on with a title said exactly as it is shelved, though its service has another year for it", async () => {
+      shows = [show(1, "Quiet Ember Road (2019)", 1, { year: 2020 })]
+      for (const title of ["Quiet Ember Road (2019)", "Quiet Ember Road 2019", "Quiet Ember Road (2020)"]) {
+        const answers = await calls("series", title)
+        expect(answers[0]).toMatchObject({ result: "search_started", service_id: 1 })
+        expect(answers.at(-1)).toMatchObject({ service_id: 1 })
+      }
+    })
+
+    it("keeps a number that ends a title's own name, with or without its year after it", async () => {
+      films = [film(2, "Orbit 2024", false, { year: 2017 }), film(3, "Orbit", false, { year: 2010 })]
+      for (const [title, id] of [["Orbit 2024", 2], ["Orbit 2024 (2017)", 2], ["Orbit 2010", 3]] as const) {
+        const answers = await calls("movie", title)
+        expect(answers[0]).toMatchObject({ result: "search_started", service_id: id })
+        expect(answers.at(-1)).toMatchObject({ service_id: id })
+      }
+    })
+  })
+
   describe("search and fill, by words two titles share (#305)", () => {
     beforeEach(() => {
       shows = [show(1, "Watch Slate Cove", 1), show(2, "Slate Cove Pilot", 1), show(3, "Copper Lane", 1)]
