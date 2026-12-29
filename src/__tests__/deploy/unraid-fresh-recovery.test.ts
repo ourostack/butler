@@ -14,7 +14,7 @@ const between = (text: string, from: string, to: string) => {
   return text.slice(start, end)
 }
 
-function failedInstall(fault: "health" | "retire" | "remove" | "supervisor" | "active") {
+function failedInstall(fault: "health" | "prepare" | "retire" | "remove" | "supervisor" | "active") {
   let journal = false, active = false, container = false, retired = false
   const calls: string[] = [], lines: string[] = []
   const context = {
@@ -39,7 +39,10 @@ function failedInstall(fault: "health" | "retire" | "remove" | "supervisor" | "a
     },
     tx: (op: string) => {
       calls.push(op)
-      if (op === "prepare") journal = true
+      if (op === "prepare") {
+        if (fault === "prepare") throw new Error("prepare failed")
+        journal = true
+      }
       if (op === "authority-activate") active = true
       if (op === "authority-retire") {
         if (fault === "retire" || !journal) throw new Error("retirement failed")
@@ -73,6 +76,14 @@ describe("recovery after a failed first install", () => {
     expect(result.container).toBe(false)
     expect(result.output).toContain("fresh install rolled back")
     expect(result.output).not.toContain("--uninstall")
+  })
+
+  it("doesn't send the owner to uninstall when the install failed before it had made anything", () => {
+    const result = failedInstall("prepare")
+    expect(result).toMatchObject({ journal: false, active: false, container: false })
+    expect(result.output).toContain("prepare failed")
+    expect(result.output).toContain("fresh install rolled back")
+    expect(result.output).not.toMatch(/--uninstall|incomplete|did not finish/u)
   })
 
   it("reports a failed retirement as an incomplete undo and names a safe next step", () => {
