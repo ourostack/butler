@@ -514,6 +514,7 @@ echo "$staged, then $IMAGE"`], { encoding: "utf8" })
       put("var/lib/docker/unraid-autostart", "jellyfin 5\nouro-butler 0\nouro-butler-friend 3\n")
       put("crontab", "0 4 * * * the owner's own job\n*/2 * * * * /bin/sh gateway-keeper-watchdog.sh\n")
       put("boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml")
+      put("boot/config/plugins/dockerMan/templates-user/.my-ouro-butler.xml.ouro-transaction.tmp") // a write that failed partway
       put("boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml")
       for (const [i, name] of [OURS, "Butler RW 20261223120000", "Butler of mine", "Backup"].entries()) {
         put(`boot/config/plugins/dynamix.my.servers/keys/${i}.json`, JSON.stringify({ name }))
@@ -559,7 +560,7 @@ echo "went on to install"`
         expect(run.read("crontab")).toBe("0 4 * * * the owner's own job\n")
         expect(run.read("var/lib/docker/unraid-autostart")).toBe("jellyfin 5\nouro-butler-friend 3\n")
         for (const gone of ["boot/config/stop", "boot/config/go.butler", "boot/config/custom/ouro-authority", "boot/config/custom/ouro-butler", "boot/config/custom/ouro-events",
-          "boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml", "mnt/user/appdata/ouro-authority", "sys/fs/cgroup/ouro-authority", "run/ouro-authority-shutdown"]) expect(run.has(gone), gone).toBe(false)
+          "boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml", "boot/config/plugins/dockerMan/templates-user/.my-ouro-butler.xml.ouro-transaction.tmp", "mnt/user/appdata/ouro-authority", "sys/fs/cgroup/ouro-authority", "run/ouro-authority-shutdown"]) expect(run.has(gone), gone).toBe(false)
         for (const kept of ["boot/config/custom/mine.sh", "boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml", "mnt/user/appdata/jellyfin/data", "mnt/user/appdata/ouro-butler/agent/TACIT.md"]) expect(run.has(kept), kept).toBe(true)
         expect(run.calls.match(/^unraid-api .*$/gmu)).toEqual([OURS, "Butler RW 20261223120000"].map((name) => `unraid-api apikey --delete --name ${name} --json`))
         expect(run.calls.match(/^docker rm.*$/gmu)).toEqual(["docker rm -f ouro-butler-vault", "docker rm -f ouro-butler", "docker rmi ghcr.io/ourostack/butler:0.2.0-alpha.3", "docker rmi vaultwarden/server:1"])

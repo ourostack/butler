@@ -9,10 +9,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Only the newest release matters, so a waiting run gives way to a later one.
-concurrency:
-  group: try-release-${{ github.ref }}
-
 permissions:
   contents: read
 
@@ -26,30 +22,46 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      before: ${{ steps.before.outputs.version }}
+      before: ${{ steps.find.outputs.before }}
+      released: ${{ steps.find.outputs.released }}
     steps:
-      - id: before
+      # A merge that ships nothing ends its release run in success too, and there is nothing new to try.
+      - id: find
         env:
           GH_TOKEN: ${{ github.token }}
-        run: echo "version=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 2 --json tagName --jq '.[1].tagName | ltrimstr("v")')" | tee -a "$GITHUB_OUTPUT"
+          MERGED: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 2 --json tagName --jq '.[].tagName')
+          { read -r newest; read -r before; } <<< "$tags"
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$newest" --jq .sha)
+          released=true
+          test -z "$MERGED" || test "$MERGED" = "$commit" || released=false
+          printf 'before=%s\nreleased=%s\n' "${before#v}" "$released" | tee -a "$GITHUB_OUTPUT"
 
   try:
     needs: homes
+    if: needs.homes.outputs.released == 'true'
     name: ${{ matrix.way }}
+    # Only the newest release matters, so a waiting try gives way to a later one. It is set here so a run with nothing to try replaces none.
+    concurrency:
+      group: try-release-${{ github.ref }}-${{ strategy.job-index }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # 0.2.0-alpha.114 is the oldest home an owner can have: before it, a new install or its update could not finish (#160, #164).
-        way: [install, "update 0.2.0-alpha.114", "update ${{ needs.homes.outputs.before }}"]
+        way: [install, "update 0.2.0-alpha.114", "update ${{ needs.homes.outputs.before }} if-it-installs"]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with: { node-version: 22 }
       - env:
           WAY: ${{ matrix.way }}
-        run: sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" scripts/try-release.sh $WAY
+        # A try that hangs has to fail before the job's own limit: GitHub calls that cancelled, and nothing would be said.
+        run: |
+          # shellcheck disable=SC2086 # the way is several words
+          sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 40m scripts/try-release.sh $WAY
       - if: failure()
         run: sudo sh -c 'tail -n 60 /srv/try/out/*.log' | cut -c1-600
       - if: always()
