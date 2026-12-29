@@ -43,15 +43,15 @@ describe("Sanctuary active tool profile", () => {
     const owner = packaged.profiles["sanctuary-owner"]
     const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex")
     expect(owner.version).toBe(27)
-    expect(owner.toolNames).toHaveLength(87)
-    expect(new Set(owner.toolNames).size).toBe(87)
+    expect(owner.toolNames).toHaveLength(88)
+    expect(new Set(owner.toolNames).size).toBe(88)
     expect(owner.toolNames).toEqual(expect.arrayContaining(SKILL_TOOLS))
     expect(owner.toolNames).toEqual(expect.arrayContaining([...CHAT_TOOLS, ...FILE_TOOLS]))
     expect(owner.toolNames).toEqual(expect.arrayContaining([...HOUSE_CARE_TOOLS, ...SYNC_TOOLS]))
     expect(owner.toolNames).toContain("sanctuary_host_execute")
     expect(owner.toolNames).toEqual(expect.arrayContaining(SANCTUARY_OWNER_ADDITIONS))
     expect(owner.toolNames).toEqual(expect.arrayContaining([...SANCTUARY_MEDIA_MCP_TOOLS]))
-    expect(digest({ ...owner, version: 7, toolNames: withoutMediaMcp(owner.toolNames).filter((name: string) => name !== "sanctuary_host_execute" && name !== "report_failure" && name !== "observe" && !HOUSE_CARE_TOOLS.includes(name) && !SYNC_TOOLS.includes(name) && !SANCTUARY_OWNER_ADDITIONS.includes(name) && !CHAT_TOOLS.includes(name) && !FILE_TOOLS.includes(name) && !SKILL_TOOLS.includes(name)) })).toBe("19b06666b7f087ceddecc5c0721d4497fdabcb06b3bfee614092f9966bb3f8df")
+    expect(digest({ ...owner, version: 7, toolNames: withoutMediaMcp(owner.toolNames).filter((name: string) => name !== "sanctuary_host_execute" && name !== "report_failure" && name !== "observe" && name !== "call_app" && !HOUSE_CARE_TOOLS.includes(name) && !SYNC_TOOLS.includes(name) && !SANCTUARY_OWNER_ADDITIONS.includes(name) && !CHAT_TOOLS.includes(name) && !FILE_TOOLS.includes(name) && !SKILL_TOOLS.includes(name)) })).toBe("19b06666b7f087ceddecc5c0721d4497fdabcb06b3bfee614092f9966bb3f8df")
     const household = packaged.profiles["sanctuary-household"]
     expect(household.toolNames).toEqual(expect.arrayContaining(CHAT_TOOLS))
     expect(household.toolNames).not.toContain("send_file")
