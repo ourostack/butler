@@ -96,7 +96,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
     it("status names the film and the shorter library show", async () => {
       const result = await mod.mediaRequestStatus({ title: "Kite Wars" })
-      expect(result.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
+      expect(result.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind", in_library: null, not_in_library: null })]))
       expect(result.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
       expect(changed).toEqual([])
     })
@@ -115,6 +115,16 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(changed).toEqual([])
     })
 
+    it("status and play keep the film when the words include a season", async () => {
+      const status = await mod.mediaRequestStatus({ title: "Kite Wars season 1" })
+      expect(status.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
+      expect(status.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
+      const result = await play({ title: "Kite Wars season 1" })
+      expect(result).toMatchObject({ playable: false, reason: "which_title" })
+      expect(result.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" }), expect.objectContaining({ title: "Kite" })]))
+      expect(changed).toEqual([])
+    })
+
     it("status names the film beside a show with a different Jellyfin name", async () => {
       shows = [show(1, "Silver Meadow", 2)]
       onJellyfin = [inJellyfin("j1", "Series", "Amber Cliff", 1001)]
@@ -128,7 +138,10 @@ describe("media MCP: playing what is on the shelf", () => {
     it("keeps the full title and a film already in the library", async () => {
       expect((await mod.mediaSearch({ query: "Kite Wars: The Long Wind" })).items).toEqual([expect.objectContaining({ title: "Kite Wars: The Long Wind" })])
       films = [film(7, "Kite Wars: The Long Wind", true, { tmdbId: 4000 })]
-      expect(await play({ title: "Kite Wars" })).toMatchObject({ playable: false })
+      expect(await play({ title: "Kite Wars: The Long Wind" })).toMatchObject({ playable: true, title: "Kite Wars: The Long Wind" })
+      expect(await mod.mediaRequestStatus({ title: "Kite Wars: The Long Wind" })).toMatchObject({ found: true, request: { tmdb_id: 4000 } })
+      expect(await play({ title: "Kite Wars" })).toMatchObject({ playable: false, candidates: [expect.objectContaining({ title: "Kite Wars: The Long Wind" })] })
+      expect((await mod.mediaRequestStatus({ title: "Kite Wars" })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
       expect((await mod.mediaSearch({ query: "Kite Wars" })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
       expect(changed).toEqual([])
     })
@@ -137,6 +150,8 @@ describe("media MCP: playing what is on the shelf", () => {
       alsoFound = [{ id: 4002, mediaType: "movie", title }]
       shows = [show(1, title.split(" ")[0], 2)]
       expect((await mod.mediaSearch({ query: title })).items).toEqual([expect.objectContaining({ title })])
+      expect((await mod.mediaRequestStatus({ title })).library_matches).toEqual([])
+      expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf" })
       expect(changed).toEqual([])
     })
   })
