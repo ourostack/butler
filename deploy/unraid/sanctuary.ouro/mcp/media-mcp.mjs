@@ -745,7 +745,9 @@ function titlesWithin(query, items) {
   if (query.length > LONGEST || A_PATH.test(query)) return []
   const said = normalizeTitle(query).split(" ")
   const about = (w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || AROUND.has(w) || JOINERS.has(w) || A_NUMBER.test(w)
-  const slip = (q, t) => q.length >= 3 && t.length >= 4 && !about(q) && !EVERYDAY.has(q) && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
+  // Three letters are too few for a changed one, since Elm isn't Elk. Two swapped are a slip: "Ekl".
+  const swapped = (q, t) => q.length === 3 && t.length === 3 && [...q].sort().join("") === [...t].sort().join("")
+  const slip = (q, t) => q.length >= 3 && (t.length >= 4 || swapped(q, t)) && !about(q) && !EVERYDAY.has(q) && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
   // "Copper Lane: Red Moon" and "Copper Lane - Red Moon" are titles of their own, unless what follows speaks of episodes, a kind or a copy.
   const [, before, after] = /^(.+?)(?::\s+(?=\S)|(?:\s+[\u2013-]\s+|\s*\u2014\s*)(?=\p{Lu}))(.+)$/u.exec(query) ?? [], ownName = after && !COPY_LAST.test(` ${after}`) && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:one|original|audio|dub|version|edition|cut|uncut|remastered|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
   // One word is taken for a title only where a title stands, first or after "of": "Christmas comedies for kids" isn't about Kids. With a slip or a year, it needs talk of episodes or a kind too.
@@ -758,7 +760,7 @@ function titlesWithin(query, items) {
       if ((words.length === 1 && (words[0].length < 3 || said.length === 1 || EVERYDAY.has(words[0]))) || words.length > said.length || words.every(about)) continue
       for (let at = 0; at + words.length <= said.length; at += 1) {
         const here = said.slice(at, at + words.length), exact = here.join(" ") === name, off = [...said.slice(0, at), ...said.slice(at + words.length)]
-        if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && (words.length === 1 ? here[0].length >= 4 : here.some((w, n) => w === words[n])))) continue
+        if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && (words.length === 1 ? here[0].length >= 4 || swapped(here[0], words[0]) : here.some((w, n) => w === words[n])))) continue
         const dated = off.some((w) => /^(?:19|20)\d\d$/u.test(w)) && off.some((w) => !about(w)) // "Lantern Out 2015" is a name of its own
         if (words.length === 1 && (!stands(at) || ((!exact || dated) && !off.some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w))))) continue
         if (words.length === 1 && dated && /^(?:19|20)\d\d$/u.test(said[at + 1] ?? "") && !query.includes(`(${said[at + 1]})`)) continue // and so is "Harbour 2049"
