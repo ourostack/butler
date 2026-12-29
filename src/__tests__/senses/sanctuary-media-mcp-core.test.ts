@@ -1143,9 +1143,14 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
       })
 
-      it("still says never requested when TMDB has no such id, which Jellyseerr reports as an error", async () => {
+      it("does not mistake a detail error for proof that an id was never requested", async () => {
         seerrAnswers((url) => (url.includes("/search?") ? json({ results: [] }) : { ok: false, status: 500, text: async () => "Unable to retrieve movie." }))
-        expect(await mod.mediaRequestStatus({ tmdb_id: 991, title: "nothing known" })).toMatchObject({ reason: "no_matching_request", diagnosis: { stuck_reason: "never_requested" } })
+        for (const kind of ["movie", "series"]) unknownNotUnrequested(await mod.mediaRequestStatus({ tmdb_id: 991, kind, title: "nothing known" }))
+      })
+
+      it("accepts a not-found detail response when the title search also finds nothing", async () => {
+        seerrAnswers((url) => (url.includes("/search?") ? json({ results: [] }) : { ok: false, status: 404, text: async () => "not found" }))
+        expect(await mod.mediaRequestStatus({ tmdb_id: 991, kind: "movie", title: "nothing known" })).toMatchObject({ reason: "no_matching_request", diagnosis: { stuck_reason: "never_requested" } })
       })
 
       it("waits once for a hanging Jellyseerr, however many ways the title is looked for", async () => {

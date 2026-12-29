@@ -167,8 +167,8 @@ const seerr = async (path, opts = {}) => {
   const heard = onlyAsks(opts) ? outages.getStore() : null
   if (heard?.late) throw heard.late
   try { return await req(SEERR.url, `/api/v1${path}`, { key: SEERR.apiKey, ...opts }) } catch (e) {
-    // 404 and 400 are answers, and a 500 for one title is how it says TMDB has no such id.
-    if (heard && !/_http_40[04]$/u.test(e.code ?? "") && !(e.code === "jellyseerr_http_500" && /^\/(?:tv|movie)\//u.test(path))) {
+    // A detail 500 can mean either an unknown TMDB id or an outage; neither proves a request is absent.
+    if (heard && !/_http_40[04]$/u.test(e.code ?? "")) {
       heard.first ??= e
       if (/: timeout$/u.test(e.message)) heard.late ??= e
     }

@@ -49,7 +49,7 @@ describe("media MCP: playing what is on the shelf", () => {
         if (at === "/search") return json({ results: requests.filter((r) => !seerrNeedsWords || (r.title ?? "").toLowerCase().includes((asked.get("query") ?? "").toLowerCase())).map((r) => ({ id: r.media.tmdbId, mediaType: r.type, mediaInfo: { status: 3, tvdbId: r.media.tvdbId }, title: r.title, releaseDate: r.releaseDate })).concat(alsoFound) })
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
-        if (!mine) return json({}, type === "request" ? 404 : 500) // as Jellyseerr says it doesn't know an id
+        if (!mine) return json({}, type === "request" ? 404 : 200)
         return json(type === "request" ? mine : { title: mine.title, mediaInfo: { ...mine.media, requests: [{ id: mine.id, status: 2 }] } })
       }
       if (at === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
