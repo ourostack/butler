@@ -1429,11 +1429,11 @@ function otherYear({ title, year, season_number }, media) {
 const kindOf = (r) => (r.mediaType === "tv" ? "series" : "movie")
 
 const literally = (t) => String(t).normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[\u2018\u2019]/gu, "'").replace(/\s+/gu, " ").trim()
-// "Rocky 2" is Rocky II, "Ocean's 11" is Ocean's Eleven, and "Aeon Flux" is \u00c6on Flux.
-const NUMERALS = ["", "", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii", "xiii"], NUMBER_WORDS = "zero one two three four five six seven eight nine ten eleven twelve thirteen".split(" ")
+// "Rocky 2" is Rocky II, "Ocean's 11" is Ocean's Eleven, and "Aeon Flux" is Æon Flux.
+const TO_39 = ["", "x", "xx", "xxx"].flatMap((tens) => ["", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"].map((ones) => tens + ones))
 const LETTERS = { æ: "ae", œ: "oe", ø: "o", ß: "ss", ł: "l", đ: "d" }
-const respelled = (t) => normalizeTitle(t.toLowerCase().replace(/[æœøßłđ]/gu, (c) => LETTERS[c]))
-  .split(" ").map((w, i) => { const n = NUMBER_WORDS.indexOf(w) >= 0 ? NUMBER_WORDS.indexOf(w) : i ? NUMERALS.indexOf(w) : -1; return n > 0 ? String(n) : w }).join(" ")
+const respelled = (t) => inDigits(normalizeTitle(t.toLowerCase().replace(/[æœøßłđ]/gu, (c) => LETTERS[c])))
+  .split(" ").map((w, n) => (n && w !== "i" && TO_39.indexOf(w) > 0 ? String(TO_39.indexOf(w)) : w)).join(" ") // an "I" can be a word
 /** How surely a title found has the name asked for: 0 is letter for letter, and null is another name. */
 function nameFit(asked, title) {
   if (literally(asked) === literally(title)) return 0
@@ -1448,47 +1448,55 @@ function nameFit(asked, title) {
 async function titleToRequest(a, kind) {
   const title = a.title.trim().replace(/(?<=(?:19|20)\d\d[)\]]?)[.?!]+$/u, ""), apart = yearSetApart(title)
   // "Blade Runner 2049" is a name of its own, and "Dune 1984" is Dune from 1984. Words can be both.
-  // "Winter of 1984" is a name too, so Winter from 1984 is only asked about. So is what's left once words like "movie" are gone.
-  const nameBefore = /^(.+?)(?<!\b(?:released|made|out|aired|premiered))\s+(?:of|in|to)\s+(?:19|20)\d\d$/iu.exec(title)?.[1]
-  const dated = datedNames(title).map((x) => ({ ...x, unsure: x.unsure || (nameBefore !== undefined && normalizeTitle(x.title) === normalizeTitle(nameBefore)) }))
-  const spoken = spokenTitles(title).filter((x) => !x.episode)
+  // "Winter of 1984" is a name too, so Winter from 1984 is only asked about. So is what's left once words like "movie" or "season 2" are gone.
+  const oneName = /\s(?:of|in|to)\s+(?:the\s+year\s+)?(?:(?:19|20)\d\d|['\u2018\u2019]\d\d)$/iu.test(title) && !/(?:\s(?:released|premiered|aired|came\s+out|was\s+made)|,\s*(?:made|out))\s+in\s+\S+$/iu.test(title)
+  const dated = datedNames(title).map((x) => ({ ...x, unsure: x.unsure || oneName }))
+  const spoken = [...allShorter(title).filter((x) => x.episode), ...spokenTitles(title)]
   // How surely the title found has this name, by its own name or its original one, or null.
   const called = (asked, r) => {
     const own = r.title ?? r.name, original = r.originalTitle ?? r.originalName
-    const fits = [own, own?.replace(/\s*\((?:19|20)\d\d\)\s*$/u, ""), original].filter(Boolean)
-      .flatMap((name) => [asked, withoutItsCountry(asked, r.originCountry ?? [])].map((t) => nameFit(t, name))).filter((n) => n !== null)
-    return fits.length ? Math.min(...fits) : null
+    const fit = (name) => Math.min(...[asked, withoutItsCountry(asked, r.originCountry ?? [])].map((t) => nameFit(t, name) ?? Infinity))
+    const fits = Math.min(...[own, own?.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")].filter(Boolean).map(fit), original ? 3 + fit(original) : Infinity)
+    return fits < Infinity ? fits : null
   }
   const ofYear = (r, year) => !year || releasedIn(r) === year
   // "Wonder Woman (1984)" is not Wonder Woman 1984: a year in brackets isn't part of the name.
   const whole = (r) => (ofYear(r, a.year) && (!apart || yearSetApart(r.title ?? r.name ?? "")) ? (apart ? nameFit(title, r.title ?? r.name) : called(title, r)) : null)
   const reads = (x, r) => (ofYear(r, x.year) && ofYear(r, a.year) && !saysOther(x, { kind: kindOf(r), tmdb_id: r.id, tvdb_id: r.mediaInfo?.tvdbId }) ? called(x.title, r) : null)
-  const surely = (r) => [whole(r), ...dated.filter((x) => !x.unsure).map((x) => reads(x, r))].filter((n) => n !== null)
+  const byYear = (r) => { const fits = dated.filter((x) => !x.unsure).map((x) => reads(x, r)).filter((n) => n !== null); return fits.length ? Math.min(...fits) : null }
+  // I.T. is not It, when both turn up.
+  const best = (fit) => {
+    const fits = [...found.values()].map((r) => [r, fit(r)]).filter(([, n]) => n !== null), top = Math.min(...fits.map(([, n]) => n))
+    return fits.filter(([, n]) => n === top).map(([r]) => r)
+  }
 
   const found = new Map()
-  let failed = null
+  let failed = null, unlooked = null
   const look = async (queries, mayReject) => {
     const answers = await Promise.all([...new Set(queries)].map((query) => seerr("/search", { query: { query, page: 1 } })
-      .catch((e) => { if (!mayReject(query) || e.code !== "jellyseerr_http_400") failed ??= e; return null })))
+      .catch((e) => {
+        if (!mayReject(query) || e.code !== "jellyseerr_http_400") failed ??= e
+        if (query === title && e.code !== "jellyseerr_http_400") unlooked = e
+        return null
+      })))
     for (const r of answers.flatMap((x) => x?.results ?? [])) {
       const key = `${r.mediaType}:${r.id}`
       if ((r.mediaType === "movie" || r.mediaType === "tv") && (!kind || kind === kindOf(r)) && !found.has(key)) found.set(key, r)
     }
-    const fits = [...found.values()].filter((r) => surely(r).length), best = Math.min(...fits.flatMap(surely))
-    return fits.filter((r) => surely(r).includes(best)) // I.T. is not It, when both turn up
+    return [best(whole), best(byYear)]
   }
   // Jellyseerr finds nothing once a year is in the words, so the name is looked up without it too.
   const names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
-  let fits = await look([title, ...names], (query) => names.length > 0 && query === title)
+  let [wholes, years] = await look([title, ...names], (query) => names.length > 0 && query === title)
   // One of many with that name can be missing from the first page, and "year:" finds only that year's.
   const others = [...(a.year ? [`${title} year:${a.year}`] : []), ...dated.slice(0, 3).map((x) => `${x.title} year:${x.year}`), ...spoken.slice(0, 2).map((x) => `${x.title}${a.year ? ` year:${a.year}` : ""}`)]
-  if (!fits.length && others.length) fits = await look(others, () => true)
-  if (!fits.length && failed) throw failed // no answer is not "no such title"
+  if (!wholes.length && !years.length && others.length) [wholes, years] = await look(others, () => true)
+  // No answer is not "no such title", and "Wonder Woman 1984" can't be read as Wonder Woman from 1984 while nobody could look for the longer name.
+  if (!wholes.length && (unlooked && !apart ? unlooked : !years.length && failed)) throw unlooked ?? failed
 
-  const isWhole = (r) => whole(r) !== null
-  if (fits.some(isWhole) && !fits.every(isWhole)) return { pick: null, found: fits, why: `"${a.title}" can be more than one of these.` }
-  const own = (r) => [title, ...names].some((t) => nameFit(t, r.title ?? r.name) !== null) // before one that only has it as its original name
-  if (fits.length) return { pick: fits.find(own) ?? fits[0] }
+  const alsoOfYear = years.filter((r) => whole(r) === null)
+  if (wholes.length && alsoOfYear.length) return { pick: null, found: [...wholes, ...alsoOfYear], why: `"${a.title}" can be more than one of these.` }
+  if (wholes.length || years.length) return { pick: wholes[0] ?? years[0] }
   const all = [...found.values()], readings = [...dated, ...spoken]
   const likely = all.filter((r) => readings.some((x) => reads(x, r) !== null)), named = all.filter((r) => [title, ...readings.map((x) => x.title)].some((t) => called(t, r) !== null))
   return { pick: null, found: [...new Set([...likely, ...named, ...all])],
@@ -1498,24 +1506,27 @@ async function titleToRequest(a, kind) {
 export async function mediaRequest(asked) {
   if (asked.kind === "book") return bookAdd(asked)
   const a = { ...asked, ...(asked.title ? { title: String(asked.title) } : {}), ...(asked.year ? { year: Number(asked.year) } : {}) } // "1984" as text, or 1917 as a number
+  if (a.year !== undefined && a.year !== null && !Number.isInteger(Number(a.year))) throw new ServiceError("bad_arguments", `year is four digits, such as 1984, and "${asked.year}" isn't. Nothing was requested.`)
+  const ofSeason = a.season_number !== undefined && a.season_number !== null // only a show has seasons, and 0 is its specials
   const forBooks = ["author", "series", "series_index", "md5"].filter((k) => a[k] !== undefined)
   if (forBooks.length) throw new ServiceError("bad_arguments", `${forBooks.join(" and ")} is for books. Pass kind: "book" with it. A film or series is requested without it. Nothing was requested.`)
   let tmdbId = a.tmdb_id
-  let kind = a.kind ?? "movie"
+  let kind = a.kind ?? (ofSeason ? "series" : "movie")
   let resolvedTitle = a.title ?? null
   let resolvedYear = a.year ?? null
 
   if (!tmdbId) {
     if (!a.title) throw new ServiceError("bad_arguments", "media_request needs tmdb_id, or title (year optional).")
-    const { pick, found, why } = await titleToRequest(a, a.kind ?? (a.season_number ? "series" : undefined))
+    const { pick, found, why } = await titleToRequest(a, a.kind ?? (ofSeason ? "series" : undefined))
+    const among = a.kind ?? (ofSeason ? "series" : "any")
     if (!pick && found.length) {
-      return { resolved: false, reason: "which_title", searched: { title: a.title, year: a.year ?? null, kind: a.kind ?? "any" },
+      return { resolved: false, reason: "which_title", searched: { title: a.title, year: a.year ?? null, kind: among },
                candidates: found.slice(0, 5).map((r) => ({ title: r.title ?? r.name, year: releasedIn(r) || null, kind: kindOf(r), tmdb_id: r.id })),
-               human_action_required: true, human_action_reason: `Nothing was requested. ${why} Ask which they mean, then call again with that candidate's tmdb_id, title and kind.` }
+               human_action_required: true, human_action_reason: `Nothing was requested. ${why} Ask which they mean, then call again with that candidate's tmdb_id, title and kind, and season_number if they named a season.` }
     }
     if (!pick) {
-      return { resolved: false, reason: "no_tmdb_match", searched: { title: a.title, year: a.year ?? null, kind: a.kind ?? "any" },
-               human_action_required: true, human_action_reason: `No TMDB match for "${a.title}"${a.year ? ` (${a.year})` : ""}. Check the title or give a year.` }
+      return { resolved: false, reason: "no_tmdb_match", searched: { title: a.title, year: a.year ?? null, kind: among },
+               human_action_required: true, human_action_reason: `No TMDB match for "${a.title}"${a.year ? ` (${a.year})` : ""}${among === "any" ? "" : among === "series" ? " among shows" : " among films"}. Check the title or give a year.` }
     }
     tmdbId = pick.id
     kind = kindOf(pick)
@@ -1557,7 +1568,7 @@ export async function mediaRequest(asked) {
     }
   }
 
-  const seasons = kind === "series" ? (a.season_number ? [a.season_number] : "all") : null
+  const seasons = kind === "series" ? (ofSeason ? [a.season_number] : "all") : null
   const payload = { mediaType: kind === "series" ? "tv" : "movie", mediaId: tmdbId, ...(seasons ? { seasons } : {}) }
   const created = await seerr("/request", { method: "POST", body: payload })
   return {
