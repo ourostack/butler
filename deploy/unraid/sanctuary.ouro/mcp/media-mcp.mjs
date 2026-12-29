@@ -1007,13 +1007,16 @@ async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = r
   // Only a year comes off: "Quarry Row" is not Quarry Row (UK).
   const close = (name, of) => misspelled(normalizeTitle(name).split(" "), normalizeTitle(of.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")).split(" "))
   let name = readings.find((t) => !inAnotherScript(t + title) && (close(t, title) || (main && normalizeTitle(main).includes(" ") && sameName(t, main))))
+  let original = null
   if (!name) {
-    const original = (await findExistingRequest(tmdb_id, kind, true).catch(() => null))?.media.originalTitle
+    original = (await findExistingRequest(tmdb_id, kind, true).catch(() => null))?.media.originalTitle
     name = original && !sameName(original, title) ? readings.find((t) => sameName(t, original, true)) : null
   }
   if (!name) return false
   // "Reef Pirates" is as good a name for any film of that series, and a slip can be as close to a second title.
-  const fits = (of) => [of, mainOf(of)].some((n) => n && (sameName(name, n) || close(name, n)))
+  // "Copper Lane: Behind the Scenes" is about Copper Lane, so it doesn't make that name unsure.
+  const about = (n) => sameName(n, title) || Boolean(original && sameName(n, original))
+  const fits = (of) => [of, mainOf(of)].some((n, isMain) => n && !(isMain && about(n)) && (sameName(name, n) || close(name, n)))
   const ours = (k, id) => k === kind && id === tmdb_id
   const here = async () => {
     const library = await read()
@@ -1050,7 +1053,7 @@ async function byIdWithEpisode(a, ask, library, { whichOther = false } = {}) {
   let found = showOnly && a.tmdb_id && !a.request_id && !a.kind ? await ask({ ...rest, kind: "series" }) : null
   if (!found || what(found).kind !== "series" || !(found.found || what(found).title)) found = await ask(rest).catch((e) => { if (!a.request_id) throw e })
   if (a.request_id && (!found || found.found === false || found.reason === "no_matching_request")) return { gone: true } // so the title is all there is
-  if (showOnly && what(found).kind === "movie") return whole(what(found).title) ? { found } : { film: what(found) }
+  if (what(found).kind === "movie" && (showOnly || (what(found).title && namesEpisode(a.title, what(found).title)))) return whole(what(found).title) ? { found } : { film: what(found) }
   const { kind, tmdb_id, tvdb_id, jellyfin_id } = what(found)
   if (kind !== "series" || found.reason === "which_title") return { found }
   const known = what(found).title || !tmdb_id ? null : (await findExistingRequest(tmdb_id, "series", true).catch(() => null))?.media

@@ -1859,6 +1859,10 @@ describe("media MCP: playing what is on the shelf", () => {
         for (const by of [{ tmdb_id: 3001 }, { service_id: 1 }]) {
           expect(await mod.mediaSearchNow({ kind: "movie", title, ...by }), title).toMatchObject({ result: "ambiguous", message: expect.stringContaining(`The id is for the film "Glass Orchard", and the title given with it, "${title}", names an episode.`) })
         }
+        if (title.includes("Orchard")) {
+          expect(await mod.mediaDiagnoseAndFix({ kind: "movie", title, tmdb_id: 3001, action: "rescan" }), title).toMatchObject({ before: { found: false, reason: "which_title" } })
+          expect(await play({ kind: "movie", title, tmdb_id: 3001 }), title).toMatchObject({ playable: false, reason: "which_title" })
+        }
       }
       expect(changed).toEqual([])
       for (const title of ["Extreme 4x4", "Extreme 4x4 1080p"]) expect(await mod.mediaSearchNow({ kind: "movie", title, tmdb_id: 3002 }), title).not.toMatchObject({ result: "ambiguous" })
@@ -1897,6 +1901,11 @@ describe("media MCP: playing what is on the shelf", () => {
         onJellyfin = [inJellyfin("j", "Series", second, undefined, 2)]
         expect(await act(title, id)).toBe(true)
         expect(changed).toEqual([])
+      })
+
+      it.each([["Coper Lantern", 1, "Copper Lantern: Behind the Scenes"], ["La Casa de Papel", 3, "La Casa de Papel: The Making Of"]])("%s goes ahead with id %s beside %s", async (title, id, about) => {
+        alsoFound = [{ id: 70, mediaType: "movie", title: about }]
+        expect(await act(title, id)).toBe(false)
       })
 
       it("asks when something else has that very name, or nobody can say", async () => {
