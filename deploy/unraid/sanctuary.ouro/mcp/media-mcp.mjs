@@ -284,8 +284,13 @@ export function matchKind(query, title) {
   const tt = nt.split(" ")
   if (qt.every((q) => tt.some((t) => t === q || (q.length >= 3 && t.includes(q))))) return "token"
   if (nq.length >= 3 && nt.includes(nq)) return "token"
+  // "Spiderman" is in Spider-Man: Homecoming, only spaced another way.
+  const joined = qt.join("")
+  if (joined.length >= 4 && joined !== tt.join("") && hasRun(tt, joined)) return "token"
   return misspelt(qt, tt) ? "fuzzy" : null
 }
+
+const hasRun = (words, joined) => words.some((_, i) => words.some((_, j) => j >= i && words.slice(i, j + 1).join("") === joined))
 
 function misspelt(qt, tt) {
   // Typos. Short tokens must be exact; a 4-letter token may only be fuzzy when
@@ -306,7 +311,7 @@ function inWholeWords(said, title) {
   const whole = normalizeTitle(title), words = whole.split(" "), asked = normalizeTitle(said).split(" "), joined = asked.join("")
   if (!joined) return false
   return asked.every((w) => words.includes(w) || (w.length >= 3 && words.includes(`${w}s`)) || (UNSPACED_SCRIPT.test(w) && whole.includes(w)))
-    || words.some((_, i) => words.some((_, j) => j >= i && words.slice(i, j + 1).join("") === joined))
+    || hasRun(words, joined)
 }
 
 // How many letters two whole names are apart. The word-by-word match has no order: "Read Lantern" fits Lantern Road as well as Reed Lantern.
@@ -1781,9 +1786,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const isNamed = (names) => names.some((n) => normalizeTitle(n) === normalizeTitle(a.title) || (unspaced(n) && unspaced(n) === unspaced(a.title)))
     const veryName = results.filter((r) => ["movie", "tv"].includes(r.mediaType) && ofKind(r) && (isNamed(namesOf(r)) || (year && called(r) && (releasedIn(r) === year || (!ownNumber && sameYear(releasedIn(r), year))))))
     passed.veryName = veryName.map((r) => ({ kind: r.mediaType === "tv" ? "series" : "movie", title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id }))
-    // Here under a longer name with the same words spaced another way, which the search of the library misses: "Spiderman" and Spider-Man: Homecoming.
-    const respaced = once(async () => (await library().catch(() => [])).filter((c) => (!a.kind || c.kind === a.kind) && readings.some((t) => inWholeWords(t, c.title) && !matchKind(t, c.title))).map(({ overview, ...c }) => ({ ...c, match: "token" })))
-    const close = once(async () => { const near = (await matches().catch(() => [])).filter((c) => c.match !== "subject"); return [...near, ...(await respaced()).filter(notAmong(near))] })
+    const close = once(async () => (await matches().catch(() => [])).filter((c) => c.match !== "subject"))
     const nearest = once(async () => nearlyNamed(a, await library(), []).catch(() => []))
     const gap = (names, by) => Math.min(...names.flatMap((n) => by.map((t) => apart(t, n))))
     const spelledAs = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
@@ -1836,15 +1839,15 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     }
     // Its search finds a title by its other names and doesn't show them, so a hit whose own names don't fit can be the very title or
     // another one. It's the one when Radarr or Sonarr lists what they said as another name of that title, and of no other here.
-    const alsoCalled = once(async () => {
-      const said = [{ title: a.title }, ...allShorter(a.title).filter((x) => !x.unsure)]
-      return (await library()).filter((c) => (!a.kind || c.kind === a.kind) && c.otherTitles?.some((n) => said.some((x) => (!x.year || yearFits(c, x.year)) && sameName(x.title, n, true))))
-    })
+    // What they said is also read without a quality or a release's tags, and then a title's own name still comes before another's other name.
+    const said = [{ title: a.title }, ...allShorter(a.title).filter((x) => !x.unsure)]
+    const saidAs = (names, it) => names.some((n) => said.some((x) => (!x.year || yearFits(it, x.year)) && sameName(x.title, n, true)))
+    const alsoCalled = async () => (await library()).filter((c) => (!a.kind || c.kind === a.kind) && c.otherTitles && saidAs(c.otherTitles, c))
     // The best fits are tried first, so the others never crowd one out: its own name, the other name Radarr or Sonarr lists,
     // their words, only letters or a misspelling, and last those whose names don't fit.
     passed.unlike = []
     passed.wholly = (c) => Boolean(c.title) && !loose([c.title])
-    const theirName = (r) => isNamed(namesOf(r)) || called(r)
+    const theirName = (r) => isNamed(namesOf(r)) || called(r) || saidAs(spelledAs(r), { kind: kindOf(r), year: releasedIn(r) })
     const listing = results.some((r) => r.mediaInfo && ofKind(r)) ? await alsoCalled().catch(() => []) : []
     const misfit = (r) => (theirName(r) ? 0 : listing.some((c) => same(r, c)) ? 1 : !fits(r) ? 4 : loose(spelledAs(r)) ? 3 : 2)
     // Only titles Jellyseerr already knows about can have a request behind them.
@@ -1873,7 +1876,6 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
         if (found?.hasRequest && !passed.some((p) => p.kind === kind && p.tmdb_id === pick.id)) {
           passed.push({ ...tracked, kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
           if (unlike) passed.unlike.push(passed.at(-1))
-          else passed.push(...(await respaced()).filter((c) => !same(pick, c) && !passed.some((p) => candidateKey(p) === candidateKey(c) || (c.tmdb_id && sameTmdb(p, c)))))
         }
         continue
       }
@@ -1999,7 +2001,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     return resolutionOf(heard.length ? withNotes(found, heard) : found, a.title)
   }
   if (!request) {
-    const resolution = near ? { library_matches: near, lookup_candidates: [], notes: [] } : a.title ? await matchesByTitle().catch(() => null) : null
+    let resolution = near ? { library_matches: near, lookup_candidates: [], notes: [] } : a.title ? await matchesByTitle().catch(() => null) : null
     if (resolution && !near && !requestedOnly && !a.tmdb_id && !a.request_id && onlyUnlike(passed) && !resolution.library_matches.some((c) => c.match !== "subject")) {
       const heard = [...(resolution.notes ?? [])], spoken = await spokenMatch(a, await library(), heard, { askSeerr: !silent }).catch(() => null)
       const nearly = spoken?.matches.length ? [] : await nearlyNamed(a, await library(), heard, { askSeerr: !silent }).catch(() => []), offered = spoken?.matches.length ? spoken.matches : nearly
@@ -2008,6 +2010,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       notes.push(...heard.filter((n) => !notes.includes(n) && !resolution.notes?.includes(n)))
       noticeSilence()
     }
+    if (passed.length) resolution ??= { library_matches: [], lookup_candidates: [], notes: [] } // the library didn't answer, and Jellyseerr did
     if (resolution) resolution.library_matches = withPassed(resolution.library_matches, passed)
     if (passed.unlooked && !resolution?.library_matches.length) { // one that may exist under that name isn't called never requested
       if (requestedOnly) throw passed.unlooked
@@ -2347,6 +2350,8 @@ export async function mediaDiagnoseAndFix(a) {
   }
   const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false, readOnce })
   if (!before.found && before.reason === "requests_unavailable") return { result: "requests_unavailable", before, after: null, human_action_required: false, human_action_reason: null, next: null }
+  if (!before.found && before.library_matches?.some((m) => m.match === "request")) return { result: "which_title", before, after: null, message: `Nothing was changed. "${a.title}" may mean one of these. Call again with only the kind and tmdb_id of the one they mean.`,
+                              candidates: before.library_matches, human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
   if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
                               human_action_reason: null, next: before.reason === "only_in_jellyfin" ? null : before.library_matches?.length ? "media_diagnose_and_fix" : before.diagnosis.stuck_reason === "library_unreadable" ? null : "media_request" }
   const { title, kind: k } = before.request

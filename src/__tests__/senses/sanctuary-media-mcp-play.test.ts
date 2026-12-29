@@ -1157,7 +1157,7 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it("a fix changes nothing", async () => {
-        expect(await mod.mediaDiagnoseAndFix({ title: "Copper Lane: Red Moon", action: "rescan" })).toMatchObject({ result: "no_such_request", next: "media_diagnose_and_fix" })
+        expect(await mod.mediaDiagnoseAndFix({ title: "Copper Lane: Red Moon", action: "rescan" })).toMatchObject({ result: "which_title", candidates: [{ title: "Copper Lane", tmdb_id: 1001 }], next: "media_diagnose_and_fix" })
         expect(changed).toEqual([])
       })
 
@@ -1235,6 +1235,33 @@ describe("media MCP: playing what is on the shelf", () => {
       it.each([["radarr", "Copper Lane: Red Moon", "nothing here lists"], ["sonarr", "Copper Lane: Red Moon", "couldn't be checked"], ["sonarr", "Le Verger Rouge", "nothing here lists"], ["radarr", "Le Verger Rouge", "couldn't be checked"]])("with %s silent, says of %s that %s it", async (silent, title, says) => {
         films = [film(8, "Glass Orchard", true)]; requests = [title.startsWith("Le") ? orchard : lane]; down = [silent]
         for (const answer of [await play({ title }), await mod.mediaRequestStatus({ title })]) expect(answer.notes).toContainEqual(expect.stringContaining(says))
+      })
+
+      it.each(["Copper Lane 1080p", "Copper Lane [1080p]", "Copper.Lane.1080p.WEB-DL", "Copper Lane"])("%s is the title of that name, not another one that is also called that", async (title) => {
+        const drum = asked(1, "Tin Drum"), named = asked(2, "Copper Lane")
+        shows = []; films = [film(1, "Tin Drum", true, called("Copper Lane"))]
+        for (requests of [[named, drum], [drum, named], [named]]) {
+          expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", title: "Copper Lane" })
+          expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { title: "Copper Lane" } })
+        }
+      })
+
+      it.each([[["radarr", "sonarr"], {}], [["radarr"], { kind: "movie" }]])("offers the request it couldn't confirm with %s silent", async (silent, kind) => {
+        shows = []; requests = [orchard]; films = [film(8, "Glass Orchard", true)]; down = silent
+        const title = "Le Verger de Verre", offered = [expect.objectContaining({ title: "Glass Orchard", tmdb_id: 3008 })], notes = expect.arrayContaining([expect.stringContaining("couldn't be checked")])
+        expect(await play({ title, ...kind })).toMatchObject({ playable: false, candidates: offered, notes })
+        expect(await mod.mediaRequestStatus({ title, ...kind })).toMatchObject({ found: false, library_matches: offered, notes })
+        expect(await mod.mediaDiagnoseAndFix({ title, ...kind, action: "report_only" })).toMatchObject({ result: "which_title", candidates: offered })
+      })
+
+      it.each(["Spiderman", "Spider Man"])("%s finds what is on the shelf, requested or not, in Radarr or only in Jellyfin", async (title) => {
+        const home = "Spider-Man: Homecoming", away = "Spider-Man: Far Off", names = (l: any[]) => l.map((c) => c.title).sort()
+        shows = []; requests = [asked(4, home)]; onJellyfin = [inJellyfin("a", "Movie", home, 3004), inJellyfin("b", "Movie", away, 3005)]
+        expect(names((await play({ title })).candidates)).toEqual([away, home])
+        onJellyfin = []; films = [film(4, home, true)]; requests = [asked(9, "Tin Drum")]
+        expect((await play({ title })).candidates[0].title).toBe(home)
+        requests = []
+        expect((await play({ title })).candidates[0].title).toBe(home)
       })
 
       it("says which one is only what the search gave, beside one that has that name", async () => {
