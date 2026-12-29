@@ -1,11 +1,11 @@
-# Throwaway look at released fixes, for issue 322. Not for merging. Every name and key is made up.
-name: see-322
-on: { push: { branches: [probe/see-322] } }
+# Throwaway look at released fixes, for issue 329. Not for merging. Every name and key is made up.
+name: see-329
+on: { push: { branches: [probe/see-329] } }
 permissions: { contents: read, packages: read }
 jobs:
   titles:
     name: titles on alpha.${{ matrix.v }}, ${{ matrix.shelf }}
-    strategy: { fail-fast: false, matrix: { v: [194, 195, 198], shelf: [plain, clash] } }
+    strategy: { fail-fast: false, matrix: { v: [201], shelf: [plain, clash] } }
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

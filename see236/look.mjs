@@ -38,6 +38,7 @@ for (const [id, t, year, what] of [[770003, "Tin Compass", 2024, "dub"], [770005
   put(what, `${dir}/${t} (${year}) WEBDL-1080p.mkv`); nfo(dir, "movie", t, [["tmdb", id]], year)
 }
 seerr["tv/880014"].orig = "La Casa Verde"
+seerr["movie/770003"].aka = "La Bussola di Stagno"; seerr["tv/880001"].aka = "Der Laternenweg" // the search knows them and never shows them; Radarr lists the first, and nothing lists the second
 for (const [t, tm, tv] of [["Moss Harbour", 880017, 990017], ["Reed Lantern", null, null]]) { const dir = `${W}/media/tv/${t}`; put("eng", `${dir}/Season 1/${t} - S01E01 WEBDL-1080p.mkv`); nfo(dir, "tvshow", t, tm ? [["tvdb", tv], ["tmdb", tm]] : [], 2022) } // only Jellyfin has these
 seerr["tv/880017"] = { title: "Moss Harbour", lang: "en", year: 2022, tvdb: 990017 }
 seerr["tv/880012"] = { title: "Amber Wharf", lang: "en", year: 2023 } // exists, and nobody has added it
@@ -81,44 +82,31 @@ const lines = []
 // not:X = must not play or offer X. none = plays and offers nothing. free = written down only.
 const L = (part, want, ...titles) => titles.map((t) => [part, want, t])
 const PLAIN = [
-  ...L("#188 reported: a spin-off", "not:Copper Lane", "Copper Lane - Red Moon"), ...L("#188 with a colon", "not:Copper Lane", "Copper Lane: Red Moon"),
-  ...L("#188 other ways", "not:Copper Lane", "Copper Lane \u2013 Red Moon", "Copper Lane \u2014 Red Moon", "Copper Lane-Red Moon", "COPPER LANE - RED MOON", "Copper Lane - The Red Moon", "Copper Lane - Red Moon S01E01", "Copper Lane - Red Moon 2025", "Copper Lane - Red Moon 4k", "watch Copper Lane - Red Moon", "Copper Lane - Red", "Coper Lane - Red Moon"),
-  ...L("#188 other shows", "not:Moss Harbour", "Moss Harbour - Red Moon"), ...L("#188 other shows", "not:Tin Compass", "Tin Compass - Red Moon"), ...L("#188 other shows", "not:Lantern Road", "Lantern Road - Blue Hill"),
-  ...L("lower case, said to be the same", "free", "copper lane - red moon"),
-  ...L("a remark after a dash", "has:Copper Lane", "Copper Lane - Dubbed", "Copper Lane - English Audio", "Copper Lane - The Original", "Copper Lane - Christmas one", "Copper Lane - 4k", "Copper Lane - last episode", "Copper Lane - in Italian", "Copper Lane - Christmas special", "Copper Lane - Season 1", "Copper Lane - S01E03", "Copper Lane - Episode 3", "Copper Lane - Director's Cut", "Copper Lane - Box Set", "Copper Lane - With Subtitles", "Copper Lane - please"),
-  ...L("a dash for the colon in its name", "has:Kite Wars: The Long Wind", "Kite Wars - The Long Wind", "Kite Wars: The Long Wind", "Kite Wars \u2013 The Long Wind"),
-  ...L("#185 with only the main show here", "ask:Copper Lane", "Watch Copper Lane 4k", "Watch Copper Lane box set", "watch Copper Lane 4k", "Play Copper Lane 4k"),
+  ...L("#329 reported", "asks:Copper Lane", "Copper Lane - Red Moon", "Copper Lane: Red Moon", "Watch Copper Lane 4k"), ...L("#329 reported", "asks:Harbour 2049", "Lost Harbour 2049: Red Moon"),
+  ...L("#329 other wording", "asks:Copper Lane", "Copper Lane \u2013 Red Moon", "COPPER LANE: RED MOON", "Copper Lane Red Moon", "Copper Lane: Red Moon S01E01", "Copper Lane: Red Moon 2019", "Copper Lane box set", "Play Copper Lane 4k"),
+  ...L("#329 other titles", "asks:Tin Compass", "Tin Compass: Red Moon"), ...L("#329 other titles", "asks:Lantern Road", "Lantern Road - Blue Hill"), ...L("shares one word", "sure", "watch Zebra Cabinet", "Copper Zebra", "Red Compass"),
+  ...L("another name Radarr lists", "play:Tin Compass", "La Bussola di Stagno", "la bussola di stagno"), ...L("another name nothing lists", "asks:Lantern Road", "Der Laternenweg"), ...L("the original name", "play:The Green House", "La Casa Verde"),
   ...L("spelled right", "play:Copper Lane", "Copper Lane", "Copper Lane S01E03"), ...["Lantern Road", "Harbour 2049", "Paper Moth", "Moss Harbour", "Tin Compass"].flatMap((t) => L("spelled right", `play:${t}`, t)),
-  ...L("nobody has it", "none", "Zebra Cabinet", "Zebra Cabinet - Red Moon", "watch Zebra Cabinet 4k"),
+  ...L("a slip, or spacing", "play:Copper Lane", "Coper Lane", "CopperLane"), ...L("a slip, or spacing", "play:Harbour 2049", "Harbor 2049"), ...L("nobody has it", "sure", "Zebra Cabinet"),
 ]
 const CLASH = [
-  ...L("#185 reported", "first:Watch Copper Lane", "Watch Copper Lane 4k", "Watch Copper Lane box set"),
-  ...L("#185 other ways", "first:Watch Copper Lane", "Watch Copper Lane 1080p", "Watch Copper Lane HDR", "Watch Copper Lane bluray", "Watch Copper Lane dubbed", "Watch Copper Lane in Italian", "Watch Copper Lane with subtitles", "Watch Copper Lane miniseries", "Watch Copper Lane special", "Watch Copper Lane pilot", "Watch Copper Lane finale", "Watch Copper Lane last episode", "Watch Copper Lane complete series", "WATCH COPPER LANE 4K", "watch Watch Copper Lane 4k", "the complete Watch Copper Lane", "Watch Copper Lane - 4k", "[NONE] Watch Copper Lane [BD 1080p][x265]", "Watch Coper Lane 4k"),
-  ...L("lower case", "free", "watch copper lane 4k", "watch copper lane box set", "watch the Copper Lane 4k"),
-  ...L("the main show by name", "ask:Copper Lane", "Copper Lane 4k", "Copper Lane box set", "Play Copper Lane 4k"),
-  ...L("a spin-off of the Watch show", "not:Watch Copper Lane", "Watch Copper Lane - Red Moon", "Watch Copper Lane: Red Moon"), ...L("#188 with both here", "not:Copper Lane", "Copper Lane - Red Moon", "Copper Lane: Red Moon"),
-  ...L("spelled right", "play:Copper Lane", "Copper Lane", "Copper Lane S01E03"), ...["Watch Copper Lane", "Copper Lane Pilot", "Lane Christmas"].flatMap((t) => L("spelled right", `play:${t}`, t)), ...L("spelled right", "play:Watch Copper Lane", "Watch Copper Lane S01E01"),
-  ...L("nobody has it", "none", "Zebra Cabinet box set", "watch Zebra Cabinet"),
+  ...L("#329 reported, both here", "asks:Watch Copper Lane", "Watch Copper Lane 4k"), ...L("#329 reported, both here", "sure", "watch Zebra Cabinet"), ...L("#329 reported, both here", "asks:Copper Lane", "Copper Lane - Red Moon", "Copper Lane: Red Moon"),
+  ...L("#329 other wording", "asks:Watch Copper Lane", "Watch Copper Lane box set", "Watch Copper Lane 1080p", "Watch Copper Lane: Red Moon"),
+  ...["Copper Lane", "Watch Copper Lane", "Copper Lane Pilot", "Lane Christmas"].flatMap((t) => L("spelled right", `play:${t}`, t)),
 ]
 const CASES = process.env.SHELF === "clash" ? CLASH : PLAIN
 const bare = (t) => String(t ?? "").replace(/ \(\d{4}\)$/, ""), key2 = (c) => `${bare(c.title)}|${c.year ?? ""}|${c.kind ?? c.media_type ?? ""}`
 const twice = (l) => { const k = (l ?? []).map(key2); return [...new Set(k.filter((x, i) => k.indexOf(x) !== i))] }
-async function look(how, part, want, title) {
-  const before = writes(), P = await b.call(T2, { title }), S = await b.call(T1, { title }), F = await b.call("media_search", { query: title }), sent = writes() - before, p = P.result ?? {}, s = S.result ?? {}, f = F.result ?? {}
-  const rowsP = p.candidates ?? p.library_matches ?? [], offered = rowsP.map((c) => bare(c.title)), [w, x] = want.split(/:(.*)/s), names = (x ?? "").split("|"), here = (f.library_matches ?? []).map((c) => bare(c.title))
-  const dup = { play: twice(rowsP), status: twice(s.library_matches ?? s.candidates), search: twice(f.library_matches) }, doubled = Object.values(dup).some((d) => d.length)
-  const right = w === "free" ? null : w === "has" ? (offered.includes(x) || (p.playable === true && bare(p.title) === x)) && !doubled : w === "ask" ? !p.playable && names.every((n) => offered.includes(n)) && !doubled : w === "first" ? !p.playable && offered[0] === x && !doubled : w === "play" ? p.playable === true && bare(p.title) === x : w === "not" ? !(p.playable && bare(p.title) === x) && !offered.includes(x) : !p.playable && !offered.length
-  const inSearch = ["ask", "first", "play", "has"].includes(w) ? names.every((n) => here.includes(n)) : w === "none" ? !here.length : null
-  const sm = s.found ? `found ${s.title ?? s.request?.title ?? s.request?.tmdb_id}` : `offers ${JSON.stringify((s.library_matches ?? s.candidates ?? []).map((c) => bare(c.title)))}`
-  lines.push({ how, part, want, title, right, inSearch, dup, sent, seconds: [P.seconds, S.seconds, F.seconds], play: p, status: s, search: f })
-  console.log(`${right === null ? "--" : right ? "ok" : "XX"} [${how}] ${part} | ${title} | want ${want} | play: playable=${p.playable} title=${JSON.stringify(p.title ?? null)} reason=${p.reason ?? "-"} offers=${JSON.stringify(offered)} | status: ${sm} | search ${inSearch === null ? "--" : inSearch ? "ok" : "XX"} ${JSON.stringify(here)} | twice ${doubled ? JSON.stringify(dup) : "no"} | writes ${sent} | ${P.seconds}/${S.seconds}/${F.seconds} s`)
-  if (right === false) console.log("     play " + JSON.stringify(p).slice(0, 700))
+// asks:X = neither says it is the one, and both offer X. play:X = plays X, and status is about X. sure = neither says anything is the one.
+async function look(how, part, want, title, args = {}) {
+  const n = writes(), p = (await b.call(T2, { title, ...args })).result ?? {}, s = (await b.call(T1, { title, ...args })).result ?? {}, d = (await b.call(D, { title, action: "rescan", ...args })).result ?? {}, sent = writes() - n
+  const [w, x] = want.split(/:(.*)/s), offers = (l) => (l ?? []).map((c) => bare(c.title)), P = offers(p.candidates), Q = offers(s.library_matches), about = s.found ? bare(s.request?.title) : null
+  const right = w === "asks" ? !p.playable && !s.found && P.includes(x) && Q.includes(x) && !sent : w === "sure" ? !p.playable && !s.found && !sent : p.playable === true && bare(p.title) === x && (s.found ? about === x : s.reason === "only_in_jellyfin" && Q.includes(x))
+  lines.push({ how, part, want, title, right, sent, play: p, status: s, fix: d })
+  console.log(`${right ? "ok" : "XX"} [${how}] ${part} | ${title} | want ${want} | play: ${p.playable ? `PLAYS ${p.title}` : `${p.reason} ${JSON.stringify(P)}`} | status: ${s.found ? `FOUND ${about}` : `${s.reason} ${JSON.stringify(Q)}`} | fix: ${d.result ?? d.error ?? "-"}, writes ${sent}`)
+  if (part.startsWith("#329 reported") || /name/.test(part) || !right) console.log("     says: " + JSON.stringify([p.note, ...(p.notes ?? [])]).slice(0, 700))
 }
 for (const [how, r] of [["strict search", []], ["loose search", loosely]]) await step(how, async () => { rules(r); for (const [part, want, title] of CASES) await look(how, part, want, title); rules([]) })
-await step("Jellyfin takes 25 seconds over everything", async () => { rules(slow); for (const [part, want, title] of L("slow Jellyfin", "free", "Copper Lane Christmas special", "Coper Lane Christmas special", "watch the pilot of Copper Lane", "Moss Harbour Christmas special", "Copper Lane")) { await look("slow Jellyfin", part, want, title); const l = lines.at(-1); console.log("     says: play " + JSON.stringify(l.play.notes ?? l.play.note ?? null).slice(0, 500) + " | search " + JSON.stringify(l.search.notes ?? l.search.note ?? null).slice(0, 500)) } rules([]) })
-await step("Tools that change something, with a title that had to be worked out", async () => {
-  const guess = CASES.filter(([p, w]) => /^#1/.test(p) && /^(ask|first|not)/.test(w)).map((c) => c[2]).slice(0, 8), calls = (t) => [["media_diagnose_and_fix", { title: t }], ["media_search_now", { kind: "series", title: t }], ["media_fill_missing", { series: t }]]
-  for (const [group, list] of [["worked out", guess], ["plain name, which should act", ["Copper Lane", "Lantern Road"]]]) for (const title of list) for (const [tool, args] of calls(title)) { const n = writes(), r = await b.call(tool, args), sent = writes() - n; lines.push({ how: "changes", part: `${group}: ${tool}`, title, right: null, sent, result: r.result }); if (sent || group !== "worked out") console.log(`${group} | ${tool} | ${title} | sent ${sent} | ${JSON.stringify(r.result).slice(0, 300)}`) }
-})
-say("Counts"); for (const how of ["strict search", "loose search", "slow Jellyfin", "changes"]) for (const part of [...new Set(lines.filter((x) => x.how === how).map((c) => c.part))]) { const l = lines.filter((x) => x.how === how && x.part === part); console.log(`${how} | ${part} | right ${l.filter((x) => x.right).length} of ${l.length} | wrong: ${l.filter((x) => x.right === false).map((x) => x.title).join(", ") || "none"} | not in search: ${l.filter((x) => x.inSearch === false).map((x) => x.title).join(", ") || "none"} | writes ${l.reduce((n, x) => n + x.sent, 0)}`) }
+await step("the title chosen by its number after he asked", async () => { const n = lines.length, p = (await b.call(T2, { kind: "series", tmdb_id: 880002 })).result; console.log(`play by id: ${p.playable} ${p.title}`) })
+say("Counts"); for (const how of ["strict search", "loose search"]) for (const part of [...new Set(lines.filter((x) => x.how === how).map((c) => c.part))]) { const l = lines.filter((x) => x.how === how && x.part === part); console.log(`${how} | ${part} | right ${l.filter((x) => x.right).length} of ${l.length} | wrong: ${l.filter((x) => !x.right).map((x) => x.title).join(", ") || "none"}`) }
 fs.writeFileSync(`${W}/out/look.json`, JSON.stringify(lines)); process.exit(0)
