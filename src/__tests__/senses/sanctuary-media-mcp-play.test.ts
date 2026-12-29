@@ -81,7 +81,7 @@ describe("media MCP: playing what is on the shelf", () => {
       vi.stubGlobal("fetch", async (url: string, init: any) => {
         const answer = await answers(url, init)
         const u = new URL(url)
-        if (u.host !== "seerr" || u.pathname !== "/api/v1/search") return answer
+        if (!answer.ok || u.host !== "seerr" || u.pathname !== "/api/v1/search") return answer
         const body = await answer.json()
         return json({ ...body, results: body.results.filter((r: any) => (r.title ?? r.name ?? "").toLowerCase().includes((u.searchParams.get("query") ?? "").toLowerCase())) })
       })
@@ -98,6 +98,20 @@ describe("media MCP: playing what is on the shelf", () => {
       const result = await mod.mediaRequestStatus({ title: "Kite Wars" })
       expect(result.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind", in_library: null, not_in_library: null })]))
       expect(result.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
+      expect(changed).toEqual([])
+    })
+
+    it("keeps the shorter show and leaves request status unknown when Jellyseerr is down", async () => {
+      down = ["seerr"]
+      const search = await mod.mediaSearch({ query: "Kite Wars" })
+      expect(search.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
+      expect(search.notes).toEqual(expect.arrayContaining([expect.stringContaining("requests_unavailable")]))
+      const status = await mod.mediaRequestStatus({ title: "Kite Wars" })
+      expect(status).toMatchObject({ found: false, reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" } })
+      expect(status.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
+      expect(status.lookup_candidates).toEqual([])
+      expect(JSON.stringify(status)).not.toMatch(/never_requested|Submit it with media_request/u)
+      expect(await play({ title: "Kite Wars" })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title: "Kite" })] })
       expect(changed).toEqual([])
     })
 
