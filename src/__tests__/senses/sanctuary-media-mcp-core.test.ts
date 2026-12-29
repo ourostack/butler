@@ -1060,6 +1060,154 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(r.notes[0]).toContain("jellyfin_unavailable: Jellyfin answered with an error")
     })
 
+    describe("with Jellyseerr unavailable", () => {
+      beforeEach(() => {
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          if (url.startsWith("http://seerr")) return { ok: false, status: 503, text: async () => "unavailable" }
+          if (url.includes("/history") || url.includes("/health")) return json([])
+          if (url.startsWith("http://prowlarr")) return json(url.includes("/indexerstatus") ? [] : [{ id: 1, name: "One", enable: true }])
+          return base(url, init)
+        })
+      })
+
+      it("searches the other libraries and reports the outage", async () => {
+        jellyfinItems = [{ Id: "j2", Name: "Kite Special", Type: "Movie" }]
+        const out = await mod.mediaSearch({ query: "kite" })
+        expect(out.library_matches.map((c: any) => c.title)).toEqual(expect.arrayContaining(["Kite", "The Kite Show", "Kite Special"]))
+        expect(out.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
+      })
+
+      it("reports a tracked title with unknown request status, and offers loose matches", async () => {
+        const exact = await mod.mediaRequestStatus({ title: "Kite", kind: "movie" }, { language: false })
+        expect(exact).toMatchObject({ found: true, request: { title: "Kite", jellyseerr_status: "unknown" }, notes: [expect.stringContaining("Jellyseerr")] })
+        const loose = await mod.mediaRequestStatus({ title: "kit" })
+        expect(loose.library_matches.map((c: any) => c.title)).toEqual(expect.arrayContaining(["Kite", "The Kite Show"]))
+        expect(loose.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
+        expect(loose.diagnosis.stuck_reason).not.toBe("never_requested")
+      })
+
+      it("does not call an unfound title missing or never requested", async () => {
+        const search = await mod.mediaSearch({ query: "nothing known" })
+        expect(search.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
+        expect(search.note).not.toMatch(/nothing in the library|are not in the library/iu)
+        const status = await mod.mediaRequestStatus({ title: "nothing known" })
+        expect(status.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
+        expect(status.reason).not.toBe("no_matching_request")
+        expect(status.diagnosis.stuck_reason).not.toBe("never_requested")
+        expect(await mod.mediaDiagnoseAndFix({ title: "nothing known" })).toMatchObject({ result: "requests_unavailable", next: null })
+        await expect(mod.mediaRequestStatus({ request_id: "jellyseerr:42" })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
+      })
+
+      it("keeps an id lookup failure when the title search answers with nothing", async () => {
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/search?") && url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
+        for (const id of [{ tmdb_id: 123 }, { request_id: "jellyseerr:42" }]) {
+          expect(await mod.mediaRequestStatus({ title: "nothing known", ...id })).toMatchObject({ reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" } })
+        }
+      })
+
+      it("reports an incomplete year search even when the library has a close title", async () => {
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/search?query=Kite%202019") ? json({ results: [] }) : base(url, init)))
+        const out = await mod.mediaRequestStatus({ title: "Kite 2019", kind: "movie" })
+        expect(out.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
+        expect(JSON.stringify(out)).not.toContain("never_requested")
+      })
+
+      const seerrAnswers = (answer: (url: string) => any) => {
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") && answer(decodeURIComponent(url))) || base(url, init))
+      }
+      const unknownNotUnrequested = (out: any) => {
+        expect(out).toMatchObject({ found: false, reason: "requests_unavailable", diagnosis: { stuck_reason: "requests_unavailable" } })
+        expect(out.notes.filter((n: string) => n.startsWith("requests_unavailable"))).toHaveLength(1)
+        expect(JSON.stringify(out)).not.toMatch(/never_requested|Submit it with media_request/u)
+      }
+
+      it("says so when the id got no answer and the title's search found another title's request", async () => {
+        seerrAnswers((url) => (url.includes("/search?") ? json({ results: [{ id: 990, mediaType: "movie", title: "Paper Tide", mediaInfo: { status: 2 } }] })
+          : url.includes("/movie/990") ? json({ title: "Paper Tide", mediaInfo: { status: 2, tmdbId: 990, requests: [{ id: 7, status: 2 }] } }) : null))
+        unknownNotUnrequested(await mod.mediaRequestStatus({ tmdb_id: 991, kind: "movie", title: "Paper Tide" }))
+      })
+
+      it("says so when a request id got no answer and the title names an episode", async () => {
+        seerrAnswers((url) => (url.includes("/search?") ? json({ results: [] }) : null))
+        unknownNotUnrequested(await mod.mediaRequestStatus({ request_id: "jellyseerr:42", title: "Copper Lane S01E02" }))
+      })
+
+      it("says so when only the shorter search for the show got no answer", async () => {
+        for (const title of ["Copper Lane S01E02", "Copper Lane pilot"]) {
+          seerrAnswers((url) => (url.includes("/search?") ? (url.replaceAll("+", " ").includes(`query=${title}&`) ? json({ results: [] }) : { ok: false, status: 503, text: async () => "unavailable" }) : null))
+          unknownNotUnrequested(await mod.mediaRequestStatus({ title }))
+        }
+      })
+
+      it("does not mistake a detail error for proof that an id was never requested", async () => {
+        seerrAnswers((url) => (url.includes("/search?") ? json({ results: [] }) : { ok: false, status: 500, text: async () => "Unable to retrieve movie." }))
+        for (const kind of ["movie", "series"]) unknownNotUnrequested(await mod.mediaRequestStatus({ tmdb_id: 991, kind, title: "nothing known" }))
+      })
+
+      it("accepts a not-found detail response when the title search also finds nothing", async () => {
+        seerrAnswers((url) => (url.includes("/search?") ? json({ results: [] }) : { ok: false, status: 404, text: async () => "not found" }))
+        expect(await mod.mediaRequestStatus({ tmdb_id: 991, kind: "movie", title: "nothing known" })).toMatchObject({ reason: "no_matching_request", diagnosis: { stuck_reason: "never_requested" } })
+      })
+
+      it("waits once for a hanging Jellyseerr, however many ways the title is looked for", async () => {
+        const waits: number[] = []
+        const limits = new WeakMap<AbortSignal, number>()
+        const timeout = AbortSignal.timeout.bind(AbortSignal)
+        vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const signal = timeout(20); limits.set(signal, ms); return signal })
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          if (!url.startsWith("http://seerr")) return base(url, init)
+          waits.push(limits.get(init.signal)!)
+          return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }))
+        })
+        try {
+          unknownNotUnrequested(await mod.mediaRequestStatus({ request_id: "jellyseerr:42", tmdb_id: 991, title: "Nothing Known S01E02" }))
+          expect(waits).toEqual([5000])
+          waits.length = 0
+          const film = await mod.mediaRequestStatus({ request_id: "jellyseerr:42", tmdb_id: 5, title: "Nothing Known S01E02" })
+          expect(film).toMatchObject({ found: false, reason: "which_title", library_matches: [{ kind: "movie", tmdb_id: 5 }], notes: [expect.stringContaining("requests_unavailable")] })
+          expect(JSON.stringify(film)).not.toContain("never_requested")
+          expect(waits).toEqual([5000])
+        } finally { vi.restoreAllMocks() }
+      })
+
+      it("stops waiting for a hanging Jellyseerr and returns library results", async () => {
+        const base = (globalThis as any).fetch
+        const timeout = AbortSignal.timeout.bind(AbortSignal)
+        const waits: number[] = []
+        const limits = new WeakMap<AbortSignal, number>()
+        vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          const signal = timeout(20)
+          limits.set(signal, ms)
+          return signal
+        })
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          if (url.startsWith("http://seerr")) {
+            waits.push(limits.get(init.signal)!)
+            return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }))
+          }
+          return base(url, init)
+        })
+        try {
+          for (const out of [await mod.mediaSearch({ query: "kite" }), await mod.mediaRequestStatus({ title: "kit" })]) {
+            expect(out.library_matches.length).toBeGreaterThan(0)
+            expect(out.notes).toEqual(expect.arrayContaining([expect.stringContaining("Jellyseerr")]))
+          }
+          expect(waits).toEqual([5000, 5000])
+          // A slip that only fits compared whole is still offered, without waiting for Jellyseerr again.
+          waits.length = 0
+          for (const out of [await mod.mediaSearch({ query: "KiteSho" }), await mod.mediaRequestStatus({ title: "KiteSho" })]) {
+            expect(out.library_matches.map((c: any) => c.title)).toEqual(["The Kite Show"])
+          }
+          expect(waits).toEqual([5000, 5000])
+        } finally { vi.restoreAllMocks() }
+      })
+    })
+
     // 2026-12-27, ourostack/butler#123: Jellyfin took a minute, the agent stops waiting at 30 seconds, and what Sonarr and
     // Radarr knew was lost with it.
     describe("with a Jellyfin that never answers", () => {
