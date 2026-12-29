@@ -1,0 +1,90 @@
+# After each release, does what an owner does: installs him, and updates an older home, with the commands the guide gives, then
+# messages him. A run of its own, so it can't hold up a release. While it fails, one issue here says so; a pass closes it.
+name: Install and update the release
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  homes:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      before: ${{ steps.find.outputs.before }}
+      released: ${{ steps.find.outputs.released }}
+    steps:
+      # A merge that ships nothing ends its release run in success too, and there is nothing new to try.
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGED: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 2 --json tagName --jq '.[].tagName')
+          { read -r newest; read -r before; } <<< "$tags"
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$newest" --jq .sha)
+          released=true
+          test -z "$MERGED" || test "$MERGED" = "$commit" || released=false
+          printf 'before=%s\nreleased=%s\n' "${before#v}" "$released" | tee -a "$GITHUB_OUTPUT"
+
+  try:
+    needs: homes
+    if: needs.homes.outputs.released == 'true'
+    name: ${{ matrix.way }}
+    # Only the newest release matters, so a waiting try gives way to a later one. It is set here so a run with nothing to try replaces none.
+    concurrency:
+      group: try-release-${{ github.ref }}-${{ strategy.job-index }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0.2.0-alpha.114 is the oldest home an owner can have: before it, a new install or its update could not finish (#160, #164).
+        way: [install, "update 0.2.0-alpha.114", "update ${{ needs.homes.outputs.before }} if-it-installs"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - env:
+          WAY: ${{ matrix.way }}
+        # A try that hangs has to fail before the job's own limit: GitHub calls that cancelled, and nothing would be said.
+        run: |
+          # shellcheck disable=SC2086 # the way is several words
+          sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 40m scripts/try-release.sh $WAY
+      - if: failure()
+        run: sudo sh -c 'tail -n 60 /srv/try/out/*.log' | cut -c1-600
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "try-${{ strategy.job-index }}", path: /srv/try/out, retention-days: 14, if-no-files-found: ignore }
+
+  say:
+    needs: [homes, try]
+    if: always() && github.ref == 'refs/heads/main' && contains(fromJSON('["success", "failure"]'), needs.try.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: The newest release fails an owner's install or update
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          open=$(gh issue list --state open --limit 200 --json number,title --jq '.[] | select(.title == env.TITLE) | .number' | head -1)
+          if test "${{ needs.try.result }}" = success; then
+            test -z "$open" || gh issue close "$open" --comment "The newest release installs and updates again: $RUN"
+          elif test -z "$open"; then
+            gh issue create --title "$TITLE" --body "On a GitHub machine set up to pass for Unraid, the public install or update command did not end with a Butler who answers his owner. Which one, and why: $RUN. \`scripts/try-release.sh\` is what it runs. This closes itself when a release passes."
+          else gh issue comment "$open" --body "Still failing: $RUN"; fi
