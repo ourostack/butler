@@ -2788,6 +2788,83 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
+      // Number 5001 is both the show Copper Lane and the film Tin Compass.
+      const both = (failing: string, status: number, requested: string) => {
+        const answers = globalThis.fetch, detail = (path: string, names: any) => ({ ...names, mediaInfo: requested === path ? { tmdbId: 5001, status: 2, requests: [{ id: 7, status: 2 }] } : undefined })
+        const lanes = { id: 5001, mediaType: "tv", ...detail("/tv/5001", { name: "Copper Lane" }) }, compass = { id: 5001, mediaType: "movie", ...detail("/movie/5001", { title: "Tin Compass" }) }
+        vi.stubGlobal("fetch", (url: string, init: any) => {
+          const { host, pathname, searchParams } = new URL(url), path = pathname.replace("/api/v1", "")
+          if (host !== "seerr") return answers(url, init)
+          if (path === failing) return Promise.resolve(json({}, status))
+          if (path === "/search") return Promise.resolve(json({ results: [lanes, compass].filter((r: any) => (r.name ?? r.title).toLowerCase().split(" ").some((w: string) => searchParams.get("query")!.toLowerCase().includes(w))) }))
+          return Promise.resolve(path === "/tv/5001" ? json(lanes) : path === "/movie/5001" ? json(compass) : json({}, 500))
+        })
+      }
+      const unknown = async (a: any) => {
+        for (const answer of [await mod.mediaRequestStatus(a), await play(a)]) {
+          expect(JSON.stringify(answer), JSON.stringify(a)).toMatch(silence)
+          expect(JSON.stringify(answer), JSON.stringify(a)).not.toMatch(/never_requested|nobody has requested|Submit it with/u)
+        }
+        expect((await mod.mediaDiagnoseAndFix({ ...a, action: "report_only" })).result, JSON.stringify(a)).not.toBe("no_such_request")
+      }
+
+      it.each([500, 503])("says it couldn't be asked when the title given is the one that failed (%s)", async (code) => {
+        both("/movie/5001", code, "/movie/5001")
+        await unknown({ tmdb_id: 5001, title: "Tin Compass" })
+      })
+
+      it.each([500, 503])("an episode in the title points to the show, not to a film with its number (%s)", async (code) => {
+        both("/tv/5001", code, "/tv/5001")
+        for (const title of ["Copper Lane S01E02", "latest episode of Copper Lane"]) await unknown({ tmdb_id: 5001, title })
+      })
+
+      it("a film on the shelf doesn't hide that the show with its number wasn't answered for", async () => {
+        for (const where of ["jellyfin", "arr"]) {
+          onJellyfin = where === "jellyfin" ? [inJellyfin("f1", "Movie", "Tin Compass", 5001)] : []
+          films = where === "arr" ? [{ ...film(1, "Tin Compass", false), tmdbId: 5001 }] : []
+          both("/tv/5001", 503, "/tv/5001")
+          for (const title of [undefined, "Copper Lane", "latest episode of Copper Lane"]) expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 5001, ...(title ? { title } : {}) })), `${where} ${title}`).toMatch(silence)
+          both("/tv/5001", 500, "/tv/5001")
+          expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 5001, title: "Copper Lane" })), where).toMatch(silence)
+          // The film is the one they named, so its own answer is enough.
+          expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 5001, title: "Tin Compass" })), where).not.toMatch(silence)
+        }
+      })
+
+      it("with only the number and one refusal, speaks only for the title Jellyseerr named", async () => {
+        both("/movie/5001", 500, "/movie/5001")
+        for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 5001 }), await play({ tmdb_id: 5001 })]) expect(answer.notes).toEqual(['Jellyseerr has this number as the show "Copper Lane", and nobody has requested it.'])
+      })
+
+      it("a title that isn't the number's is named as another, or as one nobody could look for", async () => {
+        const by = { tmdb_id: 3001, kind: "movie", title: "Harbour Lights" }
+        expect((await mod.mediaRequestStatus(by)).notes).toEqual(['Jellyseerr has this number as the film "Glass Orchard", and nobody has requested it. The title given with it was "Harbour Lights".'])
+        refuses = (path) => path === "/search"
+        await unknown(by)
+        await unknown({ tmdb_id: 3001, title: "Harbour Lights" })
+      })
+
+      it.each(["arr", "nowhere"])("playing agrees with the status when only the search fails (%s)", async (where) => {
+        shelve(where)
+        refuses = (path) => path === "/search"
+        expect(JSON.stringify(await play({ tmdb_id: 3001, kind: "movie", title: "Glass Orchard" }))).not.toMatch(silence)
+      })
+
+      it("an old request id doesn't change what is known about the number", async () => {
+        for (const where of ["arr", "nowhere"]) {
+          shows = []; films = []
+          shelve(where)
+          refuses = () => false
+          expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "404" })), where).not.toMatch(silence)
+          refuses = (path) => path.startsWith("/request/")
+          expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "404" })), where).toMatch(silence)
+        }
+        shows = []; films = []
+        shelve("jellyfin")
+        refuses = () => false
+        expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "404" }))).not.toContain("Submit it with")
+      })
+
       it("doesn't take the other kind's answer for a title that is here", async () => {
         // Number 1001 is also a film, and Jellyseerr answers only for the show.
         for (const where of ["jellyfin", "arr"]) {
