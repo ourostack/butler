@@ -1124,12 +1124,80 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title: "Moss Harbor S01E01" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Moss Harbour" }] })
     })
 
-    it("a requested title with another name says so when nothing here is closer", async () => {
+    it("a request under another name is asked about when nothing here is closer", async () => {
       onJellyfin = []; requests = [harbour]; films = [film(7, "Harbour 2049", true)]
-      const says = { notes: [expect.stringContaining('This is about Harbour 2049, which Jellyseerr\'s search gives for "Mos Harbour".')] }
-      expect(await mod.mediaRequestStatus({ title: "Mos Harbour" })).toMatchObject({ found: true, ...says })
-      expect(await play({ title: "Mos Harbour" })).toMatchObject({ title: "Harbour 2049", ...says })
+      const notes = [expect.stringContaining('gave "Harbour 2049" for "Mos Harbour"')]
+      expect(await mod.mediaRequestStatus({ title: "Mos Harbour" })).toMatchObject({ found: false, library_matches: [{ title: "Harbour 2049", tmdb_id: 3007 }], notes })
+      expect(await play({ title: "Mos Harbour" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Harbour 2049", tmdb_id: 3007 }], notes })
+      const chosen = await play({ kind: "movie", tmdb_id: 3007 })
+      expect(chosen).toMatchObject({ playable: true, title: "Harbour 2049" })
       expect((await play({ title: "Harbour 2049" })).notes).toBeUndefined()
+    })
+
+    describe("Jellyseerr's search gives a title that only shares a word (#329)", () => {
+      const lane = { id: 9, status: 2, type: "tv", title: "Copper Lane", media: { tmdbId: 1001, externalServiceId: 1 } }
+      const watch = { id: 10, status: 2, type: "tv", title: "Watch Copper Lane", media: { tmdbId: 1002, externalServiceId: 2 } }
+      const orchard = { id: 11, status: 2, type: "movie", title: "Glass Orchard", media: { tmdbId: 3008, externalServiceId: 8 } }
+      const called = (...titles: string[]) => ({ alternateTitles: titles.map((title) => ({ title })) })
+      // The stand-in's search gives every request, whatever was asked.
+      beforeEach(() => { onJellyfin = []; shows = [show(1, "Copper Lane", 2)]; requests = [lane] })
+      const asksAbout = async (title: string, ...names: string[]) => {
+        const plays = await play({ title }), status = await mod.mediaRequestStatus({ title })
+        expect(plays).toMatchObject({ playable: false, reason: "which_title" })
+        expect(plays.candidates.map((c: any) => c.title)).toEqual(names)
+        expect(status.found).toBe(false)
+        expect(status.library_matches.map((c: any) => c.title)).toEqual(names)
+        expect(status.diagnosis).toMatchObject({ stuck_reason: null })
+        expect(changed).toEqual([])
+        return [plays, status]
+      }
+
+      it.each(["Copper Lane - Red Moon", "Copper Lane: Red Moon", "Lantern Road - Blue Hill", "watch Zebra Cabinet"])("%s is asked about, not played", async (title) => {
+        for (const answer of await asksAbout(title, "Copper Lane")) expect(answer.notes).toEqual([expect.stringContaining(`gave "Copper Lane" for "${title}"`)])
+      })
+
+      it("a fix changes nothing", async () => {
+        expect(await mod.mediaDiagnoseAndFix({ title: "Copper Lane: Red Moon", action: "search" })).toMatchObject({ result: "no_such_request", next: "media_diagnose_and_fix" })
+        expect(changed).toEqual([])
+      })
+
+      it("offers the show whose name starts with Watch first, in either order", async () => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Watch Copper Lane", 2)]
+        for (requests of [[lane, watch], [watch, lane]]) await asksAbout("Watch Copper Lane 4k", "Watch Copper Lane", "Copper Lane")
+      })
+
+      it("says nothing of a doubt when the words left do name it", async () => {
+        for (const answer of await asksAbout("Watch Copper Lane 4k", "Copper Lane")) expect(answer.notes).toBeUndefined()
+      })
+
+      it("still plays what they named", async () => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Watch Copper Lane", 2)]; requests = [lane, watch]
+        for (const title of ["Copper Lane", "Watch Copper Lane"]) {
+          expect(await play({ title })).toMatchObject({ playable: true, title })
+          expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { title } })
+        }
+      })
+
+      it("plays a title by another name that Radarr or Sonarr lists for it", async () => {
+        requests = [lane, orchard]; shows = [show(1, "Copper Lane", 2, called("La Calle de Cobre"))]; films = [film(8, "Glass Orchard", true, called("Le Verger de Verre", "\u30ac\u30e9\u30b9\u306e\u679c\u6a39\u5712"))]
+        for (const [title, name] of [["le verger de verre", "Glass Orchard"], ["\u30ac\u30e9\u30b9\u306e\u679c\u6a39\u5712", "Glass Orchard"], ["La calle de cobre", "Copper Lane"]]) {
+          const plays = await play({ title }), status = await mod.mediaRequestStatus({ title })
+          expect(plays, title).toMatchObject({ playable: true, title: name })
+          expect(plays.notes).toBeUndefined()
+          expect(status, title).toMatchObject({ found: true, request: { title: name } })
+          expect(JSON.stringify([plays, status])).not.toContain("otherTitles")
+        }
+      })
+
+      it("asks when two titles here have that other name", async () => {
+        shows = []; requests = [orchard]; films = [film(8, "Glass Orchard", true, called("Le Verger de Verre")), film(9, "Salt Road", true, called("Le Verger de Verre"))]
+        await asksAbout("le verger de verre", "Glass Orchard", "Salt Road")
+      })
+
+      it("leaves it out when an id says which title they mean", async () => {
+        expect(await play({ title: "Copper Lane: Red Moon", tmdb_id: 9999, kind: "movie" })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+        expect(await mod.mediaRequestStatus({ title: "Copper Lane: Red Moon", tmdb_id: 9999, kind: "series" })).toMatchObject({ found: false, library_matches: [] })
+      })
     })
 
     it("asks even when the title only Jellyfin has was requested once", async () => {
