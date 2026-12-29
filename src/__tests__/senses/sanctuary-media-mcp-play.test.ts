@@ -2696,7 +2696,8 @@ describe("media MCP: playing what is on the shelf", () => {
           expect(asks, title).toMatchObject({ result: "which_title", after: null, candidates: [{ title: "Glass Orchard" }], message: expect.stringContaining("Ask which they mean"), next: "media_diagnose_and_fix" })
         }
         expect(changed).toEqual([])
-        expect(await done(mod.mediaDiagnoseAndFix({ tmdb_id: 3001, kind: "movie", action: "report_only" }))).toMatchObject({ result: "reported", before: { request: { title: "Glass Orchard" } } })
+        await done(mod.mediaDiagnoseAndFix({ tmdb_id: 3001, kind: "movie", action: "rescan" }))
+        expect(changed).toEqual([expect.stringMatching(/^POST http:\/\/radarr\/.*\/command$/u)])
       } finally { vi.useRealTimers() }
     })
 
