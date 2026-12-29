@@ -1235,7 +1235,7 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
-      it("always offers what was requested, and what has the word as written, however many are here", async () => {
+      it("keeps a place for what was requested, and what has the word as written, however many are here", async () => {
         const many = (n: number) => Array.from({ length: n }, (_, i) => film(20 + i, `Spider-Man: Part ${String.fromCharCode(65 + i)}`, true))
         const both = async () => [(await play({ title: "Spiderman" })).candidates, (await mod.mediaRequestStatus({ title: "Spiderman" })).library_matches].map((l: any[]) => {
           expect(l.length).toBeLessThanOrEqual(10)
@@ -1251,6 +1251,34 @@ describe("media MCP: playing what is on the shelf", () => {
         films = many(3)
         const dew = asked(42, "Spider-Man: Dew"), elm = asked(43, "Spider-Man: Elm")
         for (requests of [[dew, elm], [elm, dew]]) for (const names of await both()) expect(names).toEqual(expect.arrayContaining(["Spider-Man: Dew", "Spider-Man: Elm"]))
+      })
+
+      it.each([
+        ["Spiderman", "Spider-Man", "Spider-Man: Homecoming", ["Spiderman"]], ["Together", "To Get Her", "To Get Her Back", ["Together"]],
+        ["Spiderman", "Spider-Man", "Spiderman Returns", []], ["PaperMoth", "Paper Moth", "Papermoth Returns", []],
+      ])("%s offers %s when %s was requested, whatever else that is called", async (title, whole, longer, others) => {
+        shows = []; films = [film(4, whole, true), film(5, longer, true, called(...others))]; requests = [asked(5, longer)]
+        const plays = await play({ title }), status = await mod.mediaRequestStatus({ title })
+        expect(plays).toMatchObject({ playable: false, reason: "which_title" })
+        expect(status.found).toBe(false)
+        for (const list of [plays.candidates, status.library_matches]) expect(list.map((c: any) => c.title).sort()).toEqual([whole, longer].sort())
+      })
+
+      it("gives no title two places, and one with the word as written goes before those only spaced like it", async () => {
+        const names = async (title: string) => [(await play({ title })).candidates, (await mod.mediaRequestStatus({ title })).library_matches].map((l: any[]) => l.map((c) => c.title))
+        shows = []; films = [film(4, "Spider-Man: Ash", true, called("Spiderman")), film(5, "Spiderman Returns", true)]
+        requests = [asked(4, "Spider-Man: Ash"), asked(6, "Spider-Man: Far Off"), asked(7, "Spider-Man: Homecoming")]
+        for (const list of await names("Spiderman")) expect(list.sort()).toEqual(["Spider-Man: Ash", "Spider-Man: Far Off", "Spider-Man: Homecoming", "Spiderman Returns"])
+        films = [film(4, "Spider-Man", true)]
+        const others = ["A", "B", "C"].map((x, i) => asked(10 + i, `Spider-Man: ${x}`)), back = asked(20, "Spiderman Returns")
+        for (requests of [[...others, back], [back, ...others]]) for (const list of await names("Spiderman")) expect(list).toEqual(expect.arrayContaining(["Spider-Man", "Spiderman Returns"]))
+      })
+
+      it("keeps a title of that name before those that only mention the word", async () => {
+        shows = []; requests = [asked(5, "To Get Her Back")]
+        films = [film(4, "To Get Her Home", true, called("Together")), film(5, "To Get Her Back", true), ...Array.from({ length: 12 }, (_, i) => film(20 + i, `Quiet Field ${i}`, true, { overview: "They grow up together." }))]
+        const plays = await play({ title: "Together" }), status = await mod.mediaRequestStatus({ title: "Together" })
+        for (const list of [plays.candidates, status.library_matches]) expect(list.map((c: any) => c.title)).toEqual(expect.arrayContaining(["To Get Her Home", "To Get Her Back"]))
       })
 
       it("lists each title once", async () => {

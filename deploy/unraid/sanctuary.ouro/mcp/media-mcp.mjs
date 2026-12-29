@@ -1843,6 +1843,15 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const said = [{ title: a.title }, ...allShorter(a.title).filter((x) => !x.unsure)]
     const saidAs = (names, it) => names.some((n) => said.some((x) => (!x.episode || it.kind === "series") && (!x.year || yearFits(it, x.year)) && sameName(x.title, n, true)))
     const alsoCalled = async () => (await library()).filter((c) => (!a.kind || c.kind === a.kind) && c.otherTitles && saidAs(c.otherTitles, c))
+    // What is here under the whole name they said, however it's spaced: Spider-Man, for "Spiderman". A longer title is never taken for it.
+    const wholeHere = once(async () => (await library().catch(() => [])).filter((c) => (!a.kind || c.kind === a.kind) && saidAs([c.title], c)).map(({ overview, ...c }) => ({ ...c, match: matchKind(a.title, c.title) ?? "fuzzy" })))
+    const add = (list, here = false) => {
+      for (const c of list) {
+        if (passed.some((p) => candidateKey(p) === candidateKey(c) || (c.tmdb_id && sameTmdb(p, c)))) continue
+        passed.push(c)
+        if (here) passed.here.push(c)
+      }
+    }
     // The best fits are tried first, so the others never crowd one out: its own name, the other name Radarr or Sonarr lists,
     // their words, only letters or a misspelling, and last those whose names don't fit.
     passed.unlike = []
@@ -1851,7 +1860,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     passed.wholly = (c) => Boolean(c.title) && !loose([c.title])
     const theirName = (r) => isNamed(namesOf(r)) || called(r) || saidAs(spelledAs(r), { kind: kindOf(r), year: releasedIn(r) })
     const listing = results.some((r) => r.mediaInfo && ofKind(r)) ? await alsoCalled().catch(() => []) : []
-    const misfit = (r) => (theirName(r) ? 0 : listing.some((c) => same(r, c)) ? 1 : !fits(r) ? 4 : loose(spelledAs(r)) ? 3 : 2)
+    const misfit = (r) => (theirName(r) ? 0 : listing.some((c) => same(r, c)) ? 1 : !fits(r) ? 5 : loose(spelledAs(r)) ? 4 : onlySpaced(spelledAs(r)) ? 3 : 2)
     // Only titles Jellyseerr already knows about can have a request behind them.
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y) || misfit(x) - misfit(y))) {
       const kind = kindOf(pick)
@@ -1868,18 +1877,14 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       const unlike = !fits(pick) && !(nearer && listed) && !isCalled
       // A title that only has the words isn't the one when they are another title's own other name.
       const rivals = theirName(pick) || (nearer && listed) ? [] : listing.filter((c) => !same(pick, c))
-      const aside = unsure || guessed || unlike || rivals.length || (!listed && nearer.length) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
+      const whole = theirName(pick) ? [] : (await wholeHere()).filter((c) => !same(pick, c))
+      const aside = unsure || guessed || unlike || rivals.length || whole.length || (!listed && nearer.length) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
       // An id says which one they mean, so a name that doesn't fit has nothing to add.
       if ((aside && passed.length - passed.here.length >= 3) || (unlike && a.tmdb_id)) continue
       // What is here under the whole name comes first: Spider-Man, before what was requested.
-      if (aside && (spaced || unlike)) {
-        for (const c of [...(spaced ? await nearest() : []), ...await respaced()]) {
-          if (same(pick, c) || passed.some((p) => candidateKey(p) === candidateKey(c) || (c.tmdb_id && sameTmdb(p, c)))) continue
-          passed.push(c)
-          passed.here.push(c)
-        }
-      }
-      if (aside && (rivals.length || !fits(pick))) passed.push(...listing.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
+      if (aside) add(whole, true)
+      if (aside && (spaced || unlike)) add([...(spaced ? await nearest() : []), ...await respaced()].filter((c) => !same(pick, c)), true)
+      if (aside && (rivals.length || !fits(pick))) add(listing.filter((c) => !same(pick, c)).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
       const found = await findExistingRequest(pick.id, kind, false, SHORTER_SEARCH_MS)
       if (aside) {
         // Sonarr can have it without a TMDB number, and then the two are offered as one.
@@ -1936,8 +1941,12 @@ const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
 function withPassed(near, passed) {
   // Those only here take the places that are left, after a title of that whole name: one that was requested is never crowded out.
   const here = passed.here ?? [], whole = here.filter((c) => passed.whole(c)).slice(0, 2), asked = passed.filter((p) => !here.includes(p))
-  const kept = withIds(near, passed).slice(0, Math.max(0, 10 - asked.length - whole.length))
-  const spare = here.filter((c) => !whole.includes(c) && !kept.some((k) => sameTmdb(k, c))).slice(0, Math.max(0, 10 - asked.length - whole.length - kept.length))
+  // Titles that only mention the words in their description come last of all.
+  const all = withIds(near, passed), room = (...lists) => Math.max(0, 10 - lists.flat().length)
+  const fitting = all.filter((c) => c.match !== "subject").slice(0, room(asked, whole))
+  const spare = here.filter((c) => !whole.includes(c) && !fitting.some((k) => sameTmdb(k, c))).slice(0, room(asked, whole, fitting))
+  const about = all.filter((c) => c.match === "subject").slice(0, room(asked, whole, fitting, spare))
+  const kept = all.filter((c) => fitting.includes(c) || about.includes(c))
   const shown = passed.filter((p) => asked.includes(p) || whole.includes(p) || spare.includes(p))
   // One set aside whose name has their words comes before one here that only has the letters.
   const rest = shown.filter((p) => !kept.some((c) => sameTmdb(c, p))), sure = (c) => !passed.wholly || passed.wholly(c)
