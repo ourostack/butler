@@ -1232,6 +1232,37 @@ describe("media MCP: playing what is on the shelf", () => {
         "pilot of Coper Lane", "season opener of Copper Lane", "Copper Lane miniseries", "Copper Lane Christmas special", "the original Copper Lane", "Copper Lane 4k", "Copper Lane in Italian", "[NONE] Copper Lane [BD 1080p][x265]",
         "watch the pilot of Copper Lane", "Copper Lane from the start", "episodio pilota di Copper Lane"]
 
+      it.each(["Misty Christmas special", "Mistyy Christmas special"])("finds the one-word title in %s", async (query) => {
+        shows = [show(1, "Misty", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Misty" })]))
+        expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title: "Misty" })] })
+      })
+
+      it.each(["pilot of Birc Point", "Birc Point Christmas special"])("finds a short-word slip in %s", async (query) => {
+        shows = [show(1, "Birch Point", 2), show(2, "Point Christmas", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Birch Point" })]))
+        expect((await play({ title: query })).candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Birch Point" })]))
+      })
+
+      it("finds a Jellyfin name different from the tracked name inside extra words", async () => {
+        shows = [show(1, "Silver Meadow", 2)]; onJellyfin = [inJellyfin("j1", "Series", "Birch Point", 1001)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query: "Birch Point Christmas special" })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ tmdb_id: 1001 })]))
+        expect(await play({ title: "Birch Point Christmas special" })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ tmdb_id: 1001 })] })
+      })
+
+      it("keeps both Jellyfin titles already listed when subsequent title searches time out", async () => {
+        onJellyfin = [inJellyfin("j1", "Series", "Birch Point", 1001), inJellyfin("j2", "Series", "Point Christmas", 1002)]; seerrNeedsWords = true
+        const answers = fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => {
+          const u = new URL(url)
+          if (u.host === "jellyfin" && ["Birch Point", "Point Christmas"].includes(u.searchParams.get("searchTerm") ?? "")) return Promise.reject(new Error("timed out"))
+          return answers(url, init)
+        })
+        const result = await mod.mediaSearch({ query: "Birch Point Christmas special" })
+        expect(result.library_matches.map((c: any) => c.title).sort()).toEqual(["Birch Point", "Point Christmas"])
+        expect(result.notes).toEqual(expect.arrayContaining([expect.stringContaining("jellyfin_unavailable")]))
+      })
+
       it("a name that is a number isn't only a year", async () => {
         shows = [show(1, "1931", 2)]
         expect(await play({ title: "pilot of 1931" })).toMatchObject({ reason: "which_title", candidates: [{ title: "1931" }] })
