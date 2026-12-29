@@ -96,7 +96,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
     it("status names the film and the shorter library show", async () => {
       const result = await mod.mediaRequestStatus({ title: "Kite Wars" })
-      expect(result.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind", in_library: null, not_in_library: null })]))
+      expect(result.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind", in_library: false, not_in_library: true })]))
       expect(result.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
       expect(changed).toEqual([])
     })
@@ -170,6 +170,126 @@ describe("media MCP: playing what is on the shelf", () => {
       expect((await mod.mediaRequestStatus({ title: "Kite Wars" })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
       expect((await mod.mediaSearch({ query: "Kite Wars" })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
       expect(changed).toEqual([])
+    })
+
+    // What each tool offers, by title.
+    const offered = async (title: string) => {
+      const status = await mod.mediaRequestStatus({ title }), playing = await play({ title })
+      expect(changed).toEqual([])
+      return { status: [...(status.library_matches ?? []), ...(status.lookup_candidates ?? [])].map((c: any) => c.title), play: (playing.candidates ?? []).map((c: any) => c.title), said: { status, playing } }
+    }
+    const catalogued = (id: number, title: string, over = {}) => ({ id, mediaType: "movie", title, ...over })
+
+    it("offers a title on the shelf once, though a number is missing on one side", async () => {
+      shows = []
+      onJellyfin = [inJellyfin("j1", "Movie", "Kite Wars: The Long Wind")]
+      for (const list of Object.values(await offered("Kite Wars")).slice(0, 2)) expect(list).toEqual(["Kite Wars: The Long Wind"])
+      onJellyfin = []
+      shows = [show(1, "Kite Wars: The Deep Wind", 2, { tmdbId: undefined })]
+      alsoFound = [{ id: 4005, mediaType: "tv", name: "Kite Wars: The Deep Wind", mediaInfo: { tvdbId: 2001 } }]
+      for (const list of Object.values(await offered("Kite Wars")).slice(0, 2)) expect(list).toEqual(["Kite Wars: The Deep Wind"])
+    })
+
+    it("offers two films of one name from different years as two", async () => {
+      shows = []
+      onJellyfin = [inJellyfin("j1", "Movie", "Kite Wars: The Long Wind", undefined, 1, 1990)]
+      alsoFound = [catalogued(4000, "Kite Wars: The Long Wind", { releaseDate: "2024-01-01" })]
+      const { status, play: playing } = await offered("Kite Wars")
+      for (const list of [status, playing]) expect(list).toEqual(["Kite Wars: The Long Wind", "Kite Wars: The Long Wind"])
+    })
+
+    it("search names each title once and adds none that lacks the words", async () => {
+      const copper = { id: 4010, mediaType: "tv", name: "Copper Lane" }, harbour = { id: 4011, mediaType: "tv", name: "Harbour Lane" }
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        const u = new URL(url), asked = u.searchParams.get("query")
+        if (u.host !== "seerr" || u.pathname !== "/api/v1/search") return answers(url, init)
+        return json({ results: asked === "Watch Copper Lane" ? [copper, harbour] : asked === "Copper Lane" ? [copper] : [] })
+      })
+      for (const tracked of [[show(1, "Copper Lane", 2, { tmdbId: 4010 })], []]) {
+        shows = tracked
+        const result = await mod.mediaSearch({ query: "Watch Copper Lane season 1" })
+        expect(result.items.map((i: any) => i.title)).toEqual(["Copper Lane"])
+        expect(result.matched).toBe(1)
+      }
+    })
+
+    it("adds nothing beside a title here that has the whole name", async () => {
+      shows = [show(1, "The Last Harbour", 2), show(2, "New Kite", 2)]
+      alsoFound = [{ id: 1001, mediaType: "tv", name: "The Last Harbour" }, catalogued(4020, "Pearl Harbour"), catalogued(4021, "Red Kite")]
+      for (const title of ["The Last Harbour tv show", "all episodes of New Kite"]) {
+        const { status, play: playing } = await offered(title)
+        for (const list of [status, playing]) for (const other of ["Pearl Harbour", "Red Kite"]) expect(list).not.toContain(other)
+      }
+    })
+
+    it.each(["all episodes of Kite Wars", "watch Kite Wars"])("%s names the film and the shorter show", async (title) => {
+      const { status, play: playing } = await offered(title)
+      for (const list of [status, playing]) expect(list).toEqual(expect.arrayContaining(["Kite", "Kite Wars: The Long Wind"]))
+    })
+
+    it("offers titles that have the words as words, not as letters inside others", async () => {
+      shows = [show(1, "Teddy", 2)]
+      alsoFound = ["United", "Committed", "Wanted Men", "Ted Again"].map((title, i) => catalogued(4030 + i, title))
+      const { status, play: playing } = await offered("Ted")
+      for (const list of [status, playing]) expect(list).toEqual(["Teddy", "Ted Again"])
+    })
+
+    it("says which are requested, and what is known of the library", async () => {
+      shows = []
+      alsoFound = []
+      requests = ["One", "Two", "Three", "Four", "Five"].map((part, i) => ({ id: 20 + i, type: "movie", title: `Kite Wars: Part ${part}`, media: { tmdbId: 4040 + i } }))
+      const { said } = await offered("Kite Wars")
+      for (const c of [...said.status.library_matches, ...said.status.lookup_candidates, ...said.playing.candidates]) expect(c.match === "request" || c.request_state).toBeTruthy()
+      requests = []
+      shows = [show(1, "Kite", 2)]
+      alsoFound = [catalogued(4000, "Kite Wars: The Long Wind")]
+      expect((await play({ title: "Kite Wars" })).note).toContain("weren't found in the library")
+      down = ["radarr"]
+      expect((await play({ title: "Kite Wars" })).note).toContain("couldn't be read")
+      const status = await mod.mediaRequestStatus({ title: "Kite Wars" })
+      expect(status.note).toContain("couldn't be read")
+      expect(status.lookup_candidates).toEqual([expect.objectContaining({ title: "Kite Wars: The Long Wind", in_library: null, not_in_library: null })])
+    })
+
+    it("names a show of the very name when a season is said", async () => {
+      const exact = { id: 4050, mediaType: "tv", name: "Kite Wars" }
+      for (const found of [[exact], [exact, ...alsoFound]]) {
+        alsoFound = found
+        const { status, play: playing } = await offered("Kite Wars season 1")
+        for (const list of [status, playing]) expect(list).toEqual(expect.arrayContaining(found.map((r: any) => r.title ?? r.name)))
+        expect((await mod.mediaSearch({ query: "Kite Wars season 1" })).items).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars" })]))
+      }
+    })
+
+    it("names what isn't here beside a library title that has the words, with a season or a year", async () => {
+      shows = [show(1, "Kite Wars: The Short Wind", 2, { year: 2010 })]
+      alsoFound = [{ id: 4060, mediaType: "tv", name: "Kite Wars: The Deep Wind" }]
+      const season = await offered("Kite Wars season 1")
+      for (const list of [season.status, season.play]) expect(list).toEqual(expect.arrayContaining(["Kite Wars: The Short Wind", "Kite Wars: The Deep Wind"]))
+      alsoFound = [catalogued(4061, "Kite Wars: The Long Wind", { releaseDate: "2024-05-01" })]
+      const year = await offered("Kite Wars 2024")
+      for (const list of [year.status, year.play]) expect(list).toEqual(expect.arrayContaining(["Kite Wars: The Short Wind", "Kite Wars: The Long Wind"]))
+    })
+
+    it("keeps a place for both the library's titles and the others", async () => {
+      const parts = Array.from({ length: 12 }, (_, i) => `Kite Wars: Part ${i + 1}`)
+      shows = parts.map((title, i) => show(i + 1, title, 2))
+      const many = (await offered("Kite Wars")).play
+      expect(many).toHaveLength(11)
+      expect(many.at(-1)).toBe("Kite Wars: The Long Wind")
+      shows = [show(1, "Kite Wars: The Short Wind", 2)]
+      alsoFound = parts.map((title, i) => catalogued(4070 + i, title))
+      expect((await offered("Kite Wars")).play[0]).toBe("Kite Wars: The Short Wind")
+    })
+
+    it("names a title that has the words in its original name", async () => {
+      alsoFound = [catalogued(4000, "The Long Wind", { originalTitle: "Kite Wars: Vent" })]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => (new URL(url).pathname === "/api/v1/search" ? json({ results: alsoFound }) : answers(url, init)))
+      const { status, play: playing, said } = await offered("Kite Wars")
+      for (const list of [status, playing]) expect(list).toEqual(["Kite", "The Long Wind"])
+      expect(said.playing.candidates[1]).toMatchObject({ original_title: "Kite Wars: Vent" })
     })
 
     it.each(["Elk Hunters", "Moon Harvest", "Misty Mountain", "Kids Again"])("keeps the exact Jellyseerr title %s", async (title) => {
