@@ -1232,10 +1232,23 @@ describe("media MCP: playing what is on the shelf", () => {
         "pilot of Coper Lane", "season opener of Copper Lane", "Copper Lane miniseries", "Copper Lane Christmas special", "the original Copper Lane", "Copper Lane 4k", "Copper Lane in Italian", "[NONE] Copper Lane [BD 1080p][x265]",
         "watch the pilot of Copper Lane", "Copper Lane from the start", "episodio pilota di Copper Lane"]
 
-      it.each([["Misty Christmas special", "Misty"], ["Mistyy Christmas special", "Misty"], ["episodio pilota di Misty", "Misty"], ["Kite Christmas special", "Kite"], ["Ktie Christmas special", "Kite"]])("finds the one-word title in %s", async (query, title) => {
+      it.each([["Misty Christmas special", "Misty"], ["Mistyy Christmas special", "Misty"], ["episodio pilota di Misty", "Misty"], ["Kite Christmas special", "Kite"], ["Ktie Christmas special", "Kite"], ["Elk Christmas special", "Elk"], ["Christmas special of Elk", "Elk"]])("finds the one-word title in %s", async (query, title) => {
         shows = [show(1, title, 2)]; seerrNeedsWords = true
         expect((await mod.mediaSearch({ query })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title })]))
         expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
+      })
+
+      it.each([["some Christmas comedies", "Home"], ["Christmas comedies like that", "Them"], ["Christmas comedies for her", "Her"], ["Christmas elf comedies", "Elk"], ["the live Christmas comedies", "They Live"]])("doesn't take %s for the title %s", async (query, title) => {
+        shows = [show(1, title, 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query })).library_matches).toEqual([])
+      })
+
+      it("compares a large shelf only where a name fits", async () => {
+        const tracked = Object.assign(Array.from({ length: 1500 }, (_, i) => ({ kind: "movie", title: `Quiet Harbor ${i}`, year: 2000, tmdb_id: i + 1 })), { notes: [] })
+        let read = 0
+        const shelf = Array.from({ length: 1500 }, (_, i) => ({ Type: "Movie", Id: `j${i}`, Name: `Amber Field ${i}`, get ProviderIds() { read += 1; return {} } }))
+        expect((await mod.findLibraryCandidates("Amber Field 7", "any", tracked, { shelf })).map((c: any) => c.title)).toContain("Amber Field 7")
+        expect(read).toBeLessThan(150)
       })
 
       it.each(["pilot of Birc Point", "Birc Point Christmas special"])("finds a short-word slip in %s", async (query) => {

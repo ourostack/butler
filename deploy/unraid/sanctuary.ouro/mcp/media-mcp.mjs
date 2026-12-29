@@ -369,8 +369,9 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
     try {
       const ask = async (query) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS,
         query: { IncludeItemTypes: kind === "series" ? "Series" : kind === "movie" ? "Movie" : "Series,Movie", Recursive: true, Fields: "ProviderIds", ...query } }))?.Items ?? []
-      let shelf = knownShelf ?? await ask({ searchTerm: term, Limit: 25 })
       const fits = (j) => matchKind(term, j.Name)
+      // Each is compared with every title here, so the whole shelf would take minutes on a large one.
+      let shelf = knownShelf?.filter(fits) ?? await ask({ searchTerm: term, Limit: 25 })
       if (!knownShelf && !shelf.some(fits) && !tracked.some((i) => matchKind(term, i.title) === "exact")) {
         // Its search did answer, so a slow read of the rest leaves only misspellings unchecked.
         shelf = await jellyfinShelf(tracked, ask).then((all) => all.filter(fits), (e) => { notes.push(`jellyfin_spelling_unchecked: Jellyfin has nothing under this title as it is spelled, and its other titles couldn't be read for a close one (${e.message}).`); return [] })
@@ -721,11 +722,16 @@ function withoutTalk(text) {
 
 // Titles here whose words are all in what was asked, in order, whatever is around them: "Copper Lane Christmas special".
 // A slip in one word is allowed for, and so is a name without its subtitle.
+// Words anyone uses, which are titles too: "Her", "From", "Home". Alone they aren't taken for one, nor for a slip in another word.
+const EVERYDAY = new Set(`about after again also any anyone anything are back been best but can could did does down even ever every find for from funny get give good got had has have
+  her here him his home how into its just know less let like long look made make many more much need not now off once one only other our out over own play please put really same say see she
+  should show some someone something soon stay such sure take tell than that the their them then there these they thing think this those time too two under until use very wait want was watch
+  way well were what when where which while who why will with would yes yet you your`.split(/\s+/u))
 function titlesWithin(query, items) {
   if (query.length > LONGEST || A_PATH.test(query)) return []
   const said = normalizeTitle(query).split(" ")
   const about = (w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || AROUND.has(w) || JOINERS.has(w) || A_NUMBER.test(w)
-  const slip = (q, t) => q.length >= 3 && t.length >= 4 && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
+  const slip = (q, t) => q.length >= 3 && t.length >= 4 && !about(q) && !EVERYDAY.has(q) && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
   // "Copper Lane: Red Moon" is a title of its own, unless what follows speaks of episodes, a kind or a copy.
   const [, before, after] = /^(.+?):\s+(\S.*)$/u.exec(query) ?? [], ownName = after && !COPY_LAST.test(` ${after}`) && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
   const found = []
@@ -733,7 +739,7 @@ function titlesWithin(query, items) {
     const main = /^(.+?)(?::\s|\s[\u2013\u2014-]\s)/u.exec(item.title ?? "")?.[1]
     for (const name of new Set([bareTitle(item.title), ...(main ? [bareTitle(main)] : [])])) {
       const words = name.split(" ")
-      if ((words.length === 1 && (words[0].length < 4 || said.length === 1)) || words.length > said.length || words.every(about)) continue
+      if ((words.length === 1 && (words[0].length < 3 || said.length === 1 || EVERYDAY.has(words[0]))) || words.length > said.length || words.every(about)) continue
       for (let at = 0; at + words.length <= said.length; at += 1) {
         const here = said.slice(at, at + words.length), exact = here.join(" ") === name, off = [...said.slice(0, at), ...said.slice(at + words.length)]
         if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && (words.length === 1 ? here[0].length >= 4 : here.some((w, n) => w === words[n])))) continue
