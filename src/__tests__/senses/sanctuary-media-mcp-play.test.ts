@@ -1232,13 +1232,13 @@ describe("media MCP: playing what is on the shelf", () => {
         "pilot of Coper Lane", "season opener of Copper Lane", "Copper Lane miniseries", "Copper Lane Christmas special", "the original Copper Lane", "Copper Lane 4k", "Copper Lane in Italian", "[NONE] Copper Lane [BD 1080p][x265]",
         "watch the pilot of Copper Lane", "Copper Lane from the start", "episodio pilota di Copper Lane"]
 
-      it.each([["Misty Christmas special", "Misty"], ["Mistyy Christmas special", "Misty"], ["episodio pilota di Misty", "Misty"], ["Kite Christmas special", "Kite"], ["Ktie Christmas special", "Kite"], ["Elk Christmas special", "Elk"], ["Christmas special of Elk", "Elk"]])("finds the one-word title in %s", async (query, title) => {
+      it.each([["Misty Christmas special", "Misty"], ["Mistyy Christmas special", "Misty"], ["episodio pilota di Misty", "Misty"], ["Kite Christmas special", "Kite"], ["Ktie Christmas special", "Kite"], ["Elk Christmas special", "Elk"], ["Christmas special of Elk", "Elk"], ["Misty Christmas special 2024", "Misty"], ["show me the Misty Christmas special", "Misty"]])("finds the one-word title in %s", async (query, title) => {
         shows = [show(1, title, 2)]; seerrNeedsWords = true
         expect((await mod.mediaSearch({ query })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title })]))
         expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
       })
 
-      it.each([["some Christmas comedies", "Home"], ["Christmas comedies like that", "Them"], ["Christmas comedies for her", "Her"], ["Christmas elf comedies", "Elk"], ["the live Christmas comedies", "They Live"]])("doesn't take %s for the title %s", async (query, title) => {
+      it.each([["some Christmas comedies", "Home"], ["Christmas comedies like that", "Them"], ["Christmas comedies for her", "Her"], ["Christmas elf comedies", "Elk"], ["the live Christmas comedies", "They Live"], ["Christmas comedies for kids", "Kids"], ["Christmas comedy picks", "Packs"], ["Copper Lane: Red Moon", "Moon"], ["Copper Lane: Red Blue Moon", "Blue Moon"]])("doesn't take %s for the title %s", async (query, title) => {
         shows = [show(1, title, 2)]; seerrNeedsWords = true
         expect((await mod.mediaSearch({ query })).library_matches).toEqual([])
       })
@@ -1272,6 +1272,12 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await play({ title: "Birch Point Christmas special" })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ tmdb_id: 1001 })] })
       })
 
+      it.each([[["Birch Point", "Birch Points"]], [["Birch Points", "Birch Point"]]])("keeps the Jellyfin name that was said when two items share an id: %j", async (names) => {
+        shows = [show(1, "Silver Meadow", 2)]; seerrNeedsWords = true
+        onJellyfin = names.map((name) => inJellyfin(name, "Series", name, 1001))
+        expect((await mod.mediaSearch({ query: "Birch Point Christmas special" })).library_matches).toEqual([expect.objectContaining({ tmdb_id: 1001, jellyfin_id: "Birch Point" })])
+      })
+
       it("ranks misspelled Jellyfin names by the names that matched", async () => {
         shows = [show(1, "Very Long Different Name", 2), show(2, "Moth", 2)]
         onJellyfin = [inJellyfin("j1", "Series", "Birch Point", 1001), inJellyfin("j2", "Series", "Burch Count", 1002)]
@@ -1283,7 +1289,7 @@ describe("media MCP: playing what is on the shelf", () => {
         const answers = fetch
         vi.stubGlobal("fetch", (url: string, init: any) => {
           const u = new URL(url)
-          if (u.host === "jellyfin" && ["Birch Point", "Point Christmas"].includes(u.searchParams.get("searchTerm") ?? "")) return Promise.reject(new Error("timed out"))
+          if (u.host === "jellyfin" && ["Birch Point", "Point Christmas"].includes(u.searchParams.get("searchTerm") ?? "")) { fetched.push(url); return Promise.reject(new Error("timed out")) }
           return answers(url, init)
         })
         const result = await mod.mediaSearch({ query: "Birch Point Christmas special" })

@@ -292,6 +292,9 @@ function onlySlips(said, title) {
   })
 }
 
+// Below zero when x is nearer to what was asked than y. Both have to match it.
+const nearness = (term, x, y) => MATCH_RANK[matchKind(term, x)] - MATCH_RANK[matchKind(term, y)] || apart(term, x) - apart(term, y)
+
 function rankCandidates(term, items, aliases = new Map()) {
   return items
     .map((c) => {
@@ -386,11 +389,17 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
         const named = (i) => bareTitle(i.title) === bareTitle(j.Name) && !(tmdb && i.tmdb_id) && !(tvdb && i.tvdb_id) && sameYear(i.year, j.ProductionYear)
         const twin = items.find((i) => i.kind === k && sameId(i)) ?? items.find((i) => i.kind === k && named(i))
         if (twin) {
-          Object.assign(twin, { in_jellyfin: true, jellyfin_id: j.Id ?? null })
-          if (fits(j)) aliases.set(twin, j.Name)
+          // Two of its items can share an id: the one whose name is nearest to what was asked is the one meant.
+          const nearer = fits(j) && (!aliases.has(twin) || nearness(term, j.Name, aliases.get(twin)) < 0)
+          if (nearer || !aliases.has(twin)) Object.assign(twin, { in_jellyfin: true, jellyfin_id: j.Id ?? null })
+          if (nearer) aliases.set(twin, j.Name)
         }
-        else items.push({ kind: k, source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
-          tmdb_id: tmdb, tvdb_id: tvdb, in_library: true, in_jellyfin: true, has_file: true })
+        else {
+          const own = { kind: k, source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
+            tmdb_id: tmdb, tvdb_id: tvdb, in_library: true, in_jellyfin: true, has_file: true }
+          items.push(own)
+          if (fits(j)) aliases.set(own, j.Name)
+        }
       }
     } catch (e) {
       notes.push(`jellyfin_unavailable: ${/ returned \d/u.test(e.message) ? "Jellyfin answered with an error to" : "Jellyfin didn't answer"} the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
@@ -734,6 +743,8 @@ function titlesWithin(query, items) {
   const slip = (q, t) => q.length >= 3 && t.length >= 4 && !about(q) && !EVERYDAY.has(q) && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
   // "Copper Lane: Red Moon" is a title of its own, unless what follows speaks of episodes, a kind or a copy.
   const [, before, after] = /^(.+?):\s+(\S.*)$/u.exec(query) ?? [], ownName = after && !COPY_LAST.test(` ${after}`) && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
+  // One word is taken for a title only where a title stands, first or after "of": "Christmas comedies for kids" isn't about Kids. A slip in it needs talk of episodes or a kind too.
+  const stands = (at) => /^(?:of|di|de|del|du|von|called|named)$/u.test(said[at - 1] ?? "") || said.slice(0, at).every((w) => w.length < 3 || about(w) || EVERYDAY.has(w))
   const found = []
   for (const item of items) {
     const main = /^(.+?)(?::\s|\s[\u2013\u2014-]\s)/u.exec(item.title ?? "")?.[1]
@@ -743,8 +754,9 @@ function titlesWithin(query, items) {
       for (let at = 0; at + words.length <= said.length; at += 1) {
         const here = said.slice(at, at + words.length), exact = here.join(" ") === name, off = [...said.slice(0, at), ...said.slice(at + words.length)]
         if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && (words.length === 1 ? here[0].length >= 4 : here.some((w, n) => w === words[n])))) continue
-        if (words.length === 1 && off.some((w) => /^(?:19|20)\d\d$/u.test(w)) && off.some((w) => !about(w))) continue
-        if (ownName && at + words.length === ownName) continue
+        if (words.length === 1 && (!stands(at) || (!exact && !off.some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w))))) continue
+        if (words.length === 1 && /^(?:19|20)\d\d$/u.test(said[at + 1] ?? "") && off.some((w) => !about(w))) continue // "Harbour 2049" is a name of its own
+        if (ownName && (at + words.length <= ownName || (at >= ownName && words.length < said.length - ownName))) continue
         if (/^(?:\d{1,3}|ii|iii|iv|v|vi)$/u.test(said[at + words.length] ?? "")) continue // "Tin Compass 2" is another film
         const kind = off.find((w) => ABOUT_KIND.has(w) && !/^(?:tv|television)$/u.test(w)), episode = off.some((w) => /^(?:seasons?|episodes?|eps?|pilot|finale|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w))
         if (kind && item.kind !== (/^(?:film|movie)/u.test(kind) ? "movie" : "series")) continue
