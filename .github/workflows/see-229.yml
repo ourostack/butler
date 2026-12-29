@@ -1,0 +1,27 @@
+name: see-229
+on:
+  push:
+    branches: [probe/see-229]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [books hardcover, books softcover, films x]
+        v: [148, 177]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          set -- ${{ matrix.what }}
+          if [ "$1" = books ]; then bash see229/up.sh ${{ matrix.v }} prowlarr qbit; else bash see229/up.sh ${{ matrix.v }} sonarr radarr prowlarr qbit; fi
+      - timeout-minutes: 45
+        run: |
+          set -o pipefail; set -- ${{ matrix.what }}
+          cat /srv/see/out/which-copy.txt
+          sudo -E env "PATH=$PATH" node see229/$1.mjs $2 2>&1 | tee /srv/see/out/look.txt
