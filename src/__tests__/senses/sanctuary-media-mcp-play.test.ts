@@ -1916,6 +1916,42 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title: "Paper Lantern S01E02", tmdb_id: 1001 })).not.toHaveProperty("notes")
     })
 
+    it.each([
+      "latest episode of Copper Lane", "last season of Copper Lane", "first and second season of Copper Lane",
+      "second to last episode of Copper Lane", "Copper.Lane.Season.1.1080p", "Copper Lane first season",
+      "Copper Lane last episode", "Copper Lane season finale", "new episode of Copper Lane",
+      "latest Copper Lane episode", "[NONE] Copper Lane - 03", "Copper Lane S01E02", "Copper Lane",
+    ])("rescans the identified show for %s", async (title) => {
+      shows = [show(1, "Copper Lane", 2)]
+      const commands: any[] = []
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        if (url.includes("/command") && init.method === "POST") commands.push(JSON.parse(init.body))
+        return answers(url, init)
+      })
+      vi.useFakeTimers()
+      try {
+        const fixing = mod.mediaDiagnoseAndFix({ title, tmdb_id: 1001, action: "rescan" })
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(await fixing).toMatchObject({ title: "Copper Lane", result: "queued_for_search" })
+        expect(commands).toEqual([{ name: "SeriesSearch", seriesId: 1 }])
+      } finally { vi.useRealTimers() }
+    })
+
+    it("does not change another show for an uncertain latest-episode reading", async () => {
+      shows = [show(1, "Copper Lane", 2), show(2, "Copper Hill", 2)]
+      expect(await mod.mediaDiagnoseAndFix({ title: "latest Copper Lane episode", tmdb_id: 1002, action: "rescan" })).toMatchObject({ result: "which_title", title: "Copper Hill" })
+      shows = [show(1, "Copper Lane", 2), show(2, "Latest Copper Lane", 2)]
+      expect(await mod.mediaDiagnoseAndFix({ title: "latest Copper Lane episode", tmdb_id: 1001, action: "rescan" })).toMatchObject({ result: "which_title", title: "Copper Lane" })
+      shows = [show(1, "Copper Lane", 2)]
+      alsoFound = [{ id: 1002, mediaType: "tv", name: "Latest Copper Lane" }]
+      expect(await mod.mediaDiagnoseAndFix({ title: "latest Copper Lane episode", tmdb_id: 1001, action: "rescan" })).toMatchObject({ result: "which_title", title: "Copper Lane" })
+      alsoFound = []
+      down = ["seerr"]
+      expect(await mod.mediaDiagnoseAndFix({ title: "latest Copper Lane episode", tmdb_id: 1001, action: "rescan" })).toMatchObject({ result: "which_title", title: "Copper Lane" })
+      expect(changed).toEqual([])
+    })
+
     it.each(["latest episode of Kite", "Kite last episode", "Kite season finale", "last season of Kite", "Kite S01E02", "[NONE] Kite - 03"])("asks which to play when %s is a show here, and the id is another's", async (title) => {
       for (const only of ["sonarr", "jellyfin"]) {
         shows = [show(1, "Paper Lantern", 2), ...(only === "sonarr" ? [show(2, "Kite", 2)] : [])]
