@@ -488,12 +488,19 @@ describe("media MCP: playing what is on the shelf", () => {
       ["two of the very same name", [show(1, "Orbit", 1), show(2, "Orbit", 1)], ["Orbit"], [[1002, "Orbit"]]],
       ["one Sonarr has no TMDB number for", [show(1, "Harbour Doctor (1963)", 1, { tmdbId: undefined }), show(2, "Harbour Doctor (2005)", 1)], ["Harbour Doctor"], [[1001, "Harbour Doctor"], [1002, "Harbour Doctor"]]],
       ["one with the words apart, in another order", [show(1, "Harbour Doctor", 1), show(2, "Doc of Old Harbour", 1)], ["Harbour Doc"], []],
+      ["one with the words together and one with them apart", [show(1, "Old Red Kite", 1), show(2, "Red Amber Kite", 1)], ["Red Kite"], []],
+      ["one that begins with the words and one with them apart", [show(1, "Red Kite Returns", 1), show(2, "Red Amber Kite", 1)], ["Red Kite"], []],
       ["vol. and volume", [show(1, "Slate Volume 1: Dawn", 1), show(2, "Watch Slate Vol. 1", 1)], ["Slate Vol 1", "Slate Volume 1"], []],
     ] as [string, any[], string[], [number, string][]][])("asks between %s", async (_, here, titles, found) => {
       shows = here
       alsoFound = found.map(([id, name]) => ({ id, mediaType: "tv", name }))
-      for (const title of titles) {
-        for (const answer of [...await each(title), await mod.mediaQueue({ kind: "series", title })]) expect(answer).toMatchObject({ result: "ambiguous", candidates: both(...here.map((s) => s.title)) })
+      for (let i = 0; i < 2; i++, shows.reverse()) {
+        for (const title of titles) {
+          for (const answer of [...await each(title), await mod.mediaQueue({ kind: "series", title })]) {
+            expect(answer).toMatchObject({ result: "ambiguous" })
+            expect(answer.candidates.map((c: any) => c.service_id)).toEqual(expect.arrayContaining(here.map((s) => s.id)))
+          }
+        }
       }
       expect(changed).toEqual([])
     })
@@ -513,7 +520,7 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(changed).toEqual([])
     })
 
-    it.each([["Watch Slate Cove", "Watch Slate Cove"], ["Slate Cove Pilot", "Slate Cove Pilot"], ["Slate Cove Pil", "Slate Cove Pilot"], ["Watch Slate", "Watch Slate Cove"], ["Copper", "Copper Lane"]])("%s still goes straight to %s", async (title, here) => {
+    it.each([["Watch Slate Cove", "Watch Slate Cove"], ["Slate Cove Pilot", "Slate Cove Pilot"], ["Slate Cove Pil", "Slate Cove Pilot"], ["Watch Slate", "Watch Slate Cove"], ["Copper", "Copper Lane"], ["Watch Cove", "Watch Slate Cove"]])("%s still goes straight to %s", async (title, here) => {
       const [search, fill] = await each(title)
       expect(search).toMatchObject({ result: "search_started", title: here })
       expect(fill).toMatchObject({ series: here })

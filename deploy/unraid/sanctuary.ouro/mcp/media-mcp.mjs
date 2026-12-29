@@ -2712,9 +2712,10 @@ function namesEpisode(asked, film) {
   return Boolean(onlyEpisode(asked) || NEWEST_BEFORE.test(asked) || NEWEST_AFTER.test(asked) || allShorter(asked).some((x) => x.episode && episodeIn(x.cut)))
 }
 
-// How well a title has the words said: as its exact name, as its name but for a year, country or spacing, as whole words together, or as words apart or inside longer ones.
+// How well a title has the words said: as its exact name, as its name but for a year, country or spacing, as whole words together, as whole words apart, or inside longer ones.
 // "Slate Cove" is part of Slate Cove Pilot, Watch Slate Cove and Watch SlateCove alike: neither its place nor its spacing makes one the title they mean.
-const [IN_WORDS, HAS_WORDS, NAMED_SO, EXACTLY] = [1, 2, 3, 4]
+// One step apart is too close to choose: Red Amber Kite has "Red Kite" as much as Old Red Kite does, and "Harbour Doc" is no more Doc of Old Harbour than Harbour Doctor.
+const [IN_WORDS, WORDS_APART, HAS_WORDS, NAMED_SO, EXACTLY] = [1, 2, 3, 5, 7]
 const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u
 function howNamed(said, title) {
   const [q, t, joined] = [normalizeTitle(said), normalizeTitle(title), unspaced(said)]
@@ -2724,6 +2725,7 @@ function howNamed(said, title) {
   if (UNSPACED_SCRIPT.test(q) && unspaced(title).includes(joined)) return HAS_WORDS
   const words = t.replace(/\bvolume\b/gu, "vol").split(" ") // as unspaced has it
   if (words.some((_, i) => { let run = ""; for (let j = i; j < words.length && run.length < joined.length; j += 1) run += words[j]; return run === joined })) return HAS_WORDS
+  if (q.replace(/\bvolume\b/gu, "vol").split(" ").every((w) => words.includes(w))) return WORDS_APART
   return ["prefix", "token"].includes(matchKind(said, title)) ? IN_WORDS : 0
 }
 
@@ -2749,7 +2751,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
     const farFrom = (c) => Math.abs(normalizeTitle(c.title).length - normalizeTitle(a.title).length)
     const scored = library.map((c) => ({ c, how: howNamed(a.title, c.title) })).filter((x) => x.how)
     const most = Math.max(0, ...scored.map((x) => x.how))
-    const listed = scored.filter((x) => x.how === most).map(({ c: { overview, ...c } }) => ranked.find((r) => r.service_id === c.service_id) ?? { ...c, match: "spacing" })
+    const listed = scored.filter((x) => x.how >= most - 1).map(({ c: { overview, ...c } }) => ranked.find((r) => r.service_id === c.service_id) ?? { ...c, match: "spacing" })
       .sort((x, y) => farFrom(x) - farFrom(y))
     const others = ranked.filter((c) => !listed.includes(c))
     const known = [...listed, ...others].slice(0, 10)
