@@ -494,6 +494,16 @@ describe("media MCP: playing what is on the shelf", () => {
       })
     })
 
+    it("what the library has is still offered when the look without the article fails", async () => {
+      films.push(film(10, "Copper Lane", true)); requests.push(longer(33, "Copper Lane", "movie", 3010))
+      const real = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => !url.includes("/search?") ? real(url, init) : /[?&]query=the\b/iu.test(url) ? new Response(JSON.stringify({ results: [] }), { headers: { "content-type": "application/json" } }) : new Response("{}", { status: 500 }))
+      for (const title of ["the pilot of Copper Lane", "the Copper Lane film"]) {
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ library_matches: expect.arrayContaining([expect.objectContaining({ title: "Copper Lane" })]) })
+      }
+      expect(await play({ title: "the Copper Lane" })).toMatchObject({ playable: true, title: "Copper Lane" })
+    })
+
     it.each([["a person", { id: 91, mediaType: "person", name: "Vive La" }, {}], ["a show, when a film is wanted", { id: 92, mediaType: "tv", name: "Vive la" }, { kind: "movie" }]])("%s of that name doesn't stop the look", async (_, hit, more) => {
       picky([hit])
       expect(await play({ title: "Vive-la", ...more })).toMatchObject({ playable: false, reason: "which_title" })
