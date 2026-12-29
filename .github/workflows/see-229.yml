@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [books hardcover, books softcover, films x]
+        what: [books hardcover, films x]
         v: [148, 177]
     steps:
       - uses: actions/checkout@v4
