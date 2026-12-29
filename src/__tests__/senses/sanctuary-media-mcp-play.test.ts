@@ -1238,7 +1238,7 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it.each(["Copper Lane 1080p", "Copper Lane [1080p]", "Copper.Lane.1080p.WEB-DL", "Copper Lane"])("%s is the title of that name, not another one that is also called that", async (title) => {
-        const drum = asked(1, "Tin Drum"), named = asked(2, "Copper Lane")
+        const drum = asked(1, "Tin Drum"), named = { ...asked(2, "Copper Lane"), media: { tmdbId: 3002 } } // not in Radarr yet
         shows = []; films = [film(1, "Tin Drum", true, called("Copper Lane"))]
         for (requests of [[named, drum], [drum, named], [named]]) {
           expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", title: "Copper Lane" })
