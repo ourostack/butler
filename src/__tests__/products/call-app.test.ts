@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process"
 import * as fs from "node:fs"
 import * as http from "node:http"
 import type { AddressInfo } from "node:net"
@@ -45,6 +46,17 @@ describe("calling a connected app", () => {
     ])
   })
 
+  it("runs as the program his shell calls", async () => {
+    const url = await listen((_, response) => { response.end('{"version":"4"}') })
+    save({ sonarr: { url, apiKey: "hush" } })
+    const run = (...words: string[]) => new Promise((done) => {
+      execFile(process.execPath, [path.resolve(import.meta.dirname, "../../../dist/products/call-app.js"), file, ...words], (error, stdout, stderr) => { done([error?.code ?? 0, stdout, stderr]) })
+    })
+    expect(await run("sonarr", "/api/v3/command", "POST", '{"a":1}')).toEqual([0, '{"version":"4"}\n', ""])
+    expect(seen).toMatchObject([{ method: "POST", url: "/api/v3/command", body: '{"a":1}' }])
+    expect(await run("lidarr", "/")).toEqual([1, '"lidarr" isn\'t connected. These are: sonarr.\n', ""])
+  })
+
   it("says what went wrong instead of passing off a failure as an answer", async () => {
     const elsewhere = await listen((_, response) => { response.end("{}") })
     const url = await listen((request, response) => {
@@ -59,7 +71,7 @@ describe("calling a connected app", () => {
     expect(await says("sonarr", "/moved")).toEqual([false, expect.stringContaining("isn't in its API")])
     expect(await says("sonarr", "/refused")).toEqual([false, "It refused this (HTTP 400). no such field"])
     expect(await says("sonarr", "/page")).toEqual([false, expect.stringContaining("its web page")])
-    expect(await says("sonarr", "/dropped")).toEqual([false, expect.stringContaining("sonarr didn't answer")])
+    expect(await says("sonarr", "/dropped")).toEqual([false, expect.stringContaining("The call to sonarr failed")])
     expect(await says("sonarr", "/empty")).toEqual([true, expect.stringContaining("sent nothing back")])
     expect(await says("sonarr", `${elsewhere}/api`)).toEqual([false, expect.stringContaining("Give only the path")])
     expect(await says("radarr", "/")).toEqual([false, `"radarr" isn't connected. These are: radarr, sonarr.`])
@@ -95,13 +107,13 @@ describe("calling a connected app", () => {
     beforeEach(async () => {
       broken = ""
       config = {
-        misc: { bandwidth_perc: 100, api_key: "hush", cleanup_list: ["nfo"] },
+        misc: { bandwidth_perc: 100, api_key: "hush", cleanup_list: ["nfo"], proxy: "socks5://robin:hush@proxy.example:1080" },
         servers: [
           { name: "news.example", displayname: "Main News", connections: 8, enable: 1, quota: "500G", password: "****" },
           { name: "spare.example", displayname: "Spare News", connections: 2, enable: 1, quota: "", password: "" },
         ],
-        categories: [{ name: "*", priority: 0 }, { name: "tv", priority: -100 }],
-        rss: [{ name: "Feed", uri: ["https://feed.example/rss?t=5&apikey=hush"], enable: 1 }],
+        categories: [{ name: "*", priority: 0 }, { name: "tv", priority: -100, dir: "" }],
+        rss: [{ name: "Feed", uri: ["https://feed.example/rss?t=5&apikey=hush"], filter0: ["a"], filter1: ["b"] }],
       }
       // As SABnzbd 5.2.0 does: it makes an entry for a name it doesn't know, and takes a missing quota for a changed one.
       const url = await listen((request, response) => {
@@ -118,6 +130,8 @@ describe("calling a connected app", () => {
         if (!Array.isArray(kept)) { kept[keyword] = values.value; return send({ config: { [section]: { [keyword]: values.value } } }) }
         config[section] = kept.filter((entry) => entry.name !== keyword)
         if (mode === "del_config") return send({ status: true })
+        if (values.filter_action === "delete") { const { filter1: _, ...left } = kept.find((entry) => entry.name === keyword)!; config[section].push(left); return send({ config: {} }) }
+        if (typeof values.connections === "string") values.connections = 1
         const was = kept.find((entry) => entry.name === keyword) ?? { name: keyword }
         if (broken !== "forgets") config[section].push({ ...was, ...(section === "servers" && { quota: "" }), ...values, ...("password" in values && { password: "****" }) })
         send({ config: {} })
@@ -131,6 +145,7 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=servers&name=news.example&quota=300G")).answer).toEqual({ name: "news.example", before: { quota: "500G" }, now: { quota: "300G" }, note: expect.stringContaining("counts its use from now on") })
       expect((await sab("mode=set_config&section=servers&keyword=news.example&enable=0")).answer.note).toBe("Nothing is different from before.")
       expect((await sab("mode=set_config&section=servers&keyword=news.example&password=new")).answer).toEqual({ name: "news.example", before: { password: "[hidden]" }, now: { password: "[hidden]" } })
+      expect((await sab("mode=set_config&section=servers&keyword=news.example&connections=four")).answer).toEqual({ name: "news.example", before: { connections: 8 }, now: { connections: 1 }, note: expect.stringContaining("didn't take what was sent for connections") })
     })
 
     it("finds a server by the name its pages show, and makes a new one only when told to", async () => {
@@ -151,9 +166,12 @@ describe("calling a connected app", () => {
         ["section=servers&keyword=New&create=1", "No field was given"],
         ["section=servers&enable=0", "name of the entry"],
         ["section=categories&keyword=TV&priority=100", "-100 for default"],
+        ["section=categories&keyword=films&priority=1", "It has: *, tv."],
         ["section=sorters&keyword=Films&is_active=1", "It has: nothing"],
         ["section=server&keyword=news.example&enable=0", 'no section "server". It has servers'],
         ["section=misc&keyword=bandwidth&value=4", "It has bandwidth_perc, api_key"],
+        ["section=servers&keyword=news.example&enable=0&password=[hidden]", "Leave that field out"],
+        ["section=servers&keyword=news.example&password=****", "Leave that field out"],
         ["section=misc&value=4", "name of the setting"],
         ["section=misc&keyword=bandwidth_perc", "&value=<new>"],
       ]) {
@@ -166,13 +184,13 @@ describe("calling a connected app", () => {
 
     it("changes categories, feeds and plain settings", async () => {
       expect((await sab("mode=set_config&section=categories&keyword=TV&priority=1")).answer).toEqual({ name: "tv", before: { priority: -100 }, now: { priority: 1 } })
-      expect((await sab("mode=set_config&section=categories&keyword=tv&priority=1&dir=x")).ok).toBe(false)
-      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=add")).answer).toMatchObject({ name: "Feed", before: { filter_action: null } })
+      expect((await sab("mode=set_config&section=categories&keyword=tv&dir=Shows")).answer).toEqual({ name: "tv", before: { dir: "" }, now: { dir: "Shows" } })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=delete&index=1")).answer).toEqual({ name: "Feed", before: { filter1: ["b"] }, now: { filter1: null } })
       expect((await sab("mode=set_config&section=misc&keyword=bandwidth_perc&value=50")).answer).toEqual({ name: "bandwidth_perc", before: { bandwidth_perc: 100 }, now: { bandwidth_perc: 50 } })
     })
 
     it("reads without showing a key, and passes on every other question", async () => {
-      expect((await sab("mode=get_config&section=misc")).answer).toEqual({ bandwidth_perc: 100, api_key: "[hidden]", cleanup_list: ["nfo"] })
+      expect((await sab("mode=get_config&section=misc")).answer).toEqual({ bandwidth_perc: 100, api_key: "[hidden]", cleanup_list: ["nfo"], proxy: "socks5://[hidden]@proxy.example:1080" })
       expect((await sab("mode=get_config&section=misc&keyword=bandwidth_perc")).answer).toEqual({ bandwidth_perc: 100 })
       expect((await sab("mode=get_config&section=servers&keyword=Spare%20News")).answer).toMatchObject({ name: "spare.example" })
       expect((await sab("mode=get_config&section=servers&keyword=Other")).text).toMatch(/^There is no "Other"/u)

@@ -12,8 +12,8 @@ const no = (text: string): Answer => ({ ok: false, text })
 const json = (value: unknown): string => JSON.stringify(value, null, 1)
 const parsed = (text: string): Entry | undefined => { try { return JSON.parse(text) as Entry } catch { return undefined } }
 
-/** One call. A redirect may lead to another host, which must never get the key, so none is followed. */
-const send = (url: string, init: RequestInit = {}): Promise<Response> => fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(60_000) })
+/** One call, for as long as the shell gives it. A redirect may lead to another host, which must never get the key, so none is followed. */
+const send = (url: string, init: RequestInit = {}): Promise<Response> => fetch(url, { ...init, redirect: "manual" })
 
 async function answerOf(reply: Response): Promise<Answer> {
   const text = await reply.text()
@@ -26,23 +26,26 @@ async function answerOf(reply: Response): Promise<Answer> {
 /** SABnzbd keeps its settings in sections. These hold a list of named entries; the others hold plain settings. */
 const NAMED = ["servers", "categories", "rss", "sorters", "indexers"]
 const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
-const SECRET = /password$|api_?key$|nzb_?key$|user_?key$|token$|secret$/iu
+const SECRET = /password$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** A copy without keys and passwords, whether they are fields of their own or inside an address. */
 function withoutSecrets(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutSecrets)
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, SECRET.test(key) && inner ? "[hidden]" : withoutSecrets(inner)]))
-  return typeof value === "string" ? value.replace(/([?&](?:api_?key|passkey|password|token|r)=)[^&\s]+/giu, "$1[hidden]") : value
+  return typeof value === "string" ? value.replace(/([?&](?:api_?key|passkey|password|token|r)=)[^&\s]+/giu, "$1[hidden]").replace(/(:\/\/)[^/\s]*@/gu, "$1[hidden]@") : value
 }
 
 /** What a change did, as SABnzbd reads now: each field asked for, and any other that changed with it. */
-function changed(name: string, before: Entry, now: Entry, asked: string[]): Answer {
+function changed(name: string, before: Entry, now: Entry, asked: Map<string, string>): Answer {
   const differs = (field: string) => json(before[field]) !== json(now[field])
-  const fields = Object.keys(now).filter((field) => asked.includes(field) || differs(field))
+  // A removed feed filter is in what was there before, and not in what is there now.
+  const fields = Object.keys({ ...before, ...now }).filter((field) => asked.has(field) || differs(field))
   const pick = (from: Entry) => withoutSecrets(Object.fromEntries(fields.map((field) => [field, from[field] ?? null])))
+  const other = fields.filter((field) => asked.has(field) && !SECRET.test(field) && String(now[field]) !== asked.get(field))
   // A saved password reads as stars before and after, so it can't be compared.
   const notes = [
     fields.every((field) => !differs(field) && !SECRET.test(field)) && "Nothing is different from before.",
+    other.length && `SABnzbd didn't take what was sent for ${other.join(", ")} as it is: see now.`,
     differs("quota") && "The quota changed, so SABnzbd counts its use from now on. Tell them.",
   ].filter(Boolean)
   return { ok: true, text: json({ name, before: pick(before), now: pick(now), ...(notes.length && { note: notes.join(" ") }) }) }
@@ -61,7 +64,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
   const asked = new URLSearchParams(path.replace(/^[^?]*\??/u, ""))
   const create = asked.get("create") === "1"
   asked.delete("create")
-  const mode = asked.get("mode") ?? "", section = asked.get("section")
+  const mode = String(asked.get("mode")), section = asked.get("section")
   if (!section || !["get_config", "set_config", "del_config"].includes(mode)) return ask(asked)
 
   const settings = () => ask(new URLSearchParams({ mode: "get_config" }))
@@ -73,13 +76,16 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
   if (!named && !(section in config)) return refuse(`SABnzbd has no section "${section}". It has ${[...new Set([...NAMED, ...Object.keys(config)])].join(", ")}.`)
   if (!keyword) return mode === "get_config" ? { ok: true, text: json(withoutSecrets(config[section] ?? [])) } : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
+  // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
+  if (mode === "set_config" && [...asked.values()].some((value) => /\[hidden\]|^\*{2,}$/u.test(value))) return refuse("[hidden] and stars stand for a saved key or password, so they can't be sent as a value. Leave that field out and it stays as it is.")
+
   if (!named) {
     const before = config[section] as Entry
     if (!(keyword in before)) return refuse(`"${section}" has no setting "${keyword}". It has ${Object.keys(before).join(", ")}.`)
     if (mode === "get_config") return { ok: true, text: json(withoutSecrets({ [keyword]: before[keyword] })) }
     if (mode === "del_config" || !asked.has("value")) return refuse("A setting can't be removed, only changed: mode=set_config with &value=<new>.")
     const answer = await ask(asked)
-    return answer.ok ? changed(keyword, before, { ...before, ...(answer.body?.config as Record<string, Entry> | undefined)?.[section] }, [keyword]) : answer
+    return answer.ok ? changed(keyword, before, { ...before, ...(answer.body?.config as Record<string, Entry> | undefined)?.[section] }, new Map([[keyword, String(asked.get("value"))]])) : answer
   }
 
   const entries = (config[section] ?? []) as Entry[]
@@ -111,7 +117,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
   if (!answer.ok) return answer
   const now = ((await settings()).body?.config as Record<string, Entry[]> | undefined)?.[section]?.find((entry) => entry.name === name)
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
-  return found ? changed(name, found, now, fields) : { ok: true, text: json({ added: withoutSecrets(now) }) }
+  return found ? changed(name, found, now, new Map(fields.map((field) => [field, String(asked.get(field))]))) : { ok: true, text: json({ added: withoutSecrets(now) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
@@ -143,11 +149,11 @@ export async function callApp(credentialsPath: string, app: string, path: string
   } catch (error) {
     // Its message can hold the address it tried, and SABnzbd's has the key in it.
     const { name, cause } = error as Error & { cause?: { code?: string } }
-    return no(`${app} didn't answer (${cause?.code ?? name}). If this was a change, read it back before you try again.`)
+    return no(`The call to ${app} failed (${cause?.code ?? name}). If this was a change, read it back before you try again.`)
   }
 }
 
-/* v8 ignore next 6 -- the entry point, which its tests run as a program @preserve */
+/* v8 ignore next 6 -- the entry point, which a test runs as a program once it's built @preserve */
 if (require.main === module) {
   const [credentialsPath = "", app = "", path = "", ...rest] = process.argv.slice(2)
   void callApp(credentialsPath, app, path, ...rest).then(({ ok, text }) => {
