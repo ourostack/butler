@@ -910,6 +910,70 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaRequestStatus({ title: "Mos Harbour" })).toMatchObject({ found: false, library_matches: both })
     })
 
+    describe("words that two titles share (#290)", () => {
+      const asked = (id: number, title: string, tmdbId: number, over = {}) => ({ id, status: 2, type: "movie", title, media: { tmdbId }, ...over })
+      const watch = asked(9, "Watch Slate Cove", 3007), pilot = asked(10, "Slate Cove Pilot", 3008)
+      const both = expect.arrayContaining([expect.objectContaining({ title: "Watch Slate Cove" }), expect.objectContaining({ title: "Slate Cove Pilot" })])
+      const asksWhich = async (title: string, names: unknown = both) => {
+        const asks = await play({ title })
+        expect(asks).toMatchObject({ playable: false, reason: "which_title", candidates: names })
+        expect(new Set(asks.candidates.map((c: any) => c.tmdb_id)).size).toBe(asks.candidates.length)
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false, library_matches: names })
+      }
+      beforeEach(() => { onJellyfin = []; requests = [watch, pilot]; films = [film(7, "Watch Slate Cove", true), film(8, "Slate Cove Pilot", true)] })
+
+      it.each([true, false])("asks which when both are requested, whichever comes first, and plays the one named (its search needs the words: %s)", async (needsWords) => {
+        seerrNeedsWords = needsWords
+        for (const order of [[watch, pilot], [pilot, watch]]) { requests = order; await asksWhich("Slate Cove") }
+        expect(await play({ title: "Slate Cove Pilot" })).toMatchObject({ playable: true, tmdb_id: 3008 })
+        expect(await play({ kind: "movie", tmdb_id: 3007 })).toMatchObject({ playable: true, title: "Watch Slate Cove" })
+      })
+
+      it("asks when only one of them was requested, or its search misses it", async () => {
+        requests = [watch]
+        await asksWhich("Slate Cove")
+        requests = [pilot]
+        await asksWhich("Slate Cove")
+        requests = [{ ...pilot, title: "Something Else" }]; seerrNeedsWords = true
+        await asksWhich("Slate Cove")
+      })
+
+      it("asks when the other is a show, or is requested and hasn't come", async () => {
+        films = [film(7, "Watch Slate Cove", true)]; shows = [show(1, "Slate Cove Pilot", 2)]
+        requests = [watch, asked(10, "Slate Cove Pilot", 1001, { type: "tv" })]
+        await asksWhich("Slate Cove")
+        expect(await play({ title: "Slate Cove", kind: "movie" })).toMatchObject({ playable: true, title: "Watch Slate Cove" })
+        shows = []; requests = [watch, pilot]
+        await asksWhich("Slate Cove")
+      })
+
+      it("doesn't ask when only one fits, or fits by whole words, or is of the year they gave", async () => {
+        expect(await play({ title: "Watch Slate" })).toMatchObject({ playable: true, title: "Watch Slate Cove" })
+        films = [film(7, "Watch Slate Cove", true)]; requests = [watch]
+        expect(await play({ title: "Slate Cove" })).toMatchObject({ playable: true, title: "Watch Slate Cove" })
+        films.push(film(8, "Slate Covehead", true))
+        expect(await play({ title: "Slate Cove" })).toMatchObject({ playable: true, title: "Watch Slate Cove" })
+        films = [film(7, "Watch Slate Cove", true, { year: 2019 }), film(8, "Slate Cove Pilot", true, { year: 2005 })]
+        const dated = [{ ...watch, releaseDate: "2019-03-01" }, { ...pilot, releaseDate: "2005-03-01" }]
+        for (const order of [dated, [...dated].reverse()]) {
+          requests = order
+          for (const title of ["Slate Cove 2019", "Slate Cove (2019)"]) expect(await play({ title }), title).toMatchObject({ playable: true, title: "Watch Slate Cove" })
+          await asksWhich("Slate Cove 1990")
+        }
+      })
+
+      it("a show Sonarr has without a TMDB number, under a slightly different name, isn't a second title", async () => {
+        films = []; shows = [show(1, "Slate Cove: Watchers", 2, { tmdbId: 0 })]
+        requests = [{ id: 9, status: 2, type: "tv", title: "Slate Cove - The Watchers", media: { tmdbId: 1001, tvdbId: 2001, externalServiceId: 1 } }]
+        expect(await play({ title: "Slate Cove" })).toMatchObject({ playable: true })
+        shows.push(show(2, "Watch Slate Cove", 2))
+        const asks = await play({ title: "Slate Cove" })
+        expect(asks.candidates.map((c: any) => c.tmdb_id).sort()).toEqual([1001, 1002])
+        expect((await mod.mediaRequestStatus({ title: "Slate Cove" })).library_matches).toHaveLength(2)
+        expect(await play({ kind: "series", tmdb_id: 1001 })).toMatchObject({ playable: true })
+      })
+    })
+
     describe("a slip that fits another title too", () => {
       const road = { id: 9, status: 2, type: "movie", title: "Lantern Road", media: { tmdbId: 3007, externalServiceId: 7 } }
       beforeEach(() => { requests = [road]; films = [film(7, "Lantern Road", true)]; onJellyfin = [inJellyfin("reed", "Movie", "Reed Lantern", 53)] })

@@ -1643,7 +1643,8 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const gap = (names, by) => Math.min(...names.flatMap((n) => by.map((t) => apart(t, n))))
     const spelledAs = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
     const kindOf = (r) => (r.mediaType === "tv" ? "series" : "movie")
-    const same = (r, c) => c.kind === kindOf(r) && (c.tmdb_id ? c.tmdb_id === r.id : namesOf(r).includes(bareTitle(c.title)))
+    const same = (r, c) => c.kind === kindOf(r) && (c.tmdb_id ? c.tmdb_id === r.id : namesOf(r).includes(bareTitle(c.title))
+      || Boolean((c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId) || (c.service_id && c.service_id === r.mediaInfo?.externalServiceId)))
     // Only its spelling comes close.
     const loose = (names, by = readings) => names.length > 0 && names.every((n) => by.every((t) => [null, "fuzzy"].includes(matchKind(t, n)) && unspaced(t) !== unspaced(n)))
     // Then it's only the one when it differs by slips alone, no other title is exactly what they said, and none here or requested is as close.
@@ -1663,6 +1664,31 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       }
       return true
     }
+    // How well a title has the words they gave: by its whole name, by whole words of it, or by parts of words. All they said
+    // counts before the same without its year or episode, and that year has to fit.
+    const NAMED = 3, ALL_OF_IT = 4
+    const howWell = (names, it) => Math.max(0, ...[{ title: a.title }, ...allShorter(a.title)].flatMap((x, i) => names.map((n) => {
+      if ((x.episode && it.kind !== "series") || (x.year && it.year && !yearFits(it, x.year))) return 0
+      const closer = i === 0 ? ALL_OF_IT : x.year && it.year === x.year ? 0.5 : 0
+      if (normalizeTitle(bareTitle(n)) === normalizeTitle(x.title) || (unspaced(n) && unspaced(n) === unspaced(x.title))) return NAMED + closer
+      if (!["exact", "prefix", "token"].includes(matchKind(x.title, n))) return 0
+      const words = normalizeTitle(n).split(" ")
+      return (normalizeTitle(x.title).split(" ").every((w) => words.includes(w)) ? 2 : 1) + closer
+    })))
+    // "Slate Cove" is part of Watch Slate Cove and of Slate Cove Pilot, so having requested one doesn't make it the one they mean.
+    const shared = async (names, it, isIt) => {
+      const own = howWell(names, it)
+      if (own % ALL_OF_IT >= NAMED) return false
+      // One of another year than they gave is only the one when no other title has those words.
+      if (!own && !howWell(names, { kind: it.kind })) return false
+      const asGood = (theirs, c) => (own ? howWell(theirs, c) >= own : howWell(theirs, { kind: c.kind }) > 0)
+      if ((await close()).some((c) => !isIt(c) && asGood([c.title], c))) return true
+      for (const r of results.filter((x) => x.mediaInfo && ["movie", "tv"].includes(x.mediaType) && ofKind(x))) {
+        const other = { kind: kindOf(r), tmdb_id: r.id, title: r.title ?? r.name, year: releasedIn(r) }
+        if (!isIt(other) && asGood(spelledAs(r), other) && (await findExistingRequest(r.id, other.kind))?.hasRequest) return true
+      }
+      return false
+    }
     // Only titles Jellyseerr already knows about can have a request behind them.
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y))) {
       const kind = kindOf(pick)
@@ -1674,11 +1700,13 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       if (nearly.length) passed.push(...nearly.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))))
       const nearer = unsure || guessed || fits(pick) ? null : nearly.length ? nearly : await close()
       const listed = !nearer || nearer.some((c) => c.match === "exact" && sameTmdb(c, { kind, tmdb_id: pick.id }))
-      const aside = unsure || guessed || (!listed && nearer.length)
+      const aside = unsure || guessed || (!listed && nearer.length) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
       if (aside && passed.length >= 3) continue
       const found = await findExistingRequest(pick.id, kind)
       if (aside) {
-        if (found?.hasRequest && !passed.some((p) => p.kind === kind && p.tmdb_id === pick.id)) passed.push({ kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
+        // Sonarr can have it without a TMDB number, and then the two are offered as one.
+        const { overview, ...tracked } = (found?.hasRequest && (await close()).find((c) => c.service_id && !c.tmdb_id && same(pick, c))) || {}
+        if (found?.hasRequest && !passed.some((p) => p.kind === kind && p.tmdb_id === pick.id)) passed.push({ ...tracked, kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
         continue
       }
       if (found?.hasRequest) return listed ? found : { ...found, otherName: true }
@@ -1694,7 +1722,8 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const itsName = (c) => (!veryName.length && (!unlooked || c.match === "exact")) || isNamed([bareTitle(c.title)]) || passed.veryName.some((v) => sameTmdb(v, c))
     if (best && itsName(best) && (best.match === "exact" || passed.every((p) => sameTmdb(p, best)))) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
-      const sure = !loose([best.title]) || await slipFor([best.title], best, (c) => sameTmdb(c, best))
+      const isBest = (c) => sameTmdb(c, best) || (!c.tmdb_id && c.kind === best.kind && bareTitle(c.title) === bareTitle(best.title))
+      const sure = loose([best.title]) ? await slipFor([best.title], best, isBest) : !(await shared([best.title], best, isBest))
       if (found?.hasRequest && sure) return found
       if (found?.hasRequest && !passed.length) passed.push({ kind: best.kind, title: best.title, tmdb_id: best.tmdb_id, match: "request" })
     }
@@ -1709,7 +1738,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
 
 const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
 function withPassed(near, passed) {
-  const kept = near.slice(0, 10 - passed.length)
+  const kept = near.filter((c) => c.tmdb_id || !c.service_id || !passed.some((p) => p.kind === c.kind && p.service_id === c.service_id)).slice(0, 10 - passed.length)
   return [...kept, ...passed.filter((p) => !kept.some((c) => sameTmdb(c, p)))]
 }
 
