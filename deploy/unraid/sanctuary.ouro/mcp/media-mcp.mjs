@@ -1704,7 +1704,9 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       if (aside && passed.length >= 3) continue
       const found = await findExistingRequest(pick.id, kind)
       if (aside) {
-        if (found?.hasRequest && !passed.some((p) => p.kind === kind && p.tmdb_id === pick.id)) passed.push({ kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
+        // Sonarr can have it without a TMDB number, and then the two are offered as one.
+        const { overview, ...tracked } = (found?.hasRequest && (await close()).find((c) => c.service_id && !c.tmdb_id && same(pick, c))) || {}
+        if (found?.hasRequest && !passed.some((p) => p.kind === kind && p.tmdb_id === pick.id)) passed.push({ ...tracked, kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
         continue
       }
       if (found?.hasRequest) return listed ? found : { ...found, otherName: true }
@@ -1736,7 +1738,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
 
 const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
 function withPassed(near, passed) {
-  const kept = near.slice(0, 10 - passed.length)
+  const kept = near.filter((c) => c.tmdb_id || !c.service_id || !passed.some((p) => p.kind === c.kind && p.service_id === c.service_id)).slice(0, 10 - passed.length)
   return [...kept, ...passed.filter((p) => !kept.some((c) => sameTmdb(c, p)))]
 }
 

@@ -881,6 +881,11 @@ describe("media MCP: playing what is on the shelf", () => {
         films = []; shows = [show(1, "Slate Cove: Watchers", 2, { tmdbId: 0 })]
         requests = [{ id: 9, status: 2, type: "tv", title: "Slate Cove - The Watchers", media: { tmdbId: 1001, tvdbId: 2001, externalServiceId: 1 } }]
         expect(await play({ title: "Slate Cove" })).toMatchObject({ playable: true })
+        shows.push(show(2, "Watch Slate Cove", 2))
+        const asks = await play({ title: "Slate Cove" })
+        expect(asks.candidates.map((c: any) => c.tmdb_id).sort()).toEqual([1001, 1002])
+        expect((await mod.mediaRequestStatus({ title: "Slate Cove" })).library_matches).toHaveLength(2)
+        expect(await play({ kind: "series", tmdb_id: 1001 })).toMatchObject({ playable: true })
       })
     })
 
