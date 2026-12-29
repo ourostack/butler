@@ -403,6 +403,65 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await play({ request_id: "jellyseerr:9" })).toMatchObject({ playable: false, title: "Paper Lantern Rising" })
   })
 
+  describe("search, fill and queue with a year (#317)", () => {
+    const calls = async (kind: string, title: string) => [
+      await mod.mediaSearchNow({ kind, title }),
+      ...(kind === "series" ? [await mod.mediaFillMissing({ series: title })] : []),
+      await mod.mediaQueue({ kind, title }),
+    ]
+
+    beforeEach(() => {
+      shows = [show(1, "Quiet Ember Road", 1, { year: 2019 })]
+      films = [film(2, "Red Amber Kite", false, { year: 2019 })]
+    })
+
+    it.each([
+      ["series", "Quiet Ember Road 2019", "Quiet Ember Road", 1],
+      ["series", "Quiet Ember Road (2019)", "Quiet Ember Road", 1],
+      ["series", "Quiet Ember Road [2019]", "Quiet Ember Road", 1],
+      ["movie", "Red Amber Kite 2019", "Red Amber Kite", 2],
+      ["movie", "Red Amber Kite (2019)", "Red Amber Kite", 2],
+    ])("%s %s selects the exact name and year", async (kind, title, name, id) => {
+      const answers = await calls(kind, title)
+      expect(answers[0]).toMatchObject({ result: "search_started", title: name, service_id: id })
+      if (kind === "series") expect(answers[1]).toMatchObject({ series: name })
+      expect(answers.at(-1)).toMatchObject({ service_id: id })
+    })
+
+    it.each([
+      ["series", "Quiet Ember 2019", "Quiet Ember Road"],
+      ["series", "Quiet Ember (2019)", "Quiet Ember Road"],
+      ["series", "Quiet Ember Road 2020", "Quiet Ember Road"],
+      ["movie", "Red Amber 2019", "Red Amber Kite"],
+      ["movie", "Red Amber Kite (2020)", "Red Amber Kite"],
+    ])("%s %s asks rather than guessing", async (kind, title, name) => {
+      for (const answer of await calls(kind, title)) {
+        expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ title: name })]) })
+      }
+      expect(changed).toEqual([])
+    })
+
+    it.each(["series", "movie"])("asks when two %s titles share a name and year", async (kind) => {
+      if (kind === "series") shows.push(show(3, "Quiet Ember Road", 1, { year: 2019 }))
+      else films.push(film(3, "Red Amber Kite", false, { year: 2019 }))
+      const title = kind === "series" ? "Quiet Ember Road 2019" : "Red Amber Kite 2019"
+      for (const answer of await calls(kind, title)) {
+        expect(answer).toMatchObject({ result: "ambiguous" })
+        expect(answer.candidates.map((c: any) => c.service_id)).toEqual(expect.arrayContaining([kind === "series" ? 1 : 2, 3]))
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("prefers an unbracketed number in a title, but a bracketed year qualifies the shorter name", async () => {
+      films = [film(2, "Orbit 2024", false, { year: 2017 }), film(3, "Orbit", false, { year: 2024 })]
+      for (const [title, id] of [["Orbit 2024", 2], ["Orbit (2024)", 3]] as const) {
+        const answers = await calls("movie", title)
+        expect(answers[0]).toMatchObject({ result: "search_started", service_id: id })
+        expect(answers.at(-1)).toMatchObject({ service_id: id })
+      }
+    })
+  })
+
   describe("search and fill, by words two titles share (#305)", () => {
     beforeEach(() => {
       shows = [show(1, "Watch Slate Cove", 1), show(2, "Slate Cove Pilot", 1), show(3, "Copper Lane", 1)]
