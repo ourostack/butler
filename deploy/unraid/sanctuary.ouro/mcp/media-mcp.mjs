@@ -1529,20 +1529,21 @@ async function searchRequests(title, kind) {
   const added = new Set(), guesses = new Set(), names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
   // "Blade Runner 2049" is a name of its own.
   if (names.length && !yearSetApart(title) && results.some((r) => normalizeTitle(r.title ?? r.name) === normalizeTitle(title))) return { results, added, guesses, missed: null }
-  // "Vive.la" can find nothing where "Vive la" does, and then a longer title here would be taken for it.
+  // "Vive.la" and "the Vive la" can miss what "Vive la" finds, and then a longer title here would be taken for it.
   // Only a title of that very name counts, because a search for the bare words can find anything.
   const plain = (t) => t.replace(/[^\p{L}\p{M}\p{N}'\u2019]+/gu, " ").replace(/(?<![\p{L}\p{M}\p{N}])['\u2019]+|['\u2019]+(?![\p{L}\p{M}\p{N}])/gu, "").trim()
   // Without its own letters, "Брат 2" and "Сестра 2" are both just "2".
   const otherLetters = (t) => t.normalize("NFKD").toLowerCase().replace(/[^\p{L}]|\p{ASCII}/gu, "")
   const isIt = (r) => (r.mediaType === "movie" || r.mediaType === "tv") && (!kind || kind === (r.mediaType === "tv" ? "series" : "movie"))
     && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && otherLetters(n) === otherLetters(title) && (bareTitle(n) === bareTitle(title) || (unspaced(n) && unspaced(n) === unspaced(title))))
-  const bare = plain(title), again = bare && bare !== title.trim() && !yearSetApart(title) && !results.some(isIt)
-  const others = names.map(plain).filter((n) => n && !names.includes(n))
-  let missed = null, unlooked = false
+  const barer = (t) => [plain(t), plain(t).replace(/^the /iu, "")].filter((n) => n && n !== t.trim())
+  const again = yearSetApart(title) || results.some(isIt) ? [] : [...new Set(barer(title))]
+  const others = names.flatMap(barer)
+  let missed = null, unlooked = null
   const look = (name) => ask(name, SHORTER_SEARCH_MS).catch((e) => { missed = e; return [] })
-  const [unmarked, ...found] = await Promise.all([again ? ask(bare, SHORTER_SEARCH_MS).catch((e) => { missed = e; unlooked = true; return [] }) : [], ...[...new Set([...names, ...others])].map(look)])
+  const [unmarked, ...found] = await Promise.all([Promise.all(again.map((name) => ask(name, SHORTER_SEARCH_MS).catch((e) => { unlooked = e; return [] }))), ...[...new Set([...names, ...others])].map(look)])
   const more = found.flat()
-  for (const r of unmarked) if (isIt(r) && !results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) results.push(r)
+  for (const r of unmarked.flat()) if (isIt(r) && !results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) results.push(r)
   for (const r of more) {
     if (results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) continue
     const called = dated.filter((x) => namesOf(r).includes(normalizeTitle(x.title)))
@@ -1690,7 +1691,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const best = (await titled().catch(() => [])).find((c) => c.tmdb_id && c.match !== "subject" && spelled(c))
     // With other requests set aside, a close name alone doesn't make this the one.
     // Nor does it when the look for a title of that very name failed.
-    const itsName = (c) => (!veryName.length && !unlooked) || isNamed([bareTitle(c.title)]) || passed.veryName.some((v) => sameTmdb(v, c))
+    const itsName = (c) => (!veryName.length && (!unlooked || c.match === "exact")) || isNamed([bareTitle(c.title)]) || passed.veryName.some((v) => sameTmdb(v, c))
     if (best && itsName(best) && (best.match === "exact" || passed.every((p) => sameTmdb(p, best)))) {
       const found = await findExistingRequest(best.tmdb_id, best.kind)
       const sure = !loose([best.title]) || await slipFor([best.title], best, (c) => sameTmdb(c, best))
@@ -1698,6 +1699,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       if (found?.hasRequest && !passed.length) passed.push({ kind: best.kind, title: best.title, tmdb_id: best.tmdb_id, match: "request" })
     }
     if (missed && !passed.length && !(await close()).length) throw missed // so nobody is told it was never requested
+    passed.unlooked = unlooked
     // The library can have it under another name, so that one is offered too.
     const has = passed.veryName.length ? await library().catch(() => []) : []
     passed.unshift(...has.filter((c) => passed.veryName.some((v) => sameTmdb(v, c)) && !passed.some((p) => sameTmdb(p, c))).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
@@ -1785,6 +1787,7 @@ export async function mediaRequestStatus(a, { language = true, readOnce = once((
       notes.push(...heard.filter((n) => !notes.includes(n) && !resolution.notes?.includes(n)))
     }
     if (resolution) resolution.library_matches = withPassed(resolution.library_matches, passed)
+    if (passed.unlooked && !resolution?.library_matches.length) throw passed.unlooked // one that may exist under that name isn't called never requested
     const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.some((n) => !n.startsWith("requests_unavailable")) || said.some((n) => n.startsWith("jellyfin_unavailable"))
     if (some && !silentLibrary && !said.some((n) => n.startsWith("library_unavailable")) && !resolution.library_matches.some((c) => c.match === "exact")) {
       const elsewhere = (passed.veryName ?? []).filter((v) => ![...resolution.library_matches, ...passed].some((c) => sameTmdb(c, v)))

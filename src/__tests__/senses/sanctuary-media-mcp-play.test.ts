@@ -453,6 +453,15 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
     })
 
+    it.each(["the Vive la", "The Vive-la", "the Vive la 2010"])("%s: asks, when Jellyseerr finds it only without the article", async (title) => {
+      const real = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => /[?&]query=the\b/iu.test(url) ? new Response(JSON.stringify({ results: [unrelated] }), { headers: { "content-type": "application/json" } }) : real(url, init))
+      const asks = await play({ title })
+      expect(asks).toMatchObject({ playable: false, reason: "which_title" })
+      expect(notes(asks)).toContain("tmdb_id 77")
+      expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
+    })
+
     it("a name with an apostrophe in it is looked up with the apostrophe", async () => {
       films = [film(9, "L'Aria Alta", true)]; requests = [longer(31, "L'Aria Alta", "movie", 3009)]
       alsoFound = [{ id: 77, mediaType: "movie", title: "L'Aria", releaseDate: "2010-03-04" }]
@@ -483,6 +492,16 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await play({ title: "S.W.A.T." })).toMatchObject({ playable: true, title: "S.W.A.T." })
         await expect(mod.mediaRequestStatus({ title: "Salt-Kite" })).rejects.toThrow()
       })
+    })
+
+    it("what the library has is still offered when the look without the article fails", async () => {
+      shows.push(show(10, "Copper Lane", 3)); requests.push(longer(33, "Copper Lane", "tv", 1010))
+      const real = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => !url.includes("/search?") ? real(url, init) : /[?&]query=the\b/iu.test(url) ? new Response(JSON.stringify({ results: [] }), { headers: { "content-type": "application/json" } }) : new Response("{}", { status: 500 }))
+      for (const title of ["the pilot of Copper Lane", "the Copper Lane show"]) {
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ library_matches: expect.arrayContaining([expect.objectContaining({ title: "Copper Lane" })]) })
+      }
+      expect(await play({ title: "the Copper Lane" })).toMatchObject({ playable: true, title: "Copper Lane" })
     })
 
     it.each([["a person", { id: 91, mediaType: "person", name: "Vive La" }, {}], ["a show, when a film is wanted", { id: 92, mediaType: "tv", name: "Vive la" }, { kind: "movie" }]])("%s of that name doesn't stop the look", async (_, hit, more) => {
