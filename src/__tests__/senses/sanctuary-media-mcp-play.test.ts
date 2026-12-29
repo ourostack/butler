@@ -489,6 +489,23 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale of 2015" })).toMatchObject({ result: "search_started" })
     })
 
+    it("takes the show here by its plain name, whatever else has that name", async () => {
+      shows.push(show(10, "Harbour Doctor (2005)", 2), show(11, "Quay Office (US)", 2))
+      alsoFound = [[1963, 81, "Harbour Doctor"], [2005, 1010, "Harbour Doctor"], [2001, 82, "Quay Office"]].map(([year, id, name]) => ({ id, mediaType: "tv", name, firstAirDate: `${year}-03-04` }))
+      for (const [title, here] of [["Harbour Doctor", "Harbour Doctor (2005)"], ["Quay Office", "Quay Office (US)"]]) {
+        expect(await mod.mediaSearchNow({ kind: "series", title })).toMatchObject({ result: "search_started", title: here })
+        expect(await mod.mediaFillMissing({ series: title })).toMatchObject({ series: here })
+      }
+    })
+
+    it("doesn't take a title of another year for one with a year in its name", async () => {
+      films.push(film(12, "Gorgon 2000: Millennium", false))
+      alsoFound = [[1954, 83, "Gorgon"], [1998, 84, "Gorgon"], [1999, 3012, "Gorgon 2000: Millennium"]].map(([year, id, title]) => ({ id, mediaType: "movie", title, releaseDate: `${year}-03-04` }))
+      expect(await mod.mediaSearchNow({ kind: "movie", title: "Gorgon 2000" })).toMatchObject({ result: "search_started", title: "Gorgon 2000: Millennium" })
+      alsoFound.push({ id: 85, mediaType: "movie", title: "Gorgon", releaseDate: "2000-03-04" })
+      expect(await mod.mediaSearchNow({ kind: "movie", title: "Gorgon 2000" })).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ tmdb_id: 85 })]) })
+    })
+
     it("takes the only match in a house without Jellyseerr", async () => {
       const path = process.env.SANCTUARY_MEDIA_CREDENTIALS!, { jellyseerr, ...others } = JSON.parse(readFileSync(path, "utf8"))
       expect(jellyseerr).toBeDefined()

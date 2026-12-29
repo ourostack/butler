@@ -2628,12 +2628,17 @@ async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
     // typo-distance match; otherwise name the candidates and let the caller pick.
     const bestTier = ranked.filter((c) => c.match === ranked[0]?.match)
     if (bestTier.length === 1 && bestTier[0].match !== "fuzzy" && bestTier[0].match !== "subject") {
-      if (checkCatalog && bestTier[0].match !== "exact" && SEERR.url && SEERR.apiKey) {
+      // "Doctor Who" is what "Doctor Who (2005)" is called, whatever else has that name.
+      const itsName = bestTier[0].match === "exact" || bareTitle(bestTier[0].title) === normalizeTitle(a.title)
+      if (checkCatalog && !itsName && SEERR.url && SEERR.apiKey) {
         // An unanswered look can't show that the shorter title doesn't exist.
-        const { results, missed, unlooked } = await searchRequests(a.title, a.kind).catch((e) => ({ results: [], unlooked: e }))
-        const names = [a.title, ...datedNames(a.title).filter((x) => !x.unsure).map((x) => x.title)]
-        const named = (n) => names.some((x) => normalizeTitle(x) === n || (unspaced(n) && unspaced(x) === unspaced(n)))
-        const elsewhere = results.filter((r) => r.mediaType === (a.kind === "series" ? "tv" : "movie") && r.id && namesOf(r).some(named))
+        const { results, added, missed, unlooked } = await searchRequests(a.title, a.kind).catch((e) => ({ results: [], unlooked: e }))
+        const ours = results.filter((r) => r.mediaType === (a.kind === "series" ? "tv" : "movie") && r.id)
+        const named = (r, title) => namesOf(r).some((n) => normalizeTitle(title) === n || (unspaced(n) && unspaced(title) === unspaced(n)))
+        // The year in "Godzilla 2000" is that title's own, so a Godzilla of another year isn't it.
+        const ownNumber = ours.some((r) => !added.has(r) && ["fuzzy", "prefix", "token"].includes(matchKind(a.title, r.title ?? r.name)))
+        const dated = datedNames(a.title).filter((x) => !x.unsure)
+        const elsewhere = ours.filter((r) => named(r, a.title) || dated.some((x) => named(r, x.title) && (releasedIn(r) === x.year || (!ownNumber && sameYear(releasedIn(r), x.year)))))
           .flatMap((r) => {
             const tracked = library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId))
             if (tracked?.service_id === bestTier[0].service_id) return []
