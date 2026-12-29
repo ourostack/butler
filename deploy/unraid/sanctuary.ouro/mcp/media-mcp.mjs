@@ -786,7 +786,7 @@ function titlesWithin(query, items) {
         const kind = off.find((w) => ABOUT_KIND.has(w) && !/^(?:tv|television)$/u.test(w)), episode = off.some((w) => /^(?:seasons?|episodes?|eps?|pilot|finale|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w))
         if (kind && item.kind !== (/^(?:film|movie)/u.test(kind) ? "movie" : "series")) continue
         if (episode && item.kind !== "series") continue
-        found.push({ name, exact, at, end: at + words.length, episode, title: item.title, kind: item.kind, year: Number(off.find((w) => /^(?:19|20)\d\d$/u.test(w))) || null })
+        found.push({ name, said: here.join(" "), exact, at, end: at + words.length, episode, title: item.title, kind: item.kind, year: Number(off.find((w) => /^(?:19|20)\d\d$/u.test(w))) || null })
       }
     }
   }
@@ -838,7 +838,9 @@ async function spokenMatch({ title, kind }, tracked, notes, { askSeerr = true } 
       if (x && c.match !== "subject" && !matches.some((m) => candidateKey(m) === candidateKey(c))) matches.push({ ...c, match: yearFits(c, x.year) ? "token" : "other_year" })
     }
   }
-  return matches.length ? { asked: { title: matches[0].title, year: within[0].year, episode: within.every((x) => x.episode), cut: "episodes", unsure: true }, matches, known: [] } : null
+  // "Ekl season 1" is Elk with a slip, and still about season 1.
+  const plain = allShorter(title).find((x) => x.episode && !x.unsure && within.every((w) => w.said === normalizeTitle(x.title)))
+  return matches.length ? { asked: { title: matches[0].title, year: within[0].year, episode: within.every((x) => x.episode), cut: plain?.cut ?? "episodes", unsure: true }, matches, known: [] } : null
 }
 
 /**

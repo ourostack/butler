@@ -1432,6 +1432,18 @@ describe("media MCP: playing what is on the shelf", () => {
       expect((await status(title)).episode_asked).toBe(said)
     })
 
+    it.each([
+      ["Ekl season 1", "Elk", "Season 1 of Elk: 2 of 3 aired episodes are on the shelf."],
+      ["Mistyy season 1", "Misty", "Season 1 of Misty: 2 of 3 aired episodes are on the shelf."],
+      ["Mistyy S01E03", "Misty", "S01E03 of Misty isn't on the shelf."],
+      ["season 1 episode 2 of Mistyy", "Misty", "S01E02 of Misty is on the shelf."],
+      ["pilot of Mistyy", "Misty", "This is about Misty as a whole. It doesn't say whether the episode they named is on the shelf."],
+    ])("a search for %s, with a slip in %s, still says whether the season or episode is there", async (query, title, said) => {
+      shows = [show(1, title, 2)]
+      expect(await mod.mediaSearch({ query })).toMatchObject({ episode_asked: said, library_matches: [{ title }] })
+      expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title }] })
+    })
+
     it("counts a season, and doesn't guess at a range or an episode with no season", async () => {
       expect(await play({ title: "Paper Lantern season 1" })).toMatchObject({ playable: true, episode_asked: "Season 1 of Paper Lantern: 2 of 3 aired episodes are on the shelf." })
       for (const title of ["Paper Lantern episode 3", "Paper Lantern S01E02-E03", "Paper Lantern S01E02-03", "Paper Lantern S01E01-S01E02", "Paper Lantern S01E02 E03", "Paper Lantern S01E02 S01E03", "Paper Lantern S01-S03"]) {
