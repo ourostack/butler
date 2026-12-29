@@ -1456,9 +1456,14 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         await goes({ title: "Ferry (1999)" }, 8)
       })
 
-      it("asks when a film and a show have that name and year, unless the kind is given", async () => {
+      it("takes a film or a show of that name and year by the kind, or a season", async () => {
         answers = { "Tin Compass": [film(9, "Tin Compass", 2024), show(9, "Tin Compass", 2024)] }
-        await asks({ title: "Tin Compass (2024)" }, [9, 9])
+        for (const args of [{ title: "Tin Compass" }, { title: "Tin Compass", year: 2024 }, { title: "Tin Compass (2024)" }]) {
+          await goes(args, 9)
+          expect(posts[0]).toMatchObject({ mediaType: "movie" })
+          await goes({ ...args, season_number: 2 }, 9)
+          expect(posts[0]).toEqual({ mediaType: "tv", mediaId: 9, seasons: [2] })
+        }
         await goes({ title: "Tin Compass (2024)", kind: "series" }, 9)
         expect(posts[0]).toMatchObject({ mediaType: "tv" })
         await goes({ title: "Tin Compass (2024 film)" }, 9)
@@ -1474,12 +1479,64 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         for (const [title, id] of [["spider moth", 10], ["La Linterna", 11], ["錫の港", 12], ["The Quay (US)", 14], ["Casa", 16]] as const) await goes({ title }, id)
       })
 
+      it("takes the exact name before one that's only spelled like it, whichever comes first", async () => {
+        const pairs = [["I.T.", "It"], ["Us", "U.S."], ["The Visit", "Visit"], ["Rocky 2", "Rocky II"]] as const
+        for (const [x, y] of pairs) for (const list of [[film(20, x, 2016), film(21, y, 2016)], [film(21, y, 2016), film(20, x, 2016)]]) {
+          answers = { [x]: list, [y]: list }
+          for (const more of ["", " (2016)"]) {
+            await goes({ title: x + more }, 20)
+            await goes({ title: y + more }, 21)
+          }
+        }
+        for (const [said, is] of [["Rocky 2", "Rocky II"], ["Harbour Part 2", "Harbour Part II"], ["Ferry 11", "Ferry Eleven"], ["Aeon Tide", "Æon Tide"], ["Smorrebrod", "Smørrebrød"], ["$", "$"], ["…", "…"], ["Salt and Smoke", "Salt & Smoke"]] as const) {
+          answers = { [said]: [film(22, is, 1979)] }
+          await goes({ title: said }, 22)
+        }
+        for (const [said, is] of [["Rocky 3", "Rocky II"], ["Paper Moth 2", "Paper Moth"], ["Rocky", "Rocky II"]] as const) {
+          answers = { [said]: [film(22, is, 1979)] }
+          await asks({ title: said }, [22])
+        }
+      })
+
+      it("asks when the year can be part of a longer name that wasn't found", async () => {
+        const winter = film(23, "Winter", 1984)
+        answers = { Winter: [winter], Born: [film(24, "Born", 1984)] }
+        expect((await asks({ title: "Winter of 1984" }, [23])).human_action_reason).toContain("It isn't certain")
+        await asks({ title: "Born in 1984" }, [24])
+        await goes({ title: "Winter, released in 1984" }, 23)
+        answers["Winter of 1984"] = [film(25, "Winter of 1984", 1990)]
+        await goes({ title: "Winter of 1984" }, 25)
+      })
+
+      it("puts the likeliest first when it asks, and doesn't say it wasn't found", async () => {
+        answers = { Sand: [2021, 2015, 2012, 2009, 2003, 1984].map((year) => film(year, "Sand", year)) }
+        for (const args of [{ title: "the movie Sand (1984)" }, { title: "Sand movie", year: 1984 }]) {
+          answers["Sand year:1984"] = [sand1984]
+          const out = await mod.mediaRequest(args)
+          expect(out).toMatchObject({ resolved: false, reason: "which_title" })
+          expect(out.candidates[0]).toMatchObject({ title: "Sand", year: 1984 })
+          expect(out.human_action_reason).not.toContain("Nothing found")
+        }
+        expect(posts).toEqual([])
+      })
+
+      it("reads a year given as text and a title given as a number", async () => {
+        answers = { Sand: [sand2021, sand1984], "1917": [film(26, "1917", 2019)] }
+        await goes({ title: "Sand", year: "1984" }, 3)
+        await goes({ title: 1917 }, 26)
+        await goes({ title: "Sand (1984)." }, 3)
+      })
+
       it("requests nothing when Jellyseerr couldn't be asked, and gets past words it can't search for", async () => {
         answers = { "Sand (1984)": 400, Sand: [sand1984] }
         await goes({ title: "Sand (1984)" }, 3)
-        answers = { "Sand (1984)": [documentary], Sand: 503 }
         posts = []
-        await expect(mod.mediaRequest({ title: "Sand (1984)" })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
+        for (const [raw, status] of [[[documentary], 503], [[documentary], 400], [400, 400], [503, 503]] as const) {
+          answers = { "Sand (1984)": raw as any, Sand: status }
+          await expect(mod.mediaRequest({ title: "Sand (1984)" })).rejects.toMatchObject({ code: `jellyseerr_http_${status}` })
+        }
+        answers = { "Nothing Known": 400 }
+        await expect(mod.mediaRequest({ title: "Nothing Known" })).rejects.toMatchObject({ code: "jellyseerr_http_400" })
         expect(posts).toEqual([])
       })
     })
