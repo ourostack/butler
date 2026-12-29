@@ -294,11 +294,15 @@ function onlySlips(said, title) {
 
 function rankCandidates(term, items, aliases = new Map()) {
   return items
-    .map((c) => ({ ...c, match: matchKind(term, c.title) ?? matchKind(term, aliases.get(c)) }))
-    .filter((c) => c.match)
-    .sort((x, y) => MATCH_RANK[x.match] - MATCH_RANK[y.match]
-      || (x.match === "fuzzy" ? apart(term, x.title) - apart(term, y.title) : 0)
-      || Math.abs(normalizeTitle(x.title).length - normalizeTitle(term).length) - Math.abs(normalizeTitle(y.title).length - normalizeTitle(term).length))
+    .map((c) => {
+      const direct = matchKind(term, c.title), name = direct ? c.title : aliases.get(c)
+      return { candidate: { ...c, match: direct ?? matchKind(term, name) }, name }
+    })
+    .filter(({ candidate }) => candidate.match)
+    .sort((x, y) => MATCH_RANK[x.candidate.match] - MATCH_RANK[y.candidate.match]
+      || (x.candidate.match === "fuzzy" ? apart(term, x.name) - apart(term, y.name) : 0)
+      || Math.abs(normalizeTitle(x.name).length - normalizeTitle(term).length) - Math.abs(normalizeTitle(y.name).length - normalizeTitle(term).length))
+    .map(({ candidate }) => candidate)
 }
 
 // has_file and monitored let a reject_file be checked afterwards: file gone, still monitored, so a better copy comes.
@@ -729,10 +733,10 @@ function titlesWithin(query, items) {
     const main = /^(.+?)(?::\s|\s[\u2013\u2014-]\s)/u.exec(item.title ?? "")?.[1]
     for (const name of new Set([bareTitle(item.title), ...(main ? [bareTitle(main)] : [])])) {
       const words = name.split(" ")
-      if ((words.length === 1 && words[0].length < 5) || words.length > said.length || words.every(about)) continue
+      if ((words.length === 1 && (words[0].length < 4 || said.length === 1)) || words.length > said.length || words.every(about)) continue
       for (let at = 0; at + words.length <= said.length; at += 1) {
         const here = said.slice(at, at + words.length), exact = here.join(" ") === name, off = [...said.slice(0, at), ...said.slice(at + words.length)]
-        if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && (words.length === 1 ? here[0].length >= 5 : here.some((w, n) => w === words[n])))) continue
+        if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && (words.length === 1 ? here[0].length >= 4 : here.some((w, n) => w === words[n])))) continue
         if (words.length === 1 && off.some((w) => /^(?:19|20)\d\d$/u.test(w)) && off.some((w) => !about(w))) continue
         if (ownName && at + words.length === ownName) continue
         if (/^(?:\d{1,3}|ii|iii|iv|v|vi)$/u.test(said[at + words.length] ?? "")) continue // "Tin Compass 2" is another film
