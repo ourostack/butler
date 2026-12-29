@@ -2648,6 +2648,36 @@ describe("media MCP: playing what is on the shelf", () => {
       } finally { vi.useRealTimers() }
     })
 
+    it.each(["500", "hang"])("with Jellyseerr unavailable (%s), a number that is a film and a show still needs a choice", async (outage) => {
+      shows = []; films = []
+      const film = inJellyfin("f1", "Movie", "Glass Orchard", 1001), show = inJellyfin("j1", "Series", "Paper Lantern", 1001, 2)
+      onJellyfin = [film, show]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => new URL(url).host === "seerr" && outage === "500" ? Promise.resolve(json({}, 500)) : answers(url, init))
+      if (outage === "hang") hangs = ["seerr"]
+      vi.useFakeTimers()
+      try {
+        const done = async (work: Promise<any>) => { await vi.advanceTimersByTimeAsync(120_000); return work }
+        const asked = (title?: string, kind?: string) => ({ tmdb_id: 1001, ...(title ? { title } : {}), ...(kind ? { kind } : {}) })
+        for (const title of [undefined, "Kite", "latest episode of Paper Lantern"]) {
+          const found = await done(mod.mediaRequestStatus(asked(title)))
+          expect(found.reason, title).toBe("requests_unavailable")
+          expect(found.library_matches.map((c: any) => c.title).sort(), title).toEqual(["Glass Orchard", "Paper Lantern"])
+          expect(found.note, title).toContain("None of these is surely the one")
+          expect(JSON.stringify(found.notes), title).not.toContain("This is about")
+          expect(await done(mod.mediaDiagnoseAndFix(asked(title))), title).toMatchObject({ result: "requests_unavailable", next: null })
+        }
+        for (const [title, kind, only] of [["Paper Lantern", undefined, "Paper Lantern"], ["Glass Orchard", undefined, "Glass Orchard"], [undefined, "series", "Paper Lantern"], [undefined, "movie", "Glass Orchard"]]) {
+          const found = await done(mod.mediaRequestStatus(asked(title, kind)))
+          expect(found.reason, only).toBe("only_in_jellyfin")
+          expect(found.library_matches.map((c: any) => c.title)).toEqual([only])
+        }
+        onJellyfin = [film]
+        expect(await done(mod.mediaRequestStatus(asked("Paper Lantern S01E02")))).toMatchObject({ reason: "which_title", library_matches: [{ title: "Glass Orchard" }] })
+        expect(await done(mod.mediaDiagnoseAndFix(asked("Paper Lantern S01E02")))).toMatchObject({ result: "requests_unavailable", next: null })
+      } finally { vi.useRealTimers() }
+    })
+
     it("reads the library once for a status with an id", async () => {
       const read: string[] = [], answers = globalThis.fetch
       vi.stubGlobal("fetch", (url: string, init: any) => { if (new URL(url).pathname.endsWith("/v3/series")) read.push(url); return answers(url, init) })
