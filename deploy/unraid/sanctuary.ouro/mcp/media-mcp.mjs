@@ -1573,8 +1573,8 @@ const datedNames = (title) => allShorter(title).filter((x) => x.year && !x.episo
 const releasedIn = (r) => Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4))
 
 // Jellyseerr finds nothing once a year is in the words, so the title is looked up without it too. `guesses` are what only comes close.
-async function searchRequests(title, kind) {
-  const ask = async (query, timeoutMs) => (await seerr("/search", { query: { query, page: 1 }, timeoutMs }))?.results ?? []
+async function searchRequests(title, kind, waitMs) {
+  const ask = async (query, timeoutMs = waitMs) => (await seerr("/search", { query: { query, page: 1 }, timeoutMs }))?.results ?? []
   const dated = datedNames(title).filter((x) => !/[([{][^)\]}]*$/u.test(x.title))
   const results = await ask(title).catch((e) => { if (e.code !== "jellyseerr_http_400" || !dated.length) throw e; return [] })
   const added = new Set(), guesses = new Set(), names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
@@ -2712,6 +2712,21 @@ function namesEpisode(asked, film) {
   return Boolean(onlyEpisode(asked) || NEWEST_BEFORE.test(asked) || NEWEST_AFTER.test(asked) || allShorter(asked).some((x) => x.episode && episodeIn(x.cut)))
 }
 
+// How well a title has the words said: as its exact name, as its name but for a year, country or spacing, as whole words, or inside longer ones.
+// "Slate Cove" is part of Slate Cove Pilot, Watch Slate Cove and Watch SlateCove alike: neither its place nor its spacing makes one the title they mean.
+const [IN_WORDS, HAS_WORDS, NAMED_SO, EXACTLY] = [1, 2, 3, 4]
+const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u
+function howNamed(said, title) {
+  const [q, t, joined] = [normalizeTitle(said), normalizeTitle(title), unspaced(said)]
+  if (!q || !t) return 0
+  if (q === t) return EXACTLY
+  if (q === bareTitle(title) || joined === unspaced(title)) return NAMED_SO
+  const words = t.split(" ")
+  if (q.split(" ").every((w) => words.includes(w)) || (UNSPACED_SCRIPT.test(q) && unspaced(title).includes(joined))) return HAS_WORDS
+  if (words.some((_, i) => { let run = ""; for (let j = i; j < words.length && run.length < joined.length; j += 1) run += words[j]; return run === joined })) return HAS_WORDS
+  return ["prefix", "token"].includes(matchKind(said, title)) ? IN_WORDS : 0
+}
+
 async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
   let candidates
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id) {
@@ -2730,39 +2745,45 @@ async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
     const library = await readLibrary(a.kind)
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
-    // Act only when the best tier holds exactly one item and it is not merely a
-    // typo-distance match; otherwise name the candidates and let the caller pick.
-    const bestTier = ranked.filter((c) => c.match === ranked[0]?.match)
-    if (bestTier.length === 1 && bestTier[0].match !== "fuzzy" && bestTier[0].match !== "subject") {
+    // Act only when one title has the words better than any other, by more than its spelling; otherwise name the candidates and let the caller pick.
+    const scored = library.map((c) => ({ c, how: howNamed(a.title, c.title) })).filter((x) => x.how)
+    const most = Math.max(0, ...scored.map((x) => x.how))
+    const listed = scored.filter((x) => x.how === most).map(({ c: { overview, ...c } }) => ranked.find((r) => r.service_id === c.service_id) ?? { ...c, match: "spacing" })
+    const others = ranked.filter((c) => !listed.includes(c))
+    const known = [...listed, ...others].slice(0, 10)
+    const thenUse = "call again with its service_id and no title"
+    if (listed.length) {
+      let pick = listed.length === 1 ? listed[0] : null, otherName = false
       // "Doctor Who" is what "Doctor Who (2005)" is called, whatever else has that name.
-      const itsName = bestTier[0].match === "exact" || bareTitle(bestTier[0].title) === normalizeTitle(a.title)
-      // "Slate Cove" is part of Slate Cove Pilot and of Watch Slate Cove, so beginning with it doesn't make one the title they mean.
-      // Words a title has whole count for more than words inside its longer ones.
-      const hasWhole = (c) => { const words = normalizeTitle(c.title).split(" "); return normalizeTitle(a.title).split(" ").every((w) => words.includes(w)) }
-      let shared = !itsName && ranked.some((c) => c !== bestTier[0] && ["prefix", "token"].includes(c.match) && (hasWhole(c) || !hasWhole(bestTier[0])))
-      if (checkCatalog && !itsName && SEERR.url && SEERR.apiKey) {
+      const itsName = pick && (pick.match === "exact" || bareTitle(pick.title) === normalizeTitle(a.title))
+      // Which of several here has the words for its other name is Jellyseerr's to say, for a queue too.
+      if ((checkCatalog ? !itsName : !pick) && SEERR.url && SEERR.apiKey) {
         // An unanswered look can't show that the shorter title doesn't exist.
-        const { results, added, missed, unlooked } = await searchRequests(a.title, a.kind).catch((e) => ({ results: [], unlooked: e }))
+        const { results, added, missed, unlooked } = await searchRequests(a.title, a.kind, checkCatalog ? undefined : SHORTER_SEARCH_MS).catch((e) => ({ results: [], unlooked: e }))
         const ours = results.filter((r) => r.mediaType === (a.kind === "series" ? "tv" : "movie") && r.id)
         const named = (r, title) => namesOf(r).some((n) => normalizeTitle(title) === n || (unspaced(n) && unspaced(title) === unspaced(n)))
         // The year in "Godzilla 2000" is that title's own, so a Godzilla of another year isn't it.
         const ownNumber = ours.some((r) => !added.has(r) && ["fuzzy", "prefix", "token"].includes(matchKind(a.title, r.title ?? r.name)))
         const dated = datedNames(a.title).filter((x) => !x.unsure)
-        const elsewhere = ours.filter((r) => named(r, a.title) || dated.some((x) => named(r, x.title) && (releasedIn(r) === x.year || (!ownNumber && sameYear(releasedIn(r), x.year)))))
-          .flatMap((r) => {
-            const tracked = library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId))
-            if (tracked?.service_id === bestTier[0].service_id) { shared = false; return [] } // the words are its other name
-            if (tracked) { const { overview, ...c } = tracked; return [{ ...c, match: "other_name" }] }
-            return [{ kind: a.kind, title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id, not_in_library: true }]
+        const called = ours.filter((r) => named(r, a.title) || dated.some((x) => named(r, x.title) && (releasedIn(r) === x.year || (!ownNumber && sameYear(releasedIn(r), x.year)))))
+          .map((r) => ({ r, tracked: library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId)) }))
+        const itsOther = listed.filter((c) => called.some((x) => x.tracked?.service_id === c.service_id))
+        const elsewhere = called.filter((x) => (x.tracked ? !listed.some((c) => c.service_id === x.tracked.service_id) : checkCatalog)) // only a title that is here can be downloading
+          .map(({ r, tracked }) => {
+            if (tracked) { const { overview, ...c } = tracked; return { ...c, match: "other_name" } }
+            return { kind: a.kind, title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id, not_in_library: true }
           })
-        if (elsewhere.length) return { result: "ambiguous", candidates: [bestTier[0], ...elsewhere, ...ranked.filter((c) => c !== bestTier[0] && !elsewhere.some((e) => e.service_id === c.service_id))].slice(0, 10),
-          message: "Nothing was started. Ask which title they mean; use its service_id if it is in the library, or media_request if it is not." }
-        if (!shared && (missed || unlooked)) return { result: "ambiguous", candidates: ranked.slice(0, 10),
-          message: `Nothing was started. Jellyseerr couldn't say whether "${a.title}" is a title of its own (${(unlooked ?? missed).message}). Ask whether they mean "${bestTier[0].title}", then use its service_id.` }
+        if (elsewhere.length) return { result: "ambiguous", candidates: [...listed, ...elsewhere, ...others.filter((c) => !elsewhere.some((e) => e.service_id === c.service_id))].slice(0, 10),
+          message: checkCatalog ? `Nothing was started. Ask which title they mean; if it is in the library, ${thenUse}, or use media_request if it is not.` : `Ask which title they mean, then ${thenUse}.` }
+        if (pick && (missed || unlooked)) return { result: "ambiguous", candidates: known,
+          message: `Nothing was started. Jellyseerr couldn't say whether "${a.title}" is a title of its own (${(unlooked ?? missed).message}). Ask whether they mean "${pick.title}", then ${thenUse}.` }
+        if (!missed && !unlooked && itsOther.length === 1) [pick, otherName] = [itsOther[0], true]
       }
-      if (shared) return { result: "ambiguous", candidates: ranked.slice(0, 10),
-        message: `${checkCatalog ? "Nothing was started. " : ""}More than one title here has those words. Ask which they mean, then use its service_id.` }
-      return { item: { id: bestTier[0].service_id, title: bestTier[0].title } }
+      if (!pick) return { result: "ambiguous", candidates: known,
+        message: `${checkCatalog ? "Nothing was started. " : ""}More than one title here has those words. Ask which they mean, then ${thenUse}.` }
+      // Words that fit only once they are spaced another way can be another title: "Together" is not To Get Her Home.
+      if (!otherName && most === HAS_WORDS && !["prefix", "token"].includes(pick.match)) return { result: "ambiguous", candidates: known, message: `${checkCatalog ? "Nothing was started. " : ""}Ask whether they mean "${pick.title}", then ${thenUse}.` }
+      return { item: { id: pick.service_id, title: pick.title } }
     }
     if (!ranked.length) {
       const lookup = (await lookupCandidates(a.title, a.kind)).filter((c) => !c.in_library).map((c) => ({ ...c, not_in_library: true }))
