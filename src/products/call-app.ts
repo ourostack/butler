@@ -17,7 +17,7 @@ const send = (url: string, init: RequestInit = {}): Promise<Response> => fetch(u
 
 async function answerOf(reply: Response): Promise<Answer> {
   const text = await reply.text()
-  if (reply.status >= 300 && reply.status < 400) return no(`It sent this on to ${reply.headers.get("location")} instead of answering, so that path isn't in its API.`)
+  if (reply.status >= 300 && reply.status < 400) return no(`It sent this on to ${withoutSecrets(reply.headers.get("location"))} instead of answering, so that path isn't in its API.`)
   if (!reply.ok) return no(`It refused this (HTTP ${reply.status}). ${text.slice(0, 2000)}`)
   if (/^\s*<(?:!doctype|html)/iu.test(text)) return no("It answered with its web page, so that path isn't in its API.")
   return { ok: true, text: text.trim() || `It took this (HTTP ${reply.status}) and sent nothing back.`, body: parsed(text) }
@@ -27,8 +27,8 @@ async function answerOf(reply: Response): Promise<Answer> {
 const NAMED = ["servers", "categories", "rss", "sorters", "indexers"]
 const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
 /** Without this he read -100 as low, and set 0 when they asked for high. */
-const PRIORITY = "A category's priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
-const SECRET = /password$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
+const PRIORITY = "For a category or a feed, priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
+const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** A copy without keys and passwords, whether they are fields of their own or inside an address. */
 function withoutSecrets(value: unknown): unknown {
@@ -38,7 +38,7 @@ function withoutSecrets(value: unknown): unknown {
 }
 
 /** What a change did, as SABnzbd reads now: each field asked for, and any other that changed with it. */
-function changed(name: string, before: Entry, now: Entry, asked: Map<string, string>): Answer {
+function changed(name: string, before: Entry, now: Entry, asked: Map<string, string>, section: string): Answer {
   const differs = (field: string) => json(before[field]) !== json(now[field])
   // A removed feed filter is in what was there before, and not in what is there now.
   const fields = Object.keys({ ...before, ...now }).filter((field) => asked.has(field) || differs(field))
@@ -48,7 +48,7 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
   const notes = [
     fields.every((field) => !differs(field) && !SECRET.test(field)) && "Nothing is different from before.",
     other.length && `SABnzbd didn't take what was sent for ${other.join(", ")} as it is: see now.`,
-    fields.includes("priority") && PRIORITY,
+    fields.includes("priority") && section !== "servers" && PRIORITY,
     differs("quota") && "The quota changed, so SABnzbd counts its use from now on. Tell them.",
   ].filter(Boolean)
   return { ok: true, text: json({ name, before: pick(before), now: pick(now), ...(notes.length && { note: notes.join(" ") }) }) }
@@ -61,7 +61,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
     all.set("apikey", key)
     const answer = await answerOf(await send(`${base}/api?${all}`))
     if (!answer.body) return answer
-    if (answer.body.error === "not implemented") return no(`SABnzbd has no mode "${question.get("mode")}". mode=get_config reads its settings, mode=set_config changes them, and mode=queue lists its downloads.`)
+    if (answer.body.error === "not implemented") return no(`SABnzbd doesn't know that mode, or the name sent with it. mode=get_config reads its settings, mode=set_config changes them, and mode=queue lists its downloads.`)
     return { ok: answer.body.status !== false, text: json(withoutSecrets(answer.body)), body: answer.body }
   }
   // Only the question is taken from the path: SABnzbd answers /api/ with a redirect that drops it.
@@ -90,7 +90,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
     if (mode === "get_config") return shows({ [keyword]: before[keyword] })
     if (mode === "del_config" || !asked.has("value")) return refuse("A setting can't be removed, only changed: mode=set_config with &value=<new>.")
     const answer = await ask(asked)
-    return answer.ok ? changed(keyword, before, { ...before, ...(answer.body?.config as Record<string, Entry> | undefined)?.[section] }, new Map([[keyword, String(asked.get("value"))]])) : answer
+    return answer.ok ? changed(keyword, before, { ...before, ...(answer.body?.config as Record<string, Entry> | undefined)?.[section] }, new Map([[keyword, String(asked.get("value"))]]), section) : answer
   }
 
   const entries = (config[section] ?? []) as Entry[]
@@ -116,13 +116,21 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
   const strange = found && section !== "rss" ? fields.filter((field) => !(field in found)) : []
   if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${found ? ` It has ${Object.keys(found).join(", ")}.` : ""}`)
   if (section === "categories" && !PRIORITIES.includes(asked.get("priority") ?? "0")) return refuse(PRIORITY)
+  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Change one with filter_action=update&index=<its number> and its fields, such as filter_text, all of them, and remove one with filter_action=delete&index=<its number>.")
+  // SABnzbd saves "0,1" as one item, and then can't read any of its settings.
+  for (const field of ["sort_type", "sort_cats"]) {
+    const items = asked.getAll(field).flatMap((value) => value.split(",")).map((item) => item.trim())
+    asked.delete(field)
+    if (field === "sort_type" && items.some((item) => !/^\d+$/u.test(item))) return refuse("sort_type takes only numbers, with commas between them.")
+    for (const item of items) asked.append(field, item)
+  }
   // SABnzbd takes a missing quota for a changed one, and starts that server's count again.
   if (section === "servers" && found && !asked.has("quota")) asked.set("quota", String(found.quota))
   const answer = await ask(asked)
   if (!answer.ok) return answer
   const now = ((await settings()).body?.config as Record<string, Entry[]> | undefined)?.[section]?.find((entry) => entry.name === name)
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
-  return found ? changed(name, found, now, new Map(fields.map((field) => [field, String(asked.get(field))]))) : { ok: true, text: json({ added: withoutSecrets(now) }) }
+  return found ? changed(name, found, now, new Map(fields.map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: withoutSecrets(now) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
