@@ -999,14 +999,16 @@ const idIsFor = (asked, title) => `This is about ${title}, which the id is for. 
  */
 async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = readLibrary) {
   if (!asked || !title || !tmdb_id || asked.length > LONGEST) return false
-  const readings = [...new Set([asked, asked.replace(FROM_EPISODE, "").trim(), ...allShorter(asked).filter((x) => !x.unsure && (!x.year || (year && x.year === year))).map((x) => x.title)])].filter(Boolean)
+  const shorter = allShorter(asked).filter((x) => !x.year || (year && x.year === year))
+  const uncertain = kind === "series" && shorter.find((x) => x.unsure && x.episode && sameName(x.title, title))
+  const readings = [...new Set([asked, asked.replace(FROM_EPISODE, "").trim(), ...shorter.filter((x) => !x.unsure).map((x) => x.title)])].filter(Boolean)
   const slip = (q, t) => q.length >= 5 && t.length >= 5 && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
   const misspelled = (q, t) => q.length === t.length && q.every((w, n) => w === t[n] || slip(w, t[n])) && q.some((w, n) => w === t[n]) && q.some((w, n) => w !== t[n])
   const mainOf = (of) => /^(.+?)(?::\s|\s[\u2013\u2014-]\s)/u.exec(of)?.[1]
   const main = mainOf(title)
   // Only a year comes off: "Quarry Row" is not Quarry Row (UK).
   const close = (name, of) => misspelled(normalizeTitle(name).split(" "), normalizeTitle(of.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")).split(" "))
-  let name = readings.find((t) => !inAnotherScript(t + title) && (close(t, title) || (main && normalizeTitle(main).includes(" ") && sameName(t, main))))
+  let name = uncertain?.title ?? readings.find((t) => !inAnotherScript(t + title) && (close(t, title) || (main && normalizeTitle(main).includes(" ") && sameName(t, main))))
   let original = null
   if (!name) {
     original = (await findExistingRequest(tmdb_id, kind, true).catch(() => null))?.media.originalTitle
@@ -1027,7 +1029,7 @@ async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = r
   const [library, known] = await Promise.all([here().catch(() => null), seerr("/search", { query: { query: name, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).catch(() => null)])
   if (!library || library.some((c) => !ours(c.kind, c.tmdb_id) && (fits(c.title) || !namesOther(asked, c.title, c.kind, c.year)))) return false
   return Array.isArray(known?.results) && !known.results.some((r) => r.mediaType !== "person" && !ours(r.mediaType === "tv" ? "series" : "movie", r.id)
-    && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && fits(n)))
+    && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && (fits(n) || (uncertain && !namesOther(asked, n, r.mediaType === "tv" ? "series" : "movie", null)))))
 }
 
 /**
