@@ -1851,7 +1851,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const wholeHere = once(async () => (await library().catch(() => [])).filter((c) => (!a.kind || c.kind === a.kind) && saidAs([c.title], c)).map(({ overview, ...c }) => ({ ...c, match: matchKind(a.title, c.title) ?? "fuzzy" })))
     const add = (list, here = false) => {
       for (const c of list) {
-        if (passed.some((p) => candidateKey(p) === candidateKey(c) || (c.tmdb_id && sameTmdb(p, c)))) continue
+        if (passed.some((p) => sameTitle(p, c))) continue
         passed.push(c)
         if (here) passed.here.push(c)
       }
@@ -1865,6 +1865,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const theirName = (r) => isNamed(namesOf(r)) || called(r) || saidAs(spelledAs(r), { kind: kindOf(r), year: releasedIn(r) })
     const listing = results.some((r) => r.mediaInfo && ofKind(r)) ? await alsoCalled().catch(() => []) : []
     const misfit = (r) => (theirName(r) ? 0 : listing.some((c) => same(r, c)) ? 1 : !fits(r) ? 5 : loose(spelledAs(r)) ? 4 : onlySpaced(spelledAs(r)) ? 3 : 2)
+    let requested = 0
     // Only titles Jellyseerr already knows about can have a request behind them.
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y) || misfit(x) - misfit(y))) {
       const kind = kindOf(pick)
@@ -1882,16 +1883,19 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       // A title that only has the words isn't the one when they are another title's own other name.
       const rivals = theirName(pick) || (nearer && listed) ? [] : listing.filter((c) => !same(pick, c))
       // All they said counts before the same without its year: "Reed Kite 2000" is Reed Kite the Movie 2000 before a show called Reed Kite.
-      const named = theirName(pick) ? [] : await wholeHere(), allOfIt = spelledAs(pick).some((n) => inWholeWords(a.title, n))
+      const named = theirName(pick) ? [] : await wholeHere(), allOfIt = spelledAs(pick).some((n) => inWholeWords(a.title, n) || slipped(a.title, n))
       const whole = named.some((c) => same(pick, c)) ? [] : named.filter((c) => !allOfIt || sameName(a.title, c.title, true))
       const aside = unsure || guessed || unlike || rivals.length || whole.length || (!listed && nearer.length) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
       // An id says which one they mean, so a name that doesn't fit has nothing to add.
-      if ((aside && passed.length - passed.here.length >= 3) || (unlike && a.tmdb_id)) continue
+      if (unlike && a.tmdb_id) continue
       // What is here under the whole name comes first: Spider-Man, before what was requested.
       if (aside) add(whole, true)
       if (aside && (spaced || unlike)) add([...(spaced ? await nearest() : []), ...await respaced()].filter((c) => !same(pick, c)), true)
       if (aside && (rivals.length || !fits(pick))) add(listing.map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
-      const found = await findExistingRequest(pick.id, kind, false, SHORTER_SEARCH_MS)
+      if (aside && requested >= 3) continue
+      // One it couldn't look up doesn't hide those it did find.
+      const found = await findExistingRequest(pick.id, kind, false, SHORTER_SEARCH_MS).catch((e) => { if (!aside || !requested) throw e })
+      if (aside && found?.hasRequest) requested++
       if (aside) {
         // Sonarr can have it without a TMDB number, and then the two are offered as one.
         const { overview, ...tracked } = (found?.hasRequest && [...await close(), ...await library()].find((c) => c.service_id && !c.tmdb_id && same(pick, c))) || {}
@@ -1943,6 +1947,9 @@ function unlikeNote(asked, passed, candidates) {
 }
 // Sonarr can have a show without a TMDB number, and Jellyseerr's is the one to choose it by.
 const withIds = (list, passed) => list.map((c) => ({ ...c, tmdb_id: c.tmdb_id || (c.service_id ? passed.find((p) => p.kind === c.kind && p.service_id === c.service_id)?.tmdb_id : null) || null }))
+// The same title, whichever number each copy has: Sonarr's 0 for a missing TMDB number isn't one.
+const sameTitle = (x, y) => (x.kind !== y.kind ? false : x.tmdb_id && y.tmdb_id ? x.tmdb_id === y.tmdb_id
+  : x.service_id && y.service_id ? x.service_id === y.service_id : candidateKey(x) === candidateKey(y))
 const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
 function withPassed(near, passed) {
   // Those only here take the places that are left, after a title of that whole name: one that was requested is never crowded out.
@@ -1950,12 +1957,12 @@ function withPassed(near, passed) {
   // Titles that only mention the words in their description come last of all.
   const all = withIds(near, passed), room = (...lists) => Math.max(0, 10 - lists.flat().length)
   const fitting = all.filter((c) => c.match !== "subject").slice(0, room(asked, whole))
-  const spare = here.filter((c) => !whole.includes(c) && !fitting.some((k) => sameTmdb(k, c))).slice(0, room(asked, whole, fitting))
+  const spare = here.filter((c) => !whole.includes(c) && !fitting.some((k) => sameTitle(k, c))).slice(0, room(asked, whole, fitting))
   const about = all.filter((c) => c.match === "subject").slice(0, room(asked, whole, fitting, spare))
   const kept = all.filter((c) => fitting.includes(c) || about.includes(c))
   const shown = passed.filter((p) => asked.includes(p) || whole.includes(p) || spare.includes(p))
   // One set aside whose name has their words comes before one here that only has the letters.
-  const rest = shown.filter((p) => !kept.some((c) => sameTmdb(c, p))), sure = (c) => !passed.wholly || passed.wholly(c)
+  const rest = shown.filter((p) => !kept.some((c) => sameTitle(c, p))), sure = (c) => !passed.wholly || passed.wholly(c)
   const ahead = rest.filter((p) => passed.wholly?.(p))
   return [...kept.filter(sure), ...ahead, ...kept.filter((c) => !sure(c)), ...rest.filter((p) => !ahead.includes(p))]
 }
@@ -2388,11 +2395,15 @@ export async function mediaDiagnoseAndFix(a) {
   // The number and the title disagree, whoever answered: they have to say which, and then this can go ahead.
   if (!before.found && before.reason === "which_title") return { result: "which_title", before, after: null, message: `Nothing was changed. ${before.note}`,
                               candidates: before.library_matches, human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
+  const whichRequest = () => ({ result: "which_title", before, after: null, message: `Nothing was changed. "${a.title}" may mean one of these. Call again with only the kind and tmdb_id of the one they mean.`,
+                              candidates: before.library_matches, human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" })
+  if (!before.found && before.library_matches?.some((m) => m.match === "request")) return whichRequest()
   // Only on the shelf in Jellyfin, with Jellyseerr silent: whether anybody requested it isn't known either.
   const unasked = before.reason === "requests_unavailable" || before.notes?.some((n) => n.startsWith("requests_unavailable"))
   if (!before.found && unasked) return { result: "requests_unavailable", before, after: null, human_action_required: false, human_action_reason: null, next: null }
-  if (!before.found && before.library_matches?.some((m) => m.match === "request")) return { result: "which_title", before, after: null, message: `Nothing was changed. "${a.title}" may mean one of these. Call again with only the kind and tmdb_id of the one they mean.`,
-                              candidates: before.library_matches, human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
+  // A title it offers can have a request without being marked so, and then nobody is told there is none.
+  const offered = before.found ? [] : (before.library_matches ?? []).filter((m) => m.tmdb_id && m.match !== "subject")
+  if ((await Promise.all(offered.map((m) => findExistingRequest(m.tmdb_id, m.kind, false, SHORTER_SEARCH_MS).catch(() => null)))).some((r) => r?.hasRequest)) return whichRequest()
   if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
                               human_action_reason: null, next: before.reason === "only_in_jellyfin" ? null : before.library_matches?.length ? "media_diagnose_and_fix" : before.diagnosis.stuck_reason === "library_unreadable" ? null : "media_request" }
   const { title, kind: k } = before.request

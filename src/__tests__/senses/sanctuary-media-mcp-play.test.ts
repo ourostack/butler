@@ -1281,6 +1281,46 @@ describe("media MCP: playing what is on the shelf", () => {
         for (const list of [plays.candidates, status.library_matches]) expect(list.map((c: any) => c.title)).toEqual(expect.arrayContaining(["To Get Her Home", "To Get Her Back"]))
       })
 
+      it.each([
+        ["Spiderman", [film(4, "Spider-Man", true), film(5, "Spiderman Returns", true)]],
+        ["Spiderman 1080p", [film(4, "Spider-Man", true), film(5, "Spiderman Returns", true)]],
+        ["Together", [film(4, "Tin Drum", true, called("Together")), film(5, "Glass Orchard", true, called("Together"))]],
+      ])("a fix for %s asks which one, since one of them was requested", async (title, here: any[]) => {
+        shows = []; films = here; requests = [asked(5, here[1].title)]
+        for (const action of [undefined, "rescan", "report_only"]) {
+          const answer = await mod.mediaDiagnoseAndFix({ title, action })
+          expect(answer).toMatchObject({ result: "which_title" })
+          expect(answer.candidates.map((c: any) => c.title)).toContain(here[1].title)
+        }
+        expect(changed).toEqual([])
+      })
+
+      it("gives what nobody requested no place of a title that was", async () => {
+        shows = []; requests = [asked(6, "Spider-Man: Ash"), asked(7, "Spider-Man: Bay")]
+        for (const first of ["Spiderman Days", "Spider-Man"]) {
+          films = [film(1, first, true), film(2, "Tin Drum", true, called("Spiderman")), film(3, "Glass Orchard", true, called("Spiderman"))]
+          const plays = await play({ title: "Spiderman" }), status = await mod.mediaRequestStatus({ title: "Spiderman" })
+          for (const list of [plays.candidates, status.library_matches]) expect(list.map((c: any) => c.title)).toEqual(expect.arrayContaining([first, "Spider-Man: Ash", "Spider-Man: Bay"]))
+        }
+      })
+
+      it("offers all that fit while there are places", async () => {
+        shows = []; films = [film(1, "Spiderman Returns", true), film(2, "Spider-Man: Cog", true, called("Spiderman")), film(3, "Spider-Man: Elm", true, called("Spiderman")), film(4, "Spider-Man: Ash", true), film(5, "Spider-Man: Bay", true)]
+        requests = [asked(1, "Spiderman Returns"), asked(2, "Spider-Man: Cog"), asked(4, "Spider-Man: Ash")]
+        expect((await play({ title: "Spiderman" })).candidates.map((c: any) => c.title).sort()).toEqual(films.map((f) => f.title).sort())
+      })
+
+      it("lists a show without a TMDB number once", async () => {
+        shows = [{ ...show(1, "Slatecove", 2), tmdbId: 0 }]; films = []; requests = [asked(9, "Slate Cove Pilot")]
+        const plays = await play({ title: "Slate Cove" }), status = await mod.mediaRequestStatus({ title: "Slate Cove" })
+        for (const list of [plays.candidates, status.library_matches]) expect(list.map((c: any) => c.title).sort()).toEqual(["Slate Cove Pilot", "Slatecove"])
+      })
+
+      it("takes a slip in a name with its number before a show of the shorter name", async () => {
+        shows = [show(1, "Harbor", 2, { year: 2010 })]; films = [film(2, "Harbour 2049", true, { year: 2017 })]; requests = [{ ...asked(2, "Harbour 2049"), releaseDate: "2017-01-01" }]
+        expect(await play({ title: "Harbor 2049" })).toMatchObject({ playable: true, title: "Harbour 2049" })
+      })
+
       it("lists each title once", async () => {
         shows = []; films = [film(4, "S.W.A.T. (2017)", true), film(5, "S.W.A.T. Under Siege", true)]; requests = [asked(5, "S.W.A.T. Under Siege")]
         expect((await play({ title: "SWAT" })).candidates.map((c: any) => c.title).sort()).toEqual(["S.W.A.T. (2017)", "S.W.A.T. Under Siege"])
