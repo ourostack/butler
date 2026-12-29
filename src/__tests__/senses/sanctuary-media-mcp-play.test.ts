@@ -556,6 +556,105 @@ describe("media MCP: playing what is on the shelf", () => {
       expect((await calls("movie", "Orbit (2024)"))[0]).toMatchObject({ result: "search_started", service_id: 3 })
     })
 
+    const shelve = (kind: "series" | "movie", titles: [string, number][]) => {
+      if (kind === "series") shows = titles.map(([title, year], i) => show(11 + i, title, 1, { year }))
+      else films = titles.map(([title, year], i) => film(11 + i, title, false, { year }))
+    }
+    const goesOn = async (kind: "series" | "movie", title: string, id: number) => {
+      const answers = await calls(kind, title)
+      expect(answers[0]).toMatchObject({ result: "search_started", service_id: id })
+      expect(answers.at(-1)).toMatchObject({ service_id: id })
+      changed.length = 0
+    }
+    const asks = async (kind: "series" | "movie", title: string, ids: number[]) => {
+      for (const answer of await calls(kind, title)) {
+        expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining(ids.map((service_id) => expect.objectContaining({ service_id }))) })
+      }
+      expect(changed).toEqual([])
+    }
+
+    // Name shelved, its year, and a shorter title from the year in that name.
+    it.each([
+      ["Road (1999-2005)", 2010, "Road", 1999], ["Road {2019}", 2021, "Road", 2019], ["Road ( 2019 )", 2020, "Road", 2019],
+      ["The 1999 Ferry", 2005, "Ferry", 1999], ["Fall from 1999", 2003, "Fall", 1999], ["Road 1999-2005", 2010, "Road", 1999], ["9/2019", 2020, "9", 2019],
+    ] as const)("%s, shelved just like that, goes on alone and asks beside a shorter title of that year", async (name, year, shorter, its) => {
+      for (const kind of ["series", "movie"] as const) {
+        shelve(kind, [[name, year]])
+        await goesOn(kind, name, 11)
+        await goesOn(kind, name.toUpperCase(), 11)
+        shelve(kind, [[name, year], [shorter, its]])
+        await asks(kind, name, [11, 12])
+      }
+    })
+
+    it("asks about a film shelved with a film label beside the plain title", async () => {
+      shelve("movie", [["Road (2019 film)", 2019]])
+      await goesOn("movie", "Road (2019 film)", 11)
+      shelve("movie", [["Road (2019 film)", 2019], ["Road", 2019]])
+      await asks("movie", "Road (2019 film)", [11, 12])
+    })
+
+    it.each([
+      ["The 1999 Ferry", "The 1999 Ferry (2005)", 2005, "Ferry", 1999], ["Fall from 1999", "Fall from 1999 (2003)", 2003, "Fall", 1999],
+      ["Road 1999-2005", "Road 1999-2005 (2010)", 2010, "Road", 1999], ["9/2019", "9/2019 (2020)", 2020, "9", 2019],
+      ["2049 TinHarbour", "2049 Tin Harbour", 2005, "Tin Harbour", 2049], ["1999 Ferry", "1999 Ferry Disaster", 2005, "Ferry", 1999],
+      ["The Road from 1999", "The Road from 1999 to 2005", 2006, "The Road", 1999], ["Orbit 2024", "Orbit 2024 (2017)", 2017, "Orbit", 2024],
+      ["Orbit 2024", "Orbit 2024 Again", 2017, "Orbit", 2024], ["2049 Harbour", "Harbour 2049", 2017, "Harbour", 2049],
+    ] as const)("%s asks when it is part of %s and another title's name and year", async (said, name, year, shorter, its) => {
+      for (const kind of ["series", "movie"] as const) {
+        shelve(kind, [[name, year], [shorter, its]])
+        await asks(kind, said, [11, 12])
+      }
+    })
+
+    it("goes on with the whole name when the shorter title is from another year", async () => {
+      for (const kind of ["series", "movie"] as const) {
+        shelve(kind, [["The 1999 Ferry (2005)", 2005], ["Ferry", 2015]])
+        await goesOn(kind, "The 1999 Ferry", 11)
+        shelve(kind, [["Harbour 2049", 2017]])
+        await goesOn(kind, "2049 Harbour", 11)
+        shelve(kind, [["Harbour 2049", 2017], ["Harbour", 2015]])
+        await asks(kind, "2049 Harbour", [11, 12])
+      }
+    })
+
+    it("doesn't take a general word after a year for a title", async () => {
+      shelve("movie", [["1923", 2022], ["Glass Movie", 2010], ["Film Night", 2011]])
+      for (const title of ["1923 movie", "1923 film"]) {
+        for (const answer of await calls("movie", title)) {
+          if (answer.candidates?.length) expect(answer.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ service_id: 11 })]))
+        }
+      }
+      shelve("series", [["1923", 2022], ["Open Season 1", 2010]])
+      for (const answer of await calls("series", "1923 season 1")) {
+        if (answer.candidates?.length) expect(answer.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ service_id: 11 })]))
+      }
+      expect(changed).toEqual([])
+      shelve("movie", [["2012 Movie", 2013]])
+      await goesOn("movie", "2012 Movie", 11)
+    })
+
+    it.each(["the NAME from YEAR.", "NAME from YEAR.", "NAME YEAR.", "NAME /YEAR.", "NAME YEAR-2023.", "NAME from (YEAR)", "NAME (from YEAR)", "NAME from YEAR-2023", "NAME (YEAR}", "NAME （YEAR)"])(
+      "%s goes on with the right year and asks about a wrong one", async (form) => {
+        for (const kind of ["series", "movie"] as const) {
+          shelve(kind, [["Copper Vale", 2019]])
+          await goesOn(kind, form.replace("NAME", "Copper Vale").replace("YEAR", "2019"), 11)
+          await asks(kind, form.replace("NAME", "Copper Vale").replace("YEAR", "2015"), [11])
+        }
+      })
+
+    it("finds a name that ends in a year or in from, said with its own year", async () => {
+      for (const kind of ["series", "movie"] as const) {
+        for (const [name, year, said] of [["Tin Hill 1999", 2017, "2017 Tin Hill 1999"], ["Fall from 1999", 2010, "2010 Fall from 1999"], ["9/2019", 2010, "2010 9/2019"],
+          ["Away From", 1999, "Away From (1999)"], ["Away From", 1999, "Away From 1999"]] as const) {
+          shelve(kind, [[name, year]])
+          await goesOn(kind, said, 11)
+        }
+        shelve(kind, [["Away From", 1999], ["Away", 1999]])
+        await asks(kind, "Away from 1999", [11, 12])
+      }
+    })
+
     it("asks when a show's name is another show's name and year", async () => {
       shows = [show(1, "Tin Hill 1999", 1, { year: 2017 }), show(3, "Tin Hill", 1, { year: 1999 })]
       for (const answer of await calls("series", "Tin Hill 1999")) {
