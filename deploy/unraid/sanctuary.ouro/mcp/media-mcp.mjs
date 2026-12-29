@@ -2293,7 +2293,9 @@ export async function mediaDiagnoseAndFix(a) {
     return withNotes(both.flat(), both.flatMap((l) => l.notes ?? []))
   }
   const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false, readOnce })
-  if (!before.found && before.reason === "requests_unavailable") return { result: "requests_unavailable", before, after: null, human_action_required: false, human_action_reason: null, next: null }
+  // Only on the shelf in Jellyfin, with Jellyseerr silent: whether anybody requested it isn't known either.
+  const unasked = before.reason === "only_in_jellyfin" && before.notes?.some((n) => n.startsWith("requests_unavailable"))
+  if (!before.found && (before.reason === "requests_unavailable" || unasked)) return { result: "requests_unavailable", before, after: null, human_action_required: false, human_action_reason: null, next: null }
   if (!before.found) return { result: "no_such_request", before, after: null, human_action_required: false,
                               human_action_reason: null, next: before.reason === "only_in_jellyfin" ? null : before.library_matches?.length ? "media_diagnose_and_fix" : before.diagnosis.stuck_reason === "library_unreadable" ? null : "media_request" }
   const { title, kind: k } = before.request

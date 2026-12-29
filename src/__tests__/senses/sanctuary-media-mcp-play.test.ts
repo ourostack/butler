@@ -2628,6 +2628,10 @@ describe("media MCP: playing what is on the shelf", () => {
               library_matches: [{ kind, tmdb_id: id, title, in_jellyfin: true, has_file: true }],
               diagnosis: { likely_fix: null },
             })
+            const fixing = mod.mediaDiagnoseAndFix({ kind, tmdb_id: id, action: "rescan", ...(named ? { title } : {}) })
+            await vi.advanceTimersByTimeAsync(120_000)
+            // With Jellyseerr silent, "no such request" would be a guess.
+            expect(await fixing, `${outage}, named=${named}, fixing`).toMatchObject({ result: outage === "healthy" ? "no_such_request" : "requests_unavailable", after: null, next: null })
             expect(found.note).toContain("on the shelf")
             if (outage === "healthy") {
               expect(found.note).toContain("no request")
