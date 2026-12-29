@@ -2021,7 +2021,7 @@ describe("media MCP: playing what is on the shelf", () => {
     })
 
     it.each([["Extreme 4x4 season finale", "Extreme"], ["the 2019 Movie Night S01E02", "Night"]])("still asks for %s with the id of %s", async (title, name) => {
-      shows = [show(1, name, 2)]
+      shows = [show(1, name, 2, { year: 2019 })]
       expect(await mod.mediaDiagnoseAndFix({ title, tmdb_id: 1001, action: "rescan" })).toMatchObject({ result: "which_title", title: name })
       expect(changed).toEqual([])
     })
