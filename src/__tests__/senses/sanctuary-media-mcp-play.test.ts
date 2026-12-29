@@ -72,6 +72,75 @@ describe("media MCP: playing what is on the shelf", () => {
 
   const play = (a: Record<string, unknown>) => mod.mediaPlayOrResolve(a)
 
+  describe("a partial film title beside a shorter show (#324)", () => {
+    beforeEach(() => {
+      shows = [show(1, "Kite", 2)]
+      seerrNeedsWords = true
+      alsoFound = [{ id: 4000, mediaType: "movie", title: "Kite Wars: The Long Wind" }]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        const answer = await answers(url, init)
+        const u = new URL(url)
+        if (u.host !== "seerr" || u.pathname !== "/api/v1/search") return answer
+        const body = await answer.json()
+        return json({ ...body, results: body.results.filter((r: any) => (r.title ?? r.name ?? "").toLowerCase().includes((u.searchParams.get("query") ?? "").toLowerCase())) })
+      })
+    })
+
+    it("search names the film and the shorter library show", async () => {
+      const result = await mod.mediaSearch({ query: "Kite Wars" })
+      expect(result.items).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
+      expect(result.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
+      expect(changed).toEqual([])
+    })
+
+    it("status names the film and the shorter library show", async () => {
+      const result = await mod.mediaRequestStatus({ title: "Kite Wars" })
+      expect(result.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
+      expect(result.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
+      expect(changed).toEqual([])
+    })
+
+    it("play asks about the film and the shorter show without playing either", async () => {
+      const result = await play({ title: "Kite Wars" })
+      expect(result).toMatchObject({ playable: false, reason: "which_title" })
+      expect(result.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" }), expect.objectContaining({ title: "Kite" })]))
+      expect(changed).toEqual([])
+    })
+
+    it("search keeps the film when the words include a season", async () => {
+      const result = await mod.mediaSearch({ query: "Kite Wars season 1" })
+      expect(result.items).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
+      expect(result.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite" })]))
+      expect(changed).toEqual([])
+    })
+
+    it("status names the film beside a show with a different Jellyfin name", async () => {
+      shows = [show(1, "Silver Meadow", 2)]
+      onJellyfin = [inJellyfin("j1", "Series", "Amber Cliff", 1001)]
+      alsoFound = [{ id: 4001, mediaType: "movie", title: "Amber Wharf" }]
+      const result = await mod.mediaRequestStatus({ title: "Amber" })
+      expect(result.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Amber Wharf" })]))
+      expect(result.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Silver Meadow" })]))
+      expect(changed).toEqual([])
+    })
+
+    it("keeps the full title and a film already in the library", async () => {
+      expect((await mod.mediaSearch({ query: "Kite Wars: The Long Wind" })).items).toEqual([expect.objectContaining({ title: "Kite Wars: The Long Wind" })])
+      films = [film(7, "Kite Wars: The Long Wind", true, { tmdbId: 4000 })]
+      expect(await play({ title: "Kite Wars" })).toMatchObject({ playable: false })
+      expect((await mod.mediaSearch({ query: "Kite Wars" })).library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" })]))
+      expect(changed).toEqual([])
+    })
+
+    it.each(["Elk Hunters", "Moon Harvest", "Misty Mountain", "Kids Again"])("keeps the exact Jellyseerr title %s", async (title) => {
+      alsoFound = [{ id: 4002, mediaType: "movie", title }]
+      shows = [show(1, title.split(" ")[0], 2)]
+      expect((await mod.mediaSearch({ query: title })).items).toEqual([expect.objectContaining({ title })])
+      expect(changed).toEqual([])
+    })
+  })
+
   describe("a title with a year (#211)", () => {
     beforeEach(() => {
       onJellyfin = [inJellyfin("show", "Series", "Moss Harbour", 51, 2, 2022), inJellyfin("film", "Movie", "Paper Moth", 52, 1, 2024)]
