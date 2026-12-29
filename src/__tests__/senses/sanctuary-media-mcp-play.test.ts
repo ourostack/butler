@@ -1487,7 +1487,7 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
-      it.each(["Copper Lane - the Christmas special", "Copper Lane - Dubbed", "Copper Lane - christmas one"])("%s is still about Copper Lane", async (title) => {
+      it.each(["Copper Lane - the Christmas special", "Copper Lane - Dubbed", "Copper Lane - Christmas one", "Copper Lane - English Audio", "Copper Lane - The Original", "Copper Lane - with the garden"])("%s is still about Copper Lane", async (title) => {
         shows = [show(1, "Copper Lane", 2)]; seerrNeedsWords = true
         expect((await play({ title })).candidates).toMatchObject([{ title: "Copper Lane" }])
       })
@@ -1497,7 +1497,7 @@ describe("media MCP: playing what is on the shelf", () => {
         expect((await play({ title: "the new Copper Lane" })).candidates).toHaveLength(1)
       })
 
-      it.each(["Copper Lane Christmas movie", "Tin Compass 2", "Copper Lane: Red Moon", "Copper Lane - Red Moon", "Copper Lane \u2013 Red Moon", "Zinc Meadow season finale", "The Last of Us 4k", "Brass Lane"])("%s isn't taken for a title that shares some of its words", async (title) => {
+      it.each(["Copper Lane Christmas movie", "Tin Compass 2", "Copper Lane: Red Moon", "Copper Lane - Red Moon", "Copper Lane \u2013 Red Moon", "Copper Lane\u2014Red Moon", "Zinc Meadow season finale", "The Last of Us 4k", "Brass Lane"])("%s isn't taken for a title that shares some of its words", async (title) => {
         shows = [show(1, "Copper Lane", 2), show(2, "Season Finale", 2), show(3, "Us", 2)]; films = [film(7, "Tin Compass", true)]
         expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
         expect(await status(title)).toMatchObject({ found: false, library_matches: [] })
