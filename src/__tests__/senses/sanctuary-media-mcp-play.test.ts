@@ -141,6 +141,9 @@ describe("media MCP: playing what is on the shelf", () => {
       const result = await mod.mediaRequestStatus({ title: "Amber" })
       expect(result.lookup_candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Amber Wharf" })]))
       expect(result.library_matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Silver Meadow" })]))
+      const playing = await play({ title: "Amber" })
+      expect(playing).toMatchObject({ playable: false, reason: "which_title" })
+      expect(playing.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Amber Wharf" }), expect.objectContaining({ title: "Silver Meadow" })]))
       expect(changed).toEqual([])
     })
 

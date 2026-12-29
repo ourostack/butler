@@ -2644,7 +2644,10 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
   // One of that very name was requested and hasn't come, so there is nothing to ask. One of nearly that name is offered too.
   const requestedItself = Boolean(a.title && status) && [bareTitle(status.request?.title), normalizeTitle(status.request?.title)].some((n) => [a.title, ...datedNames(a.title).map((x) => x.title)].some((t) => normalizeTitle(t) === n))
   const awaited = asked.found && asked.request.tmdb_id && !near.some(sameTitle) ? [{ kind: asked.request.kind, title: asked.request.title ?? null, tmdb_id: asked.request.tmdb_id, match: "request" }] : []
-  if (!exact.length && near.length && !requestedItself) return whichTitle([...awaited, ...near], notes)
+  if (!exact.length && near.length && !requestedItself) {
+    const nearby = [...awaited, ...near]
+    return whichTitle([...nearby, ...catalogueAside(asked.passed ?? [], [...nearby, ...await library()])], notes)
+  }
 
   const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
   return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
