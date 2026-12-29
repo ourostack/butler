@@ -91,7 +91,7 @@ await step("A title that is not here, with a longer one that is", async () => {
 })
 await step("The way round it must still work", async () => {
   for (const [t, want] of [["Vive la Fr", "Vive la Fra"], ["Vive la Fra", "Vive la Fra"], ["Zinc Meadow", "Zinc Meadow Rising"], ["Old Salt", "The Old Salt Kettle"], ["Brass Heron 2", "Brass Heron 2"]]) await one("short or full name", want, N, film(t))
-  for (const [t, want] of [["The Finale of", "The Finale of 2015"], ["The Finale of 2015", "The Finale of 2015"], ["Copper", "Copper Lane"], ["Night Ferry", "Night Ferry Crossing"], ["Copper Lane", "Copper Lane"]]) { await one("short or full name", want, N, show(t)); await one("short or full name", want, F, { series: t }) }
+  for (const [t, want] of [["The Finale of", "The Finale of 2015"], ["The Finale of 2015", "The Finale of 2015"], ["Copper", "Copper Lane"], ["Night Ferry", "Night Ferry Crossing"], ["Copper Lane", "Copper Lane"], ["Hollow Bay (2021)", "Hollow Bay (2021)"]]) { await one("short or full name", want, N, show(t)); await one("short or full name", want, F, { series: t }) }
   const id = films.find((f) => f.title === "Vive la Fra").id
   await one("after the answer", "Vive la Fra", N, { kind: "movie", service_id: id })
 })
@@ -111,7 +111,7 @@ await step("The real Jellyseerr, with well-known names", async () => {
   await begin({ ...pass, jellyseerr: { url: "http://seerr:5055", apiKey: K } })
   for (const [, long, short] of PAIRS) for (const t of [short, `${short}!`]) await one("real Jellyseerr", "asks", N, film(t))
   for (const [, long] of PAIRS) await one("real Jellyseerr", long, N, film(long))
-  for (const [t, want] of [["Blade Runner 20", "Blade Runner 2049"], ["Matrix Reload", "The Matrix Reloaded"], ["Top Gun Mav", "Top Gun: Maverick"]]) await one("real Jellyseerr, shortened", want, N, film(t))
+  for (const [t, want] of [["Blade Runner 20", "Blade Runner 2049"], ["Matrix Reload", "The Matrix Reloaded"], ["Top Gun Mav", "Top Gun: Maverick"], ["Mad Max 2015", "Mad Max: Fury Road"]]) await one("real Jellyseerr, shortened", want, N, film(t))
 })
 say("Counts"); for (const part of [...new Set(lines.map((l) => l.part))]) { const l = lines.filter((x) => x.part === part); console.log(`${part} | tried ${l.length} | wrong ${l.filter((x) => !x.right).map((x) => `${x.args.title ?? x.args.series}${x.tool === F ? " (fill)" : ""}`).join(", ") || "none"} | slowest ${Math.max(...l.map((x) => x.seconds ?? 0))} s`) }
 fs.writeFileSync(`${W}/out/look.json`, JSON.stringify(lines)); process.exit(0)

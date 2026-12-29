@@ -1,7 +1,7 @@
 name: see-279
 on:
   push:
-    branches: [probe/see-279]
+    branches: [probe/see-279-r27258]
 permissions:
   contents: read
 jobs:
@@ -19,7 +19,7 @@ jobs:
       - if: matrix.v == 'pr'
         run: |
           sudo cp deploy/unraid/sanctuary.ouro/mcp/*.mjs /srv/see/bundle/mcp/ && sudo chmod a+r /srv/see/bundle/mcp/*.mjs
-          echo "the branch's own tools laid over it: $(git rev-parse HEAD^)" | tee -a /srv/see/out/which-copy.txt
+          echo "the branch's own tools laid over it: $(git rev-parse HEAD)" | tee -a /srv/see/out/which-copy.txt
       - name: Look
         timeout-minutes: 60
         run: |
