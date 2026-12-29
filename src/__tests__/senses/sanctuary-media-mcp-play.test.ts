@@ -2280,7 +2280,7 @@ describe("media MCP: playing what is on the shelf", () => {
     it("a show of another year is asked about, not answered for", async () => {
       shows = [show(1, "Paper Lantern", 2, { year: 1978 })]
       alsoFound = [{ id: 9, mediaType: "tv", name: "Paper Lantern", firstAirDate: "2004-01-01" }]
-      expect(await play({ title: "Paper Lantern 2004 S01E02" })).toMatchObject({ reason: "which_title", candidates: [{ year: 1978, match: "other_year" }] })
+      expect(await play({ title: "Paper Lantern 2004 S01E02" })).toMatchObject({ reason: "which_title", candidates: [{ year: 1978, match: "other_year" }, { year: 2004, tmdb_id: 9, source: "jellyseerr_search" }] }) // the one they named is offered too (#324)
       expect((await mod.mediaSearch({ query: "Paper Lantern 2004 S01E02" })).episode_asked).toBe("Whether the episode they named is on the shelf isn't known yet.")
       expect((await play({ title: "Paper Lantern 1978 S01E02" })).episode_asked).toBe("S01E02 of Paper Lantern (1978) is on the shelf.")
     })
