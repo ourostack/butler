@@ -1,0 +1,36 @@
+name: see-279
+on:
+  push:
+    branches: [probe/see-279]
+permissions:
+  contents: read
+jobs:
+  look:
+    name: search and fill, ${{ matrix.v }}
+    strategy: { fail-fast: false, matrix: { v: [released, pr] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: bash see286/up.sh 175 sonarr radarr jellyfin
+      - if: matrix.v == 'pr'
+        run: |
+          sudo cp deploy/unraid/sanctuary.ouro/mcp/*.mjs /srv/see/bundle/mcp/ && sudo chmod a+r /srv/see/bundle/mcp/*.mjs
+          echo "the branch's own tools laid over it: $(git rev-parse HEAD^)" | tee -a /srv/see/out/which-copy.txt
+      - name: Look
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see286/look.mjs 2>&1 | tee /srv/see/out/look.txt
+      - name: Which copy, and anything that did not run
+        if: always()
+        run: |
+          { cat /srv/see/out/which-copy.txt; sed -n '/^### Counts/,$p' /srv/see/out/look.txt; grep '!!' /srv/see/out/look.txt; } | tee -a "$GITHUB_STEP_SUMMARY" || true
+          docker logs extra > /srv/see/out/extra.log 2>&1 || true
+          docker logs seerr > /srv/see/out/seerr.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "see-${{ matrix.v }}", path: /srv/see/out }
