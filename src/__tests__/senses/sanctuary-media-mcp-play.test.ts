@@ -2598,11 +2598,50 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "no_matching_request", diagnosis: { stuck_reason: "library_unreadable" } })
       expect((await status("Paper Lantern S01E02")).reason).not.toBe("only_in_jellyfin")
       down = ["seerr"]; shows = []
-      expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "requests_unavailable", library_matches: [{ title: "Paper Lantern" }], notes: [expect.stringContaining("Jellyseerr")] })
+      expect(await status(undefined as any, { tmdb_id: 1001 })).toMatchObject({ found: false, reason: "only_in_jellyfin", library_matches: [{ title: "Paper Lantern" }], notes: [expect.stringContaining("Jellyseerr")] })
       expect(await status("Paper Lantern S01E02")).toMatchObject({ found: false, reason: "requests_unavailable", library_matches: [{ title: "Paper Lantern", in_jellyfin: true }], episode_asked: "S01E02 of Paper Lantern is on the shelf.", notes: [expect.stringContaining("Jellyseerr")] })
       down = []
       requests = [{ id: 5, type: "tv", status: 1, media: { tmdbId: 1001 } }]
       expect(await status("Paper Lantern S01E02")).toMatchObject({ found: true, request: { id: "jellyseerr:5" }, episode_asked: "S01E02 of Paper Lantern is on the shelf." })
+    })
+
+    it.each([
+      ["series", "Series", "Paper Lantern", 1001],
+      ["movie", "Movie", "Glass Orchard", 3001],
+    ])("recognizes a Jellyfin-only %s by its number even when Jellyseerr is unavailable", async (kind, type, title, id) => {
+      shows = []; films = []
+      onJellyfin = [inJellyfin("j1", type, title, id)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => new URL(url).host === "seerr" && down.includes("seerr") ? Promise.resolve(json({}, 500)) : answers(url, init))
+      vi.useFakeTimers()
+      try {
+        for (const outage of ["healthy", "500", "hang"]) {
+          down = outage === "500" ? ["seerr"] : []
+          hangs = outage === "hang" ? ["seerr"] : []
+          for (const named of [false, true]) {
+            const ask = (number: number) => mod.mediaRequestStatus({ kind, tmdb_id: number, ...(named ? { title } : {}) })
+            const pending = ask(id)
+            await vi.advanceTimersByTimeAsync(120_000)
+            const found = await pending
+            expect(found, `${outage}, named=${named}`).toMatchObject({
+              found: false, reason: "only_in_jellyfin",
+              library_matches: [{ kind, tmdb_id: id, title, in_jellyfin: true, has_file: true }],
+              diagnosis: { likely_fix: null },
+            })
+            expect(found.note).toContain("on the shelf")
+            if (outage === "healthy") {
+              expect(found.note).toContain("no request")
+              expect(found.notes ?? []).not.toEqual(expect.arrayContaining([expect.stringContaining("requests_unavailable")]))
+            } else {
+              expect(found.note).not.toContain("no request")
+              expect(found.notes).toEqual(expect.arrayContaining([expect.stringContaining("request status is unknown")]))
+            }
+            const wrong = ask(id + 1)
+            await vi.advanceTimersByTimeAsync(120_000)
+            expect((await wrong).reason, `${outage}, named=${named}, wrong id`).not.toBe("only_in_jellyfin")
+          }
+        }
+      } finally { vi.useRealTimers() }
     })
 
     it("reads the library once for a status with an id", async () => {
