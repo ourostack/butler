@@ -423,7 +423,9 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
     }
   }
   const titled = rankCandidates(term, items, aliases)
-  const ranked = [...titled, ...subjectMatches(term, items, titled)].map(({ overview, ...c }) => c)
+  // Found by Jellyfin's name for it, which Sonarr or Radarr doesn't use.
+  const byAlias = new Map([...aliases].filter(([i, name]) => hasWords(term, name) && !hasWords(term, i.title)).map(([i, name]) => [candidateKey(i), name]))
+  const ranked = [...titled, ...subjectMatches(term, items, titled)].map(({ overview, ...c }) => (c.match === "subject" ? c : bothNames(c, byAlias.get(candidateKey(c)))))
   if (notes.length) Object.defineProperty(ranked, "notes", { value: notes, enumerable: false })
   return ranked
 }
@@ -1947,7 +1949,9 @@ async function catalogueAside(passed, offered, library, notes) {
   return { here, elsewhere }
 }
 const withOtherNames = (offered, passed) => offered.map((m) => {
-  const c = m.also_called ? null : (passed?.catalogue ?? []).find((x) => isCatalogued(x, m) && !hasWords(x.from.title, m.title))
+  if (m.also_called) return m
+  const c = (passed?.catalogue ?? []).find((x) => isCatalogued(x, m) && !hasWords(x.from.title, m.title))
+    ?? (passed?.veryName ?? []).find((v) => m.tmdb_id && sameTmdb(v, m) && !hasWords(v.title, m.title) && !hasWords(m.title, v.title))
   return c ? bothNames(m, c.title) : m
 })
 const partUnread = (notes) => notes.some((n) => /^(?:library_unavailable|jellyfin_unavailable|title_resolution_failed)/u.test(n))

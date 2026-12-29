@@ -325,6 +325,17 @@ describe("media MCP: playing what is on the shelf", () => {
       }
     })
 
+    it("keeps Jellyfin's name for a show when only Jellyfin knows it by that", async () => {
+      shows = [show(1, "Silver Meadow", 2)]
+      onJellyfin = [inJellyfin("j1", "Series", "Amber Cliff", 1001)]
+      alsoFound = []
+      const { said } = await offered("Amber")
+      for (const list of [said.status.library_matches, said.playing.candidates]) {
+        expect(list).toEqual([expect.objectContaining({ title: "Silver Meadow", also_called: "Amber Cliff" })])
+      }
+      expect((await mod.mediaSearch({ query: "Silver Meadow" })).library_matches[0]).not.toHaveProperty("also_called")
+    })
+
     it("says so when Jellyfin's whole list can't be read", async () => {
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => {
