@@ -1721,6 +1721,84 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title: "Paper Lantern S01E02", tmdb_id: 1001 })).not.toHaveProperty("notes")
     })
 
+    it.each(["latest episode of Kite", "Kite last episode", "Kite season finale", "last season of Kite", "Kite S01E02", "[NONE] Kite - 03"])("asks which to play when %s is a show here, and the id is another's", async (title) => {
+      for (const only of ["sonarr", "jellyfin"]) {
+        shows = [show(1, "Paper Lantern", 2), ...(only === "sonarr" ? [show(2, "Kite", 2)] : [])]
+        onJellyfin = only === "jellyfin" ? [inJellyfin("k", "Series", "Kite", 1002, 2)] : []
+        expect(await play({ title, tmdb_id: 1001 })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Paper Lantern", tmdb_id: 1001 }, { title: "Kite", tmdb_id: 1002 }], note: expect.stringContaining(`The id is for "Paper Lantern", and the title given with it was "${title}".`) })
+        // With the kind, as that answer says to ask again, either one is answered for.
+        expect(await play({ title, tmdb_id: 1001, kind: "series" })).toMatchObject({ title: "Paper Lantern" })
+        expect(await play({ title, tmdb_id: 1002, kind: "series" })).toMatchObject({ title: "Kite" })
+      }
+    })
+
+    it("names the show a request is for before Sonarr has it", async () => {
+      shows = []
+      requests = [{ id: 9, type: "tv", title: "Paper Lantern", status: 2, media: { tmdbId: 1001 } }]
+      const by = { request_id: "jellyseerr:9" }
+      for (const title of ["Kite", "Kite S01E02"]) {
+        const told = `This is about Paper Lantern, which the id is for. The title given with it was "${title}".`
+        expect(await status(title, by)).toMatchObject({ found: true, request: { title: "Paper Lantern" }, notes: expect.arrayContaining([told]) })
+        expect(await play({ title, ...by })).toMatchObject({ playable: false, title: "Paper Lantern", notes: expect.arrayContaining([told]) })
+      }
+      expect(await status("Paper Lantern", by)).not.toHaveProperty("notes")
+    })
+
+    it("changes nothing for another show's request while Sonarr can't say which it is", async () => {
+      requests = [{ id: 9, type: "tv", title: "Paper Lantern", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } }]
+      const answers = globalThis.fetch
+      const fix = (title: string) => mod.mediaDiagnoseAndFix({ title, request_id: "9", action: "rescan" })
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => (url.startsWith("http://sonarr/") && (init.method ?? "GET") === "GET" ? json({}, 500) : answers(url, init)))
+      for (const title of ["Kite S01E02", "Kite"]) expect(await fix(title), title).toMatchObject({ result: "which_title", candidates: [{ title: "Paper Lantern" }] })
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => (url.includes("/tv/1001") ? json({}, 500) : url.startsWith("http://sonarr/") && (init.method ?? "GET") === "GET" ? json({}, 500) : answers(url, init)))
+      expect(await fix("Kite S01E02")).toMatchObject({ result: "which_title" })
+      expect(changed).toEqual([])
+    })
+
+    it("searches for no film when the title names an episode", async () => {
+      films = [film(1, "Glass Orchard", true), film(2, "Extreme 4x4", true)]
+      for (const title of ["S01E02", "Glass Orchard S01E01", "latest episode"]) {
+        for (const by of [{ tmdb_id: 3001 }, { service_id: 1 }]) {
+          expect(await mod.mediaSearchNow({ kind: "movie", title, ...by }), title).toMatchObject({ result: "ambiguous", message: expect.stringContaining(`The id is for the film "Glass Orchard", and the title given with it, "${title}", names an episode.`) })
+        }
+      }
+      expect(changed).toEqual([])
+      for (const title of ["Extreme 4x4", "Extreme 4x4 1080p"]) expect(await mod.mediaSearchNow({ kind: "movie", title, tmdb_id: 3002 }), title).not.toMatchObject({ result: "ambiguous" })
+    })
+
+    describe("another name for what the id is for", () => {
+      const act = async (title: string, id: number) => (await mod.mediaSearchNow({ kind: "series", title, tmdb_id: 1000 + id })).result === "ambiguous"
+      beforeEach(() => {
+        shows = [show(1, "Copper Lantern", 2), show(2, "Kite Wars: The Long Wind", 2), show(3, "Money Heist", 2), show(4, "1944", 2), show(5, "Quarry Row (UK)", 2), show(6, "Harbour 2049", 2)]
+        requests = [{ id: 9, type: "tv", title: "Money Heist", status: 2, media: { tmdbId: 1003, externalServiceId: 3 } }]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/tv/1003") ? json({ name: "Money Heist", originalName: "La Casa de Papel" }) : answers(url, init)))
+      })
+
+      it.each([["Coper Lantern", 1], ["Coper Lantern S01E02", 1], ["Kite Wars", 2], ["Kite Wars S01E02", 2], ["La Casa de Papel", 3], ["La Casa de Papel S01E02", 3], ["S01E05 1944", 4]])("%s goes ahead with its own id", async (title, id) => {
+        expect(await act(title, id)).toBe(false)
+        expect(changed).not.toEqual([])
+      })
+
+      it.each([["Quarry Row", 5], ["Harbour", 6], ["Kite", 2], ["Copper Meadow", 1], ["Copper", 1]])("%s still asks", async (title, id) => {
+        expect(await act(title, id)).toBe(true)
+        expect(changed).toEqual([])
+      })
+
+      it("asks when something else has that very name, or nobody can say", async () => {
+        const names: [string, number][] = [["Coper Lantern", 1], ["Kite Wars", 2], ["La Casa de Papel", 3]]
+        alsoFound = names.map(([name], n) => ({ id: 70 + n, mediaType: "movie", title: name }))
+        for (const [title, id] of names) expect(await act(title, id), title).toBe(true)
+        alsoFound = []
+        films = names.map(([name], n) => film(n + 1, name, true))
+        for (const [title, id] of names) expect(await act(title, id), title).toBe(true)
+        films = []
+        down = ["seerr"]
+        for (const [title, id] of names) expect(await act(title, id), title).toBe(true)
+        expect(changed).toEqual([])
+      })
+    })
+
     it("says so with no episode named too", async () => {
       shows[0].year = 2025
       requests = [{ id: 9, type: "tv", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } }]
