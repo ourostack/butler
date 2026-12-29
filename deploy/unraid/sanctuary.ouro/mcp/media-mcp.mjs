@@ -1034,6 +1034,7 @@ const spokenEpisodes = (asked) => asked ? [...allShorter(asked), ...spokenTitles
 async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = readLibrary) {
   if (!asked || !title || !tmdb_id || asked.length > LONGEST) return false
   const shorter = allShorter(asked).filter((x) => !x.year || (year && x.year === year))
+  if (kind === "series" && (sameName(asked, title) || shorter.some((x) => x.longer && sameName(x.longer, title)))) return true
   // "Latest Copper Lane episode" can be of a show called Latest Copper Lane, so that name is looked for too.
   const uncertain = kind === "series" ? shorter.find((x) => x.longer && sameName(x.title, title)) : undefined
   const readings = [...new Set([asked, asked.replace(FROM_EPISODE, "").trim(), ...shorter.filter((x) => !x.unsure).map((x) => x.title)])].filter(Boolean)

@@ -2213,6 +2213,16 @@ describe("media MCP: playing what is on the shelf", () => {
           }
         }
         expect(changed).toEqual([])
+        vi.useFakeTimers()
+        try {
+          for (const tool of tools) {
+            const result = call(tool, "latest Copper Lane episode", 2)
+            await vi.advanceTimersByTimeAsync(20_000)
+            const answer = await result
+            if (tool === "mediaFillMissing") expect(answer.series_id).toBe(2)
+            else expect(answer).toMatchObject({ title: name, result: tool === "mediaSearchNow" ? "search_started" : "queued_for_search" })
+          }
+        } finally { vi.useRealTimers() }
       })
 
       it.each(["seerr", "jellyfin", "sonarr"])("sends nothing if %s cannot be read", async (service) => {
