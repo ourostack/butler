@@ -1183,14 +1183,58 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it("three unrelated titles don't hide the ones they meant, in either order", async () => {
         const odd = ["Moss Kettle", "Moss Anchor", "Moss Ferry"].map((name, i) => asked(i + 1, name)), theirs = [asked(4, "Moss Harbour", "tv"), asked(5, "Moss Harbour")]
-        films = [film(1, "Moss Kettle", true), film(2, "Moss Anchor", true), film(3, "Moss Ferry", true), film(5, "Moss Harbour", false)]; shows = [show(4, "Moss Harbour", 0)]
+        films = [film(1, "Moss Kettle", true), film(2, "Moss Anchor", true), film(3, "Moss Ferry", true)]; shows = [] // neither Moss Harbour is in Sonarr or Radarr yet
         for (requests of [[...odd, ...theirs], [...theirs, ...odd]]) {
           for (const found of [(await play({ title: "Moss Harbor" })).candidates, (await mod.mediaRequestStatus({ title: "Moss Harbor" })).library_matches]) {
             expect(found.slice(0, 2).map((c: any) => `${c.kind} ${c.title}`).sort()).toEqual(["movie Moss Harbour", "series Moss Harbour"])
           }
         }
-        shows = []; requests = [...odd, theirs[1]]
+        requests = [...odd, theirs[1]]
         expect(await mod.mediaRequestStatus({ title: "Moss Harbor" })).toMatchObject({ found: true, request: { title: "Moss Harbour" } })
+      })
+
+      it("titles with only the letters come after requested ones with the words, in either order", async () => {
+        const letters = ["Copper Planet", "Copper Plane", "Copper Explaner"], theirs = ["Copper Lane Two", "Old Copper Lane"]
+        shows = []; films = letters.map((name, i) => film(i + 1, name, true))
+        const [a, b] = [letters.map((name, i) => asked(i + 1, name)), theirs.map((name, i) => asked(i + 11, name))]
+        for (requests of [[...a, ...b], [...b, ...a]]) {
+          for (const found of [(await play({ title: "Copper Lane" })).candidates, (await mod.mediaRequestStatus({ title: "Copper Lane" })).library_matches]) expect(found.slice(0, 2).map((c: any) => c.title).sort()).toEqual(theirs)
+        }
+      })
+
+      it("another name of a title here isn't taken for a longer title with those words", async () => {
+        const lantern = asked(1, "Paper Lantern", "tv"), verde = asked(2, "La Linterna Verde")
+        shows = [show(1, "Paper Lantern", 2, called("La Linterna"))]
+        for (requests of [[lantern, verde], [verde, lantern]]) {
+          films = []
+          expect(await play({ title: "La Linterna" })).toMatchObject({ playable: true, title: "Paper Lantern" })
+          expect(await mod.mediaRequestStatus({ title: "La Linterna" })).toMatchObject({ found: true, request: { title: "Paper Lantern" } })
+          films = [film(2, "La Linterna Verde", true)]
+          await asksAbout("La Linterna", "La Linterna Verde", "Paper Lantern")
+        }
+        requests = [lantern, asked(3, "La Linterna")]; films = [film(3, "La Linterna", true)]
+        expect(await play({ title: "La Linterna" })).toMatchObject({ playable: true, title: "La Linterna" })
+      })
+
+      it.each([["Spiderman", "Spider-Man: Homecoming"], ["SWAT", "S.W.A.T. Under Siege"], ["Seaside Story", "The Sea Side Story Two"], ["Rock n Roll", "Rock'n'Roll High"], ["10,000 Kites", "10000 Kites Fly"], ["Ghost busters", "Ghostbusters: Afterlife"], ["Bad Boy", "Bad Boys"], ["Star War", "Star Wars"], ["Suit", "Suits"], ["Cat", "Cats"]])("%s plays %s, however it's spaced or without its s", async (title, name) => {
+        shows = []; films = [film(4, name, true)]; requests = [asked(4, name)]
+        const plays = await play({ title })
+        expect(plays).toMatchObject({ playable: true, title: name })
+        expect(plays.notes).toBeUndefined()
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { title: name } })
+      })
+
+      it.each(["Spiderman", "Spider Man"])("%s asks when two titles have those words, though one was requested", async (title) => {
+        shows = []; films = [film(4, "Spider-Man: Homecoming", true), film(5, "Spider-Man: Far Off", true)]; requests = [asked(4, "Spider-Man: Homecoming")]
+        const plays = await play({ title })
+        expect(plays).toMatchObject({ playable: false, reason: "which_title" })
+        expect(plays.candidates.map((c: any) => c.title).sort()).toEqual(["Spider-Man: Far Off", "Spider-Man: Homecoming"])
+        expect(plays.notes).toBeUndefined()
+      })
+
+      it.each([["radarr", "Copper Lane: Red Moon", "nothing here lists"], ["sonarr", "Copper Lane: Red Moon", "couldn't be checked"], ["sonarr", "Le Verger Rouge", "nothing here lists"], ["radarr", "Le Verger Rouge", "couldn't be checked"]])("with %s silent, says of %s that %s it", async (silent, title, says) => {
+        films = [film(8, "Glass Orchard", true)]; requests = [title.startsWith("Le") ? orchard : lane]; down = [silent]
+        for (const answer of [await play({ title }), await mod.mediaRequestStatus({ title })]) expect(answer.notes).toContainEqual(expect.stringContaining(says))
       })
 
       it("says which one is only what the search gave, beside one that has that name", async () => {

@@ -300,12 +300,12 @@ function misspelt(qt, tt) {
   return qt.every((q) => exactHit(q) || (fuzzyHit(q) && (q.length >= 5 || (qt.length > 1 && anyExact))))
 }
 
-// Whether the words said are whole words of the title, however either is spaced. "Lane" is only letters inside Planet, though it is in Bob's Lane.
+// Whether the words said are whole words of the title, however either is spaced, and give or take a plural's "s". "Lane" is only letters inside Planet.
 // Chinese, Japanese and Thai are written without spaces, so there any part of a word counts.
 function inWholeWords(said, title) {
-  const whole = normalizeTitle(title), words = whole.split(" "), owners = normalizeTitle(String(title).replace(/['\u2019]s(?![\p{L}\p{N}])/gu, "")).split(" ")
-  const asked = normalizeTitle(said).split(" "), joined = asked.join("")
-  return asked.every((w) => words.includes(w) || owners.includes(w) || (UNSPACED_SCRIPT.test(w) && whole.includes(w)))
+  const whole = normalizeTitle(title), words = whole.split(" "), asked = normalizeTitle(said).split(" "), joined = asked.join("")
+  if (!joined) return false
+  return asked.every((w) => words.includes(w) || (w.length >= 3 && words.includes(`${w}s`)) || (UNSPACED_SCRIPT.test(w) && whole.includes(w)))
     || words.some((_, i) => words.some((_, j) => j >= i && words.slice(i, j + 1).join("") === joined))
 }
 
@@ -354,8 +354,9 @@ export async function readLibrary(kind = "any") {
   }
   const settled = await Promise.allSettled(kind === "any" ? [read("series"), read("movie")] : [read(kind)])
   if (settled.every((r) => r.status === "rejected")) throw settled[0].reason
-  return Object.defineProperty(settled.flatMap((r) => (r.status === "fulfilled" ? r.value : [])), "notes",
-    { value: settled.flatMap((r) => (r.status === "rejected" ? [`library_unavailable: ${r.reason?.message ?? r.reason}`] : [])) })
+  return Object.defineProperties(settled.flatMap((r) => (r.status === "fulfilled" ? r.value : [])), {
+    notes: { value: settled.flatMap((r) => (r.status === "rejected" ? [`library_unavailable: ${r.reason?.message ?? r.reason}`] : [])) },
+    unread: { value: (kind === "any" ? ["series", "movie"] : [kind]).filter((_, i) => settled[i].status === "rejected") } })
 }
 
 // Subject matching. People name a film by what it is about as often as by its title: on 2026-11-19 the owner asked for
@@ -1774,13 +1775,15 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const readings = [a.title, ...allShorter(a.title).map((x) => x.title)]
     const fits = (r) => {
       const names = [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
-      return !names.length || names.some((n) => readings.some((t) => matchKind(t, n) || unspaced(t) === unspaced(n)))
+      return !names.length || names.some((n) => readings.some((t) => matchKind(t, n) || unspaced(t) === unspaced(n) || inWholeWords(t, n)))
     }
     // When a title has the very name they gave, one that only comes close isn't the one: "Vive la" is a film, and Vive la Fra another.
     const isNamed = (names) => names.some((n) => normalizeTitle(n) === normalizeTitle(a.title) || (unspaced(n) && unspaced(n) === unspaced(a.title)))
     const veryName = results.filter((r) => ["movie", "tv"].includes(r.mediaType) && ofKind(r) && (isNamed(namesOf(r)) || (year && called(r) && (releasedIn(r) === year || (!ownNumber && sameYear(releasedIn(r), year))))))
     passed.veryName = veryName.map((r) => ({ kind: r.mediaType === "tv" ? "series" : "movie", title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id }))
-    const close = once(async () => (await matches().catch(() => [])).filter((c) => c.match !== "subject"))
+    // Here under a longer name with the same words spaced another way, which the search of the library misses: "Spiderman" and Spider-Man: Homecoming.
+    const respaced = once(async () => (await library().catch(() => [])).filter((c) => (!a.kind || c.kind === a.kind) && readings.some((t) => inWholeWords(t, c.title) && !matchKind(t, c.title))).map(({ overview, ...c }) => ({ ...c, match: "token" })))
+    const close = once(async () => { const near = (await matches().catch(() => [])).filter((c) => c.match !== "subject"); return [...near, ...(await respaced()).filter(notAmong(near))] })
     const nearest = once(async () => nearlyNamed(a, await library(), []).catch(() => []))
     const gap = (names, by) => Math.min(...names.flatMap((n) => by.map((t) => apart(t, n))))
     const spelledAs = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
@@ -1788,7 +1791,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const same = (r, c) => c.kind === kindOf(r) && (c.tmdb_id ? c.tmdb_id === r.id : namesOf(r).includes(bareTitle(c.title))
       || Boolean((c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId) || (c.service_id && c.service_id === r.mediaInfo?.externalServiceId)))
     // Only its spelling comes close: a word is misspelled, or is just part of another word, as "Lane" is of Planet.
-    const loose = (names, by = readings) => names.length > 0 && names.every((n) => by.every((t) => ([null, "fuzzy"].includes(matchKind(t, n)) || !inWholeWords(t, n)) && unspaced(t) !== unspaced(n)))
+    const loose = (names, by = readings) => names.length > 0 && names.every((n) => by.every((t) => !inWholeWords(t, n) && unspaced(t) !== unspaced(n)))
     const slipped = (t, n) => onlySlips(t, n) && misspelt(normalizeTitle(t).split(" "), normalizeTitle(n).split(" "))
     // Then it's only the one when it differs by slips alone, no other title is exactly what they said, and none here or requested is as close.
     const slipFor = async (names, it, isIt) => {
@@ -1814,9 +1817,8 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       if ((x.episode && it.kind !== "series") || (x.year && it.year && !yearFits(it, x.year))) return 0
       const closer = i === 0 ? ALL_OF_IT : x.year && it.year === x.year ? 0.5 : 0
       if (normalizeTitle(bareTitle(n)) === normalizeTitle(x.title) || (unspaced(n) && unspaced(n) === unspaced(x.title))) return NAMED + closer
-      if (!["exact", "prefix", "token"].includes(matchKind(x.title, n))) return 0
-      const words = normalizeTitle(n).split(" ")
-      return (normalizeTitle(x.title).split(" ").every((w) => words.includes(w)) ? 2 : 1) + closer
+      if (inWholeWords(x.title, n)) return 2 + closer
+      return ["exact", "prefix", "token"].includes(matchKind(x.title, n)) ? 1 + closer : 0
     })))
     // "Slate Cove" is part of Watch Slate Cove and of Slate Cove Pilot, so having requested one doesn't make it the one they mean.
     const shared = async (names, it, isIt) => {
@@ -1838,9 +1840,13 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       const said = [{ title: a.title }, ...allShorter(a.title).filter((x) => !x.unsure)]
       return (await library()).filter((c) => (!a.kind || c.kind === a.kind) && c.otherTitles?.some((n) => said.some((x) => (!x.year || yearFits(c, x.year)) && sameName(x.title, n, true))))
     })
-    // Those whose names don't fit come last, so they never crowd out one that does.
+    // The best fits are tried first, so the others never crowd one out: its own name, the other name Radarr or Sonarr lists,
+    // their words, only letters or a misspelling, and last those whose names don't fit.
     passed.unlike = []
-    const misfit = (r) => (fits(r) ? 0 : 1)
+    passed.wholly = (c) => Boolean(c.title) && !loose([c.title])
+    const theirName = (r) => isNamed(namesOf(r)) || called(r)
+    const listing = results.some((r) => r.mediaInfo && ofKind(r)) ? await alsoCalled().catch(() => []) : []
+    const misfit = (r) => (theirName(r) ? 0 : listing.some((c) => same(r, c)) ? 1 : !fits(r) ? 4 : loose(spelledAs(r)) ? 3 : 2)
     // Only titles Jellyseerr already knows about can have a request behind them.
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y) || misfit(x) - misfit(y))) {
       const kind = kindOf(pick)
@@ -1852,12 +1858,14 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       if (nearly.length) passed.push(...nearly.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))))
       const nearer = unsure || guessed || fits(pick) ? null : nearly.length ? nearly : await close()
       const listed = !nearer || nearer.some((c) => c.match === "exact" && sameTmdb(c, { kind, tmdb_id: pick.id }))
-      const calledThat = fits(pick) ? null : await alsoCalled(), isCalled = calledThat?.some((c) => same(pick, c))
-      const unlike = Boolean(calledThat) && !(nearer && listed) && !isCalled
-      const aside = unsure || guessed || unlike || (!listed && (nearer.length || calledThat.length > 1)) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
+      const isCalled = listing.some((c) => same(pick, c))
+      const unlike = !fits(pick) && !(nearer && listed) && !isCalled
+      // A title that only has the words isn't the one when they are another title's own other name.
+      const rivals = theirName(pick) || (nearer && listed) ? [] : listing.filter((c) => !same(pick, c))
+      const aside = unsure || guessed || unlike || rivals.length || (!listed && nearer.length) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
       // An id says which one they mean, so a name that doesn't fit has nothing to add.
       if ((aside && passed.length >= 3) || (unlike && a.tmdb_id)) continue
-      if (aside && calledThat) passed.push(...calledThat.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
+      if (aside && (rivals.length || !fits(pick))) passed.push(...listing.filter((c) => !passed.some((p) => candidateKey(p) === candidateKey(c))).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
       const found = await findExistingRequest(pick.id, kind, false, SHORTER_SEARCH_MS)
       if (aside) {
         // Sonarr can have it without a TMDB number, and then the two are offered as one.
@@ -1865,6 +1873,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
         if (found?.hasRequest && !passed.some((p) => p.kind === kind && p.tmdb_id === pick.id)) {
           passed.push({ ...tracked, kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
           if (unlike) passed.unlike.push(passed.at(-1))
+          else passed.push(...(await respaced()).filter((c) => !same(pick, c) && !passed.some((p) => candidateKey(p) === candidateKey(c) || (c.tmdb_id && sameTmdb(p, c)))))
         }
         continue
       }
@@ -1886,7 +1895,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       if (found?.hasRequest && sure) return found
       if (found?.hasRequest && !passed.length) passed.push({ kind: best.kind, title: best.title, tmdb_id: best.tmdb_id, match: "request" })
     }
-    if (passed.unlike.length) passed.unread = (await library()).notes?.length > 0
+    if (passed.unlike.length) passed.unread = (await library()).unread ?? ["series", "movie"]
     if (missed && !passed.length && !(await close()).length) throw missed // so nobody is told it was never requested
     passed.unlooked = unlooked
     // The library can have it under another name, so that one is offered too.
@@ -1903,14 +1912,17 @@ function unlikeNote(asked, passed, candidates) {
   const odd = (passed?.unlike ?? []).filter((u) => candidates.some((c) => sameTmdb(c, u) && ["request", "subject"].includes(c.match)))
   if (!odd.length) return []
   const which = odd.length > 1 ? "any of them" : "it"
-  return [`Jellyseerr's search gave ${listed(odd.map((c) => `"${c.title ?? "a title it doesn't name"}"`))} for "${asked}", and ${passed.unread ? `a library that could list that as another name for ${which} didn't answer, so that couldn't be checked` : `nothing here lists that as another name for ${which}`}. Unless you know it is one, ask whether they mean ${odd.length > 1 ? "one of them" : "it"}, or say theirs isn't here.`]
+  return [`Jellyseerr's search gave ${listed(odd.map((c) => `"${c.title ?? "a title it doesn't name"}"`))} for "${asked}", and ${odd.some((c) => passed.unread?.includes(c.kind)) ? `a library that could list that as another name for ${which} didn't answer, so that couldn't be checked` : `nothing here lists that as another name for ${which}`}. Unless you know it is one, ask whether they mean ${odd.length > 1 ? "one of them" : "it"}, or say theirs isn't here.`]
 }
 // Sonarr can have a show without a TMDB number, and Jellyseerr's is the one to choose it by.
 const withIds = (list, passed) => list.map((c) => ({ ...c, tmdb_id: c.tmdb_id || (c.service_id ? passed.find((p) => p.kind === c.kind && p.service_id === c.service_id)?.tmdb_id : null) || null }))
 const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
 function withPassed(near, passed) {
   const kept = withIds(near, passed).slice(0, 10 - passed.length)
-  return [...kept, ...passed.filter((p) => !kept.some((c) => sameTmdb(c, p)))]
+  // One requested whose name has their words comes before one here that only has the letters.
+  const rest = passed.filter((p) => !kept.some((c) => sameTmdb(c, p))), sure = (c) => !passed.wholly || passed.wholly(c)
+  const ahead = rest.filter((p) => p.match === "request" && passed.wholly?.(p))
+  return [...kept.filter(sure), ...ahead, ...kept.filter((c) => !sure(c)), ...rest.filter((p) => !ahead.includes(p))]
 }
 
 const once = (fn) => { let made; return () => (made ??= fn()) }
