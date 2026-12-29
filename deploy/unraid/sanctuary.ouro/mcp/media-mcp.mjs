@@ -1870,10 +1870,14 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     passed.unlooked = unlooked
     // The library can have it under another name, so that one is offered too.
     const has = passed.veryName.length ? await library().catch(() => []) : []
-    passed.unshift(...has.filter((c) => passed.veryName.some((v) => sameTmdb(v, c)) && !passed.some((p) => sameTmdb(p, c))).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
+    passed.unshift(...has.filter((c) => passed.veryName.some((v) => sameTmdb(v, c)) && !passed.some((p) => sameTmdb(p, c))).map((c) => underOtherName(c, passed.veryName.find((v) => sameTmdb(v, c)).title)))
   }
   return null
 }
+
+// A title that is here under another name than the one they know it by, which is said too.
+const bothNames = (c, name) => (name && normalizeTitle(name) !== normalizeTitle(c.title) ? { ...c, also_called: name } : c)
+const underOtherName = ({ overview, ...c }, name) => bothNames({ ...c, match: "other_name" }, name)
 
 const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
 const kindOfResult = (r) => r.mediaType === "tv" ? "series" : "movie"
@@ -1938,10 +1942,14 @@ async function catalogueAside(passed, offered, library, notes) {
   for (const c of beside) {
     const found = there.find((m) => isCatalogued(c, m))
     if (!found) elsewhere.push(c)
-    else if (![...offered, ...here].some((m) => candidateKey(m) === candidateKey(found))) { const { overview, ...item } = found; here.push({ ...item, match: "other_name", ...(normalizeTitle(item.title) === normalizeTitle(c.title) ? {} : { also_called: c.title }) }) }
+    else if (![...offered, ...here].some((m) => candidateKey(m) === candidateKey(found))) here.push(underOtherName(found, c.title))
   }
   return { here, elsewhere }
 }
+const withOtherNames = (offered, passed) => offered.map((m) => {
+  const c = m.also_called ? null : (passed?.catalogue ?? []).find((x) => isCatalogued(x, m) && !hasWords(x.from.title, m.title))
+  return c ? bothNames(m, c.title) : m
+})
 const partUnread = (notes) => notes.some((n) => /^(?:library_unavailable|jellyfin_unavailable|title_resolution_failed)/u.test(n))
 function withPassed(near, passed) {
   const kept = near.filter((c) => c.tmdb_id || !c.service_id || !passed.some((p) => p.kind === c.kind && p.service_id === c.service_id)).slice(0, 10 - passed.length)
@@ -2044,7 +2052,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       const { here, elsewhere } = await catalogueAside(passed, [...resolution.library_matches, ...resolution.lookup_candidates], await library(), heard)
       notes.push(...heard.slice(unheard))
       unreadPart = partUnread(heard)
-      resolution.library_matches = [...resolution.library_matches.slice(0, 10 - Math.min(here.length, 3)), ...here]
+      resolution.library_matches = [...withOtherNames(resolution.library_matches, passed).slice(0, 10 - Math.min(here.length, 3)), ...here]
       resolution.lookup_candidates = [...resolution.lookup_candidates, ...elsewhere.slice(0, 10).map((c) => ({ ...c, ...(unreadPart ? { in_library: null, not_in_library: null } : { in_library: false, not_in_library: true }) }))]
     }
     if (passed.unlooked && !resolution?.library_matches.length) { // one that may exist under that name isn't called never requested
@@ -2725,7 +2733,7 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
   // The library's own, then what Jellyseerr knows that has the same words.
   const whichWith = async (offered, withEpisode = false) => {
     const { here, elsewhere } = await catalogueAside(asked.passed, offered, await library(), notes)
-    return whichTitle([...offered.slice(0, 10 - Math.min(here.length, 3)), ...here], notes, withEpisode, elsewhere)
+    return whichTitle([...withOtherNames(offered, asked.passed).slice(0, 10 - Math.min(here.length, 3)), ...here], notes, withEpisode, elsewhere)
   }
   const sameTitle = (m) => m.kind === asked.request.kind && ((m.tmdb_id && m.tmdb_id === asked.request.tmdb_id) || (m.service_id && m.service_id === (asked.request.sonarr_id ?? asked.request.radarr_id)))
   if (!exact.length && (!asked.found || episodeUnread(a, asked.request)) && !near.some((m) => m.match !== "subject")) {
@@ -2870,7 +2878,7 @@ async function libraryMatches(a, { library, titled, notes }) {
 async function knownAs(a, library) {
   const [hit] = a.title ? (await seerr("/search", { query: { query: a.title, page: 1 } }).then((b) => b?.results ?? [], () => [])).filter((r) => r.mediaType !== "person") : []
   const kind = hit?.mediaType === "tv" ? "series" : "movie"
-  return hit ? (await library()).filter((c) => c.has_file && c.tmdb_id === hit.id && c.kind === kind).map(({ overview, ...c }) => ({ ...c, match: "other_name" })) : []
+  return hit ? (await library()).filter((c) => c.has_file && c.tmdb_id === hit.id && c.kind === kind).map((c) => underOtherName(c, hit.title ?? hit.name)) : []
 }
 
 // The files Jellyfin has for a title, or null. A show whose files are gone can still be listed, so its episodes are counted.

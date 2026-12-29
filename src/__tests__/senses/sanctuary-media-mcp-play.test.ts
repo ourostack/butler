@@ -313,9 +313,15 @@ describe("media MCP: playing what is on the shelf", () => {
       shows = [show(1, "Amber", 2), show(2, "Silver Meadow", 2)]
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => (new URL(url).pathname === "/api/v1/search" ? json({ results: [{ id: 1002, mediaType: "tv", name: "Amber Cliff" }] }) : answers(url, init)))
-      const both = await offered("Amber Cliffs")
-      for (const list of [both.said.status.library_matches, both.said.playing.candidates]) {
-        expect(list.filter((c: any) => c.tmdb_id === 1002)).toEqual([expect.objectContaining({ title: "Silver Meadow", also_called: "Amber Cliff" })])
+      for (const inJf of [[], [inJellyfin("j2", "Series", "Amber Cliff", 1002)]]) {
+        onJellyfin = inJf
+        for (const name of ["Amber Cliffs", "Amber Cliff", "Amber Cl"]) {
+          const both = await offered(name)
+          for (const list of [both.said.status.library_matches, both.said.playing.candidates]) {
+            expect((list ?? []).filter((c: any) => c.tmdb_id === 1002 && c.also_called !== "Amber Cliff")).toEqual([])
+          }
+          if (name !== "Amber Cliff") expect(both.said.playing.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Silver Meadow", also_called: "Amber Cliff" })]))
+        }
       }
     })
 
