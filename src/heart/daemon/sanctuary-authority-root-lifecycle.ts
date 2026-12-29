@@ -257,7 +257,8 @@ export class SanctuaryAuthorityRootLifecycle {
         ? { read: () => this.#residentAbsent(), apply: () => this.#removeResident() }
         : { read: () => this.#rollback().State.Running, apply: () => this.#restoreResident() },
       "rollback:verify-rollback": this.#fresh()
-        ? { read: () => fs.existsSync(this.#p(`${this.#epochRoot()}/rollback.json`)) && this.#freshRollbackClean(), apply: () => this.#verifyFreshRollback() }
+        ? { read: () => fs.existsSync(this.#p(`${this.#epochRoot()}/rollback.json`)) && this.#freshRollbackClean()
+          && !fs.existsSync(this.#p(`${ROOT}/active.json`)) && !this.#bootScript().text.split("\n").includes(BOOT_LINE), apply: () => this.#verifyFreshRollback() }
         : { read: () => this.#rollbackVerified(), apply: () => this.#verifyRollback() },
     }
     const effect = effects[step]
@@ -752,6 +753,11 @@ export class SanctuaryAuthorityRootLifecycle {
   }
   #verifyFreshRollback(): void {
     if (!this.#freshRollbackClean()) throw new Error("Sanctuary rollback readback failed")
+    const active = `${ROOT}/active.json`
+    if (fs.existsSync(this.#p(active)) && JSON.stringify(JSON.parse(this.#private(active))) !== JSON.stringify(this.#configuration())) throw new Error("Sanctuary root configuration changed during rollback")
+    const { text, mode } = this.#bootScript()
+    if (text.split("\n").includes(BOOT_LINE)) this.#write("/boot/config/go", text.split("\n").filter((line) => line !== BOOT_LINE).join("\n"), mode)
+    this.#remove(active)
     this.#write(`${this.#epochRoot()}/rollback.json`, JSON.stringify({ epochId: this.#request.epochId, state: "retired" }))
   }
   #rollbackVerified(): boolean {

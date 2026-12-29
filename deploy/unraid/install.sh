@@ -200,6 +200,19 @@ command -v unraid-api >/dev/null || die "unraid-api is missing (Unraid 7.2 ships
 docker info >/dev/null 2>&1 || die "Docker is not running; start it in Settings > Docker"
 ok "node, unraid-api and Docker are available"
 
+# An install or update that didn't finish needs attention before any question is asked.
+JOURNAL=/boot/config/custom/ouro-butler/docker-man-template-transaction.json
+if test -z "$UNINSTALL$MEDIA"; then
+  if test -e "$JOURNAL" || test -e "$AUTHORITY/upgrade.json"; then
+    ! pgrep -f '[s]anctuary-butler-upgrade.mjs' >/dev/null || die "an install or update is still running; let it finish"
+  fi
+  # With his container gone too, --update can't start, and uninstalling would delete what puts the old release back.
+  if test -e "$AUTHORITY/upgrade.json" && { test -z "$UPDATE" || ! docker container inspect "$CONTAINER" >/dev/null 2>&1; }; then
+    die "an update stopped partway. To put the release he had back, run \`node $STAGE/sanctuary-butler-upgrade.mjs recover\`, then run this with --update"
+  fi
+  test ! -e "$JOURNAL" || die "a template transaction is pending. If a first install failed, run \`bash /tmp/ouro-butler-install.sh --uninstall\`, choose to keep his files, then install again. If this was an update, seek help before changing anything"
+fi
+
 if test -n "$MEDIA"; then
   docker container inspect "$CONTAINER" >/dev/null 2>&1 && test -f "$BUNDLE/agent.json" || die "no installed Butler to connect; run this without --media to install one"
   # The folder he sees his files at, which carries the name his image runs him as.
@@ -327,7 +340,7 @@ if test -n "$UNINSTALL"; then
   if test -f "$AUTOSTART"; then
     sed -i.butler -E '/^ouro-butler(-rollback|-staging|-legacy-evidence)?([[:space:]]|$)/d' "$AUTOSTART" && rm -f "$AUTOSTART.butler" || left "the ouro-butler line in $AUTOSTART"
   fi
-  rm -f "$FLASH/plugins/dockerMan/templates-user/my-ouro-butler.xml"
+  rm -f "$FLASH/plugins/dockerMan/templates-user/my-ouro-butler.xml" "$FLASH/plugins/dockerMan/templates-user/.my-ouro-butler.xml.ouro-transaction.tmp"
   if mountpoint -q "$EVENTS/spool"; then umount "$EVENTS/spool" || left "the mount $EVENTS/spool"; fi
   rm -f "$EVENTS/bootstrap-spool.sh"
   rmdir "$EVENTS/spool" "$EVENTS" 2>/dev/null || true
@@ -370,8 +383,8 @@ fi
 if test -n "$UPDATE"; then
   docker container inspect "$CONTAINER" >/dev/null 2>&1 && test -e "$AUTHORITY/active.json" || die "no installed Butler to update; run this without --update to install one"
 else
-  ! docker container inspect "$CONTAINER" >/dev/null 2>&1 || die "an $CONTAINER container already exists; to move it to a newer release, run this with --update"
-  test ! -e "$AUTHORITY/active.json" || die "a Butler is already installed on this host; to move it to a newer release, run this with --update"
+  ! docker container inspect "$CONTAINER" >/dev/null 2>&1 || die "an $CONTAINER container already exists; to move it to a newer release, run this with --update. If a first install failed instead, run \`bash /tmp/ouro-butler-install.sh --uninstall\`, choose to keep his files, then install again"
+  test ! -e "$AUTHORITY/active.json" || die "a Butler is already installed on this host; to move it to a newer release, run this with --update. If a first install failed instead, run \`bash /tmp/ouro-butler-install.sh --uninstall\`, choose to keep his files, then install again"
   check_json "$BUNDLE/agent.json"
   check_json "$BUNDLE/house/house.json"
   ok "no Butler installed yet"
@@ -667,7 +680,7 @@ ok "owner Telegram id found, and he knows you as his owner"
 "${UPGRADE[@]}" prepare "$VERSION" --fresh --owner-id "$OWNER_ID" || die "prepare found a problem (above)"
 LOG=/var/log/ouro-butler-install.log
 printf 'Installing the authority and starting the Butler.\n' > "$TTY"
-run_detached "$LOG" install "$VERSION" || die "install did not complete and was rolled back; the log is $LOG"
+run_detached "$LOG" install "$VERSION" || die "the install stopped with a problem; the output above, also in $LOG, says whether he is installed and what to do next. If it doesn't, run \`bash /tmp/ouro-butler-install.sh\` again and it will say"
 "${UPGRADE[@]}" verify || die "the Butler is installed but verify found a problem (above)"
 
 say "done"

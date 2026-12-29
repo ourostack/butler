@@ -425,6 +425,30 @@ echo "went on to install"`], { encoding: "utf8" })
     expect(source).toContain('die "no installed Butler to update; run this without --update to install one"')
   })
 
+  it("refuses update after an undone install and still refuses a real installation", () => {
+    const block = between('if test -n "$UPDATE"; then\n  docker container inspect', '\nif test -z "$VERSION"; then')
+    const host = fs.mkdtempSync(path.join(os.tmpdir(), "butler-install-check-"))
+    const run = (update: boolean, container: boolean, active: boolean) => {
+      const authority = path.join(host, "authority")
+      fs.mkdirSync(authority, { recursive: true })
+      if (active) fs.writeFileSync(path.join(authority, "active.json"), "{}")
+      else fs.rmSync(path.join(authority, "active.json"), { force: true })
+      return spawnSync("bash", ["-c", `set -euo pipefail
+UPDATE=${update ? "1" : '""'} CONTAINER=ouro-butler AUTHORITY=${JSON.stringify(authority)} BUNDLE=${JSON.stringify(host)}
+docker() { ${container ? "true" : "false"}; }
+die() { echo "$*"; exit 1; }; ok() { :; }; check_json() { :; }
+${block}
+echo accepted`], { encoding: "utf8" })
+    }
+    try {
+      expect(run(true, false, true).stdout).toContain("no installed Butler to update")
+      expect(run(false, false, true).stdout).toContain("a Butler is already installed")
+      expect(run(false, true, true).stdout).toContain("container already exists")
+      expect(run(false, false, false).stdout).toContain("accepted")
+      expect(run(true, true, true).stdout).toContain("accepted")
+    } finally { fs.rmSync(host, { recursive: true, force: true }) }
+  })
+
   // Until #165 was fixed, a release's own tool could not take him back to it from the release after it.
   it.each([
     ["forward, with the new one's", "fixed", "old", "fixed from new"],
@@ -490,6 +514,7 @@ echo "$staged, then $IMAGE"`], { encoding: "utf8" })
       put("var/lib/docker/unraid-autostart", "jellyfin 5\nouro-butler 0\nouro-butler-friend 3\n")
       put("crontab", "0 4 * * * the owner's own job\n*/2 * * * * /bin/sh gateway-keeper-watchdog.sh\n")
       put("boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml")
+      put("boot/config/plugins/dockerMan/templates-user/.my-ouro-butler.xml.ouro-transaction.tmp") // a write that failed partway
       put("boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml")
       for (const [i, name] of [OURS, "Butler RW 20261223120000", "Butler of mine", "Backup"].entries()) {
         put(`boot/config/plugins/dynamix.my.servers/keys/${i}.json`, JSON.stringify({ name }))
@@ -499,6 +524,7 @@ echo "$staged, then $IMAGE"`], { encoding: "utf8" })
       put("boot/config/custom/ouro-butler/docker-man-template-transaction.json")
       put("boot/config/custom/mine.sh")
       put("mnt/user/appdata/ouro-authority/incoming-token")
+      put("mnt/user/appdata/ouro-authority/active.json", "{}")
       put("mnt/user/appdata/ouro-butler/agent/TACIT.md")
       put("mnt/user/appdata/jellyfin/data")
       put("run/cgroup2-unraid.pid", "")
@@ -534,7 +560,7 @@ echo "went on to install"`
         expect(run.read("crontab")).toBe("0 4 * * * the owner's own job\n")
         expect(run.read("var/lib/docker/unraid-autostart")).toBe("jellyfin 5\nouro-butler-friend 3\n")
         for (const gone of ["boot/config/stop", "boot/config/go.butler", "boot/config/custom/ouro-authority", "boot/config/custom/ouro-butler", "boot/config/custom/ouro-events",
-          "boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml", "mnt/user/appdata/ouro-authority", "sys/fs/cgroup/ouro-authority", "run/ouro-authority-shutdown"]) expect(run.has(gone), gone).toBe(false)
+          "boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml", "boot/config/plugins/dockerMan/templates-user/.my-ouro-butler.xml.ouro-transaction.tmp", "mnt/user/appdata/ouro-authority", "sys/fs/cgroup/ouro-authority", "run/ouro-authority-shutdown"]) expect(run.has(gone), gone).toBe(false)
         for (const kept of ["boot/config/custom/mine.sh", "boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml", "mnt/user/appdata/jellyfin/data", "mnt/user/appdata/ouro-butler/agent/TACIT.md"]) expect(run.has(kept), kept).toBe(true)
         expect(run.calls.match(/^unraid-api .*$/gmu)).toEqual([OURS, "Butler RW 20261223120000"].map((name) => `unraid-api apikey --delete --name ${name} --json`))
         expect(run.calls.match(/^docker rm.*$/gmu)).toEqual(["docker rm -f ouro-butler-vault", "docker rm -f ouro-butler", "docker rmi ghcr.io/ourostack/butler:0.2.0-alpha.3", "docker rmi vaultwarden/server:1"])

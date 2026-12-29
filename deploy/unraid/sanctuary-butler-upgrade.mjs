@@ -52,7 +52,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, statSync,
 import { fileURLToPath } from "node:url"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 
 const ROOT = "/mnt/user/appdata/ouro-authority"
 // The host folder that holds the Butler's bundle. The live host's bundle stays sanctuary.ouro through the rename; only
@@ -74,6 +74,8 @@ const MIN_FREE_GB = 2
 const INCOMING_MANIFEST = `${ROOT}/incoming-package-manifest.json`
 const INCOMING_REQUEST = `${ROOT}/incoming-request.json`
 const UPGRADE_JOURNAL = `${ROOT}/upgrade.json`
+// What a write that failed partway leaves behind; the transaction refuses to start beside one.
+const TRANSACTION_RESIDUE = [JOURNAL, TEMPLATE].map((file) => `${dirname(file)}/.${basename(file)}.ouro-transaction.tmp`)
 // Host supervision skips its work while this flag is fresh (< 30 min), so a crashed
 // upgrade can never leave self-heal off for longer than that. A paused upgrade keeps it
 // fresh with a heartbeat (holdSupervision), because the replay gate alone takes about an hour.
@@ -1141,6 +1143,7 @@ function install(version) {
   sh("/usr/bin/install", ["-m", "600", "-o", "0", "-g", "0", `${incoming}/deploy/unraid/sanctuary.xml`, srcTemplate])
   const manifestDigest = JSON.parse(readFileSync(`${ROOT}/request.json`, "utf8")).packageDigest
 
+  UNDO_ON_FAIL = fresh // undoing an older kind of install can't bring back a container it already replaced
   pauseCgroupReaper()
   try {
     say("transaction: prepare -> authority-install -> authority-activate -> commit")
@@ -1156,19 +1159,23 @@ function install(version) {
     finalizeStable()
     ok("stabilized: bundle migrated, gateway supervised, journal committed")
   } catch (e) {
+    UNDO_ON_FAIL = false
     resumeCgroupReaper()
     console.log(`\n!! install failed:\n${e.message}\n!! auto-rolling back so the Butler is not left down`)
     if (fresh) {
-      freshRollback()
-      fail("fresh install rolled back; nothing is left running. Fix the error above, then run prepare --fresh and install again.")
+      if (!freshRollback()) fail("fresh install undo did not finish. Run `bash /tmp/ouro-butler-install.sh --uninstall`, choose to keep his files, then fix the error above and install again.")
+      fail("fresh install rolled back; nothing is left running. Fix the error above, then run `bash /tmp/ouro-butler-install.sh` again.")
     }
     autoRollback(rollbackImage, version)
     fail("install rolled back; the Butler is on its prior version. See output above.")
   }
 
+  UNDO_ON_FAIL = false
+  const isInstalled = "The Butler is installed and running, so there is nothing to undo or install again"
+  console.log(`   ${isInstalled}.`) // first, whatever becomes of the checks below
   say("preservation")
-  jellyfinState() === jellyfinBefore ? ok(jellyfinBefore ? "jellyfin unchanged" : "no jellyfin, as before") : fail("JELLYFIN CHANGED")
-  unchanged(policyBefore, policyState()) ? ok(policyBefore ? "steward policy unchanged" : "no steward policy before install") : fail("STEWARD POLICY CHANGED")
+  jellyfinState() === jellyfinBefore ? ok(jellyfinBefore ? "jellyfin unchanged" : "no jellyfin, as before") : fail(`JELLYFIN CHANGED while he was being installed: check that it works.`)
+  unchanged(policyBefore, policyState()) ? ok(policyBefore ? "steward policy unchanged" : "no steward policy before install") : fail(`STEWARD POLICY CHANGED while he was being installed.`)
   console.log(`\nINSTALL done — ${version} live. Run verify.`)
 }
 
@@ -1187,12 +1194,18 @@ function killLeakedGateway() {
 // A fresh install rolls back to nothing: the authority retires and removes the resident it created, the template
 // transaction removes the template it wrote, and nothing is restarted because nothing ran before.
 function freshRollback() {
-  for (const op of ["authority-retire", "authority-restore", "rollback"]) {
-    try { tx(op) } catch (e) { console.log(`   ${op}: ${String(e.message).split("\n")[0]}`) }
+  let complete = true
+  // No step can run without a journal. What an install without one can leave is looked for below.
+  for (const op of existsSync(JOURNAL) ? ["authority-retire", "authority-restore", "rollback"] : []) {
+    try { tx(op) } catch (e) { complete = false; console.log(`   ${op}: ${String(e.message).split("\n")[0]}`) }
   }
   killLeakedGateway()
-  try { if (containerExists(CONTAINER)) docker(["rm", "-f", CONTAINER]) } catch (e) { console.log(`   remove ${CONTAINER}: ${String(e.message).split("\n")[0]}`) }
-  console.log(containerExists(CONTAINER) ? `   ${CONTAINER} is still present — remove it by hand before retrying` : "   rollback complete — no Butler container is left behind")
+  try { if (containerExists(CONTAINER)) docker(["rm", "-f", CONTAINER]) } catch (e) { complete = false; console.log(`   remove ${CONTAINER}: ${String(e.message).split("\n")[0]}`) }
+  try {
+    if (containerExists(CONTAINER) || [JOURNAL, `${ROOT}/active.json`, ...TRANSACTION_RESIDUE].some((file) => existsSync(file))) complete = false
+  } catch (e) { complete = false; console.log(`   check ${CONTAINER}: ${String(e.message).split("\n")[0]}`) }
+  console.log(complete ? "   rollback complete — no Butler container is left behind" : "   rollback incomplete — a step failed or installation state remains")
+  return complete
 }
 
 function autoRollback(rollbackImage, version) {
@@ -1829,7 +1842,12 @@ async function verify(withGate = false) {
   process.exit(RED === 0 ? 0 : 1)
 }
 
-function fail(m) { console.error(`\nREFUSING: ${m}`); process.exit(1) }
+// While a first install is changing the server, a refusal has to reach the undo, and exiting here would skip it.
+let UNDO_ON_FAIL = false
+function fail(m) {
+  if (UNDO_ON_FAIL) throw new Error(m)
+  console.error(`\nREFUSING: ${m}`); process.exit(1)
+}
 
 // ---- entry ----------------------------------------------------------------
 

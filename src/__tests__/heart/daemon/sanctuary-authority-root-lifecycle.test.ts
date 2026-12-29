@@ -1601,6 +1601,8 @@ describe("fresh install: no predecessor resident, token or cursor", () => {
     const { epochRoot } = await installFresh(f)
     await expect(f.lifecycle.effect("rollback:restore-resident").apply()).rejects.toThrow(/must retire/u)
     await expect(f.lifecycle.effect("rollback:verify-rollback").apply()).rejects.toThrow(/readback failed/u)
+    expect(fs.existsSync(f.p(`${rootPath}/active.json`))).toBe(true)
+    expect(fs.readFileSync(f.p("/boot/config/go"), "utf8")).toContain("start.sh --boot")
     f.setRunning(false)
     for (const step of ["freeze-resident", "retire-registrations", "reconcile-executions", "stop-gateway", "end-epoch", "restore-token-cursor", "restore-resident", "verify-rollback"]) {
       const effect = f.lifecycle.effect(`rollback:${step}`)
@@ -1612,9 +1614,25 @@ describe("fresh install: no predecessor resident, token or cursor", () => {
     expect(host.exec.mock.calls.some((call) => call[1][0] === "run" && vaultOp(call[1]) === "restore")).toBe(false)
     expect(JSON.parse(fs.readFileSync(f.p(`${epochRoot}/rollback.json`), "utf8"))).toEqual({ epochId: "fixture-epoch", state: "retired" })
     expect(fs.readFileSync(f.p(`${epochRoot}/current-token`), "utf8")).toBe("123:newTokenabcdefghijklmnopqrstuvwxyz")
+    expect(fs.existsSync(f.p(`${rootPath}/active.json`))).toBe(false)
+    expect(fs.readFileSync(f.p("/boot/config/go"), "utf8")).toBe("#!/bin/sh\n# preserve unrelated boot state\n")
+    await f.lifecycle.effect("rollback:verify-rollback").apply()
     // Re-running removal once the resident is gone is a no-op.
     await f.lifecycle.effect("rollback:restore-resident").apply()
     expect(host.exec.mock.calls.filter((call) => call[1][0] === "rm")).toHaveLength(1)
+  })
+  it("does not remove an authority whose identity changed during rollback", async () => {
+    const f = freshFixture()
+    await installFresh(f)
+    f.setRunning(false)
+    for (const step of ["freeze-resident", "retire-registrations", "reconcile-executions", "stop-gateway", "end-epoch", "restore-token-cursor", "restore-resident"]) {
+      await f.lifecycle.effect(`rollback:${step}`).apply()
+    }
+    const active = f.p(`${rootPath}/active.json`)
+    fs.writeFileSync(active, JSON.stringify({ ...JSON.parse(fs.readFileSync(active, "utf8")), botId: "999" }))
+    await expect(f.lifecycle.effect("rollback:verify-rollback").apply()).rejects.toThrow(/configuration changed/u)
+    expect(fs.existsSync(active)).toBe(true)
+    expect(fs.readFileSync(f.p("/boot/config/go"), "utf8")).toContain("start.sh --boot")
   })
   it("refuses to remove a resident whose image changed", async () => {
     const f = freshFixture()

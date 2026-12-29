@@ -99,13 +99,12 @@ describe("the Butler's tools", () => {
     expect(words()).toContain(` The owner connected deluge at http://127.0.0.1:8112, sabnzbd at http://media.lan:8090/, sonarr at http://127.0.0.1:8989/tv. ${file} has the apiKey (or password) of each. Never print`)
     expect(words()).toContain(" SABnzbd's API is http://media.lan:8090/api: mode=get_config&section=misc&keyword=<name>&output=json reads a setting, and mode=set_config with &value=<new> added changes it. Without a keyword it answers with that whole section, and without a section with all of them. ")
     expect(words()).toContain("mode=get_config&section=servers&keyword=<server name>&output=json")
-    expect(words()).toContain("mode=set_config&section=servers&keyword=<server name>&<field>=<new>")
-    expect(words()).toContain("&connections=4, not &value=4")
-    expect(words()).toContain("send that too with its current value (&quota=<current>)")
-    expect(words()).toContain("Other named sections such as categories use the same pattern.")
-    expect(words()).toContain("confirm the exact existing name")
+    expect(words()).toContain("mode=set_config&section=servers&keyword=<server name>&connections=4&quota=<its quota now>")
+    expect(words()).toContain("Send &quota= with every change to a server, exactly as you read it and empty if it has none, or SABnzbd restarts that server's quota count. Only when they ask for a new quota, send that one instead")
+    expect(words()).toContain("Other named sections such as categories use the same pattern, without the quota: &<field>=<new>.")
+    expect(words()).toContain("confirm the exact existing name (its name field, not displayname)")
     expect(words()).toContain("URL-encode names and values.")
-    expect(words()).toContain("read the setting back")
+    expect(words()).toContain("Before any change, read the value and tell them what it was, so it can be put back exactly. Never do that with a key or password: say you can't show it or put it back. After any change, read the setting back")
     expect(words()).toContain("Responses can contain keys or passwords: print only names or the requested non-secret field.")
     expect(words()).toContain("Its API is http://media.lan:8888/unmanic/api/v2: ")
     const example = words().slice(words().indexOf("KEY="), words().indexOf(" SABnzbd's API"))
@@ -117,6 +116,27 @@ describe("the Butler's tools", () => {
     for (const turn of [input({ core: [shell] }), relationship]) {
       expect(selectButlerTools(turn).find((definition) => definition.tool.function.name === "shell")?.tool.function.description).toContain("The owner connected deluge at ")
     }
+  })
+
+  it("name every saved key and password for the harness to hide, and hold output back when the file can't be read", () => {
+    const agentRoot = fs.mkdtempSync(path.join(os.tmpdir(), "butler-keys-"))
+    onTestFinished(() => { fs.rmSync(agentRoot, { recursive: true, force: true }) })
+    const file = path.join(agentRoot, "mcp/media-credentials.json")
+    const named = () => product.tools!.hiddenValues!({ agentName: "butler", agentRoot })
+    expect(named()).toEqual([])
+    fs.mkdirSync(path.dirname(file))
+    fs.writeFileSync(file, "null")
+    expect(named()).toEqual([])
+    fs.writeFileSync(file, JSON.stringify({
+      unmanic: { url: "http://media.lan:8888/" }, radarr: null, lidarr: { url: "not an address", apiKey: "" },
+      sonarr: { url: "http://owner:h%40sh&+%@127.0.0.1:8989/tv?apikey=quiet&page=2", apiKey: "3f9a0c77" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" },
+    }))
+    expect(named()).toEqual([
+      { name: "sonarr's apiKey", value: "3f9a0c77" }, { name: "the password in sonarr's url", value: "h@sh&+%" }, { name: "the apikey in sonarr's url", value: "quiet" },
+      { name: "deluge's password", value: "hush" },
+    ])
+    fs.writeFileSync(file, "{")
+    expect(named).toThrow()
   })
 
   it("offer the root-host tool in Telegram only to a turn bound to the owner's verified request", () => {

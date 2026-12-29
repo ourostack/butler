@@ -96,6 +96,7 @@ A Butler that was installed from `ghcr.io/ourostack/ouroboros-butler` moves here
 - Anthropic is the supported model provider.
 - One owner per Butler: the Telegram account that messaged him during install.
 - If the installer stops partway, fix the reported problem and run it again; it reuses the files and vault it already made. On a server that already has a Butler it changes nothing unless you pass `--update`, `--media` or `--uninstall`.
+- If a first install failed and its undo did not finish, or running the installer again then says a Butler is already installed or a template transaction is pending, [remove him](#stopping-and-removing) and choose to keep his files, then fix the reported problem and install again. `--update` needs an installed Butler and cannot repair that state. If he had been working before you saw one of those messages, keep him and [ask for help](#help) first.
 - The vault uses port 8743 on the server's own loopback address. If something else already uses that port, the installer stops and says so.
 
 ## Stopping and removing

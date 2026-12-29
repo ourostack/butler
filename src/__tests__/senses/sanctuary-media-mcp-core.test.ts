@@ -1558,6 +1558,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
     })
 
     it("media_search_now resolves the partial title kite to the series", async () => {
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
       const out = await mod.mediaSearchNow({ kind: "series", title: "kite" })
       expect(out).toMatchObject({ service_id: 191, title: "The Kite Show" })
     })
