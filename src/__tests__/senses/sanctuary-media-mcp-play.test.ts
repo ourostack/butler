@@ -1246,9 +1246,9 @@ describe("media MCP: playing what is on the shelf", () => {
       it("compares a large shelf only where a name fits", async () => {
         const tracked = Object.assign(Array.from({ length: 1500 }, (_, i) => ({ kind: "movie", title: `Quiet Harbor ${i}`, year: 2000, tmdb_id: i + 1 })), { notes: [] })
         let read = 0
-        const shelf = Array.from({ length: 1500 }, (_, i) => ({ Type: "Movie", Id: `j${i}`, Name: `Amber Field ${i}`, get ProviderIds() { read += 1; return {} } }))
-        expect((await mod.findLibraryCandidates("Amber Field 7", "any", tracked, { shelf })).map((c: any) => c.title)).toContain("Amber Field 7")
-        expect(read).toBeLessThan(150)
+        const shelf = Array.from({ length: 1500 }, (_, i) => ({ Type: "Movie", Id: `j${i}`, Name: i === 7 ? "Amber Field" : `Silver Orchard ${i}`, get ProviderIds() { read += 1; return {} } }))
+        expect((await mod.findLibraryCandidates("Amber Field", "any", tracked, { shelf })).map((c: any) => c.title)).toEqual(["Amber Field"])
+        expect(read).toBeLessThan(10)
       })
 
       it.each(["pilot of Birc Point", "Birc Point Christmas special"])("finds a short-word slip in %s", async (query) => {
