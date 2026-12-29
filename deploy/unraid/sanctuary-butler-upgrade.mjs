@@ -1143,8 +1143,8 @@ function install(version) {
   sh("/usr/bin/install", ["-m", "600", "-o", "0", "-g", "0", `${incoming}/deploy/unraid/sanctuary.xml`, srcTemplate])
   const manifestDigest = JSON.parse(readFileSync(`${ROOT}/request.json`, "utf8")).packageDigest
 
+  UNDO_ON_FAIL = fresh // undoing an older kind of install can't bring back a container it already replaced
   pauseCgroupReaper()
-  UNDO_ON_FAIL = true
   try {
     say("transaction: prepare -> authority-install -> authority-activate -> commit")
     tx("prepare", ["--source-template", srcTemplate, "--version-tag", image(version),
@@ -1171,10 +1171,11 @@ function install(version) {
   }
 
   UNDO_ON_FAIL = false
-  say("preservation")
   const isInstalled = "The Butler is installed and running, so there is nothing to undo or install again"
-  jellyfinState() === jellyfinBefore ? ok(jellyfinBefore ? "jellyfin unchanged" : "no jellyfin, as before") : fail(`JELLYFIN CHANGED while he was being installed: check that it works. ${isInstalled}.`)
-  unchanged(policyBefore, policyState()) ? ok(policyBefore ? "steward policy unchanged" : "no steward policy before install") : fail(`STEWARD POLICY CHANGED while he was being installed. ${isInstalled}.`)
+  console.log(`   ${isInstalled}.`) // first, whatever becomes of the checks below
+  say("preservation")
+  jellyfinState() === jellyfinBefore ? ok(jellyfinBefore ? "jellyfin unchanged" : "no jellyfin, as before") : fail(`JELLYFIN CHANGED while he was being installed: check that it works.`)
+  unchanged(policyBefore, policyState()) ? ok(policyBefore ? "steward policy unchanged" : "no steward policy before install") : fail(`STEWARD POLICY CHANGED while he was being installed.`)
   console.log(`\nINSTALL done — ${version} live. Run verify.`)
 }
 
@@ -1841,7 +1842,7 @@ async function verify(withGate = false) {
   process.exit(RED === 0 ? 0 : 1)
 }
 
-// While an install is changing the server, a refusal has to reach the undo, and exiting here would skip it.
+// While a first install is changing the server, a refusal has to reach the undo, and exiting here would skip it.
 let UNDO_ON_FAIL = false
 function fail(m) {
   if (UNDO_ON_FAIL) throw new Error(m)

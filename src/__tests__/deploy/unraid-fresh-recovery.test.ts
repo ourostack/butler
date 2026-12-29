@@ -14,7 +14,7 @@ const between = (text: string, from: string, to: string) => {
   return text.slice(start, end)
 }
 
-function failedInstall(fault: "none" | "jellyfin" | "residue" | "refusal" | "health" | "prepare" | "retire" | "remove" | "supervisor" | "active") {
+function failedInstall(fault: "none" | "jellyfin" | "unreadable" | "residue" | "refusal" | "health" | "prepare" | "retire" | "remove" | "supervisor" | "active") {
   let journal = false, active = false, container = false, retired = false, residue = false, looks = 0
   const calls: string[] = [], lines: string[] = []
   const context = {
@@ -33,7 +33,10 @@ function failedInstall(fault: "none" | "jellyfin" | "residue" | "refusal" | "hea
     installedRequest: () => ({ predecessorContract: "none" }),
     targetHasVaultFix: () => true, imageId: () => "target-image", image: () => "image",
     containerExists: () => container,
-    jellyfinState: () => fault === "jellyfin" ? `started ${looks++}` : null, policyState: () => null, unchanged: () => true,
+    jellyfinState: () => {
+      if (fault === "unreadable" && looks++) throw new Error("no such container")
+      return fault === "jellyfin" ? `started ${looks++}` : null
+    }, policyState: () => null, unchanged: () => true,
     pauseCgroupReaper: () => {}, resumeCgroupReaper: () => {}, killLeakedGateway: () => {},
     sh: (command: string, args: string[]) => {
       if (command === "/bin/mv") journal = false
@@ -60,7 +63,7 @@ function failedInstall(fault: "none" | "jellyfin" | "residue" | "refusal" | "hea
     },
     migrateBundle: () => {},
     enableResidentAutostart: () => {},
-    docker: (args: string[]) => { if (args[0] === "inspect") return ["none", "jellyfin", "supervisor"].includes(fault) ? "healthy" : "unhealthy"; if (fault === "remove") throw new Error("remove failed"); container = false },
+    docker: (args: string[]) => { if (args[0] === "inspect") return ["none", "jellyfin", "unreadable", "supervisor"].includes(fault) ? "healthy" : "unhealthy"; if (fault === "remove") throw new Error("remove failed"); container = false },
     autoRollback: () => { throw new Error("unexpected predecessor rollback") },
   }
   Object.assign(context, { made: () => { container = true } })
@@ -114,8 +117,10 @@ describe("recovery after a failed first install", () => {
     const result = failedInstall("jellyfin")
     expect(result).toMatchObject({ active: true, container: true })
     expect(result.output).toContain("JELLYFIN CHANGED")
-    expect(result.output).toContain("The Butler is installed and running")
-    expect(result.output).not.toMatch(/--uninstall|rolled back/u)
+    for (const { output } of [result, failedInstall("unreadable")]) {
+      expect(output).toContain("The Butler is installed and running")
+      expect(output).not.toMatch(/--uninstall|rolled back/u)
+    }
   })
 
   it("reports a failed retirement as an incomplete undo and names a safe next step", () => {
