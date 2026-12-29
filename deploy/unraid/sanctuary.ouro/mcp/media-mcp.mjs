@@ -838,9 +838,11 @@ async function spokenMatch({ title, kind }, tracked, notes, { askSeerr = true } 
       if (x && c.match !== "subject" && !matches.some((m) => candidateKey(m) === candidateKey(c))) matches.push({ ...c, match: yearFits(c, x.year) ? "token" : "other_year" })
     }
   }
-  // "Ekl season 1" is Elk with a slip, and still about season 1.
-  const plain = allShorter(title).find((x) => x.episode && !x.unsure && within.every((w) => w.said === normalizeTitle(x.title)))
-  return matches.length ? { asked: { title: matches[0].title, year: within[0].year, episode: within.every((x) => x.episode), cut: plain?.cut ?? "episodes", unsure: true }, matches, known: [] } : null
+  if (!matches.length) return null
+  // "Ekl season 1" is Elk with a slip, and still about season 1. Where it may be Kel too, no one show's season is the answer.
+  const plain = allShorter(title).find((x) => x.episode && !x.unsure && within.every((w) => w.kind === "series" && w.said === normalizeTitle(x.title)))
+  const one = matches.every((m) => bareTitle(m.title) === bareTitle(matches[0].title))
+  return { asked: { title: one ? matches[0].title : within[0].said, year: within[0].year, episode: Boolean(plain) || within.every((x) => x.episode), cut: plain?.cut ?? "episodes", unsure: true }, matches, known: [] }
 }
 
 /**

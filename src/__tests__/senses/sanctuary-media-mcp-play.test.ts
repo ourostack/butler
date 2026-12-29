@@ -1434,6 +1434,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
     it.each([
       ["Ekl season 1", "Elk", "Season 1 of Elk: 2 of 3 aired episodes are on the shelf."],
+      ["Ekl series 1", "Elk", "Season 1 of Elk: 2 of 3 aired episodes are on the shelf."],
       ["Mistyy season 1", "Misty", "Season 1 of Misty: 2 of 3 aired episodes are on the shelf."],
       ["Mistyy S01E03", "Misty", "S01E03 of Misty isn't on the shelf."],
       ["season 1 episode 2 of Mistyy", "Misty", "S01E02 of Misty is on the shelf."],
@@ -1442,6 +1443,13 @@ describe("media MCP: playing what is on the shelf", () => {
       shows = [show(1, title, 2)]
       expect(await mod.mediaSearch({ query })).toMatchObject({ episode_asked: said, library_matches: [{ title }] })
       expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title }] })
+    })
+
+    it.each([["Ekl season 1", "Elk", "Kel"], ["Ekl season 1", "Elk: Red Moon", "Elk: Blue Sun"], ["Mistyy season 1", "Misty", "Mistry"]])("a search for %s gives no one show's season when it may be %s or %s", async (query, ...titles) => {
+      shows = titles.map((title, i) => show(i + 1, title, 2))
+      const answer = await mod.mediaSearch({ query })
+      expect(answer.episode_asked).toBe("Whether the episode they named is on the shelf isn't known yet.")
+      expect(answer.library_matches.map((c: any) => c.title).sort()).toEqual([...titles].sort())
     })
 
     it("counts a season, and doesn't guess at a range or an episode with no season", async () => {
