@@ -292,13 +292,20 @@ function onlySlips(said, title) {
   })
 }
 
-function rankCandidates(term, items) {
+// Below zero when x is nearer to what was asked than y. Both have to match it.
+const nearness = (term, x, y) => MATCH_RANK[matchKind(term, x)] - MATCH_RANK[matchKind(term, y)] || apart(term, x) - apart(term, y)
+
+function rankCandidates(term, items, aliases = new Map()) {
   return items
-    .map((c) => ({ ...c, match: matchKind(term, c.title) }))
-    .filter((c) => c.match)
-    .sort((x, y) => MATCH_RANK[x.match] - MATCH_RANK[y.match]
-      || (x.match === "fuzzy" ? apart(term, x.title) - apart(term, y.title) : 0)
-      || Math.abs(normalizeTitle(x.title).length - normalizeTitle(term).length) - Math.abs(normalizeTitle(y.title).length - normalizeTitle(term).length))
+    .map((c) => {
+      const direct = matchKind(term, c.title), name = direct ? c.title : aliases.get(c)
+      return { candidate: { ...c, match: direct ?? matchKind(term, name) }, name }
+    })
+    .filter(({ candidate }) => candidate.match)
+    .sort((x, y) => MATCH_RANK[x.candidate.match] - MATCH_RANK[y.candidate.match]
+      || (x.candidate.match === "fuzzy" ? apart(term, x.name) - apart(term, y.name) : 0)
+      || Math.abs(normalizeTitle(x.name).length - normalizeTitle(term).length) - Math.abs(normalizeTitle(y.name).length - normalizeTitle(term).length))
+    .map(({ candidate }) => candidate)
 }
 
 // has_file and monitored let a reject_file be checked afterwards: file gone, still monitored, so a better copy comes.
@@ -358,36 +365,47 @@ function jellyfinShelf(tracked, ask) {
   return jellyfinShelves.get(tracked)
 }
 
-export async function findLibraryCandidates(term, kind = "any", library, { askJellyfin = true } = {}) {
+export async function findLibraryCandidates(term, kind = "any", library, { askJellyfin = true, shelf: knownShelf } = {}) {
   const tracked = library ?? await readLibrary(kind)
-  const items = [...tracked], notes = [...tracked.notes]
-  if (askJellyfin && JELLYFIN.url && JELLYFIN.apiKey) {
+  const items = [...tracked], notes = [...tracked.notes], aliases = new Map()
+  if (knownShelf || (askJellyfin && JELLYFIN.url && JELLYFIN.apiKey)) {
     try {
       const ask = async (query) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS,
         query: { IncludeItemTypes: kind === "series" ? "Series" : kind === "movie" ? "Movie" : "Series,Movie", Recursive: true, Fields: "ProviderIds", ...query } }))?.Items ?? []
-      let shelf = await ask({ searchTerm: term, Limit: 25 })
       const fits = (j) => matchKind(term, j.Name)
-      if (!shelf.some(fits) && !tracked.some((i) => matchKind(term, i.title) === "exact")) {
+      // Each is compared with every title here, so the whole shelf would take minutes on a large one.
+      let shelf = knownShelf?.filter(fits) ?? await ask({ searchTerm: term, Limit: 25 })
+      if (!knownShelf && !shelf.some(fits) && !tracked.some((i) => matchKind(term, i.title) === "exact")) {
         // Its search did answer, so a slow read of the rest leaves only misspellings unchecked.
         shelf = await jellyfinShelf(tracked, ask).then((all) => all.filter(fits), (e) => { notes.push(`jellyfin_spelling_unchecked: Jellyfin has nothing under this title as it is spelled, and its other titles couldn't be read for a close one (${e.message}).`); return [] })
       }
       for (const j of shelf) {
         const k = j.Type === "Series" ? "series" : "movie"
+        if (kind !== "any" && kind !== k) continue
         const tmdb = Number(j.ProviderIds?.Tmdb ?? j.ProviderIds?.tmdb) || null
         // One name can be two titles: ids that differ, or years when an id is missing, say so.
         const tvdb = Number(j.ProviderIds?.Tvdb) || null
         const sameId = (i) => (tmdb && i.tmdb_id === tmdb) || (tvdb && i.tvdb_id === tvdb)
         const named = (i) => bareTitle(i.title) === bareTitle(j.Name) && !(tmdb && i.tmdb_id) && !(tvdb && i.tvdb_id) && sameYear(i.year, j.ProductionYear)
         const twin = items.find((i) => i.kind === k && sameId(i)) ?? items.find((i) => i.kind === k && named(i))
-        if (twin) Object.assign(twin, { in_jellyfin: true, jellyfin_id: j.Id ?? null })
-        else items.push({ kind: k, source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
-          tmdb_id: tmdb, tvdb_id: tvdb, in_library: true, in_jellyfin: true, has_file: true })
+        if (twin) {
+          // Two of its items can share an id: the one whose name is nearest to what was asked is the one meant.
+          const nearer = fits(j) && (!aliases.has(twin) || nearness(term, j.Name, aliases.get(twin)) < 0)
+          if (nearer || !aliases.has(twin)) Object.assign(twin, { in_jellyfin: true, jellyfin_id: j.Id ?? null })
+          if (nearer) aliases.set(twin, j.Name)
+        }
+        else {
+          const own = { kind: k, source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
+            tmdb_id: tmdb, tvdb_id: tvdb, in_library: true, in_jellyfin: true, has_file: true }
+          items.push(own)
+          if (fits(j)) aliases.set(own, j.Name)
+        }
       }
     } catch (e) {
       notes.push(`jellyfin_unavailable: ${/ returned \d/u.test(e.message) ? "Jellyfin answered with an error to" : "Jellyfin didn't answer"} the search for this title (${e.message}), so anything only Jellyfin has is missing here.`)
     }
   }
-  const titled = rankCandidates(term, items)
+  const titled = rankCandidates(term, items, aliases)
   const ranked = [...titled, ...subjectMatches(term, items, titled)].map(({ overview, ...c }) => c)
   if (notes.length) Object.defineProperty(ranked, "notes", { value: notes, enumerable: false })
   return ranked
@@ -712,24 +730,34 @@ function withoutTalk(text) {
 }
 
 // Titles here whose words are all in what was asked, in order, whatever is around them: "Copper Lane Christmas special".
-// A slip in one word is allowed for, and so is a name without its subtitle. One word is too little to go by.
+// A slip in one word is allowed for, and so is a name without its subtitle.
+// Words anyone uses, which are titles too: "Her", "From", "Home". Alone they aren't taken for one, nor for a slip in another word.
+const EVERYDAY = new Set(`about after again also any anyone anything are back been best but can could did does down even ever every find for from funny get give good got had has have
+  her here him his home how into its just know less let like long look made make many more much need not now off once one only other our out over own play please put really same say see she
+  should show some someone something soon stay such sure take tell than that the their them then there these they thing think this those time too two under until use very wait want was watch
+  way well were what when where which while who why will with would yes yet you your`.split(/\s+/u))
 function titlesWithin(query, items) {
   if (query.length > LONGEST || A_PATH.test(query)) return []
   const said = normalizeTitle(query).split(" ")
   const about = (w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || AROUND.has(w) || JOINERS.has(w) || A_NUMBER.test(w)
-  const slip = (q, t) => q.length >= 5 && t.length >= 5 && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
+  const slip = (q, t) => q.length >= 3 && t.length >= 4 && !about(q) && !EVERYDAY.has(q) && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
   // "Copper Lane: Red Moon" is a title of its own, unless what follows speaks of episodes, a kind or a copy.
   const [, before, after] = /^(.+?):\s+(\S.*)$/u.exec(query) ?? [], ownName = after && !COPY_LAST.test(` ${after}`) && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
+  // One word is taken for a title only where a title stands, first or after "of": "Christmas comedies for kids" isn't about Kids. With a slip or a year, it needs talk of episodes or a kind too.
+  const stands = (at) => /^(?:of|di|de|del|du|von|called|named)$/u.test(said[at - 1] ?? "") || said.slice(0, at).every((w) => w.length < 3 || about(w) || EVERYDAY.has(w))
   const found = []
   for (const item of items) {
     const main = /^(.+?)(?::\s|\s[\u2013\u2014-]\s)/u.exec(item.title ?? "")?.[1]
     for (const name of new Set([bareTitle(item.title), ...(main ? [bareTitle(main)] : [])])) {
       const words = name.split(" ")
-      if (words.length < 2 || words.length > said.length || words.every(about)) continue
+      if ((words.length === 1 && (words[0].length < 3 || said.length === 1 || EVERYDAY.has(words[0]))) || words.length > said.length || words.every(about)) continue
       for (let at = 0; at + words.length <= said.length; at += 1) {
         const here = said.slice(at, at + words.length), exact = here.join(" ") === name, off = [...said.slice(0, at), ...said.slice(at + words.length)]
-        if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && here.some((w, n) => w === words[n]))) continue
-        if (ownName && at + words.length === ownName) continue
+        if (!exact && !(here.every((w, n) => w === words[n] || slip(w, words[n])) && (words.length === 1 ? here[0].length >= 4 : here.some((w, n) => w === words[n])))) continue
+        const dated = off.some((w) => /^(?:19|20)\d\d$/u.test(w)) && off.some((w) => !about(w)) // "Lantern Out 2015" is a name of its own
+        if (words.length === 1 && (!stands(at) || ((!exact || dated) && !off.some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w))))) continue
+        if (words.length === 1 && dated && /^(?:19|20)\d\d$/u.test(said[at + 1] ?? "") && !query.includes(`(${said[at + 1]})`)) continue // and so is "Harbour 2049"
+        if (ownName && (at + words.length <= ownName || (at > 0 && !(at === ownName && at + words.length === said.length)))) continue
         if (/^(?:\d{1,3}|ii|iii|iv|v|vi)$/u.test(said[at + words.length] ?? "")) continue // "Tin Compass 2" is another film
         const kind = off.find((w) => ABOUT_KIND.has(w) && !/^(?:tv|television)$/u.test(w)), episode = off.some((w) => /^(?:seasons?|episodes?|eps?|pilot|finale|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w))
         if (kind && item.kind !== (/^(?:film|movie)/u.test(kind) ? "movie" : "series")) continue
@@ -769,8 +797,8 @@ async function spokenMatch({ title, kind }, tracked, notes) {
   for (const x of readings) {
     const known = (results[asked.indexOf(x)] ?? []).filter((r) => named(x)(r) && fits(x, kindOf(r)))
     if (here.some((c) => bareTitle(c.title) === bareTitle(x.title) && fits(x, c.kind))) {
-      const found = await findLibraryCandidates(x.title, kind, tracked, { askJellyfin: Boolean(askJellyfin) && !silentJellyfin(notes) })
-      const matches = found.filter((c) => c.match !== "subject" && bareTitle(c.title) === bareTitle(x.title) && fits(x, c.kind)).map((c) => ({ ...c, match: saysOther(x, c) ?? (yearFits(c, x.year) ? "token" : "other_year") }))
+      const found = await findLibraryCandidates(x.title, kind, tracked, { shelf })
+      const matches = found.filter((c) => c.match !== "subject" && (bareTitle(c.title) === bareTitle(x.title) || shelf.some((j) => j.Id === c.jellyfin_id && bareTitle(j.Name) === bareTitle(x.title))) && fits(x, c.kind)).map((c) => ({ ...c, match: saysOther(x, c) ?? (yearFits(c, x.year) ? "token" : "other_year") }))
       if (matches.length) return { asked: x, matches: [...matches.filter((c) => c.match === "token"), ...matches.filter((c) => c.match !== "token")], known }
     }
     if (!known.length) continue
@@ -778,11 +806,11 @@ async function spokenMatch({ title, kind }, tracked, notes) {
     return { asked: x, known, matches: requests.filter((r) => r?.hasRequest).map((r) => ({ kind: r.type === "tv" ? "series" : "movie", title: r.media.title ?? x.title, tmdb_id: r.media.tmdbId, match: "request" })) }
   }
   const within = titlesWithin(title, here), matches = []
-  const names = [...new Set(within.map((x) => x.title))].slice(0, 5), stillAsk = Boolean(askJellyfin) && !silentJellyfin(notes)
-  for (const found of await Promise.all(names.map((name) => findLibraryCandidates(name, kind, tracked, { askJellyfin: stillAsk })))) {
+  const names = [...new Set(within.map((x) => x.title))].slice(0, 5)
+  for (const [index, found] of (await Promise.all(names.map((name) => findLibraryCandidates(name, kind, tracked, { shelf })))).entries()) {
     for (const n of found.notes ?? []) if (!notes.includes(n)) notes.push(n)
     for (const c of found) {
-      const x = within.find((w) => w.title === c.title && w.kind === c.kind)
+      const x = within.find((w) => w.title === names[index] && w.kind === c.kind && (w.title === c.title || shelf.some((j) => j.Id === c.jellyfin_id && j.Name === w.title)))
       if (x && c.match !== "subject" && !matches.some((m) => candidateKey(m) === candidateKey(c))) matches.push({ ...c, match: yearFits(c, x.year) ? "token" : "other_year" })
     }
   }
