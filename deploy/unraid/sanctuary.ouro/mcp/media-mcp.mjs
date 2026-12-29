@@ -1877,14 +1877,16 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       const unlike = !fits(pick) && !(nearer && listed) && !isCalled
       // A title that only has the words isn't the one when they are another title's own other name.
       const rivals = theirName(pick) || (nearer && listed) ? [] : listing.filter((c) => !same(pick, c))
-      const whole = theirName(pick) ? [] : (await wholeHere()).filter((c) => !same(pick, c))
+      // All they said counts before the same without its year: "Reed Kite 2000" is Reed Kite the Movie 2000 before a show called Reed Kite.
+      const named = theirName(pick) ? [] : await wholeHere(), allOfIt = spelledAs(pick).some((n) => inWholeWords(a.title, n))
+      const whole = named.some((c) => same(pick, c)) ? [] : named.filter((c) => !allOfIt || sameName(a.title, c.title, true))
       const aside = unsure || guessed || unlike || rivals.length || whole.length || (!listed && nearer.length) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
       // An id says which one they mean, so a name that doesn't fit has nothing to add.
       if ((aside && passed.length - passed.here.length >= 3) || (unlike && a.tmdb_id)) continue
       // What is here under the whole name comes first: Spider-Man, before what was requested.
       if (aside) add(whole, true)
       if (aside && (spaced || unlike)) add([...(spaced ? await nearest() : []), ...await respaced()].filter((c) => !same(pick, c)), true)
-      if (aside && (rivals.length || !fits(pick))) add(listing.filter((c) => !same(pick, c)).map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
+      if (aside && (rivals.length || !fits(pick))) add(listing.map(({ overview, ...c }) => ({ ...c, match: "other_name" })))
       const found = await findExistingRequest(pick.id, kind, false, SHORTER_SEARCH_MS)
       if (aside) {
         // Sonarr can have it without a TMDB number, and then the two are offered as one.
