@@ -166,7 +166,7 @@ describe("calling a connected app", () => {
         if (values.filter_action === "delete") { const { filter1: _, ...left } = kept.find((entry) => entry.name === keyword)!; config[section].push(left); return send({ config: {} }) }
         // It gives a filter's fields to the feed as well.
         if (values.filter_action === "update") { config[section].push({ ...kept.find((entry) => entry.name === keyword)!, cat: values.cat, priority: values.priority, filter1: [values.filter_text, values.cat] }); return send({ config: {} }) }
-        for (const list of ["sort_type", "sort_cats"]) if (list in values) values[list] = query.getAll(list)
+        for (const list of ["sort_type", "sort_cats", "uri"]) if (list in values) values[list] = query.getAll(list)
         if (typeof values.connections === "string") values.connections = 1
         const was = kept.find((entry) => entry.name === keyword) ?? { name: keyword }
         if (broken !== "forgets") config[section].push({ ...was, ...(section === "servers" && { quota: "" }), ...values, ...("password" in values && { password: "****" }) })
@@ -212,11 +212,13 @@ describe("calling a connected app", () => {
         ["section=servers&keyword=news.example&enable=0&password=[hidden]", "Leave that field out"],
         ["section=servers&keyword=news.example&password=****", "Leave that field out"],
         ["section=misc&value=4", "name of the setting"],
+        ["section=misc&keyword=api_key&value=new", "lock you out"],
+        ["mode=config&name=set_apikey", "lock you out"],
         ["section=rss&keyword=Feed&filter1=c", "replaces all the feed's others"],
         ["section=sorters&keyword=New&create=1&sort_type=films", "only numbers"],
         ["section=misc&keyword=bandwidth_perc", "&value=<new>"],
       ]) {
-        const { ok, text } = await sab(`mode=set_config&${question}`)
+        const { ok, text } = await sab(question.startsWith("mode=") ? question : `mode=set_config&${question}`)
         expect([ok, text]).toEqual([false, expect.stringContaining(why)])
         expect(text).toMatch(/^Nothing was changed\. /u)
       }
@@ -230,6 +232,7 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=c&cat=films&priority=")).answer).toEqual({ name: "Feed", before: { filter1: null }, now: { filter1: ["c", "films"] } })
       expect((config.rss as Fields[])[0]).toMatchObject({ cat: "tv", priority: -100 })
       expect((await sab("mode=set_config&section=misc&keyword=cleanup_list&value=nfo,%20sfv")).answer.note).toBeUndefined()
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&uri=https://a.example/r&uri=https://b.example/r")).answer.now).toEqual({ uri: ["https://a.example/r", "https://b.example/r"] })
       config.sorters = [{ name: "Films", sort_type: ["0"], sort_cats: ["tv"] }]
       expect((await sab("mode=set_config&section=sorters&keyword=Films&sort_type=0,1&sort_cats=tv&sort_cats=films")).answer).toEqual({ name: "Films", before: { sort_type: ["0"], sort_cats: ["tv"] }, now: { sort_type: ["0", "1"], sort_cats: ["tv", "films"] } })
       expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1 } })

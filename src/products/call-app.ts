@@ -73,12 +73,14 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
   // Only the question is taken from the path: SABnzbd answers /api/ with a redirect that drops it. It reads no JSON, so a body's fields join the question.
   const asked = new URLSearchParams(path.replace(/^[^?]*\?|^\/(?:api\b\/?)?/u, ""))
-  // SABnzbd takes the last of a field sent twice, so that is the one to check.
-  for (const field of new Set(asked.keys())) if (!LISTS.includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   for (const [field, value] of Object.entries(parsed(body) ?? {})) asked.set(field, String(value))
   const create = asked.get("create") === "1"
   asked.delete("create")
-  const mode = String(asked.get("mode")), section = asked.get("section")
+  const mode = String(asked.get("mode"))
+  // Of a setting's field sent twice, SABnzbd takes the last, so that is the one to check. It takes the first value, and every item of a list.
+  if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
+  const section = asked.get("section")
+  if ((mode === "config" && asked.get("name") === "set_apikey") || (mode === "set_config" && asked.getAll("section").includes("misc") && asked.getAll("keyword").includes("api_key"))) return no("Nothing was changed. That is the key you reach SABnzbd with, so a new one would lock you out. They can change it on SABnzbd's own page, and then the saved one here has to be changed too.")
   if (!section || !["get_config", "set_config", "del_config"].includes(mode)) return ask(asked)
 
   const settings = () => ask(new URLSearchParams({ mode: "get_config" }))
