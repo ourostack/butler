@@ -1,11 +1,10 @@
-import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest"
 import type { ProductRelationshipRole, ProductToolSelectionInput } from "@harness/heart/product/types"
 import { product, selectButlerTools } from "../../products/butler"
-import { withApps } from "../../products/butler-apps"
+import { callAppToolDefinition, withApps } from "../../products/butler-apps"
 import { withSharedFolders } from "../../products/butler-shared-folders"
 import { houseCareToolDefinitions } from "../../repertoire/tools-house-care"
 import { stewardPolicyToolDefinition } from "../../repertoire/tools-steward-policy"
@@ -28,7 +27,7 @@ afterEach(() => { vi.restoreAllMocks() })
 
 describe("the Butler's tools", () => {
   it("are the house's own, and scope remote and relationship turns", () => {
-    expect(product.tools!.definitions).toEqual([rootHostToolDefinition, ...unraidToolDefinitions, stewardPolicyToolDefinition, ...houseCareToolDefinitions])
+    expect(product.tools!.definitions).toEqual([rootHostToolDefinition, ...unraidToolDefinitions, stewardPolicyToolDefinition, ...houseCareToolDefinitions, callAppToolDefinition])
     expect(rootHostToolDefinition.authorize).toEqual(expect.any(Function))
     expect(product.tools!.relationshipScoped).toBe(true)
     expect(product.tools!.select).toBe(selectButlerTools)
@@ -56,8 +55,8 @@ describe("the Butler's tools", () => {
     })).map((definition) => definition.tool.function.name)
     const house = [...unraidToolDefinitions, stewardPolicyToolDefinition].map((definition) => definition.tool.function.name)
     const care = ["house_sweep", "house_digest_send"]
-    expect(menu("owner")).toEqual(["query_active_work", "shell", ...house, ...care, "bundle_push", "media_queue", "media_fake", "notes_read"])
-    expect(menu("agentPeer")).toEqual(["query_active_work", "shell", ...house, ...care, "media_queue", "media_fake", "notes_read"])
+    expect(menu("owner")).toEqual(["query_active_work", "call_app", "shell", ...house, ...care, "bundle_push", "media_queue", "media_fake", "notes_read"])
+    expect(menu("agentPeer")).toEqual(["query_active_work", "call_app", "shell", ...house, ...care, "media_queue", "media_fake", "notes_read"])
     expect(menu("household")).toEqual(["query_active_work", ...house, "media_queue"])
     expect(menu("event")).toEqual(["query_active_work", ...house])
   })
@@ -82,39 +81,36 @@ describe("the Butler's tools", () => {
     expect(withSharedFolders(shell, media).handler).toBe(shell.handler)
   })
 
-  it("say in his shell's description that it reaches the server's apps and which are connected, and never a key", () => {
+  it("offer call_app beside every shell, naming the connected apps and never a key", () => {
     const shell = { tool: { type: "function", function: { name: "shell", description: "Run a command." } }, handler: vi.fn() } as unknown as ToolDefinition
     const agentRoot = fs.mkdtempSync(path.join(os.tmpdir(), "butler-apps-"))
     onTestFinished(() => { fs.rmSync(agentRoot, { recursive: true, force: true }) })
     const file = path.join(agentRoot, "mcp/media-credentials.json")
-    const words = () => withApps(shell, file).tool.function.description
-    const none = "Run a command. The server's apps answer this shell. Before you say you can't see or change something in an app, or that a tool for it is missing, ask that app's own web API with curl. Find its paths in its own API docs or web page instead of guessing. A blank or refused reply is a failed call, never an answer. Unmanic needs no key. Its API is http://127.0.0.1:8888/unmanic/api/v2: GET /settings/libraries lists its libraries, and POST /settings/library/read with {\"id\":<library id>} gives the plugins each one runs, which are what it does to those files. http://127.0.0.1:8888/unmanic/swagger/swagger.json describes the rest; it's long, so list its paths first. Another app on this server is usually at http://127.0.0.1 and its port. Where a tool of yours does the job, use that tool."
-    expect(words()).toBe(none)
+    const tools = () => withApps(shell, file)
+    const words = () => tools()[0].tool.function.description
+    const apps = () => (tools()[0].tool.function.parameters as { properties: { app: object } }).properties.app
+    const none = words()
+    expect(apps()).toMatchObject({ enum: ["unmanic"] })
+    expect(tools()[1].tool.function.description).toContain("Run a command. To read or change something in one of the server's apps (unmanic), use call_app instead of this")
+    expect(none).toContain(" Unmanic is the app unmanic, connected or not. ")
+    expect(none).not.toMatch(/The owner connected|SABnzbd's settings|Deluge has/u)
     fs.mkdirSync(path.dirname(file))
     for (const broken of ["{", "null", '{"sonarr":null,"radarr":{"apiKey":"hush"},"deluge":{"url":""}}']) {
       fs.writeFileSync(file, broken)
       expect(words()).toBe(none)
     }
     fs.writeFileSync(file, JSON.stringify({ unmanic: { url: "http://media.lan:8888/" }, sonarr: { url: "http://owner:hush@127.0.0.1:8989/tv?apikey=hush", apiKey: "hush" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" }, sabnzbd: { url: "http://media.lan:8090/", apiKey: "hush" } }))
-    expect(words()).toContain(` The owner connected deluge at http://127.0.0.1:8112, sabnzbd at http://media.lan:8090/, sonarr at http://127.0.0.1:8989/tv. ${file} has the apiKey (or password) of each. Never print`)
-    expect(words()).toContain(" SABnzbd's API is http://media.lan:8090/api: mode=get_config&section=misc&keyword=<name>&output=json reads a setting, and mode=set_config with &value=<new> added changes it. Without a keyword it answers with that whole section, and without a section with all of them. ")
-    expect(words()).toContain("mode=get_config&section=servers&keyword=<server name>&output=json")
-    expect(words()).toContain("mode=set_config&section=servers&keyword=<server name>&connections=4&quota=<its quota now>")
-    expect(words()).toContain("Send &quota= with every change to a server, exactly as you read it and empty if it has none, or SABnzbd restarts that server's quota count. Only when they ask for a new quota, send that one instead")
-    expect(words()).toContain("Other named sections such as categories use the same pattern, without the quota: &<field>=<new>.")
-    expect(words()).toContain("confirm the exact existing name (its name field, not displayname)")
-    expect(words()).toContain("URL-encode names and values.")
-    expect(words()).toContain("Before any change, read the value and tell them what it was, so it can be put back exactly. Never do that with a key or password: say you can't show it or put it back. After any change, read the setting back")
-    expect(words()).toContain("Responses can contain keys or passwords: print only names or the requested non-secret field.")
-    expect(words()).toContain("Its API is http://media.lan:8888/unmanic/api/v2: ")
-    const example = words().slice(words().indexOf("KEY="), words().indexOf(" SABnzbd's API"))
-    expect(spawnSync("bash", ["-c", `${example}; printf %s "$KEY"`], { encoding: "utf8" }).stdout).toBe("hush")
-    expect(words()).not.toContain("hush")
-    expect(withApps(shell, file).handler).toBe(shell.handler)
+    expect(words()).toContain(" The owner connected deluge at http://127.0.0.1:8112, sabnzbd at http://media.lan:8090/, sonarr at http://127.0.0.1:8989/tv, unmanic at http://media.lan:8888/. ")
+    expect(words()).toContain("Before any change, read the setting and tell them what it was, so it can be put back exactly. Never do that with a key or password: say you can't show it or put it back.")
+    expect(words()).toContain(" SABnzbd's settings are in sections. ")
+    expect(words()).toContain(" Deluge has one path, /json, ")
+    expect(apps()).toMatchObject({ enum: ["deluge", "sabnzbd", "sonarr", "unmanic"] })
+    expect(JSON.stringify(tools())).not.toContain("hush")
+    expect(tools().map((tool) => tool.handler)).toEqual([callAppToolDefinition.handler, shell.handler])
     vi.spyOn(identity, "getAgentRoot").mockReturnValue(agentRoot)
     const relationship = input({ channel: "telegram", relationshipScoped: true, core: [shell], context: { agentName: "butler", relationshipAuthorization: { profileId: product.relationships!.owner, advertisedToolNames: [] } } })
     for (const turn of [input({ core: [shell] }), relationship]) {
-      expect(selectButlerTools(turn).find((definition) => definition.tool.function.name === "shell")?.tool.function.description).toContain("The owner connected deluge at ")
+      expect(selectButlerTools(turn).find((definition) => definition.tool.function.name === "call_app")?.tool.function.description).toContain("The owner connected deluge at ")
     }
   })
 
