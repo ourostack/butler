@@ -693,6 +693,11 @@ function spokenTitles(query) {
       }
     }
     talkOff(words) // first, because "Watch Copper Lane pilot" can be of a show called Watch Copper Lane
+    const asCopy = words.replace(COPY_LAST, "") // so "Watch Copper Lane 4k" can be too
+    if (asCopy !== words) {
+      add(asCopy, { likely: true })
+      talkOff(asCopy)
+    }
     if (plainly !== words) {
       add(plainly, { likely: true })
       for (const x of allShorter(plainly)) add(x.title, x)
@@ -741,8 +746,8 @@ function titlesWithin(query, items) {
   const said = normalizeTitle(query).split(" ")
   const about = (w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || AROUND.has(w) || JOINERS.has(w) || A_NUMBER.test(w)
   const slip = (q, t) => q.length >= 3 && t.length >= 4 && !about(q) && !EVERYDAY.has(q) && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
-  // "Copper Lane: Red Moon" is a title of its own, unless what follows speaks of episodes, a kind or a copy.
-  const [, before, after] = /^(.+?):\s+(\S.*)$/u.exec(query) ?? [], ownName = after && !COPY_LAST.test(` ${after}`) && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
+  // "Copper Lane: Red Moon" and "Copper Lane - Red Moon" are titles of their own, unless what follows speaks of episodes, a kind or a copy.
+  const [, before, after] = /^(.+?)(?::\s+(?=\S)|\s+[\u2013\u2014-]\s+(?=\p{Lu}))(.+)$/u.exec(query) ?? [], ownName = after && !COPY_LAST.test(` ${after}`) && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
   // One word is taken for a title only where a title stands, first or after "of": "Christmas comedies for kids" isn't about Kids. With a slip or a year, it needs talk of episodes or a kind too.
   const stands = (at) => /^(?:of|di|de|del|du|von|called|named)$/u.test(said[at - 1] ?? "") || said.slice(0, at).every((w) => w.length < 3 || about(w) || EVERYDAY.has(w))
   const found = []

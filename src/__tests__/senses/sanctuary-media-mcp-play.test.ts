@@ -1478,12 +1478,26 @@ describe("media MCP: playing what is on the shelf", () => {
         for (const title of ["episodio pilota di Copper Lane: S01E02", "episodio pilota di Copper Lane: 4k"]) expect((await play({ title })).candidates).toMatchObject([{ title: "Copper Lane" }])
       })
 
+      it.each(["Watch Copper Lane 4k", "Watch Copper Lane box set", "Watch Copper Lane pilot in Italian"])("%s is about Watch Copper Lane when that is here, and about Copper Lane when it isn't", async (title) => {
+        seerrNeedsWords = true
+        for (const [here, meant] of [[["Copper Lane", "Watch Copper Lane"], "Watch Copper Lane"], [["Copper Lane"], "Copper Lane"]] as const) {
+          shows = here.map((name, i) => show(i + 1, name, 2))
+          expect((await mod.mediaSearch({ query: title })).library_matches[0]).toMatchObject({ title: meant })
+          expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: meant }] })
+        }
+      })
+
+      it.each(["Copper Lane - the Christmas special", "Copper Lane - Dubbed", "Copper Lane - christmas one"])("%s is still about Copper Lane", async (title) => {
+        shows = [show(1, "Copper Lane", 2)]; seerrNeedsWords = true
+        expect((await play({ title })).candidates).toMatchObject([{ title: "Copper Lane" }])
+      })
+
       it("play lists a show once when it has no TMDB id and its overview has its name", async () => {
         shows = [show(1, "Copper Lane", 2, { tmdbId: undefined, overview: "Copper Lane is a quiet village." })]
         expect((await play({ title: "the new Copper Lane" })).candidates).toHaveLength(1)
       })
 
-      it.each(["Copper Lane Christmas movie", "Tin Compass 2", "Copper Lane: Red Moon", "Zinc Meadow season finale", "The Last of Us 4k", "Brass Lane"])("%s isn't taken for a title that shares some of its words", async (title) => {
+      it.each(["Copper Lane Christmas movie", "Tin Compass 2", "Copper Lane: Red Moon", "Copper Lane - Red Moon", "Copper Lane \u2013 Red Moon", "Zinc Meadow season finale", "The Last of Us 4k", "Brass Lane"])("%s isn't taken for a title that shares some of its words", async (title) => {
         shows = [show(1, "Copper Lane", 2), show(2, "Season Finale", 2), show(3, "Us", 2)]; films = [film(7, "Tin Compass", true)]
         expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
         expect(await status(title)).toMatchObject({ found: false, library_matches: [] })
