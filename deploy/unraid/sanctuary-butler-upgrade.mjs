@@ -1188,7 +1188,8 @@ function killLeakedGateway() {
 // transaction removes the template it wrote, and nothing is restarted because nothing ran before.
 function freshRollback() {
   let complete = true
-  for (const op of ["authority-retire", "authority-restore", "rollback"]) {
+  // Without a journal the install stopped before it made anything, or after it finished, when active.json stays and says so below. No step can run then.
+  for (const op of existsSync(JOURNAL) ? ["authority-retire", "authority-restore", "rollback"] : []) {
     try { tx(op) } catch (e) { complete = false; console.log(`   ${op}: ${String(e.message).split("\n")[0]}`) }
   }
   killLeakedGateway()
