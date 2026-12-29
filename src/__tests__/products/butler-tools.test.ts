@@ -87,20 +87,21 @@ describe("the Butler's tools", () => {
     onTestFinished(() => { fs.rmSync(agentRoot, { recursive: true, force: true }) })
     const file = path.join(agentRoot, "mcp/media-credentials.json")
     const words = () => withApps(shell, file).tool.function.description
-    const none = "Run a command. The server's apps answer this shell. Before you say you can't see or change something in an app, or that a tool for it is missing, ask that app's own web API. Find its paths in its own API docs or web page instead of guessing. A blank or refused reply is a failed call, never an answer. Unmanic needs no key, so use curl. Its API is http://127.0.0.1:8888/unmanic/api/v2: GET /settings/libraries lists its libraries, and POST /settings/library/read with {\"id\":<library id>} gives the plugins each one runs, which are what it does to those files. http://127.0.0.1:8888/unmanic/swagger/swagger.json describes the rest; it's long, so list its paths first. Another app on this server is usually at http://127.0.0.1 and its port. Where a tool of yours does the job, use that tool."
-    expect(words()).toBe(none)
+    const call = `node ${path.resolve(import.meta.dirname, "../../products/call-app.js")} ${file} <app> '<path>'`
+    const none = words()
+    expect(none).toContain(`ask that app's own web API with this command, not curl: ${call}. Keep the quotes`)
+    expect(none).toContain(" Unmanic is the app unmanic, connected or not. ")
+    expect(none).not.toMatch(/The owner connected|SABnzbd's settings|Deluge has/u)
     fs.mkdirSync(path.dirname(file))
     for (const broken of ["{", "null", '{"sonarr":null,"radarr":{"apiKey":"hush"},"deluge":{"url":""}}']) {
       fs.writeFileSync(file, broken)
       expect(words()).toBe(none)
     }
     fs.writeFileSync(file, JSON.stringify({ unmanic: { url: "http://media.lan:8888/" }, sonarr: { url: "http://owner:hush@127.0.0.1:8989/tv?apikey=hush", apiKey: "hush" }, deluge: { url: "http://127.0.0.1:8112", password: "hush" }, sabnzbd: { url: "http://media.lan:8090/", apiKey: "hush" } }))
-    const call = `node ${path.resolve(import.meta.dirname, "../../products/call-app.js")} ${file} <app> '<path>'`
-    expect(words()).toContain(` The owner connected deluge at http://127.0.0.1:8112, sabnzbd at http://media.lan:8090/, sonarr at http://127.0.0.1:8989/tv. Call them with this command, which adds the saved key itself: ${call}. `)
+    expect(words()).toContain(" The owner connected deluge at http://127.0.0.1:8112, sabnzbd at http://media.lan:8090/, sonarr at http://127.0.0.1:8989/tv, unmanic at http://media.lan:8888/. ")
     expect(words()).toContain("Before any change, read the setting and tell them what it was, so it can be put back exactly. Never do that with a key or password: say you can't show it or put it back.")
     expect(words()).toContain(" SABnzbd's settings are in sections. ")
     expect(words()).toContain(" Deluge has one path, '/json', ")
-    expect(words()).toContain("Its API is http://media.lan:8888/unmanic/api/v2: ")
     expect(words()).not.toContain("hush")
     expect(withApps(shell, file).handler).toBe(shell.handler)
     vi.spyOn(identity, "getAgentRoot").mockReturnValue(agentRoot)

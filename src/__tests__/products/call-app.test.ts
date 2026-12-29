@@ -40,9 +40,11 @@ describe("calling a connected app", () => {
     save({ sonarr: { url: `${url}/tv/`, apiKey: "hush" }, jellyfin: { url, apiKey: "quiet" } })
     expect(await callApp(file, "sonarr", "/api/v3/system/status")).toMatchObject({ ok: true, text: '{"version":"4"}' })
     await callApp(file, "jellyfin", `${url}/Items/1`, "post", '{"a":1}')
+    await callApp(file, "sonarr", "api/v3/queue")
     expect(seen).toMatchObject([
       { method: "GET", url: "/tv/api/v3/system/status", headers: { "x-api-key": "hush" } },
       { method: "POST", url: "/Items/1", headers: { "x-emby-token": "quiet", "content-type": "application/json" }, body: '{"a":1}' },
+      { method: "GET", url: "/tv/api/v3/queue" },
     ])
   })
 
@@ -54,7 +56,7 @@ describe("calling a connected app", () => {
     })
     expect(await run("sonarr", "/api/v3/command", "POST", '{"a":1}')).toEqual([0, '{"version":"4"}\n', ""])
     expect(seen).toMatchObject([{ method: "POST", url: "/api/v3/command", body: '{"a":1}' }])
-    expect(await run("lidarr", "/")).toEqual([1, '"lidarr" isn\'t connected. These are: sonarr.\n', ""])
+    expect(await run("lidarr", "/")).toEqual([1, '"lidarr" isn\'t connected. These are: sonarr, unmanic.\n', ""])
   })
 
   it("says what went wrong instead of passing off a failure as an answer", async () => {
@@ -74,7 +76,9 @@ describe("calling a connected app", () => {
     expect(await says("sonarr", "/dropped")).toEqual([false, expect.stringContaining("The call to sonarr failed")])
     expect(await says("sonarr", "/empty")).toEqual([true, expect.stringContaining("sent nothing back")])
     expect(await says("sonarr", `${elsewhere}/api`)).toEqual([false, expect.stringContaining("Give only the path")])
-    expect(await says("radarr", "/")).toEqual([false, `"radarr" isn't connected. These are: radarr, sonarr.`])
+    expect(await says("radarr", "/")).toEqual([false, `"radarr" isn't connected. These are: radarr, sonarr, unmanic.`])
+    fs.rmSync(file)
+    expect(await says("sonarr", "/")).toEqual([false, `"sonarr" isn't connected. These are: unmanic.`])
     fs.writeFileSync(file, "{")
     expect(await says("sonarr", "/")).toEqual([false, expect.stringContaining("SyntaxError")])
     expect(seen.filter((request) => request.headers.host === new URL(elsewhere).host)).toEqual([])
@@ -123,6 +127,7 @@ describe("calling a connected app", () => {
         if (query.get("apikey") !== "hush") return void response.writeHead(403).end("API Key Incorrect")
         const mode = query.get("mode"), section = query.get("section")!, keyword = query.get("keyword")!
         if (mode === "get_config") return broken === "unreadable" ? response.end("busy") : send({ config })
+        if (mode === "requeue") return send({ status: false, error: "not implemented" })
         if (mode === "queue") return send({ queue: { slots: [] } })
         if (broken === "refuses") return send({ status: false, error: "not now" })
         const values = Object.fromEntries([...query].filter(([field]) => !["mode", "section", "keyword", "output", "apikey"].includes(field)).map(([field, value]) => [field, /^-?\d+$/u.test(value) ? Number(value) : value]))
@@ -165,7 +170,7 @@ describe("calling a connected app", () => {
         ["section=servers&keyword=news.example", "No field was given"],
         ["section=servers&keyword=New&create=1", "No field was given"],
         ["section=servers&enable=0", "name of the entry"],
-        ["section=categories&keyword=TV&priority=100", "-100 for default"],
+        ["section=categories&keyword=TV&priority=100", "-100 for default, "],
         ["section=categories&keyword=films&priority=1", "It has: *, tv."],
         ["section=sorters&keyword=Films&is_active=1", "It has: nothing"],
         ["section=server&keyword=news.example&enable=0", 'no section "server". It has servers'],
@@ -183,7 +188,7 @@ describe("calling a connected app", () => {
     })
 
     it("changes categories, feeds and plain settings", async () => {
-      expect((await sab("mode=set_config&section=categories&keyword=TV&priority=1")).answer).toEqual({ name: "tv", before: { priority: -100 }, now: { priority: 1 } })
+      expect((await sab("mode=set_config&section=categories&keyword=TV&priority=1")).answer).toEqual({ name: "tv", before: { priority: -100 }, now: { priority: 1 }, note: expect.stringContaining("1 high") })
       expect((await sab("mode=set_config&section=categories&keyword=tv&dir=Shows")).answer).toEqual({ name: "tv", before: { dir: "" }, now: { dir: "Shows" } })
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=delete&index=1")).answer).toEqual({ name: "Feed", before: { filter1: ["b"] }, now: { filter1: null } })
       expect((await sab("mode=set_config&section=misc&keyword=bandwidth_perc&value=50")).answer).toEqual({ name: "bandwidth_perc", before: { bandwidth_perc: 100 }, now: { bandwidth_perc: 50 } })
@@ -196,6 +201,8 @@ describe("calling a connected app", () => {
       expect((await sab("mode=get_config&section=servers&keyword=Other")).text).toMatch(/^There is no "Other"/u)
       expect((await sab("mode=get_config&section=indexers")).answer).toEqual([])
       expect((await sab("mode=get_config")).answer.config.rss[0].uri).toEqual(["https://feed.example/rss?t=5&apikey=[hidden]"])
+      expect((await callApp(file, "sabnzbd", "/api?mode=get_config&section=categories")).text).toMatch(/"priority": -100,[^]*0 normal, 1 high/u)
+      expect((await sab("mode=requeue&priority=1")).text).toContain('no mode "requeue". mode=get_config reads')
       expect((await sab("mode=queue&apikey=wrong")).answer).toEqual({ queue: { slots: [] } })
     })
 

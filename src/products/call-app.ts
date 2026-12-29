@@ -26,6 +26,8 @@ async function answerOf(reply: Response): Promise<Answer> {
 /** SABnzbd keeps its settings in sections. These hold a list of named entries; the others hold plain settings. */
 const NAMED = ["servers", "categories", "rss", "sorters", "indexers"]
 const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
+/** Without this he read -100 as low, and set 0 when they asked for high. */
+const PRIORITY = "A category's priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
 const SECRET = /password$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** A copy without keys and passwords, whether they are fields of their own or inside an address. */
@@ -46,6 +48,7 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
   const notes = [
     fields.every((field) => !differs(field) && !SECRET.test(field)) && "Nothing is different from before.",
     other.length && `SABnzbd didn't take what was sent for ${other.join(", ")} as it is: see now.`,
+    fields.includes("priority") && PRIORITY,
     differs("quota") && "The quota changed, so SABnzbd counts its use from now on. Tell them.",
   ].filter(Boolean)
   return { ok: true, text: json({ name, before: pick(before), now: pick(now), ...(notes.length && { note: notes.join(" ") }) }) }
@@ -58,6 +61,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
     all.set("apikey", key)
     const answer = await answerOf(await send(`${base}/api?${all}`))
     if (!answer.body) return answer
+    if (answer.body.error === "not implemented") return no(`SABnzbd has no mode "${question.get("mode")}". mode=get_config reads its settings, mode=set_config changes them, and mode=queue lists its downloads.`)
     return { ok: answer.body.status !== false, text: json(withoutSecrets(answer.body)), body: answer.body }
   }
   // Only the question is taken from the path: SABnzbd answers /api/ with a redirect that drops it.
@@ -74,7 +78,8 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
   const named = NAMED.includes(section), keyword = asked.get("keyword") ?? (named ? asked.get("name") : null)
   const refuse = (why: string) => no(mode === "get_config" ? why : `Nothing was changed. ${why}`)
   if (!named && !(section in config)) return refuse(`SABnzbd has no section "${section}". It has ${[...new Set([...NAMED, ...Object.keys(config)])].join(", ")}.`)
-  if (!keyword) return mode === "get_config" ? { ok: true, text: json(withoutSecrets(config[section] ?? [])) } : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
+  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${section === "categories" ? `\n${PRIORITY}` : ""}` })
+  if (!keyword) return mode === "get_config" ? shows(config[section] ?? []) : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
   if (mode === "set_config" && [...asked.values()].some((value) => /\[hidden\]|^\*{2,}$/u.test(value))) return refuse("[hidden] and stars stand for a saved key or password, so they can't be sent as a value. Leave that field out and it stays as it is.")
@@ -82,7 +87,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
   if (!named) {
     const before = config[section] as Entry
     if (!(keyword in before)) return refuse(`"${section}" has no setting "${keyword}". It has ${Object.keys(before).join(", ")}.`)
-    if (mode === "get_config") return { ok: true, text: json(withoutSecrets({ [keyword]: before[keyword] })) }
+    if (mode === "get_config") return shows({ [keyword]: before[keyword] })
     if (mode === "del_config" || !asked.has("value")) return refuse("A setting can't be removed, only changed: mode=set_config with &value=<new>.")
     const answer = await ask(asked)
     return answer.ok ? changed(keyword, before, { ...before, ...(answer.body?.config as Record<string, Entry> | undefined)?.[section] }, new Map([[keyword, String(asked.get("value"))]])) : answer
@@ -97,7 +102,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
     const names = entries.map((entry) => `${entry.name}${entry.displayname && entry.displayname !== entry.name ? ` (shown as "${entry.displayname}")` : ""}`)
     return refuse(`There is no "${keyword}" in ${section}. It has: ${names.join(", ") || "nothing"}.${mode === "set_config" ? " Only if they asked for a new one, add &create=1." : ""}`)
   }
-  if (mode === "get_config") return { ok: true, text: json(withoutSecrets(found)) }
+  if (mode === "get_config") return shows(found)
   const name = String(found?.name ?? wanted)
   asked.delete("name")
   asked.set("keyword", name)
@@ -110,7 +115,7 @@ async function sabnzbd(base: string, key: string, path: string): Promise<Answer>
   // A feed also takes the fields of its filters, which it doesn't list.
   const strange = found && section !== "rss" ? fields.filter((field) => !(field in found)) : []
   if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${found ? ` It has ${Object.keys(found).join(", ")}.` : ""}`)
-  if (section === "categories" && !PRIORITIES.includes(asked.get("priority") ?? "0")) return refuse("A category's priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force.")
+  if (section === "categories" && !PRIORITIES.includes(asked.get("priority") ?? "0")) return refuse(PRIORITY)
   // SABnzbd takes a missing quota for a changed one, and starts that server's count again.
   if (section === "servers" && found && !asked.has("quota")) asked.set("quota", String(found.quota))
   const answer = await ask(asked)
@@ -133,12 +138,13 @@ async function deluge(base: string, password: string, body: string): Promise<Ans
 
 export async function callApp(credentialsPath: string, app: string, path: string, method = "GET", body = ""): Promise<Answer> {
   try {
-    const saved = JSON.parse(fs.readFileSync(credentialsPath, "utf8")) as Record<string, { url?: string; apiKey?: string; password?: string } | null>
+    // Unmanic has no key, so the installer doesn't ask for it.
+    const saved = { unmanic: { url: "http://127.0.0.1:8888" }, ...(fs.existsSync(credentialsPath) ? JSON.parse(fs.readFileSync(credentialsPath, "utf8")) as object : {}) } as Record<string, { url?: string; apiKey?: string; password?: string } | null>
     const { url, apiKey = "", password = "" } = saved[app] ?? {}
     if (!url) return no(`"${app}" isn't connected. These are: ${Object.keys(saved).sort().join(", ")}.`)
     const base = url.replace(/\/\/[^/]*@/u, "//").replace(/[?#].*$/u, "").replace(/\/+$/u, "")
-    const within = path.startsWith(`${base}/`) ? path.slice(base.length) : path
-    if (!within.startsWith("/")) return no(`Give only the path after ${base}, starting with a slash.`)
+    const within = path.startsWith(`${base}/`) ? path.slice(base.length) : path.replace(/^(?!\/)/u, "/")
+    if (/^\/\w+:\/\//u.test(within)) return no(`Give only the path after ${base}.`)
     if (app === "sabnzbd") return await sabnzbd(base, apiKey, within)
     if (app === "deluge") return await deluge(base, password, body)
     return await answerOf(await send(base + within, {
