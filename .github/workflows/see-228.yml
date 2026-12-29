@@ -1,0 +1,38 @@
+name: see-228
+on:
+  push:
+    branches: [probe/see-228]
+permissions:
+  contents: read
+jobs:
+  talk:
+    name: ${{ matrix.t }} on alpha.${{ matrix.v }}
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        t: ${{ fromJSON(contains(github.event.head_commit.message, '[count]') && '["B 1","B 2","B 3","B 4","B 5","D 1","D 2","S 1","S 2","N 1","N 2","U 1"]' || '["U 0"]') }}
+        v: [147, 177]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see228/model.sh unsloth/Qwen3.6-35B-A3B-GGUF a483e9e6cbd595906af30beda3187c2663a1118c Qwen3.6-35B-A3B-UD-IQ2_M.gguf 2be7ef1ed7e1af8b10d3829102cf9a6c2bd5ddb64d675b4ece23a60799403d43 --reasoning-budget 500 --cache-ram 1500 --checkpoint-min-step 512 --temp 0.6 --top-p 0.95 --top-k 20
+      - name: The apps
+        run: |
+          see228/pull.sh ghcr.io/ourostack/butler:0.2.0-alpha.${{ matrix.v }}
+          docker image inspect --format 'digest: {{index .RepoDigests 0}}' ghcr.io/ourostack/butler:0.2.0-alpha.${{ matrix.v }} | tee /srv/see/out/which-copy.txt
+          see228/up.sh sonarr radarr sab deluge
+          for t in 1 2 3 4 5 6; do node see228/deluge.mjs "$(sed -n 's/^deluge=//p' see228/keys.txt)" && break; sleep 10; done
+      - run: |
+          sudo install -d -m 0777 /srv/brain /brain; sudo mount --bind /srv/brain /brain
+          nohup node see228/bridge.mjs > /srv/brain/bridge.txt 2>&1 &
+          sleep 2; curl -sS http://127.0.0.1:8787/health
+      - run: set -- ${{ matrix.t }}; sudo -E env "PATH=$PATH" node see228/talk.mjs ${{ matrix.v }} $1 $2
+      - if: always()
+        run: sudo cp -r /srv/see/res /srv/see/out/; sudo cp /srv/brain/log.ndjson /srv/see/out/ || true; sudo cp /srv/brain/calls/1.request.json /srv/see/out/ || true; sudo chmod -R a+rX /srv/see/out; tail -c 3000 /srv/brain/bridge.txt; free -m
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "talk-${{ matrix.t }}-${{ matrix.v }}", path: /srv/see/out }

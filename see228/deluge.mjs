@@ -1,0 +1,5 @@
+// Gives the real Deluge a password unlike any other text, and connects its web page to its daemon.
+const [pw] = process.argv.slice(2); let cookie = "", id = 0
+const rpc = async (method, ...params) => { const r = await fetch("http://127.0.0.1:8112/json", { method: "POST", headers: { "Content-Type": "application/json", cookie }, body: JSON.stringify({ method, params, id: ++id }) }); cookie = r.headers.get("set-cookie")?.split(";")[0] ?? cookie; const j = await r.json(); if (j.error) throw new Error(`${method}: ${JSON.stringify(j.error)}`); return j.result }
+if (!await rpc("auth.login", "deluge")) throw new Error("login"); if (!await rpc("auth.change_password", "deluge", pw)) throw new Error("change"); if (!await rpc("auth.login", pw)) throw new Error("login again")
+const [host] = await rpc("web.get_hosts"); await rpc("web.connect", host[0]); await rpc("core.set_config", { max_download_speed: 4321 }); console.log("deluge ready, max_download_speed", (await rpc("core.get_config")).max_download_speed)
