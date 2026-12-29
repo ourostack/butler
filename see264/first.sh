@@ -30,6 +30,6 @@ else
   say "refused: the guide's way out, --uninstall and keep his files"
   { echo 'set -uo pipefail'; sed -n '/^LOG=/,/^answer()/p' "$HERE/house.sh"; echo 'answer "Remove the Butler from this server" y "Delete his files too" n | env "PATH=/srv/shims:/usr/local/bin:$PATH" script -qfec "bash /tmp/ouro-butler-install.sh --uninstall" /dev/null 2>&1 | tee $LOG'; } > /tmp/un.sh
   timeout 300 bash /tmp/un.sh | tail -25; cat /boot/config/go; ls -la /mnt/user/appdata
-  say "then install again"; timeout 900 bash /tmp/again.sh > $O/after-uninstall.txt 2>&1; echo "exit $?"; tail -8 $O/after-uninstall.txt | cut -c1-500
+  say "then install again"; docker tag butler:good "$I"; timeout 900 bash /tmp/again.sh > $O/after-uninstall.txt 2>&1; echo "exit $?"; tail -8 $O/after-uninstall.txt | cut -c1-500
   docker inspect --format '{{.State.Status}} {{.State.Health.Status}} restarts={{.RestartCount}}' ouro-butler
 fi
