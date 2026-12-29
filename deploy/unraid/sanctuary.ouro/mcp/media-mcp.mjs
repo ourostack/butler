@@ -1047,7 +1047,8 @@ async function byIdWithEpisode(a, ask, library, { whichOther = false } = {}) {
   const { kind, tmdb_id, tvdb_id, jellyfin_id } = what(found)
   if (kind !== "series" || found.reason === "which_title") return { found }
   const title = what(found).title ?? (tmdb_id ? (await findExistingRequest(tmdb_id, "series").catch(() => null))?.media.title : null)
-  if (title && found.request && !found.request.title) found = { ...found, request: { ...found.request, title } }
+  // The status keeps the title in its request, and playing keeps it on top.
+  if (title && !what(found).title) found = found.request ? { ...found, request: { ...found.request, title } } : { ...found, title }
   if (whole(title)) return { found }
   const tracked = await library().catch((e) => withNotes([], [`library_unavailable: ${e.message}`]))
   const show = tracked.find((c) => c.kind === "series" && tmdb_id && c.tmdb_id === tmdb_id) ?? { service_id: null, jellyfin_id: a.jellyfin_id ?? jellyfin_id, title: title ?? "that show", tmdb_id, tvdb_id }
@@ -2654,8 +2655,13 @@ async function mediaChainHealth() {
 const arrFor = (kind) => (kind === "series" ? sonarr : radarr)
 
 // "Extreme 4x4" and "Open Season 2" are films, whole or in a file's name, and "The Glass Ferry S01E01" is not.
-const namesEpisode = (asked, film) => Boolean(asked) && (onlyEpisode(asked) || allShorter(asked).some((x) => x.episode && episodeIn(x.cut)))
-  && ![asked, ...allShorter(asked).filter((x) => !x.episode).map((x) => x.title)].some((t) => sameName(t, film))
+function namesEpisode(asked, film) {
+  if (!asked || sameName(asked, film)) return false
+  const [said, name] = [asked, film].map(normalizeTitle)
+  const rest = said.startsWith(`${name} `) ? said.slice(name.length) : null
+  if (rest) return Boolean(onlyEpisode(rest.trim()) || episodeIn(rest))
+  return Boolean(onlyEpisode(asked) || allShorter(asked).some((x) => x.episode && episodeIn(x.cut)))
+}
 
 async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
   let candidates
