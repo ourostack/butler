@@ -495,10 +495,10 @@ describe("media MCP: playing what is on the shelf", () => {
     })
 
     it("what the library has is still offered when the look without the article fails", async () => {
-      films.push(film(10, "Copper Lane", true)); requests.push(longer(33, "Copper Lane", "movie", 3010))
+      shows.push(show(10, "Copper Lane", 3)); requests.push(longer(33, "Copper Lane", "tv", 1010))
       const real = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => !url.includes("/search?") ? real(url, init) : /[?&]query=the\b/iu.test(url) ? new Response(JSON.stringify({ results: [] }), { headers: { "content-type": "application/json" } }) : new Response("{}", { status: 500 }))
-      for (const title of ["the pilot of Copper Lane", "the Copper Lane film"]) {
+      for (const title of ["the pilot of Copper Lane", "the Copper Lane show"]) {
         expect(await mod.mediaRequestStatus({ title })).toMatchObject({ library_matches: expect.arrayContaining([expect.objectContaining({ title: "Copper Lane" })]) })
       }
       expect(await play({ title: "the Copper Lane" })).toMatchObject({ playable: true, title: "Copper Lane" })
