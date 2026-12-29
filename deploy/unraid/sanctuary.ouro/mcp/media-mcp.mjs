@@ -2776,20 +2776,25 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
     const library = await readLibrary(a.kind)
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
     const dated = YEAR_AFTER.test(a.title.trim().replace(/[\s?!]+$/u, "")) && shorterTitles(a.title).find((x) => x.year && !x.episode)
-    const literal = library.some((c) => normalizeTitle(c.title) === normalizeTitle(a.title))
-    if (dated && (!literal || yearSetApart(a.title))) {
-      const byName = await findLibraryCandidates(dated.title, a.kind, library, { askJellyfin: false })
-      for (const { overview, ...c } of library) {
-        if (howNamed(dated.title, c.title) && !byName.some((b) => b.service_id === c.service_id)) byName.push({ ...c, match: "spacing" })
-      }
-      const named = byName.filter((c) => howNamed(dated.title, c.title) >= NAMED_SO)
-      const exact = named.filter((c) => (c.year ?? yearInBrackets(c.title)) === dated.year)
-      if (named.length || !ranked.length || yearSetApart(a.title) || byName.some((c) => !ranked.some((r) => r.service_id === c.service_id))) {
-        const unknown = named.filter((c) => !(c.year ?? yearInBrackets(c.title)))
-        if (exact.length === 1 && !unknown.length) return { item: { id: exact[0].service_id, title: exact[0].title } }
-        const choices = [...byName, ...ranked.filter((c) => !byName.some((b) => b.service_id === c.service_id))].slice(0, 10)
-        if (choices.length) return { result: "ambiguous", candidates: choices,
-          message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}${checkCatalog ? ", or use media_request if it is not in the library" : ""}.` }
+    if (dated) {
+      const isNamed = (c) => howNamed(dated.title, c.title) >= NAMED_SO
+      const yearsOf = (c) => [c.year, yearInBrackets(c.title)].filter(Boolean) // they can differ, and people see the one in the title
+      // "Orbit 2024" can be a title's whole name, or Orbit from 2024. "Orbit (2024)" is only the second.
+      const whole = yearSetApart(a.title) ? [] : library.filter((c) => normalizeTitle(c.title) === normalizeTitle(a.title))
+      const exact = library.filter((c) => isNamed(c) && yearsOf(c).includes(dated.year))
+      if (!whole.length || exact.some((c) => !whole.includes(c))) {
+        const has = (list, c) => list.some((x) => x.service_id === c.service_id)
+        const byName = await findLibraryCandidates(dated.title, a.kind, library, { askJellyfin: false })
+        for (const { overview, ...c } of library) if (howNamed(dated.title, c.title) && !has(byName, c)) byName.push({ ...c, match: "spacing" })
+        const unknown = library.some((c) => isNamed(c) && !yearsOf(c).length)
+        if (exact.length === 1 && !whole.length && !unknown) return { item: { id: exact[0].service_id, title: exact[0].title } }
+        // Otherwise ask, unless the number is only part of a longer title's own words, which the rest of this settles.
+        if (library.some(isNamed) || !ranked.length || yearSetApart(a.title) || byName.some((c) => !has(ranked, c))) {
+          const first = [...ranked.filter((c) => has(whole, c)), ...byName.filter(isNamed)]
+          const choices = [...first, ...byName, ...ranked].filter((c, i, all) => all.findIndex((x) => x.service_id === c.service_id) === i).slice(0, 10)
+          if (choices.length) return { result: "ambiguous", candidates: choices,
+            message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}${checkCatalog ? ", or use media_request if it is not in the library" : ""}.` }
+        }
       }
     }
     // Act only when one title has the words better than any other, by more than its spelling; otherwise name the candidates and let the caller pick.

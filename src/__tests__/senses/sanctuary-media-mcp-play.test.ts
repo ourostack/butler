@@ -500,9 +500,28 @@ describe("media MCP: playing what is on the shelf", () => {
       }
     })
 
-    it("prefers an unbracketed number in a title, but a bracketed year qualifies the shorter name", async () => {
+    it("asks when the words are one title's whole name and another's name and year", async () => {
       films = [film(2, "Orbit 2024", false, { year: 2017 }), film(3, "Orbit", false, { year: 2024 })]
-      for (const [title, id] of [["Orbit 2024", 2], ["Orbit (2024)", 3]] as const) {
+      for (const answer of await calls("movie", "Orbit 2024")) {
+        expect(answer).toMatchObject({ result: "ambiguous" })
+        expect(answer.candidates.map((c: any) => c.service_id)).toEqual([2, 3])
+      }
+      expect(changed).toEqual([])
+      expect((await calls("movie", "Orbit (2024)"))[0]).toMatchObject({ result: "search_started", service_id: 3 })
+    })
+
+    it("goes on with a title said exactly as it is shelved, though its service has another year for it", async () => {
+      shows = [show(1, "Quiet Ember Road (2019)", 1, { year: 2020 })]
+      for (const title of ["Quiet Ember Road (2019)", "Quiet Ember Road 2019", "Quiet Ember Road (2020)"]) {
+        const answers = await calls("series", title)
+        expect(answers[0]).toMatchObject({ result: "search_started", service_id: 1 })
+        expect(answers.at(-1)).toMatchObject({ service_id: 1 })
+      }
+    })
+
+    it("keeps a number that ends a title's own name, with or without its year after it", async () => {
+      films = [film(2, "Orbit 2024", false, { year: 2017 }), film(3, "Orbit", false, { year: 2010 })]
+      for (const [title, id] of [["Orbit 2024", 2], ["Orbit 2024 (2017)", 2], ["Orbit 2010", 3]] as const) {
         const answers = await calls("movie", title)
         expect(answers[0]).toMatchObject({ result: "search_started", service_id: id })
         expect(answers.at(-1)).toMatchObject({ service_id: id })
