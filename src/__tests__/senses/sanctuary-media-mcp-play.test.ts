@@ -473,9 +473,20 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(changed).toEqual([])
     })
 
-    it("keeps abbreviations working if the catalog cannot be reached", async () => {
+    it.each(["The-Finale", "911"])("does not search or fill %s, another spelling of a title it doesn't have", async (title) => {
+      shows.push(show(10, "911 Lone Star", 3))
+      alsoFound.push({ id: 80, mediaType: "tv", name: "9-1-1" })
+      for (const answer of [await mod.mediaSearchNow({ kind: "series", title }), await mod.mediaFillMissing({ series: title })]) expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ not_in_library: true })]) })
+      expect(changed).toEqual([])
+    })
+
+    it("asks before starting anything if Jellyseerr cannot say whether that is a title", async () => {
       down = ["seerr"]
-      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
+      for (const answer of [await mod.mediaSearchNow({ kind: "series", title: "The Finale" }), await mod.mediaFillMissing({ series: "The Finale" })]) {
+        expect(answer).toMatchObject({ result: "ambiguous", candidates: [expect.objectContaining({ title: "The Finale of 2015", service_id: 9 })], message: expect.stringContaining("Nothing was started") })
+      }
+      expect(changed).toEqual([])
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale of 2015" })).toMatchObject({ result: "search_started" })
     })
 
     const notes = (x: any) => (x.notes ?? []).join(" ")

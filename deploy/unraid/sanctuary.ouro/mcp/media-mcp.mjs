@@ -2629,9 +2629,11 @@ async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
     const bestTier = ranked.filter((c) => c.match === ranked[0]?.match)
     if (bestTier.length === 1 && bestTier[0].match !== "fuzzy" && bestTier[0].match !== "subject") {
       if (checkCatalog && bestTier[0].match !== "exact") {
-        const results = await searchRequests(a.title).then((r) => r.results, () => [])
-        const names = [a.title, ...datedNames(a.title).filter((x) => !x.unsure).map((x) => x.title)].map(normalizeTitle)
-        const elsewhere = results.filter((r) => r.mediaType === (a.kind === "series" ? "tv" : "movie") && r.id && namesOf(r).some((n) => names.includes(n)))
+        // An unanswered look can't show that the shorter title doesn't exist.
+        const { results, missed, unlooked } = await searchRequests(a.title, a.kind).catch((e) => ({ results: [], unlooked: e }))
+        const names = [a.title, ...datedNames(a.title).filter((x) => !x.unsure).map((x) => x.title)]
+        const named = (n) => names.some((x) => normalizeTitle(x) === n || (unspaced(n) && unspaced(x) === unspaced(n)))
+        const elsewhere = results.filter((r) => r.mediaType === (a.kind === "series" ? "tv" : "movie") && r.id && namesOf(r).some(named))
           .flatMap((r) => {
             const tracked = library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId))
             if (tracked?.service_id === bestTier[0].service_id) return []
@@ -2640,6 +2642,8 @@ async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
           })
         if (elsewhere.length) return { result: "ambiguous", candidates: [bestTier[0], ...elsewhere, ...ranked.filter((c) => c !== bestTier[0])].slice(0, 10),
           message: "Nothing was started. Ask which title they mean; use its service_id if it is in the library, or media_request if it is not." }
+        if (missed || unlooked) return { result: "ambiguous", candidates: ranked.slice(0, 10),
+          message: `Nothing was started. Jellyseerr couldn't say whether "${a.title}" is a title of its own (${(unlooked ?? missed).message}). Ask whether they mean "${bestTier[0].title}", then use its service_id.` }
       }
       return { item: { id: bestTier[0].service_id, title: bestTier[0].title } }
     }
