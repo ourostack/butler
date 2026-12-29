@@ -1808,6 +1808,40 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await status("Paper Lantern", by)).not.toHaveProperty("notes")
     })
 
+    it("takes the year of a request's show before Sonarr has it", async () => {
+      shows = []
+      requests = [{ id: 9, type: "tv", status: 2, media: { tmdbId: 1001 } }]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/tv/1001") ? json({ name: "Paper Lantern", firstAirDate: "2019-03-01", mediaInfo: { requests } }) : answers(url, init)))
+      const by = { request_id: "jellyseerr:9" }
+      const told = (title: string) => `This is about Paper Lantern, which the id is for. The title given with it was "${title}".`
+      for (const title of ["Paper Lantern (2019)", "Paper Lantern (2019) S01E02"]) {
+        expect((await status(title, by)).notes ?? [], title).not.toContain(told(title))
+        expect((await play({ title, ...by })).notes ?? [], title).not.toContain(told(title))
+        expect(await mod.mediaDiagnoseAndFix({ title, ...by, action: "rescan" }), title).not.toMatchObject({ result: "which_title" })
+      }
+      expect((await status("Paper Lantern (2004)", by)).notes).toContain(told("Paper Lantern (2004)"))
+    })
+
+    it("asks which show when the other one has a year in its name, or neither has a TMDB id", async () => {
+      shows = [show(1, "Paper Lantern", 2), show(2, "Kite (2012)", 2)]
+      expect(await play({ title: "latest episode of Kite", tmdb_id: 1001 })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Paper Lantern" }, { title: "Kite (2012)" }] })
+      shows = []
+      onJellyfin = [inJellyfin("p", "Series", "Paper Lantern", undefined, 2), inJellyfin("k", "Series", "Kite", undefined, 2)]
+      expect(await play({ title: "Kite S01E01", jellyfin_id: "p" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Paper Lantern" }, { title: "Kite" }] })
+      expect(await play({ title: "Paper Lantern S01E01", jellyfin_id: "p" })).toMatchObject({ playable: true, title: "Paper Lantern" })
+    })
+
+    it("reads the shows once before it asks about something named another way", async () => {
+      shows = [show(1, "Copper Lantern", 2)]
+      let reads = 0
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => { if (/\/series(\?|$)/u.test(url)) reads++; return answers(url, init) })
+      alsoFound = [{ id: 70, mediaType: "tv", name: "Cooper Lantern" }]
+      expect(await mod.mediaDiagnoseAndFix({ title: "Coper Lantern", tmdb_id: 1001, kind: "series", action: "rescan" })).toMatchObject({ result: "which_title" })
+      expect(reads).toBe(1)
+    })
+
     it("changes nothing for another show's request while Sonarr can't say which it is", async () => {
       requests = [{ id: 9, type: "tv", title: "Paper Lantern", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } }]
       const answers = globalThis.fetch
@@ -1821,13 +1855,17 @@ describe("media MCP: playing what is on the shelf", () => {
 
     it("searches for no film when the title names an episode", async () => {
       films = [film(1, "Glass Orchard", true), film(2, "Extreme 4x4", true)]
-      for (const title of ["S01E02", "Glass Orchard S01E01", "latest episode"]) {
+      for (const title of ["S01E02", "Glass Orchard S01E01", "latest episode", "latest episode of Glass Orchard", "Glass Orchard season finale", "Glass Orchard second season"]) {
         for (const by of [{ tmdb_id: 3001 }, { service_id: 1 }]) {
           expect(await mod.mediaSearchNow({ kind: "movie", title, ...by }), title).toMatchObject({ result: "ambiguous", message: expect.stringContaining(`The id is for the film "Glass Orchard", and the title given with it, "${title}", names an episode.`) })
         }
       }
       expect(changed).toEqual([])
       for (const title of ["Extreme 4x4", "Extreme 4x4 1080p"]) expect(await mod.mediaSearchNow({ kind: "movie", title, tmdb_id: 3002 }), title).not.toMatchObject({ result: "ambiguous" })
+      films[0].year = 2010
+      for (const title of ["Glass.Orchard.2010.1080p.BluRay.DTS5.1.x264", "Glass.Orchard.2010.1080p.AMZN.WEB-DL.DDP5.1.H.264-GRPS1", "Glass Orchard 2010 1920x1080 BluRay"]) {
+        expect(await mod.mediaSearchNow({ kind: "movie", title, tmdb_id: 3001 }), title).not.toMatchObject({ result: "ambiguous" })
+      }
     })
 
     describe("another name for what the id is for", () => {
@@ -1845,6 +1883,18 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it.each([["Quarry Row", 5], ["Harbour", 6], ["Kite", 2], ["Copper Meadow", 1], ["Copper", 1]])("%s still asks", async (title, id) => {
+        expect(await act(title, id)).toBe(true)
+        expect(changed).toEqual([])
+      })
+
+      it.each([["Kite Wars", 2, "Kite Wars: Lost Island"], ["Coper Lantern", 1, "Cooper Lantern"], ["Kite Wars", 2, "Kite Wars"]])("asks for %s when it fits %s's title and %s as well", async (title, id, second) => {
+        alsoFound = [{ id: 70, mediaType: "tv", name: second }]
+        expect(await act(title, id)).toBe(true)
+        alsoFound = []
+        films = [film(1, second, true)]
+        expect(await act(title, id)).toBe(true)
+        films = []
+        onJellyfin = [inJellyfin("j", "Series", second, undefined, 2)]
         expect(await act(title, id)).toBe(true)
         expect(changed).toEqual([])
       })
