@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest"
 
 import { ApprovalExecutionFailedError } from "@harness/heart/tool-approval"
+import { callAppToolDefinition } from "../../products/butler-apps"
 import { houseCareToolDefinitions, houseDigestToolDefinition, houseSweepToolDefinition } from "../../repertoire/tools-house-care"
 import { authorizeRootHostToolInvocation, rootHostToolDefinition } from "../../repertoire/tools-sanctuary-host"
 import { unraidToolDefinitions, withCardCode } from "../../repertoire/tools-unraid"
 import { formatTelegramApprovalPrompt } from "@harness/senses/telegram-approval-runtime"
 
-const definitions = [...unraidToolDefinitions, rootHostToolDefinition, ...houseCareToolDefinitions]
+const definitions = [...unraidToolDefinitions, rootHostToolDefinition, ...houseCareToolDefinitions, callAppToolDefinition]
 const named = (name: string) => definitions.find((definition) => definition.tool.function.name === name)!
 
 describe("Sanctuary tool cards", () => {
@@ -14,7 +15,7 @@ describe("Sanctuary tool cards", () => {
     for (const definition of definitions) {
       expect(definition.ax, definition.tool.function.name).toMatchObject({ id: `tool:${definition.tool.function.name}`, group: "turn-sanctuary" })
     }
-    expect(definitions).toHaveLength(16)
+    expect(definitions).toHaveLength(17)
   })
 
   it("says consequential exactly for the tools that ask for approval", () => {
