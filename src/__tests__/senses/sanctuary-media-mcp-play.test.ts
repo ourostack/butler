@@ -1152,13 +1152,65 @@ describe("media MCP: playing what is on the shelf", () => {
         return [plays, status]
       }
 
-      it.each(["Copper Lane - Red Moon", "Copper Lane: Red Moon", "Lantern Road - Blue Hill", "watch Zebra Cabinet"])("%s is asked about, not played", async (title) => {
+      it.each(["Copper Lane - Red Moon", "Copper Lane: Red Moon", "Lantern Road - Blue Hill"])("%s is asked about, not played", async (title) => {
         for (const answer of await asksAbout(title, "Copper Lane")) expect(answer.notes).toEqual([expect.stringContaining(`gave "Copper Lane" for "${title}"`)])
       })
 
       it("a fix changes nothing", async () => {
-        expect(await mod.mediaDiagnoseAndFix({ title: "Copper Lane: Red Moon", action: "search" })).toMatchObject({ result: "no_such_request", next: "media_diagnose_and_fix" })
+        expect(await mod.mediaDiagnoseAndFix({ title: "Copper Lane: Red Moon", action: "rescan" })).toMatchObject({ result: "no_such_request", next: "media_diagnose_and_fix" })
         expect(changed).toEqual([])
+      })
+
+      it("a show whose name starts with Watch isn't played for another cabinet", async () => {
+        shows = [show(2, "Watch Copper Lane", 2)]; requests = [watch]
+        await asksAbout("watch Zebra Cabinet", "Watch Copper Lane")
+      })
+
+      const asked = (id: number, title: string, type = "movie") => ({ id: id + 20, status: 2, type, title, media: { tmdbId: (type === "tv" ? 1000 : 3000) + id, externalServiceId: id } })
+
+      it.each([["Copper Lane", "Copper Planet"], ["Red Lane", "Red Planet"], ["Blue Art", "Blue Heart"], ["Copper Lane 2020", "Copper Planet"], ["Lane", "Planet Harbour"], ["Oats", "Boats"]])("%s is asked about when it's only letters inside %s, here or still to come", async (title, name) => {
+        for (const here of [true, false]) {
+          shows = []; films = [{ ...film(4, name, here), year: 2020 }]; requests = [asked(4, name)]
+          await asksAbout(title, name)
+        }
+      })
+
+      it.each([["Slate Cove", "Watch Slate Cove"], ["Watch Slate", "Watch Slate Cove"], ["watch slatecove", "Watch Slate Cove"], ["Copperlane", "Copper Lane"], ["Vive", "Vive la Fra"], ["Lantern Rood", "Lantern Road"], ["Bob Diner", "Bob's Diner"], ["\u9280\u306e\u6ce2", "\u5287\u5834\u7248\u9280\u306e\u6ce2"]])("%s still plays %s", async (title, name) => {
+        shows = []; films = [film(4, name, true)]; requests = [asked(4, name)]
+        expect(await play({ title })).toMatchObject({ playable: true, title: name })
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true, request: { title: name } })
+      })
+
+      it("three unrelated titles don't hide the ones they meant, in either order", async () => {
+        const odd = ["Moss Kettle", "Moss Anchor", "Moss Ferry"].map((name, i) => asked(i + 1, name)), theirs = [asked(4, "Moss Harbour", "tv"), asked(5, "Moss Harbour")]
+        films = [film(1, "Moss Kettle", true), film(2, "Moss Anchor", true), film(3, "Moss Ferry", true), film(5, "Moss Harbour", false)]; shows = [show(4, "Moss Harbour", 0)]
+        for (requests of [[...odd, ...theirs], [...theirs, ...odd]]) {
+          for (const found of [(await play({ title: "Moss Harbor" })).candidates, (await mod.mediaRequestStatus({ title: "Moss Harbor" })).library_matches]) {
+            expect(found.slice(0, 2).map((c: any) => `${c.kind} ${c.title}`).sort()).toEqual(["movie Moss Harbour", "series Moss Harbour"])
+          }
+        }
+        shows = []; requests = [...odd, theirs[1]]
+        expect(await mod.mediaRequestStatus({ title: "Moss Harbor" })).toMatchObject({ found: true, request: { title: "Moss Harbour" } })
+      })
+
+      it("says which one is only what the search gave, beside one that has that name", async () => {
+        films = [film(8, "Glass Orchard", true, called("Le Verger de Verre"))]
+        for (const answer of await asksAbout("Le Verger de Verre", "Glass Orchard", "Copper Lane")) expect(answer.notes).toEqual([expect.stringContaining('gave "Copper Lane" for')])
+      })
+
+      it("offers a show Sonarr has no TMDB number for once, with the number to choose it by", async () => {
+        shows = [show(1, "Copper Lane", 2, { tmdbId: 0, overview: "Life in copper lane, under a red moon." })]
+        const [plays, status] = await asksAbout("Copper Lane: Red Moon", "Copper Lane")
+        for (const [one] of [plays.candidates, status.library_matches]) expect(one).toMatchObject({ kind: "series", tmdb_id: 1001 })
+        expect(await play({ kind: "series", tmdb_id: 1001 })).toMatchObject({ playable: true, title: "Copper Lane" })
+      })
+
+      it("says the other names couldn't be checked when Radarr doesn't answer", async () => {
+        shows = []; requests = [orchard]; films = [film(8, "Glass Orchard", true, called("Le Verger de Verre"))]; down = ["radarr"]
+        for (const answer of [await play({ title: "Le Verger de Verre" }), await mod.mediaRequestStatus({ title: "Le Verger de Verre" })]) {
+          expect(answer.notes).toContainEqual(expect.stringContaining("couldn't be checked"))
+          expect(answer.notes.join()).not.toContain("nothing here lists")
+        }
       })
 
       it("offers the show whose name starts with Watch first, in either order", async () => {
