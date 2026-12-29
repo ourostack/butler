@@ -1,8 +1,0 @@
-node_modules/
-dist/
-coverage/
-.harness
-.s5-*
-*.tsbuildinfo
-.DS_Store
-.vitest-reports/

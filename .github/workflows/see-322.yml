@@ -1,0 +1,24 @@
+# Throwaway look at released fixes, for issue 322. Not for merging. Every name and key is made up.
+name: see-322
+on: { push: { branches: [probe/see-322] } }
+permissions: { contents: read, packages: read }
+jobs:
+  titles:
+    name: titles on alpha.${{ matrix.v }}, ${{ matrix.shelf }}
+    strategy: { fail-fast: false, matrix: { v: [194, 195, 198], shelf: [plain, clash] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: bash see236/up.sh ${{ matrix.v }} sonarr radarr jellyfin
+      - timeout-minutes: 75
+        env: { SHELF: "${{ matrix.shelf }}" }
+        run: |
+          set -o pipefail
+          cat /srv/see/out/which-copy.txt
+          sudo -E env "PATH=$PATH" node see236/look.mjs 2>&1 | tee /srv/see/out/look.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "titles-${{ matrix.v }}-${{ matrix.shelf }}", path: /srv/see/out }

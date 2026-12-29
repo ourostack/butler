@@ -1,6 +1,0 @@
-node_modules
-.harness
-coverage
-.git
-.github
-src/__tests__
