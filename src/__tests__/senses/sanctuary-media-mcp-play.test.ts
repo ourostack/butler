@@ -454,6 +454,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
     it.each([[1, "Watch Slate Cove"], [2, "Slate Cove Pilot"]])("starts show %i once they have chosen it, asked as he was told to", async (id, title) => {
       expect((await mod.mediaSearchNow({ kind: "series", title: "Slate Cove" })).message).toContain("call again with its service_id and no title")
+      expect((await mod.mediaFillMissing({ series: "Slate Cove" })).message).toContain("call again with its service_id and no series")
       expect(await mod.mediaSearchNow({ kind: "series", service_id: id })).toMatchObject({ result: "search_started", title })
       expect(await mod.mediaFillMissing({ service_id: id })).toMatchObject({ series: title })
     })
@@ -479,6 +480,31 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaSearchNow({ kind: "series", title: "Slate Cove" })).toMatchObject({ result: "search_started", title: "SlateCove" })
       expect(await mod.mediaFillMissing({ series: "Slate Cove" })).toMatchObject({ series: "SlateCove" })
       expect(await mod.mediaQueue({ kind: "series", title: "Slate Cove" })).toMatchObject({ service_id: 1 })
+    })
+
+    it.each([
+      ["two of a name, by year", [show(1, "Harbour Doctor (1963)", 1), show(2, "Harbour Doctor (2005)", 1)], ["Harbour Doctor"], [[1002, "Harbour Doctor"]]],
+      ["two of a name, by country", [show(1, "Quay Office (UK)", 1), show(2, "Quay Office (US)", 1)], ["Quay Office"], [[1002, "Quay Office"]]],
+      ["two of the very same name", [show(1, "Orbit", 1), show(2, "Orbit", 1)], ["Orbit"], [[1002, "Orbit"]]],
+      ["one Sonarr has no TMDB number for", [show(1, "Harbour Doctor (1963)", 1, { tmdbId: undefined }), show(2, "Harbour Doctor (2005)", 1)], ["Harbour Doctor"], [[1001, "Harbour Doctor"], [1002, "Harbour Doctor"]]],
+      ["one with the words apart, in another order", [show(1, "Harbour Doctor", 1), show(2, "Doc of Old Harbour", 1)], ["Harbour Doc"], []],
+      ["vol. and volume", [show(1, "Slate Volume 1: Dawn", 1), show(2, "Watch Slate Vol. 1", 1)], ["Slate Vol 1", "Slate Volume 1"], []],
+    ] as [string, any[], string[], [number, string][]][])("asks between %s", async (_, here, titles, found) => {
+      shows = here
+      alsoFound = found.map(([id, name]) => ({ id, mediaType: "tv", name }))
+      for (const title of titles) {
+        for (const answer of [...await each(title), await mod.mediaQueue({ kind: "series", title })]) expect(answer).toMatchObject({ result: "ambiguous", candidates: both(...here.map((s) => s.title)) })
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("offers the closest names first, and the one that isn't here, however many there are", async () => {
+      shows = [...Array.from({ length: 12 }, (_, i) => show(20 + i, `Long Story ${i} of Slate Cove`, 1)), show(2, "Slate Cove Two", 1)]
+      const [search] = await each("Slate Cove")
+      expect(search.candidates).toHaveLength(10)
+      expect(search.candidates[0]).toMatchObject({ title: "Slate Cove Two" })
+      alsoFound = [{ id: 77, mediaType: "tv", name: "Slate Cove" }]
+      expect((await mod.mediaSearchNow({ kind: "series", title: "Slate Cove" })).candidates.slice(0, 2)).toEqual([expect.objectContaining({ title: "Slate Cove Two" }), expect.objectContaining({ tmdb_id: 77, not_in_library: true })])
     })
 
     it("asks about a title that has the words only when they are spaced another way", async () => {
