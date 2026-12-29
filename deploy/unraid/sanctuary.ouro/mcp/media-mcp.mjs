@@ -2736,6 +2736,10 @@ async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
     if (bestTier.length === 1 && bestTier[0].match !== "fuzzy" && bestTier[0].match !== "subject") {
       // "Doctor Who" is what "Doctor Who (2005)" is called, whatever else has that name.
       const itsName = bestTier[0].match === "exact" || bareTitle(bestTier[0].title) === normalizeTitle(a.title)
+      // "Slate Cove" is part of Slate Cove Pilot and of Watch Slate Cove, so beginning with it doesn't make one the title they mean.
+      // Words a title has whole count for more than words inside its longer ones.
+      const hasWhole = (c) => { const words = normalizeTitle(c.title).split(" "); return normalizeTitle(a.title).split(" ").every((w) => words.includes(w)) }
+      let shared = !itsName && ranked.some((c) => c !== bestTier[0] && ["prefix", "token"].includes(c.match) && (hasWhole(c) || !hasWhole(bestTier[0])))
       if (checkCatalog && !itsName && SEERR.url && SEERR.apiKey) {
         // An unanswered look can't show that the shorter title doesn't exist.
         const { results, added, missed, unlooked } = await searchRequests(a.title, a.kind).catch((e) => ({ results: [], unlooked: e }))
@@ -2747,15 +2751,17 @@ async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
         const elsewhere = ours.filter((r) => named(r, a.title) || dated.some((x) => named(r, x.title) && (releasedIn(r) === x.year || (!ownNumber && sameYear(releasedIn(r), x.year)))))
           .flatMap((r) => {
             const tracked = library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId))
-            if (tracked?.service_id === bestTier[0].service_id) return []
+            if (tracked?.service_id === bestTier[0].service_id) { shared = false; return [] } // the words are its other name
             if (tracked) { const { overview, ...c } = tracked; return [{ ...c, match: "other_name" }] }
             return [{ kind: a.kind, title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id, not_in_library: true }]
           })
-        if (elsewhere.length) return { result: "ambiguous", candidates: [bestTier[0], ...elsewhere, ...ranked.filter((c) => c !== bestTier[0])].slice(0, 10),
+        if (elsewhere.length) return { result: "ambiguous", candidates: [bestTier[0], ...elsewhere, ...ranked.filter((c) => c !== bestTier[0] && !elsewhere.some((e) => e.service_id === c.service_id))].slice(0, 10),
           message: "Nothing was started. Ask which title they mean; use its service_id if it is in the library, or media_request if it is not." }
-        if (missed || unlooked) return { result: "ambiguous", candidates: ranked.slice(0, 10),
+        if (!shared && (missed || unlooked)) return { result: "ambiguous", candidates: ranked.slice(0, 10),
           message: `Nothing was started. Jellyseerr couldn't say whether "${a.title}" is a title of its own (${(unlooked ?? missed).message}). Ask whether they mean "${bestTier[0].title}", then use its service_id.` }
       }
+      if (shared) return { result: "ambiguous", candidates: ranked.slice(0, 10),
+        message: `${checkCatalog ? "Nothing was started. " : ""}More than one title here has those words. Ask which they mean, then use its service_id.` }
       return { item: { id: bestTier[0].service_id, title: bestTier[0].title } }
     }
     if (!ranked.length) {
