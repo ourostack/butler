@@ -24,6 +24,7 @@ jobs:
         if: always()
         run: |
           { cat /srv/see/out/which-copy.txt; grep -c . /srv/see/out/look.txt; grep '!!' /srv/see/out/look.txt; } | tee -a "$GITHUB_STEP_SUMMARY" || true
+          docker logs jellyfin > /srv/see/out/jellyfin.log 2>&1 || true
           docker logs extra > /srv/see/out/extra.log 2>&1 || true
           docker logs seerr > /srv/see/out/seerr.log 2>&1 || true
       - uses: actions/upload-artifact@v4
