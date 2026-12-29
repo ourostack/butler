@@ -481,7 +481,7 @@ describe("media MCP: playing what is on the shelf", () => {
         films.push(film(10, "S.W.A.T.", true)); requests.push(longer(33, "S.W.A.T.", "movie", 3010))
         picky([], failing)
         expect(await play({ title: "S.W.A.T." })).toMatchObject({ playable: true, title: "S.W.A.T." })
-        await expect(mod.mediaRequestStatus({ title: "Salt-Kite" })).rejects.toThrow()
+        expect(await mod.mediaRequestStatus({ title: "Salt-Kite" })).toMatchObject({ found: false, reason: "requests_unavailable", notes: [expect.stringContaining("requests_unavailable")], diagnosis: { stuck_reason: "requests_unavailable" } })
       })
     })
 
@@ -1163,7 +1163,7 @@ describe("media MCP: playing what is on the shelf", () => {
         expect((await play({ title: "the new Holmes movie" })).candidates).toMatchObject([{ title: "Paper Wings", match: "subject" }])
         const answers = fetch
         vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("query=Zinc") ? json({}, 503) : answers(url, init)))
-        expect(await status("pilot of Zinc Meadow")).toMatchObject({ notes: [expect.stringContaining("requests_unavailable")], diagnosis: { stuck_reason: "never_requested" } })
+        expect(await status("pilot of Zinc Meadow")).toMatchObject({ notes: [expect.stringContaining("requests_unavailable")], diagnosis: { stuck_reason: "requests_unavailable" } })
       })
     })
 
