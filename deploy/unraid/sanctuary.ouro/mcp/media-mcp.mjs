@@ -2775,6 +2775,23 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
     const library = await readLibrary(a.kind)
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
+    const dated = YEAR_AFTER.test(a.title.trim()) && shorterTitles(a.title).find((x) => x.year && !x.episode)
+    const literal = library.some((c) => normalizeTitle(c.title) === normalizeTitle(a.title))
+    if (dated && (!literal || yearSetApart(a.title))) {
+      const byName = await findLibraryCandidates(dated.title, a.kind, library, { askJellyfin: false })
+      for (const { overview, ...c } of library) {
+        if (howNamed(dated.title, c.title) && !byName.some((b) => b.service_id === c.service_id)) byName.push({ ...c, match: "spacing" })
+      }
+      const named = byName.filter((c) => howNamed(dated.title, c.title) >= NAMED_SO)
+      const exact = named.filter((c) => (c.year ?? yearInBrackets(c.title)) === dated.year)
+      if (exact.length || !ranked.length || yearSetApart(a.title)) {
+        const unknown = named.filter((c) => !(c.year ?? yearInBrackets(c.title)))
+        if (exact.length === 1 && !unknown.length) return { item: { id: exact[0].service_id, title: exact[0].title } }
+        const choices = [...byName, ...ranked.filter((c) => !byName.some((b) => b.service_id === c.service_id))].slice(0, 10)
+        if (choices.length) return { result: "ambiguous", candidates: choices,
+          message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}.` }
+      }
+    }
     // Act only when one title has the words better than any other, by more than its spelling; otherwise name the candidates and let the caller pick.
     const farFrom = (c) => Math.abs(normalizeTitle(c.title).length - normalizeTitle(a.title).length)
     const scored = library.map((c) => ({ c, how: howNamed(a.title, c.title) })).filter((x) => x.how)
