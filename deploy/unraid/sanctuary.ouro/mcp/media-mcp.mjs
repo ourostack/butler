@@ -1929,13 +1929,14 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   if (!request && !requestedOnly && a.tmdb_id && !a.request_id) {
     const there = (await libraryMatches({ ...a, title: undefined }, { library, titled, notes })).filter((c) => c.in_jellyfin && !c.service_id)
     const fitting = there.filter((c) => !namesOther(a.title, c.title, c.kind, c.year)) // a film and a show can have the same TMDB number
-    if (there.length && allAnswered()) onlyInJellyfin = fitting.length ? fitting : there
+    if (there.length && !notes.some((n) => n.startsWith("library_unavailable"))) onlyInJellyfin = fitting.length ? fitting : there
     else if (there.length && silent) near = fitting.length ? fitting : there
   }
   if (onlyInJellyfin) {
     if (a.tmdb_id && namesOther(a.title, onlyInJellyfin[0].title, onlyInJellyfin[0].kind, onlyInJellyfin[0].year)) notes.push(idIsFor(a.title, onlyInJellyfin[0].title))
     return { found: false, reason: "only_in_jellyfin", ...(nearEpisode ? { episode_asked: nearEpisode } : {}), library_matches: onlyInJellyfin,
-             note: "It's on the shelf, and only Jellyfin knows it, so there is no request or download to report. media_play_or_resolve says how to watch it.",
+             note: silent ? "It's on the shelf in Jellyfin, but Jellyseerr couldn't be asked whether it was requested. media_play_or_resolve says how to watch it."
+               : "It's on the shelf, and only Jellyfin knows it, so there is no request or download to report. media_play_or_resolve says how to watch it.",
              ...(notes.length ? { notes: [...new Set(notes)] } : {}), diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false } }
   }
   const matchesByTitle = async () => {
