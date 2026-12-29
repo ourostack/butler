@@ -2721,6 +2721,90 @@ describe("media MCP: playing what is on the shelf", () => {
       } finally { vi.useRealTimers() }
     })
 
+    describe("a number Jellyseerr answered for, though another question failed (#343)", () => {
+      // As Jellyseerr does: 500 for a number TMDB doesn't have as that kind. `refuses` is what else fails.
+      let refuses: (path: string) => boolean
+      const known: Record<string, any> = { "/tv/1001": { name: "Paper Lantern" }, "/movie/3001": { title: "Glass Orchard" } }
+      beforeEach(() => {
+        shows = []; films = []; refuses = () => false
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => {
+          const { host, pathname } = new URL(url), path = pathname.replace("/api/v1", "")
+          if (host !== "seerr") return answers(url, init)
+          if (refuses(path)) return Promise.resolve(json({}, 500))
+          if (!/^\/(tv|movie)\//u.test(path) || requests.length) return answers(url, init)
+          return Promise.resolve(known[path] ? json(known[path]) : json({}, 500))
+        })
+      })
+      const titles: [string, string, number][] = [["series", "Paper Lantern", 1001], ["movie", "Glass Orchard", 3001]]
+      const shelve = (where: string) => {
+        if (where === "jellyfin") onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 2), inJellyfin("f1", "Movie", "Glass Orchard", 3001)]
+        if (where === "arr") { shows = [show(1, "Paper Lantern", 2)]; films = [film(1, "Glass Orchard", false)] }
+      }
+      const silence = /requests_unavailable|couldn't be asked/u
+
+      it.each(titles)("says nobody requested a %s only Jellyfin has, with or without its kind", async (kind, title, tmdb_id) => {
+        shelve("jellyfin")
+        for (const by of [{}, { title }, { title: "Kite" }, { kind }, { kind, title }]) {
+          const found = await mod.mediaRequestStatus({ tmdb_id, ...by }), said = JSON.stringify(by)
+          expect(found, said).toMatchObject({ reason: "only_in_jellyfin", library_matches: [{ kind, title }], note: expect.stringContaining("there is no request") })
+          expect(JSON.stringify(found), said).not.toMatch(silence)
+          expect(await mod.mediaDiagnoseAndFix({ tmdb_id, ...by, action: "report_only" }), said).toMatchObject({ result: "no_such_request", next: null })
+        }
+      })
+
+      it.each(titles)("says nobody requested a %s that is in Sonarr or Radarr", async (kind, title, tmdb_id) => {
+        shelve("arr")
+        for (const by of [{}, { title }, { kind }]) {
+          const found = await mod.mediaRequestStatus({ tmdb_id, ...by })
+          expect(found, JSON.stringify(by)).toMatchObject({ found: true, request: { kind, title, jellyseerr_status: "never_requested" } })
+          expect(JSON.stringify(found)).not.toMatch(silence)
+        }
+      })
+
+      it.each(titles)("says nobody requested a %s that is nowhere yet, and what it is", async (kind, title, tmdb_id) => {
+        const found = await mod.mediaRequestStatus({ tmdb_id })
+        expect(found).toMatchObject({ found: false, reason: "no_matching_request", notes: [`Jellyseerr has this number as the ${kind === "series" ? "show" : "film"} "${title}", and nobody has requested it.`], diagnosis: { stuck_reason: "never_requested", likely_fix: "Submit it with media_request." } })
+        expect(await mod.mediaDiagnoseAndFix({ tmdb_id })).toMatchObject({ result: "no_such_request", next: "media_request" })
+        expect(JSON.stringify(await play({ tmdb_id }))).not.toMatch(silence)
+      })
+
+      it.each(["jellyfin", "arr", "nowhere"])("with only the search failing, the number's own answer counts (%s)", async (where) => {
+        shelve(where)
+        refuses = (path) => path === "/search"
+        for (const [kind, title, tmdb_id] of titles) for (const by of [{ kind, title }, { title }]) {
+          const found = await mod.mediaRequestStatus({ tmdb_id, ...by })
+          expect(JSON.stringify(found), `${title} ${JSON.stringify(by)}`).not.toMatch(silence)
+          expect(found.reason ?? found.request.jellyseerr_status).toBe({ jellyfin: "only_in_jellyfin", arr: "never_requested", nowhere: "no_matching_request" }[where])
+        }
+      })
+
+      it.each(["jellyfin", "arr", "nowhere"])("still says Jellyseerr couldn't be asked when it didn't answer for the title (%s)", async (where) => {
+        shelve(where)
+        const outages: ((path: string) => boolean)[] = [() => true, (path) => path === "/tv/1001" || path === "/movie/3001"]
+        for (const outage of outages) for (const [kind, title, tmdb_id] of titles) for (const by of [{}, { title }, { kind }]) {
+          refuses = outage
+          expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id, ...by })), `${title} ${JSON.stringify(by)}`).toMatch(silence)
+        }
+      })
+
+      it("doesn't take the other kind's answer for a title that is here", async () => {
+        // Number 1001 is also a film, and Jellyseerr answers only for the show.
+        for (const where of ["jellyfin", "arr"]) {
+          onJellyfin = where === "jellyfin" ? [inJellyfin("f1", "Movie", "Glass Orchard", 1001)] : []
+          films = where === "arr" ? [{ ...film(1, "Glass Orchard", false), tmdbId: 1001 }] : []
+          expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 1001 })), where).toMatch(silence)
+          expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 1001 })), where).not.toContain("never_requested")
+        }
+      })
+
+      it("a request it does have is still found without the kind", async () => {
+        shelve("arr")
+        requests = [{ id: 9, type: "tv", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } }]
+        expect(await mod.mediaRequestStatus({ tmdb_id: 1001 })).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
+      })
+    })
+
     it("reads the library once for a status with an id", async () => {
       const read: string[] = [], answers = globalThis.fetch
       vi.stubGlobal("fetch", (url: string, init: any) => { if (new URL(url).pathname.endsWith("/v3/series")) read.push(url); return answers(url, init) })
