@@ -419,6 +419,7 @@ describe("media MCP: playing what is on the shelf", () => {
       ["series", "Quiet Ember Road 2019", "Quiet Ember Road", 1],
       ["series", "Quiet Ember Road (2019)", "Quiet Ember Road", 1],
       ["series", "Quiet Ember Road [2019]", "Quiet Ember Road", 1],
+      ["series", "Quiet Ember Road 2019?", "Quiet Ember Road", 1],
       ["movie", "Red Amber Kite 2019", "Red Amber Kite", 2],
       ["movie", "Red Amber Kite (2019)", "Red Amber Kite", 2],
     ])("%s %s selects the exact name and year", async (kind, title, name, id) => {
@@ -468,6 +469,16 @@ describe("media MCP: playing what is on the shelf", () => {
       shows = [show(1, "Watch Slate Cove", 1, { year: 2021 }), show(3, "Slate Cove Pilot", 1, { year: 2018 })]
       for (const answer of await calls("series", "Slate Cove 2021")) {
         expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ service_id: 1 }), expect.objectContaining({ service_id: 3 })]) })
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("does not let a longer numbered title hide a wrong year or another partial match", async () => {
+      shows = [show(1, "Quiet Ember Road", 1, { year: 2019 }), show(3, "Quiet Ember Road 2020 Returns", 1, { year: 2017 })]
+      for (const title of ["Quiet Ember Road 2020", "Quiet Ember 2020"]) {
+        for (const answer of await calls("series", title)) {
+          expect(answer).toMatchObject({ result: "ambiguous", candidates: expect.arrayContaining([expect.objectContaining({ service_id: 1 }), expect.objectContaining({ service_id: 3 })]) })
+        }
       }
       expect(changed).toEqual([])
     })

@@ -2775,7 +2775,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
     const library = await readLibrary(a.kind)
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
-    const dated = YEAR_AFTER.test(a.title.trim()) && shorterTitles(a.title).find((x) => x.year && !x.episode)
+    const dated = YEAR_AFTER.test(a.title.trim().replace(/[\s?!]+$/u, "")) && shorterTitles(a.title).find((x) => x.year && !x.episode)
     const literal = library.some((c) => normalizeTitle(c.title) === normalizeTitle(a.title))
     if (dated && (!literal || yearSetApart(a.title))) {
       const byName = await findLibraryCandidates(dated.title, a.kind, library, { askJellyfin: false })
@@ -2784,12 +2784,12 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
       }
       const named = byName.filter((c) => howNamed(dated.title, c.title) >= NAMED_SO)
       const exact = named.filter((c) => (c.year ?? yearInBrackets(c.title)) === dated.year)
-      if (exact.length || !ranked.length || yearSetApart(a.title)) {
+      if (named.length || !ranked.length || yearSetApart(a.title) || byName.some((c) => !ranked.some((r) => r.service_id === c.service_id))) {
         const unknown = named.filter((c) => !(c.year ?? yearInBrackets(c.title)))
         if (exact.length === 1 && !unknown.length) return { item: { id: exact[0].service_id, title: exact[0].title } }
         const choices = [...byName, ...ranked.filter((c) => !byName.some((b) => b.service_id === c.service_id))].slice(0, 10)
         if (choices.length) return { result: "ambiguous", candidates: choices,
-          message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}.` }
+          message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}${checkCatalog ? ", or use media_request if it is not in the library" : ""}.` }
       }
     }
     // Act only when one title has the words better than any other, by more than its spelling; otherwise name the candidates and let the caller pick.
