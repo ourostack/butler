@@ -2623,7 +2623,10 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     if (copy) return answer({ ...copy, title: status.request.title ?? copy.title, link: copy.title, tmdb_id: status.request.tmdb_id }, null)
   }
   // The closer title is offered too when it has no file yet.
-  if (!exact.length && !asked.found && asked.passed?.length) return whichTitle(withPassed([...matches.filter((m) => m.match !== "subject"), ...near.filter((m) => m.match === "subject")], asked.passed), notes)
+  if (!exact.length && !asked.found && asked.passed?.length) {
+    const nearby = withPassed([...matches.filter((m) => m.match !== "subject"), ...near.filter((m) => m.match === "subject")], asked.passed)
+    return whichTitle([...nearby, ...catalogueAside(asked.passed, [...nearby, ...await library()])], notes)
+  }
   if (!exact.length && !asked.found && !matches.some((m) => m.match !== "subject")) {
     const byId = a.tmdb_id || a.request_id || a.jellyfin_id
     let spoken = byId ? null : await spokenMatch(a, await library(), notes).catch(() => null)
@@ -2634,10 +2637,7 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
       const others = near.length ? near : await knownAs(a, library), same = (c) => (m) => m.kind === c.kind && m.tmdb_id === c.tmdb_id
       const shelf = [...spoken.matches, ...others.filter(notAmong(spoken.matches)).filter((c) => !c.tmdb_id || !spoken.matches.some(same(c)))]
       const asks = whichTitle([...shelf, ...catalogueAside(asked.passed ?? [], [...shelf, ...await library()])], notes)
-      const note = asks.candidates.some((c) => c.source === "jellyseerr_search")
-        ? "The library matches and the Jellyseerr catalogue titles may be different things. Ask which they mean; catalogue titles are not confirmed to be on the shelf. Call again with its kind and tmdb_id, or jellyfin_id if it has no tmdb_id."
-        : asks.note
-      return { ...asks, note: `${note} If they mean none of these, media_request asks for theirs.` }
+      return { ...asks, note: `${asks.note} If they mean none of these, media_request asks for theirs.` }
     }
   }
   if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
@@ -2657,7 +2657,7 @@ const jellyfinSilent = (e) => `jellyfin_unavailable: ${e.message}, so anything o
 
 function whichTitle(candidates, notes, withEpisode = false) {
   return { playable: false, reason: "which_title", candidates: candidates.slice(0, 10), human_action_required: false, next: "media_play_or_resolve",
-           note: `${candidates[0].match === "exact" ? "More than one title on the shelf has this name" : "Nothing on the shelf is exactly that, and these come close"}. Call again with the kind and tmdb_id of the one they mean, or its jellyfin_id when it has no tmdb_id${withEpisode ? ", and the same title, so the episode is checked too" : ""}.`,
+           note: `${candidates.some((c) => c.source === "jellyseerr_search") ? "Library matches and Jellyseerr catalogue titles may be different things; catalogue titles are not confirmed to be on the shelf" : candidates[0].match === "exact" ? "More than one title on the shelf has this name" : "Nothing on the shelf is exactly that, and these come close"}. Call again with the kind and tmdb_id of the one they mean, or its jellyfin_id when it has no tmdb_id${withEpisode ? ", and the same title, so the episode is checked too" : ""}.`,
            ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
 }
 

@@ -125,6 +125,15 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(changed).toEqual([])
     })
 
+    it("keeps the film beside an ambiguous existing request", async () => {
+      shows = [show(1, "Kite Wars: The Short Wind", 2)]
+      requests = [{ id: 9, title: "Kite Wars: The Quiet Wind", type: "movie", media: { tmdbId: 4003 } }]
+      const result = await play({ title: "Kite Wars" })
+      expect(result).toMatchObject({ playable: false, reason: "which_title" })
+      expect(result.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Kite Wars: The Long Wind" }), expect.objectContaining({ title: "Kite Wars: The Quiet Wind" })]))
+      expect(changed).toEqual([])
+    })
+
     it("status names the film beside a show with a different Jellyfin name", async () => {
       shows = [show(1, "Silver Meadow", 2)]
       onJellyfin = [inJellyfin("j1", "Series", "Amber Cliff", 1001)]
