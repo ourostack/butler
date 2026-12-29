@@ -1495,7 +1495,7 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
       })
 
-      it.each([["some Christmas comedies", "Home"], ["Christmas comedies like that", "Them"], ["Christmas comedies for her", "Her"], ["Christmas elf comedies", "Elk"], ["Elm Christmas special", "Elk"], ["Kle Christmas special", "Elk"], ["Christmas ekl comedies", "Elk"], ["now Christmas special", "Own"], ["the live Christmas comedies", "They Live"], ["Christmas comedies for kids", "Kids"], ["Christmas comedy picks", "Packs"], ["Copper Lane: Red Moon", "Moon"], ["Copper Lane: Red Blue Moon", "Blue Moon"], ["Copper Lane: Red Moon", "Lane Red"]])("doesn't take %s for the title %s", async (query, title) => {
+      it.each([["some Christmas comedies", "Home"], ["Christmas comedies like that", "Them"], ["Christmas comedies for her", "Her"], ["Christmas elf comedies", "Elk"], ["Elm Christmas special", "Elk"], ["Kle Christmas special", "Elk"], ["Christmas ekl comedies", "Elk"], ["now Christmas special", "Own"], ["sci-fi series", "CSI"], ["the best sci-fi shows", "CSI: Miami"], ["art shows", "Rat"], ["the live Christmas comedies", "They Live"], ["Christmas comedies for kids", "Kids"], ["Christmas comedy picks", "Packs"], ["Copper Lane: Red Moon", "Moon"], ["Copper Lane: Red Blue Moon", "Blue Moon"], ["Copper Lane: Red Moon", "Lane Red"]])("doesn't take %s for the title %s", async (query, title) => {
         shows = [show(1, title, 2)]; seerrNeedsWords = true
         expect((await mod.mediaSearch({ query })).library_matches).toEqual([])
       })
@@ -1514,6 +1514,11 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(matches).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Birch Point" })]))
         if (query.startsWith("Birc")) expect(matches.map((c: any) => c.title).sort()).toEqual(["Birch Point", "Point Christmas"])
         expect((await play({ title: query })).candidates).toEqual(expect.arrayContaining([expect.objectContaining({ title: "Birch Point" })]))
+      })
+
+      it("still finds the show in a sci-fi request when several CSI shows are here", async () => {
+        shows = [...["CSI: Miami", "CSI: NY", "CSI: Cyber", "CSI: Vegas", "CSI: Crime Scene Investigation"].map((title, i) => show(i + 1, title, 2)), show(6, "Black Mirror", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query: "sci-fi show Blak Mirror" })).library_matches.map((c: any) => c.title)).toEqual(["Black Mirror"])
       })
 
       it("preserves the longer title and does not mistake a spin-off for its show in search", async () => {
