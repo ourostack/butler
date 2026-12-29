@@ -1,6 +1,6 @@
 // Asking to play something is about what is on the shelf, not about who requested it (#137): a show added straight in
 // Sonarr, or a film put in the folder by hand, plays like any other, and "not on the shelf" is the libraries' word.
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -487,6 +487,16 @@ describe("media MCP: playing what is on the shelf", () => {
       }
       expect(changed).toEqual([])
       expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale of 2015" })).toMatchObject({ result: "search_started" })
+    })
+
+    it("takes the only match in a house without Jellyseerr", async () => {
+      const path = process.env.SANCTUARY_MEDIA_CREDENTIALS!, { jellyseerr, ...others } = JSON.parse(readFileSync(path, "utf8"))
+      expect(jellyseerr).toBeDefined()
+      writeFileSync(path, JSON.stringify(others))
+      vi.resetModules()
+      // @ts-expect-error - untyped hand-written module deployed verbatim
+      mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+      expect(await mod.mediaSearchNow({ kind: "series", title: "The Finale" })).toMatchObject({ result: "search_started", title: "The Finale of 2015" })
     })
 
     const notes = (x: any) => (x.notes ?? []).join(" ")

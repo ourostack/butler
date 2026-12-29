@@ -2628,7 +2628,7 @@ async function resolveLibraryItem(a, { checkCatalog = false } = {}) {
     // typo-distance match; otherwise name the candidates and let the caller pick.
     const bestTier = ranked.filter((c) => c.match === ranked[0]?.match)
     if (bestTier.length === 1 && bestTier[0].match !== "fuzzy" && bestTier[0].match !== "subject") {
-      if (checkCatalog && bestTier[0].match !== "exact") {
+      if (checkCatalog && bestTier[0].match !== "exact" && SEERR.url && SEERR.apiKey) {
         // An unanswered look can't show that the shorter title doesn't exist.
         const { results, missed, unlooked } = await searchRequests(a.title, a.kind).catch((e) => ({ results: [], unlooked: e }))
         const names = [a.title, ...datedNames(a.title).filter((x) => !x.unsure).map((x) => x.title)]
