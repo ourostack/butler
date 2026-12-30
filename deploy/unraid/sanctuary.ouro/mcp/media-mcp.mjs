@@ -3570,21 +3570,24 @@ const isKind = (word, kind) => (/^(?:film|movie)$/iu.test(word) ? "movie" : "ser
 const ALPHABET = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"], REGIONS = new Intl.DisplayNames(["en"], { type: "region", fallback: "none" })
 const BARE_CODES = new Set(["US", "UK", "GB", "AU", "NZ", "IE", "FR", "ES", "JP", "KR", "DE", "BR", "MX", "SE"])
 const CODES_IN_BRACKETS = new Set([...BARE_CODES, "CA", "CN", "HK", "TW", "NL", "BE", "DK", "FI", "PL", "PT", "RU", "ZA", "CH", "TR", "GR", "HU", "CZ", "AR", "CL", "CO", "IL", "TH", "PH", "SG", "UA", "us", "uk", "au", "nz", "ca",
-  "GBR", "AUS", "NZL", "CAN", "IRL", "FRA", "DEU", "GER", "ESP", "ITA", "JPN", "KOR", "BRA", "MEX", "SWE", "DNK", "NLD", "CHN", "POL", "RUS", "ZAF", "ARG"])
+  ..."ABW AFG AGO AIA ALA ALB AND ARE ARG ARM ASM ATA ATF ATG AUS AUT AZE BDI BEL BEN BES BFA BGD BGR BHR BHS BIH BLM BLR BLZ BMU BOL BRA BRB BRN BTN BVT BWA CAF CAN CCK CHE CHL CHN CIV CMR COD COG COK COL COM CPV CRI CUB CUW CXR CYM CYP CZE DEU DJI DMA DNK DOM DZA ECU EGY ERI ESH ESP EST ETH FIN FJI FLK FRA FRO FSM GAB GBR GEO GGY GHA GIB GIN GLP GMB GNB GNQ GRC GRD GRL GTM GUF GUM GUY HKG HMD HND HRV HTI HUN IDN IMN IND IOT IRL IRN IRQ ISL ISR ITA JAM JEY JOR JPN KAZ KEN KGZ KHM KIR KNA KOR KWT LAO LBN LBR LBY LCA LIE LKA LSO LTU LUX LVA MAC MAF MAR MCO MDA MDG MDV MEX MHL MKD MLI MLT MMR MNE MNG MNP MOZ MRT MSR MTQ MUS MWI MYS MYT NAM NCL NER NFK NGA NIC NIU NLD NOR NPL NRU NZL OMN PAK PAN PCN PER PHL PLW PNG POL PRI PRK PRT PRY PSE PYF QAT REU ROU RUS RWA SAU SDN SEN SGP SGS SHN SJM SLB SLE SLV SMR SOM SPM SRB SSD STP SUR SVK SVN SWE SWZ SXM SYC SYR TCA TCD TGO THA TJK TKL TKM TLS TON TTO TUN TUR TUV TWN TZA UGA UKR UMI URY USA UZB VAT VCT VEN VGB VIR VNM VUT WLF WSM YEM ZAF ZMB ZWE GER".split(" ")])
 const REGION_CODES = ALPHABET.flatMap((x) => ALPHABET.map((y) => x + y)).filter((code) => REGIONS.of(code))
 // "LA" is a city, "IT" a word and "(TV)" no country, but each can be one, so a title that ends in it is asked about. "VI" is a number.
 const MAYBE_CODES = new Set(REGION_CODES.filter((code) => code !== "VI"))
-const COUNTRIES = new Set([...REGION_CODES.map((code) => REGIONS.of(code)).flatMap((name) => [name, name.split(" & ")[0]]).flatMap((name) => [name, name.replace(/^St\. /u, "Saint ")]),
+const COUNTRIES = new Set([...[...REGION_CODES.map((code) => REGIONS.of(code)), "Bosnia", "Trinidad", "Antigua", "Turks & Caicos", "Svalbard"].flatMap((name) => [name, name.replace(/^St\. /u, "Saint ")]),
   "US", "U.S.", "USA", "U.S.A.", "UK", "U.K.", "UAE", "U.A.E.", "Cabo Verde", "Cape Verde", "Russian Federation", "Viet Nam", "Slovak Republic", "Republic of Korea",
   "America", "United States of America", "Britain", "Great Britain", "England", "Scotland", "Wales", "Northern Ireland", "Korea", "Holland", "The Netherlands", "Turkey", "Czech Republic", "Hong Kong", "Macau", "Macao", "Ivory Coast", "Burma", "Myanmar", "Palestine", "Vatican",
   "Congo", "DR Congo", "Democratic Republic of the Congo", "Republic of the Congo", "Republic of Ireland", "Macedonia", "East Timor", "Swaziland", "Soviet Union", "USSR", "Yugoslavia", "Czechoslovakia", "East Germany", "West Germany"].map(normalizeTitle).filter(Boolean))
+// Half of a country's name, and a person's or a place's too.
+const MAYBE_COUNTRIES = new Set(["St. Vincent", "Saint Vincent", "St. Kitts", "Saint Kitts"].map(normalizeTitle))
+const maybeCountry = (text) => MAYBE_CODES.has(text) || MAYBE_COUNTRIES.has(normalizeTitle(text))
 const COUNTRY_IN_BRACKETS = /^(.*\S)\s*[([{]\s*([^()[\]{}]+?)\s*[)\]}]\s*$/u, COUNTRY_LAST = /^(.*(?:[)\]}]|(?<!\d)(?:19|20)\d\d))\s+(\p{L}[\p{L}\s.'\u2019&-]*)$/u
 const untagged = (title) => String(title ?? "").replace(/\s*[([{](?:tmdb|tvdb|imdb)(?:id)?[-=:\s][^)\]}]*[)\]}]/giu, "").trim()
 /** Whether what is in the brackets is a country, or several: "(US / UK)". */
 function countryInside(inside, maybe) {
   const isOne = (text) => CODES_IN_BRACKETS.has(text) || COUNTRIES.has(normalizeTitle(text))
   const parts = inside.split(/\s*[/,+&|-]\s*|\s+and\s+/u)
-  return isOne(inside) || (maybe && MAYBE_CODES.has(inside)) || (parts.length > 1 && parts.some(isOne) && parts.every((part) => isOne(part) || MAYBE_CODES.has(part)))
+  return isOne(inside) || (maybe && maybeCountry(inside)) || (parts.length > 1 && parts.some(isOne) && parts.every((part) => isOne(part) || MAYBE_CODES.has(part)))
 }
 /** A title without the ids and countries after it. With `maybe`, also without a code that may be a country's. */
 function undressed(title, maybe = false) {
@@ -3592,7 +3595,7 @@ function undressed(title, maybe = false) {
   for (;;) {
     const [, before, inside] = COUNTRY_IN_BRACKETS.exec(text) ?? [], [, name, last] = COUNTRY_LAST.exec(text) ?? []
     if (inside && countryInside(inside, maybe)) text = before
-    else if (last && (BARE_CODES.has(last) || COUNTRIES.has(normalizeTitle(last)) || (maybe && MAYBE_CODES.has(last)))) text = name
+    else if (last && (BARE_CODES.has(last) || COUNTRIES.has(normalizeTitle(last)) || (maybe && maybeCountry(last)))) text = name
     else return text
   }
 }
@@ -3656,6 +3659,11 @@ function withoutLabel(said) {
   return word && (year || word === inside) ? { title: year ? `${name} (${year})` : name, year, kind: isKind(word, "movie") ? "movie" : "series" } : null
 }
 
+/** `title` with the apostrophe it has in the words said, "Harbor Bob's", when that makes it another name. */
+function ownerOf(said, title) {
+  const at = said.toLowerCase().indexOf(title.toLowerCase()), ending = at < 0 ? null : /^['\u2019]s?(?![\p{L}\p{N}])/iu.exec(said.slice(at + title.length))?.[0]
+  return ending && normalizeTitle(title + ending) !== normalizeTitle(title) ? title + ending : null
+}
 const SEASON_WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:season|series)\\.?\\s*${NUMBER}|s\\d{1,2}|${ORDINAL}\\s+(?:season|series))(?![\\p{L}\\p{N}])`, "giu")
 /** Whether the words are that show and that season with nothing else: "the last episode of season 1 of Copper Vale" and "Copper Vale season finale season 1" ask for less than the season. */
 function onlyThatSeason(said, season, show) {
@@ -3698,13 +3706,17 @@ async function withoutMore(a, library, how) {
   if (library.some((c) => howNamed(a.title, c.title)) || calledBy(a.title)) return null
   for (const shorter of [shorterTitles(a.title), looserTitles(a.title).filter((x) => !x.unsure)]) {
     // "Copper Vale season 1 episode 2" takes two steps. More than three is no way to say a title, and each is held against the whole library.
-    const steps = shorter.filter((x) => x.episode).slice(0, 3).map((x) => (x.year && !yearInBrackets(x.title) ? `${x.title} (${x.year})` : x.title))
+    const said = shorter.filter((x) => x.episode).slice(0, 3).map((x) => (x.year && !yearInBrackets(x.title) ? `${x.title} (${x.year})` : x.title))
+    // "Harbor Bob's first season" is the first of Harbor Bob, or of a show called Harbor Bob's.
+    const steps = said.flatMap((title) => [...[ownerOf(a.title, title)].filter((x) => x && !said.includes(x)), title])
     const at = steps.findIndex((title) => calledBy(withoutLabel(title)?.title ?? title))
     if (at < 0) continue
     const found = await settle(steps[at])
     if (!found.item && !found.candidates.length) continue
-    const { others, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at)].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
-    if (others.length) return askWhich(found, others)
+    const plain = steps.find((title) => ownerOf(a.title, title) === steps[at])
+    const { others, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at), ...(plain ? [plain] : [])].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
+    const twin = plain && calledBy(plain) ? offer(await settle(plain)).filter((c) => c.service_id !== found.item?.id && !others.some((o) => o.service_id === c.service_id)) : []
+    if (others.length || twin.length) return askWhich(found, [...twin, ...others])
     if (!found.item || (a.kind === "series" && !checkCatalog)) return found
     // The season in the words is the one that is asked for anyway, so nothing is lost by leaving it off the name.
     if (a.kind === "series" && !unlooked && Number.isInteger(a.season_number) && onlyThatSeason(a.title, a.season_number, found.item.title)) return found

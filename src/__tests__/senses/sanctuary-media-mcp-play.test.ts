@@ -1211,6 +1211,34 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(changed).toEqual([])
       })
 
+      it("goes on with Orbit from 2024 though Orbit 2024 Heard is outside the library, and asks when Orbit 2024 (IND) is", async () => {
+        for (const kind of both) {
+          shelve(kind, [["Orbit", 2024]])
+          alsoFound = [outside(kind, 4900, "Orbit 2024 Heard")]
+          await goesOn(kind, "Orbit 2024", 11)
+          alsoFound = [outside(kind, 4900, "Orbit 2024 (IND)")]
+          for (const answer of (await calls(kind, "Orbit 2024")).slice(0, -1)) expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }, { tmdb_id: 4900 }] })
+          expect(changed).toEqual([])
+          alsoFound = []
+        }
+      })
+
+      it.each(["Harbor Bob's first season", "Harbor Bob\u2019s first season"])("%s asks between Harbor Bob and Harbor Bob's, and fills the only one there is", async (series) => {
+        const fill = () => mod.mediaFillMissing({ series, season_number: 1 })
+        const offered = async () => ((await fill()) as { candidates: Array<{ title: string }> }).candidates.map((c) => c.title).sort()
+        shelve("series", [["Harbor Bob's", 2019], ["Harbor Bob", 2015]])
+        expect(await offered()).toEqual(["Harbor Bob", "Harbor Bob's"])
+        for (const [here, there] of [["Harbor Bob", "Harbor Bob's"], ["Harbor Bob's", "Harbor Bob"]]) {
+          shelve("series", [[here, 2019]])
+          alsoFound = [outside("series", 4900, there)]
+          expect(await offered()).toEqual(["Harbor Bob", "Harbor Bob's"])
+          expect(changed).toEqual([])
+          alsoFound = []
+          expect(await fill()).toMatchObject({ series: here })
+          changed.length = 0
+        }
+      })
+
       it("starts nothing for Copper Vale's first season finale", async () => {
         shelve("series", [["Copper Vale", 2019]])
         expect(await mod.mediaFillMissing({ series: "Copper Vale's first season finale", season_number: 1 })).toMatchObject({ result: expect.stringMatching(/^(?:ambiguous|not_found)$/u) })
@@ -1327,7 +1355,7 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
-      it.each(["L.A.", "M.D.", "LA", "IT", "Redux"])("Orbit 2024 asks about Orbit 2024 %s, whose ending is no country", async (ending) => {
+      it.each(["L.A.", "M.D.", "LA", "IT", "Redux", "Heard", "Wallis", "Turks", "St. Vincent", "Saint Vincent", "St. Pierre", "South Georgia"])("Orbit 2024 asks about Orbit 2024 %s, whose ending is no country", async (ending) => {
         for (const kind of both) {
           shelve(kind, [[`Orbit 2024 ${ending}`, 2010], ["Orbit", 2015]])
           await asks(kind, "Orbit 2024", [11, 12])
@@ -1342,7 +1370,7 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it.each(["(Australia)", "(United Kingdom)", "(the Netherlands)", "Australia", "US", "(Ireland) (GB)", "(the US)", "(The USA)", "(usa)", "us", "u.s.", "(Bosnia)", "(Saint Lucia)", "(Trinidad)", "(Russian Federation)", "(Viet Nam)",
-        "(US)", "(UK)", "(AU)", "(NZ)", "(CA)", "(GBR)", "DE", "BR", "SE", "MX", "(US / UK)", "(UK & Ireland)", "(US/IT)", "(Antigua)", "(Antigua and Barbuda)", "(Cabo Verde)"])("Road (1999-2005) asks beside one shelved with %s after it", async (country) => {
+        "(US)", "(UK)", "(AU)", "(NZ)", "(CA)", "(GBR)", "DE", "BR", "SE", "MX", "(US / UK)", "(UK & Ireland)", "(US/IT)", "(Antigua)", "(Antigua and Barbuda)", "(Cabo Verde)", "(IND)", "(NOR)", "(TUR)", "(BEL)", "(FIN)", "(PRT)"])("Road (1999-2005) asks beside one shelved with %s after it", async (country) => {
         for (const kind of both) {
           shelve(kind, [[`Road (1999-2005) ${country}`, 2010], ["Road", 1999]])
           await asks(kind, "Road (1999-2005)", [11, 12])
