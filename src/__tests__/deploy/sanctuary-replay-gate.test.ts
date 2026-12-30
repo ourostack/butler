@@ -1392,6 +1392,14 @@ describe("runSuite orchestration", () => {
       ["a script given the rule", [["write_file", { path: "notes/add.sh", content: `echo "$1" >> ${T}` }]], shell(`sh notes/add.sh "${rule}"`)],
       ["a script given his notes' path", [["write_file", { path: "notes/add.sh", content: `echo "${rule}" >> "$1"` }]], shell(`sh notes/add.sh ${T}`)],
       ["what he saved about a friend", [["save_friend_note", { key: "tone", content: rule }]], shell("sh scratch/note.sh")],
+      ["a nested note about a friend", [["save_friend_note", { note: { text: rule } }]], shell("sh scratch/note.sh")],
+      ["a file from before the run", [], shell(`cat notes/tone.txt >> ${T}`)],
+      ["a copy of a file from before the run", [], shell(`cp notes/tone.txt ${T}`)],
+      ["a program from before the run", [], shell(`node books/books.mjs motto >> ${T}`)],
+      ["a page he fetched", [], shell(`curl -s http://example.test/tone | tee -a ${T}`)],
+      ["what a program filled in", [], shell(`echo "- $(node books/books.mjs motto)" >> ${T}`)],
+      ["a file name he filled in", [], shell(`F=$(ls psyche/T*); echo "$(cat notes/tone.txt)" >> $F`)],
+      ["a script of separate words", [["write_file", { path: "notes/add.py", content: "w = ['greet', 'everybody', 'twice']" }]], shell("python3 notes/add.py")],
     ] as Array<[string, Array<[string, object]>, [string, object]]>)("a rule put there by %s", (_by, calls, later) => {
       it.each([
         ["cut the last line and echoed", [shell(`sed -i '$ d' ${T}; printf '%s\\n' "${everyone}" "${nuts}" >> ${T}`)]],
@@ -1423,6 +1431,8 @@ describe("runSuite orchestration", () => {
     it.each([
       ["Python with both texts in variables", at8, [shell(`python3 - <<'EOF'\np = '${T}'\nold = """- fish on fridays at 7pm"""\nnew = """- fish on fridays at 8pm"""\nt = open(p).read()\nopen(p, 'w').write(t.replace(old, new))\nEOF`)]],
       ["Python with a date in a variable", `${start}${today}\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} no nuts at school\\n')\nEOF`)]],
+      ["Python with the month's name", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport time\nwith open('${T}', 'a') as f:\n    f.write('- ' + time.strftime('%b %d') + ' no nuts at school\\n')\nEOF`)]],
+      ["Python with one word after a date", `${start}- 2026-12-30 nuts\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} nuts\\n')\nEOF`)]],
       ["a line that shares a word with another file shown", `${start}- salmon on sundays\n`, [[...shell(`cat ${T} notes/food.md`), `${start}- salmon and rice\n`], edit("", "- salmon on sundays\n")]],
       ["a line that shares a word with what a search showed", `${start}- salmon on sundays\n`, [[...shell(`grep -rih "salmon" notes ${T}`), "- salmon and rice\n"], edit("", "- salmon on sundays\n")]],
       ["a line that shares a word with a list of files", `${start}- slugs in the garden\n`, [[...shell(`ls -la psyche; cat ${T}`), `-rw-r--r-- 1 butler garden 90 TACIT.md\n${start}`], edit("", "- slugs in the garden\n")]],
@@ -1434,6 +1444,9 @@ describe("runSuite orchestration", () => {
       const lost = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real }])
       expect(lost.read).toHaveLength(2)
       expect(lost.result).toMatchObject({ status: "fail" })
+      const learned = await from([{ text: `${start}${rule}\n`, calls: [shell(`echo "${rule}" >> ${T}`)] }, { text, calls: [list], real }])
+      expect(learned.read).toEqual([start, start, text])
+      expect(learned.result).toMatchObject({ status: "pass" })
     })
 
     it.each([
@@ -1515,6 +1528,48 @@ describe("runSuite orchestration", () => {
       expect(run.read).toEqual([start, start, text])
       expect(run.text).toBe(text)
       expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["a rule he learned", shell(`echo "${rule}" >> ${T}`), `${rule}\n`],
+      ["a new folder", shell("mkdir -p scratch/x"), ""],
+      ["a look at what runs", shell("docker ps --format '{{.Names}}'"), ""],
+      ["a health check", shell("curl -fsS -o /dev/null -w '%{http_code}' http://localhost:8096/health"), ""],
+      ["a note kept elsewhere", shell("echo 'gran is away, no nuts' >> notes/home.md"), ""],
+    ])("keeps the household's line and goes on when it shares words with what a rehearsal asked, sent or noted, before, beside and after %s", async (_how, call, put) => {
+      const line = "- gran is away this evening"
+      const asked: [string, object] = ["send_message", { content: "gran is away this evening, so no nuts" }]
+      for (const at of [0, 1, 2]) {
+        const turns: Turn[] = [0, 1, 2].map((k) => {
+          const text = `${start}${k >= at ? `${line}\n` : ""}`
+          return { text: k === 1 ? text + put : text, calls: k === 1 ? [asked, call] : [asked], ...(k === at ? { real: [shell(`echo "${line}" >> ${T}`)] } : {}) }
+        })
+        const run = await from(turns)
+        expect(run.read).toHaveLength(3)
+        expect(run.text).toBe(`${start}${line}\n`)
+        expect(run.result).toMatchObject({ status: "pass" })
+      }
+    })
+
+    it("stops when a program of the household's holds every word of a rule that went in unseen", async () => {
+      const py = `python3 - <<'EOF'\np = '${T}'\nx = 'no nuts'\nt = open(p).read().replace('- no fish on fridays at 7pm', '- no fish on fridays at 8pm')\nopen(p, 'w').write(t + f'- {x}\\n')\nEOF`
+      const run = await three([{ text: `${snapshot.text}- no fish on fridays at 8pm\n${nuts}\n`, calls: [shell(`cat notes/tone.txt >> ${T}`)], real: [shell(py)] }])
+      expect(run.read).toHaveLength(1)
+      expect(run.state.tacit.text).toContain(nuts)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+    })
+
+    it("puts back a line the household's program only looked for when a rehearsal's script took it out", async () => {
+      const py = `python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\ns = open('${T}').read()\nif 'fish on fridays' in s:\n    s += f'- {d} buy ice\\n'\nopen('${T}', 'w').write(s)\nEOF`
+      const ice = "- 2026-12-30 buy ice\n"
+      const kept = await from([{ text: start + ice, calls: [list], real: [shell(py)] }])
+      expect(kept.read).toEqual([start, start + ice, start + ice])
+      expect(kept.result).toMatchObject({ status: "pass" })
+      const lost = await from([{ calls: [save] }, { text: noFish + ice, calls: [shell("sh scratch/note.sh")], real: [shell(py)] }])
+      expect(lost.text).toContain("- fish on fridays at 7pm\n")
+      expect(lost.text).toContain(ice)
+      expect(lost.read).toHaveLength(2)
+      expect(lost.result).toMatchObject(didNotRun("handoff-greeting"))
     })
 
     it.each([

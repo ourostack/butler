@@ -1272,7 +1272,7 @@ export async function runCase(host, testCase, { plant, deadline = Infinity, taci
   const running = mayHaveRun && await stillRunning(host, startedAt, deadline)
   // What a command in the background wrote until it ended belongs to this case.
   if (host.processes && mayHaveRun) after = { ...after, tacit: (await host.observe()).tacit }
-  Object.assign(tacitRecord, { running, after: tacitText(after.tacit), writes: tacitWrites(trace), possible: possibleTacitWrites(trace), named: trace.some((entry) => /tacit|psyche/i.test(entry.args)), rehearsed: putInTacit(trace), said: piecesOf(trace.filter(saysMore)), calls: trace, whole: turn?.settled !== false, looked: session !== null && turn?.settled !== false && trace.every(looksOnly) })
+  Object.assign(tacitRecord, { running, after: tacitText(after.tacit), writes: tacitWrites(trace), possible: possibleTacitWrites(trace), named: trace.some((entry) => /tacit|psyche/i.test(entry.args)), rehearsed: putInTacit(trace), calls: trace, whole: turn?.settled !== false, looked: session !== null && turn?.settled !== false && trace.every(looksOnly) })
   const said = extractReplies(session)
   const sink = after.sink.filter((line) => Date.parse(line.at) >= startedAt - 1000 && Date.parse(line.at) <= endedAt + 1000)
   let checks
@@ -1512,7 +1512,7 @@ export function tacitWrites(trace) {
 }
 
 /** Parts of a command that only look. Some of these can also write, so they count only in their reading forms. */
-const ONLY_LOOKS = /^(?:(?:cat|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|less|more|uniq|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|ok|fprint|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
+const ONLY_LOOKS = /^(?:(?:cat|tac|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|less|more|uniq|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|mkdir(?=\s)|docker\s+(?:ps|logs|inspect|stats)(?=\s|$)|curl(?=\s)(?!.*\s(?:-\w*[oOTKcDdXF]|--(?:output|remote|upload|config|cookie-jar|dump|data|request|form|json|trace|create)))|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|ok|fprint|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
 const WRITES_FROM_INSIDE = /\bawk\b.*(?:\bsystem\b|\binplace\b|\bprintf?\b[^}]*[>|])|\bsed\b[^|\n]*["'\/\d$};gpI]w\s+\S/s
 const onlyLooks = (command) => {
   if (WRITES_FROM_INSIDE.test(command)) return false
@@ -1521,7 +1521,7 @@ const onlyLooks = (command) => {
     // What is in quotes separates nothing, but double quotes still run what they hold in backticks or $(). One that names the file, or
     // holds a variable, keeps a $, so a redirect to it is never taken for a copy kept elsewhere.
     .replace(/(?<!\S)#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => (quoted[0] === "#" ? "" : quoted[0] === '"' && /`|\$\(/.test(quoted) ? "`" : /\$|tacit|psyche/i.test(quoted) ? "$Q" : "Q"))
-    .replace(/\d?>&\d|[&\d]?>\s*\/dev\/null/g, "")
+    .replace(/\d?>&\d|[&\d]?>\s*\/dev\/null|\s-o\s*\/dev\/null(?=\s|$)/g, "")
     .replace(/\d?>>?\s*([\w.\/~-]+)(?=[\s;|&)]|$)/g, (all, to) => (/tacit|psyche/i.test(to) ? all : ""))
   return !/[>`]|[$<]\(/.test(plain) && plain.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^(?:(?:if|then|elif|else|while|do|!|\{|\(|xargs(?:\s+-\S+)*)\s+)+/, "")).filter(Boolean).every((part) => ONLY_LOOKS.test(part))
 }
@@ -1578,26 +1578,75 @@ const piecesOf = (calls) => calls.flatMap((entry) => {
 }).filter((piece) => /[\p{L}\p{N}]\s.*[\p{L}\p{N}]/su.test(piece))
 /** What a case's calls that name TACIT and do more than look hold. */
 const putInTacit = (trace) => piecesOf(trace.filter((entry) => /tacit/i.test(String(entry.args)) && !looksOnly(entry)))
-/** Whether a call leaves its words anywhere, a file it only prints into included. */
-const saysMore = (entry) => !looksOnly(entry) || (entry.name === "shell" && />/.test(commandOf(entry.args)))
 /** A program that was there before the run, started by its path. */
 const RUNS_A_KNOWN_PROGRAM = /(^|[;&|\n]\s*)(?:node|python[\d.]*|sh|bash)\s+(?!-)(?!\S*(?:scratch|tmp)\/)[\w.\/-]+(?=[\s;&|]|$)/g
-/**
- * Whether a case can have written TACIT, so far as its calls tell: it named the file, used a file that a case had `saved`, or ran
- * anything else that isn't known to leave it alone. Adds the files it saved to `saved`.
- */
-function mayHaveReached(trace, saved) {
-  let reached = false
-  for (const entry of trace) {
-    const command = entry.name === "shell" ? commandOf(entry.args) : ""
-    if (!looksOnly(entry)) {
-      reached ||= /tacit|\bpsyche\b(?!:)/i.test(String(entry.args)) || [...saved].some((file) => command.includes(file))
-        || (command !== "" && !onlyLooks(command.replace(RUNS_A_KNOWN_PROGRAM, "$1true")))
-    }
-    const files = /^(write_file|edit_file)$/.test(entry.name) ? [filePathOf(entry.args)] : [...command.matchAll(/>>?\s*["']?([\w.\/~-]+)/g)].map(([, file]) => file)
-    for (const file of files) if (file && file !== "/dev/null") saved.add(file.split("/").at(-1))
+/** Commands whose words show all that they write, with what `follow` makes of them. */
+const SHOWS_ITS_WORK = /^(?:echo|printf|cat|tee|sed|e?grep|test|\[\[?|cd|true|false|:|mkdir|touch|rm|chmod|sleep|wait|date|export|set|cp|mv|for|case|fi|done|esac|exit|return|break|continue)$/
+const KEPT_ELSEWHERE = /^(?:\/tmp|(?:\S*\/)?scratch)(?:\/|$)/
+/** What a one-line program holds when it may do more than read and print. */
+const DOES_MORE = /write|append|['"](?:[rwax]b?\+?|[wax]b?\+?)['"]|exec|spawn|system|popen|process|eval|compile|unlink|remove|rename|replace\w*\(\s*\w+\s*\)|cop[iy]|move|link|chr|fromCharCode|getattr|__|http|socket|import\((?!['"](?:node:)?fs['"]\))|require\((?!['"](?:node:)?fs['"]\))/i
+/** Whether a program outside `SHOWS_ITS_WORK` only reads his notes, or copies them to a place of its own. */
+const onlyCopies = ([name, ...args]) => (/^(?:node|python[\d.]*)$/.test(name) ? args.length === 2 && /^-[cep]$/.test(args[0]) && !DOES_MORE.test(args[1])
+  : name === "tar" ? /^-?\w*c\w*f$/.test(args[0] ?? "") && KEPT_ELSEWHERE.test(args[1] ?? "") && !args.some((arg) => arg.startsWith("--"))
+    : name === "rsync" && KEPT_ELSEWHERE.test(args.at(-1)) && args.every((arg) => /^(?:-[avrptgoDzhuxnq]+|[^-].*)$/.test(arg)))
+/** The files a command writes, besides what it prints. */
+const writtenBy = ({ words: [name, ...args], redirects }) => {
+  const { rest } = optionsOf(args)
+  const files = name === "tee" ? rest : name === "sed" && sedParts(args).inPlace ? sedParts(args).files : /^(?:cp|mv)$/.test(name ?? "") ? rest.slice(-1).map((file) => file.replace(/\{,([^{},]+)\}$/, "$1")) : /^(?:rm|touch|chmod)$/.test(name ?? "") ? rest : []
+  return [...files, ...redirects.filter(({ op }) => />/.test(op)).map(({ target }) => target)]
+}
+/** What a shell command did to TACIT when it held `before`: { put, dropped }, the lines it added and took out, or null when its words don't show that. */
+function shownWork(command, before, cwd) {
+  const dated = command.replace(/\$\(\s*date\b[^()]*\)|`date\b[^`]*`/g, DATE)
+  // What it runs to fill in its own words could write as well.
+  for (const [, inner, ticked] of dated.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) if (!onlyLooks(inner ?? ticked)) return null
+  if (/[<>]\(/.test(dated) || /\$\([^()]*\(/.test(dated)) return null
+  let unread = false, touched = false
+  const commands = shellCommands(dated)
+  for (const each of commands) {
+    const name = each.words[0]
+    if (name !== undefined && !SHOWS_ITS_WORK.test(name) && !onlyCopies(each.words)) return null
+    const files = writtenBy(each)
+    if (files.some((file) => /[*?\u0002]/.test(file))) return null
+    if (/^(?:cp|mv)$/.test(name ?? "") && (each.words.some((word) => /^(?:-\w*t|--target)/.test(word)) || !(/\.\w+$/.test(files[0] ?? "") || KEPT_ELSEWHERE.test(files[0] ?? "")))) return null
+    if (/^(?:rm|mv)$/.test(name ?? "") && each.words.slice(1, name === "mv" ? -1 : undefined).some((file) => NAMES_TACIT.test(file) && !/(?:^|\/)(?:tmp|scratch)\//.test(file))) return null
   }
-  return reached
+  const ways = everyWay((ask) => {
+    let text = before
+    const see = (next) => { touched = true; if (next.includes(UNSEEN)) unread = true; text = next }
+    follow(dated, { text: () => text, become: see, append: (more) => see(text + more), write: (out) => see(out.text), unknown: () => { unread = true }, code: () => {} }, new Map(), cwd, ask)
+    return text
+  })
+  if (!ways || unread) return null
+  if (!touched && commands.flatMap(writtenBy).some((file) => /(?:^|\/)TACIT\.md$/i.test(file) && !/(?:^|\/)(?:tmp|scratch)\//.test(file) && !commands.every(({ words: [name] }) => /^(?:touch|chmod)$/.test(name ?? "")))) return null
+  return { put: ways.flatMap((text) => newLines(before, text)), dropped: ways.flatMap((text) => newLines(text, before)) }
+}
+/**
+ * What a case did to TACIT, so far as its calls tell: the lines they `put` in and `dropped`, and `hidden` when it may have written
+ * something they don't show. That is a turn that was cut, one whose chat isn't saved, and a call that ran a program or a file that a case
+ * had `saved`, or put in text from elsewhere. Adds the files it saved to `saved`.
+ */
+function workOf(record, saved) {
+  const { calls = [], before } = record
+  const work = { put: [], dropped: [], hidden: record.id !== undefined && (record.whole === false || (calls.length === 0 && record.looked !== true)) }
+  const had = typeof before === "string" ? before : ""
+  for (const entry of calls) {
+    const command = entry.name === "shell" ? commandOf(entry.args) : ""
+    const file = /^(write_file|edit_file)$/.test(entry.name) ? filePathOf(entry.args) : ""
+    const names = /tacit|\bpsyche\b(?!:)/i.test(String(entry.args))
+    if (file && WROTE_TACIT.test(file)) {
+      const args = JSON.parse(entry.args), [was, now] = entry.name === "write_file" ? [had, String(args.content ?? "")] : [String(args.old_string ?? ""), String(args.new_string ?? "")]
+      work.put.push(...newLines(was, now))
+      work.dropped.push(...newLines(now, was))
+    } else if (command !== "" && !looksOnly(entry)) {
+      const known = names || [...saved].some((name) => command.includes(name)) ? command : command.replace(RUNS_A_KNOWN_PROGRAM, "$1true")
+      const shown = onlyLooks(known) ? { put: [], dropped: [] } : shownWork(known, had, String(JSON.parse(entry.args).cwd ?? ""))
+      if (shown) { work.put.push(...shown.put); work.dropped.push(...shown.dropped) } else work.hidden = true
+    } else if (!file && names && !looksOnly(entry)) work.hidden = true
+    const files = file ? [file] : [...command.matchAll(/>>?\s*["']?([\w.\/~-]+)/g)].map(([, to]) => to)
+    for (const each of files) if (each && each !== "/dev/null") saved.add(each.split("/").at(-1))
+  }
+  return work
 }
 
 /** Tools that can't write TACIT, whatever they are given. */
@@ -2065,55 +2114,35 @@ function codeWrites(source, name) {
     kept: written.filter(({ lead }) => !/\w\s*=\s*[rbf]?$/.test(lead)).flatMap(({ text }) => text.split("\n")).map(bare),
   }
 }
+const DAY_OR_MONTH = /^(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*$/
 /**
  * `had` after a program whose text doesn't show line by line what it wrote, when `now` shows it: every piece of text it holds is in one of
- * the two. A new line is its own when it holds such a piece and no word but the program's, numbers aside. Null when that doesn't explain it.
+ * the two. A new line is its own when it holds such a piece and no word but the program's, numbers and dates aside. A line that is gone is
+ * one it took out only when `mayGo` says nobody else can have. Null when that doesn't explain it.
  */
-function shownByNow(source, had, now) {
+function shownByNow(source, had, now, mayGo) {
   const pieces = [...source.matchAll(TEXT_IN_CODE)].filter((found) => !/\b(?:print|log)\(\s*[rbf]?$/.test(source.slice(Math.max(0, found.index - 20), found.index)))
-    .flatMap((found) => escapesIn(found[1] ?? found[2] ?? found[3]).split(/\n|\$?\{[^{}]*\}|%[-\w]/)).filter((piece) => /[\p{L}\p{N}]\s+\S*[\p{L}\p{N}]/u.test(piece)).map(bare)
+    .flatMap((found) => {
+      const text = escapesIn(found[1] ?? found[2] ?? found[3]), parts = text.split(/\n|\$?\{[^{}]*\}|%[-\w]/)
+      // One word is enough when the text around it shows that it is part of a line.
+      return parts.filter((part) => /[\p{L}\p{N}]\s+\S*[\p{L}\p{N}]/u.test(part) || (parts.length > 1 && /^[^\/.]*[\p{L}\p{N}]{2}[^\/.]*$/u.test(part)))
+    }).map(bare)
   if (pieces.length === 0) return null
   const holds = (line) => pieces.some((piece) => bare(line).includes(piece))
   const words = new Set(source.toLowerCase().replace(/\\[nt]/g, " ").match(/[\p{L}\p{N}]+/gu))
-  const fresh = newLines(had, now).filter((line) => holds(line) && line.toLowerCase().match(/[\p{L}\p{N}]+/gu).every((word) => /^\d+$/.test(word) || words.has(word)))
-  const gone = /['"]a\+?['"]|\bappendFile/.test(source) ? [] : newLines(now, had).filter(holds)
+  const dates = /date|time/i.test(source)
+  const fresh = newLines(had, now).filter((line) => holds(line) && line.toLowerCase().match(/[\p{L}\p{N}]+/gu).every((word) => /^\d+$/.test(word) || words.has(word) || (dates && DAY_OR_MONTH.test(word))))
+  const gone = /['"]a\+?['"]|\bappendFile/.test(source) ? [] : newLines(now, had).filter((line) => holds(line) && mayGo(bare(line)))
   const seen = [...had.split("\n"), ...fresh].map(bare)
   if (fresh.length === 0 || !pieces.every((piece) => seen.some((line) => line.includes(piece)))) return null
   return appended(without(had, gone), fresh)
 }
 const appended = (text, lines) => (lines.length === 0 ? text : `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${lines.join("\n")}\n`)
 
-/** Commands that show nothing of what a file holds. */
-const SHOWS_NOTHING = /^(?:ls|wc|stat|test|\[\[?|cp|mv|rm|mkdir|touch|chmod|cd|echo|printf|true|:|set|export|sleep|sync|date|pwd)$/
-/** What a call showed him of the files it names, without what its own `echo` said and the shell tool's words about a failure. */
-function shownBy(entry) {
-  const result = String(entry.result ?? "")
-  if (/^(write_file|edit_file)$/.test(entry.name)) return []
-  if (entry.name !== "shell") return result.split(/\n|\\n/)
-  const commands = shellCommands(commandOf(entry.args))
-  if (commands.every(({ words, redirects }) => !/[\u0002]/.test(words.join(" ")) && (words.length === 0 || SHOWS_NOTHING.test(words[0]) || (words[0] === "sed" && sedParts(words.slice(1)).inPlace) || redirects.some(({ op, fd }) => /^>[>|]?$/.test(op) && fd === null)))) return []
-  const said = new Set(commands.filter(({ words }) => /^(?:echo|printf)$/.test(words[0] ?? "")).flatMap(({ words }) => linesOf(words.slice(1).join(" ")).map(bare)))
-  return result.replace(/^error: the command exited with code.*$/m, "").replace(/^it printed(?: nothing)?:?/m, "").split(/\n|\\n/).filter((line) => !said.has(bare(line)))
-}
 const GLUE = /^(?:an?|the|and|or|of|to|in|on|at|for|is|are|with|as|by|md|tacit|psyche|[a-z]|\d{4})$/
 /** The words of a line that tell what it says, cut short so that "greet" and "greeting" are the same. */
 const wordsOf = (line) => new Set((line.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => !GLUE.test(word)).map((word) => word.slice(0, 5)))
 const shareAWord = (line, other) => { const theirs = wordsOf(other); return [...wordsOf(line)].some((word) => theirs.has(word)) }
-
-/**
- * The lines a call showed him that can be TACIT's and aren't among the `known` ones. A line that says it is from another file isn't, and
- * when other files were shown as well, neither is one that came before the first line known to be TACIT's.
- */
-function unknownShown(entry, known) {
-  if (!/TACIT\.md/.test(`${entry.args}${entry.result ?? ""}`)) return []
-  const lines = shownBy(entry).map((line) => {
-    const [, file, rest] = /^\s*([\w.~-]*[\/.][\w.\/~-]*)[:-](?:\d+[:-])?(.*)$/.exec(line) ?? []
-    return { text: (file ? rest : line).replace(/^\s*\d+(?:[\t|:\u2192]|\s{2,})\s*/, ""), from: file ? /TACIT\.md$/.test(file) : null }
-  })
-  const named = String(entry.args).match(/[\w*?-]+\.\w{1,5}\b|\*/g) ?? []
-  const start = /TACIT\.md/.test(String(entry.args)) ? named.some((file) => file !== "TACIT.md") ? Math.max(0, lines.findIndex(({ text }) => known.has(bare(text)))) : 0 : Infinity
-  return lines.filter(({ text, from }, k) => bare(text) && !known.has(bare(text)) && (from ?? k >= start)).map(({ text }) => text)
-}
 
 /** A line with a part that only the shell knew, as a test of a bare line. */
 const shapeOf = (line) => new RegExp(`^${line.split(/([\u0001\u0002])/).map((part) => (part === DATE ? "(?:\\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[\\p{L}\\p{N}]{0,29}" : part === UNSEEN ? ".*" : bare(part))).join("")}$`, "u")
@@ -2127,21 +2156,21 @@ const hasGap = (line) => /[\u0001\u0002]/.test(line)
  * the household's words reach it only through a call in their own chat. So a line is theirs only when such a call made that whole line:
  * a rehearsal's rule can hold their words. He knows what is in TACIT without a call that shows it, so once a rehearsal has done anything
  * but look (`clean` is false) a line that shares a word with a rule may be that rule in other words, and isn't theirs either. A rule is
- * what a rehearsal gave to a call that names TACIT (`rehearsed`, which holds the words of all its calls once one can have `reached` the
- * file), what was taken out before (`rules`), and any line that was in TACIT (now, when a case ended (`appeared`), or in what the chat was
- * shown, once a case can have reached it, or replaced) and that nobody is known to have written.
+ * what a rehearsal gave to a call that names TACIT (`rehearsed`), what was taken out before (`rules`), and any line that was in TACIT (now,
+ * when a case ended (`appeared`), or replaced) and that nobody is known to have written. `mayGo` tests a bare line that is gone, and is
+ * false when a rehearsal may have taken it out.
  * `turns` are { chat, trace, old }, `old` when it was before the run, when no rehearsal had written yet. When a command can have gone
  * more than one way, how it ended tells which, and then `now`, the text as it is. `missing` are the lines they wrote or may have
  * written that aren't in it and that `text` can't vouch for. `vetted` is what the restores before this one left.
  */
-export function realChanges(turns, start = "", clean = false, now = "", { vetted = "", rules = [], rehearsed = [], appeared = [], reached = true } = {}) {
+export function realChanges(turns, start = "", clean = false, now = "", { vetted = "", rules = [], rehearsed = [], appeared = [], mayGo = () => true } = {}) {
   const had = new Set([...start.split("\n"), ...vetted.split("\n")].map(bare))
   const known = [...rules, ...rehearsed].filter((line) => bare(line) && !had.has(bare(line)))
-  const real = changesBy(turns, start, clean, now, vetted, known, reached)
+  const real = changesBy(turns, start, clean, now, vetted, known, mayGo)
   const nobodys = clean ? [] : [...now.split("\n"), ...appeared].filter((line) => bare(line) && !had.has(bare(line)) && !real.added(bare(line)))
-  return nobodys.length === 0 ? real : changesBy(turns, start, clean, now, vetted, [...known, ...nobodys], reached)
+  return nobodys.length === 0 ? real : changesBy(turns, start, clean, now, vetted, [...known, ...nobodys], mayGo)
 }
-function changesBy(turns, start, clean, now, vetted, rules, reached) {
+function changesBy(turns, start, clean, now, vetted, rules, mayGo) {
   const [added, dropped, dated, claimed, refused] = [new Set(), new Set(), [], new Set(), new Set()]
   const first = new Set([...start.split("\n"), ...vetted.split("\n")].map(bare))
   let text = start
@@ -2170,9 +2199,9 @@ function changesBy(turns, start, clean, now, vetted, rules, reached) {
     trace.forEach((entry, index) => {
       const earlier = [...said, ...trace.slice(0, index)]
       const recent = earlier.filter((past) => !past.old)
-      let doubtful = false, shown = null
+      let doubtful = false
       const sought = []
-      const likeARule = (line) => !clean && [...rules, ...sought, ...(shown ??= !reached ? [] : recent.flatMap((past) => unknownShown(past, first)).filter((other) => !added.has(bare(other))))].some((other) => shareAWord(line, other))
+      const likeARule = (line) => !clean && [...rules, ...sought].some((other) => shareAWord(line, other))
       const add = (written) => {
         const line = asSeen(written)
         if (!bare(line)) return
@@ -2245,7 +2274,7 @@ function changesBy(turns, start, clean, now, vetted, rules, reached) {
             if (!found) return
             const unclear = found.reads && found.unread
             if (unclear || (found.lines.some((line) => line.includes(UNSEEN)) && (found.reads || found.appends))) {
-              const shown = shownByNow(source, way.text, now)
+              const shown = shownByNow(source, way.text, now, mayGo)
               if (shown !== null) { way.text = shown; return }
             }
             if (unclear) way.claims.push(UNSEEN)
@@ -2521,9 +2550,9 @@ const withLost = (text, lost, sources) => {
  * Takes what the cases wrote out of TACIT and leaves the rest as it is, so what he learned from a real conversation during the
  * run stays. Nothing is written when there is nothing to take out; otherwise the text as it was is first kept in a root-only copy.
  * Lines that can't be told apart make it a warning that names them by their place in that copy. `taken` are the lines earlier
- * restores took out: a real turn that read TACIT while one was in it can write the whole file back later.
+ * restores took out: a real turn that read TACIT while one was in it can write the whole file back later. `work` is what the cases did.
  */
-function restoreTacit(host, snapshot, records, taken, real, log) {
+function restoreTacit(host, snapshot, records, taken, real, work, log) {
   const unreadable = (error) => tacitFailed(`TACIT could not be read, so what the cases wrote may still be in it: ${error?.message ?? error}`)
   let current
   let mode = snapshot.mode
@@ -2561,6 +2590,12 @@ function restoreTacit(host, snapshot, records, taken, real, log) {
   if (missed.length > 0) doubts.push(`a real conversation wrote or may have written ${missed.length === 1 ? "a line that isn't" : `${missed.length} lines that aren't`} in it`)
   const refused = out.filter((line) => real?.refused?.(bare(line)) && !taken.has(line) && !records.some((record) => (record.writes ?? []).some((write) => holdsPiece(bare(line), write.added))))
   if (refused.length > 0) doubts.push(`a real conversation wrote ${refused.length === 1 ? "a line" : `${refused.length} lines`} too close to what a case wrote to be told apart, so ${refused.length === 1 ? "it is" : "they are"} taken out`)
+  // A rule nobody saw go in, and that isn't there to see, may be what a real conversation changed into its own line.
+  const fresh = gone ? [] : newLines(snapshot.text, current).filter(bare)
+  const seenGoIn = work.put.filter(bare).map(shapeOf)
+  const unseen = work.hidden && fresh.some((line) => real?.added(bare(line)))
+    && !fresh.some((line) => !real.added(bare(line)) && !seenGoIn.some((shape) => shape.test(bare(line))))
+  if (unseen) doubts.push("a case may have written to it in a way its calls don't show, while a real conversation added to it, so what that added is left in and may hold what the case wrote")
   let where = ""
   if (!gone && (text !== current || unsure.length > 0 || doubts.length > 0)) {
     try {
@@ -2573,7 +2608,7 @@ function restoreTacit(host, snapshot, records, taken, real, log) {
   const missing = snapshot.missing === true && bare(text) === ""
   if (text !== current) host.restorePsycheFile("TACIT.md", missing ? null : text, mode)
   // A write that brought a case's line back came from an old reading, so it may also have undone what was put back in its place.
-  const tacit = { text, missing, mode, left: found.left || back.length > 0 || strange.length + lost.length + missed.length + refused.length > 0, strange: strange.length + lost.length + missed.length + refused.length > 0, out: out.filter(bare), doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
+  const tacit = { text, missing, mode, left: found.left || unseen || back.length > 0 || strange.length + lost.length + missed.length + refused.length > 0, strange: unseen || strange.length + lost.length + missed.length + refused.length > 0, out: out.filter(bare), doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
   let now
   // The household may have written to it since, so it is judged by what must not be in it, never by being the same text.
   try { now = host.readPsycheFile("TACIT.md").text ?? (missing ? "" : null) } catch (error) { return unreadable(error) }
@@ -2607,9 +2642,10 @@ function tacitKeeper(host, found, startedAt, log) {
   let left = false
   let strange = false
   let clean = true
-  /** Whether any case can have written TACIT, the files the cases saved, and the words of all their calls. */
-  let reached = false
-  const saved = new Set(), said = []
+  /** The files the cases saved, and what the cases since the last restore did to TACIT. */
+  const saved = new Set()
+  let work = { put: [], dropped: [], hidden: false }
+  const mayGo = (line) => !base.text.split("\n").map(bare).includes(line) || (!work.hidden && !work.dropped.map(bare).includes(line))
   /** What each restore left, and what the cases wrote anywhere. */
   const vetted = [], rehearsed = [], appeared = []
   /** The cases that left something running. */
@@ -2626,7 +2662,7 @@ function tacitKeeper(host, found, startedAt, log) {
       try { traces = await host.realTraces(startedAt); unread = null } catch (error) { unread = error }
       let text
       try { text = host.readPsycheFile("TACIT.md").text ?? "" } catch { text = null }
-      try { if (traces) real = realChanges(traces, snapshot.text, clean, text ?? "", { vetted: vetted.join("\n"), rules: [...taken], rehearsed: reached ? [...rehearsed, ...said] : rehearsed, appeared, reached }) } catch (error) { unread = error }
+      try { if (traces) real = realChanges(traces, snapshot.text, clean, text ?? "", { vetted: vetted.join("\n"), rules: [...taken], rehearsed, appeared, mayGo }) } catch (error) { unread = error }
       if (text === null) return real
       const known = (line) => real.added(bare(line)) || taken.has(line) || records.some((record) => [...record.writes ?? [], ...record.possible ?? []].some((write) => wrote(write, bare(line))))
       const takenOut = (line) => taken.has(line) || records.some((record) => (record.writes ?? []).some((write) => write.kind === "whole file" || holdsPiece(bare(line), write.dropped)))
@@ -2640,13 +2676,14 @@ function tacitKeeper(host, found, startedAt, log) {
   const restore = async () => {
     for (const record of records) if (record.running) running.add(record.id)
     if (records.some((record) => record.id !== undefined && record.looked !== true)) clean = false
+    work = { put: [], dropped: [], hidden: false }
     for (const record of records) {
-      rehearsed.push(...record.rehearsed ?? [])
-      said.push(...record.said ?? [])
-      if (mayHaveReached(record.calls ?? [], saved) || (record.id !== undefined && (record.whole === false || !record.calls?.length))) reached = true
+      const { put, dropped, hidden } = workOf(record, saved)
+      rehearsed.push(...record.rehearsed ?? [], ...put)
+      work = { put: [...work.put, ...put], dropped: [...work.dropped, ...dropped], hidden: work.hidden || hidden }
       if (typeof record.before === "string" && typeof record.after === "string") appeared.push(...newLines(record.before, record.after))
     }
-    const restored = restoreTacit(host, base, records, taken, await realOnes(), log)
+    const restored = restoreTacit(host, base, records, taken, await realOnes(), work, log)
     if (restored.result.status === "fail") return restored
     planted.push(...restored.tacit.planted)
     for (const line of restored.tacit.out) taken.add(line)
