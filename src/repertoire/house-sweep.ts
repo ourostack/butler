@@ -324,6 +324,8 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const firstId = Math.min(...rows.map((row) => num(row.id)!))
     const release = clip(text(item.title), 80)
     const refs = { service, queueId: firstId }
+    const extra = rows.every((row) => row.seasonNumber === EXTRAS_SEASON)
+    const called = extra ? `an extra for ${name}` : name
     if (importBlocked) {
       const id = `imports:${service}:${firstId}`
       if (subjectId === null) {
@@ -331,18 +333,19 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
         continue
       }
       const shelf = shelfOf(rows, service, onShelf)
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`) })
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${called} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`) })
       continue
     }
     const id = `downloads:${service}:${firstId}`
-    // Sonarr's new search is for the whole show, so after a stuck extra it would fetch other extras.
-    const extra = rows.every((row) => row.seasonNumber === EXTRAS_SEASON)
+    // Nobody waits for an extra, so one is cleared once it is given up on and says nothing before. Sonarr's new search is for
+    // the whole show, so it would fetch other extras.
+    if (extra && nowMs - Date.parse(since) <= STALL_FIX_DAYS * DAY_MS) continue
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
     const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId], ...(extra ? { research: false } : {}) }, note: `blocklists the dead release and ${extra ? "doesn't search again" : "searches again"}; never pass go_ahead${LOOK_AGAIN}` }
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
-      summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
+      summary: `the download of ${called} is stuck at ${percent}% (${release}): ${problem}`,
     })
   }
   const [app, kind] = service === "sonarr" ? ["Sonarr", "show"] : ["Radarr", "film"]

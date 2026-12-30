@@ -527,9 +527,12 @@ describe("runHouseSweep queue findings", () => {
     }
     const extra = [stuck(1, 0)]
     const pack = [stuck(1, 0), stuck(2, 1)]
-    expect(await fixes(extra, -DAY)).toEqual({ "downloads:sonarr:1": { service_id: 1 }, "missing:sonarr:1": { service_id: 1 } })
+    expect(await fixes(extra, -DAY)).toEqual({ "missing:sonarr:1": { service_id: 1 } })
     expect(await fixes(extra, -8 * DAY)).toEqual({ "downloads:sonarr:1": { kind: "series", service_id: 1, queue_ids: [1], research: false }, "missing:sonarr:1": { service_id: 1 } })
+    expect((await sweep({}, { sonarr: { queue: extra } })).findings[0]!.summary).toMatch(/^the download of an extra for The Kite Show is stuck/)
     expect(await fixes(pack, -DAY)).toEqual({ "downloads:sonarr:1": { service_id: 1 } })
+    expect((await sweep({}, { sonarr: { queue: pack } })).findings[0]!.summary).toMatch(/^the download of The Kite Show is stuck/)
+    expect((await sweep({}, { sonarr: { queue: [{ ...extra[0], sizeleft: 0, trackedDownloadState: "importBlocked" }] } })).findings[0]!.summary).toMatch(/^an extra for The Kite Show is downloaded but could not be added/)
     expect(await fixes(pack, -8 * DAY)).toEqual({ "downloads:sonarr:1": { kind: "series", service_id: 1, queue_ids: [1] } })
   })
   it("reports unreadable and credential-less sources without throwing", async () => {

@@ -1381,6 +1381,320 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(posts).toHaveLength(4)
     })
 
+    describe("a title requested without its id", () => {
+      const film = (id: number, title: string, year: number | null, more = {}) => ({ id, mediaType: "movie", title, releaseDate: year ? `${year}-05-01` : "", ...more })
+      const show = (id: number, name: string, year: number, more = {}) => ({ id, mediaType: "tv", name, firstAirDate: `${year}-05-01`, ...more })
+      const documentary = film(1, "Ada Quill: Becoming an Icon 1942–1984", 2017)
+      const sand2021 = film(2, "Sand", 2021), sand1984 = film(3, "Sand", 1984)
+      let answers: Record<string, any[] | number>, asked: string[], posts: any[], requested: number[], made: any
+      beforeEach(() => {
+        [answers, asked, posts, requested, made] = [{}, [], [], [], { id: 12, status: 2, media: {} }]
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+            posts.push(JSON.parse(init.body))
+            return json(made)
+          }
+          if (url.startsWith("http://seerr/api/v1/search?")) {
+            const query = /[?&]query=([^&]*)/.exec(url)![1]!
+            asked.push(decodeURIComponent(query))
+            const found = answers[asked.at(-1)!] ?? []
+            return typeof found === "number" ? { ok: false, status: found, text: async () => "no" } : json({ results: found })
+          }
+          const id = Number(/^http:\/\/seerr\/api\/v1\/(?:movie|tv)\/(\d+)$/.exec(url)?.[1])
+          if (id) return json(requested.includes(id) ? { mediaInfo: { requests: [{ id: 9, status: 2 }] } } : {})
+          return base(url, init)
+        })
+      })
+      const goes = async (args: any, id: number) => {
+        posts = []
+        expect(await mod.mediaRequest(args)).toMatchObject({ resolved: true, tmdb_id: id, approval_state: "approved" })
+        expect(posts.map((p) => p.mediaId)).toEqual([id])
+      }
+      const asks = async (args: any, ids: number[]) => {
+        posts = []
+        const out = await mod.mediaRequest(args)
+        expect(out).toMatchObject({ resolved: false, reason: "which_title", human_action_required: true, human_action_reason: expect.stringContaining("Nothing was requested.") })
+        expect(out.candidates.map((c: any) => c.tmdb_id)).toEqual(ids)
+        expect(posts).toEqual([])
+        return out
+      }
+
+      it("requests the one of that name and year, not the first thing found", async () => {
+        answers = { "Sand (1984)": [documentary], "Sand 1984": [documentary], Sand: [sand2021, sand1984] }
+        for (const args of [{ title: "Sand (1984)", kind: "movie" }, { title: "Sand (1984)" }, { title: "Sand 1984" }, { title: "Sand from 1984" }, { title: "Sand (1984 film)" }, { title: "Sand", year: 1984 }, { title: "Sand (1984)", year: 1984 }]) await goes(args, 3)
+        requested = [3]
+        posts = []
+        expect(await mod.mediaRequest({ title: "Sand (1984)", kind: "movie" })).toMatchObject({ resolved: true, tmdb_id: 3, approval_state: "already_requested", duplicate_of: "jellyseerr:9" })
+        expect(posts).toEqual([])
+      })
+
+      it("asks when what turns up is called something else, or is from another year", async () => {
+        answers = { "Sand (1984)": [documentary], Sand: [documentary, sand2021], "Sannd": [sand2021], "Paper Moth 2": [film(4, "Paper Moth", 2024)] }
+        expect((await asks({ title: "Sand (1984)", kind: "movie" }, [2, 1])).candidates[0]).toEqual({ title: "Sand", year: 2021, kind: "movie", tmdb_id: 2 })
+        await asks({ title: "Sand", year: 1984 }, [2, 1])
+        await asks({ title: "Sand (2021)", year: 1984 }, [2, 1])
+        await asks({ title: "Sannd" }, [2])
+        await asks({ title: "Paper Moth 2" }, [4])
+        expect(await mod.mediaRequest({ title: "Nothing Known (1984)" })).toMatchObject({ resolved: false, reason: "no_tmdb_match" })
+        expect(await mod.mediaRequest({ title: "Sand", kind: "series" })).toMatchObject({ resolved: false, reason: "no_tmdb_match" })
+      })
+
+      it("looks for that year's when the first page doesn't have it", async () => {
+        answers = { Sand: [sand2021], "Sand year:1984": [sand1984] }
+        await goes({ title: "Sand (1984)" }, 3)
+        await goes({ title: "Sand", year: 1984 }, 3)
+        asked = []
+        await goes({ title: "Sand" }, 2)
+        expect(asked).toEqual(["Sand"])
+      })
+
+      it("tells a name with a year in it from a name and its year", async () => {
+        const hero = film(5, "Marsh Heron", 2017), sequel = film(6, "Marsh Heron 1984", 2020)
+        answers = { "Marsh Heron 1984": [sequel], "Marsh Heron": [hero, sequel] }
+        for (const args of [{ title: "Marsh Heron 1984" }, { title: "Marsh Heron 1984 (2020)" }, { title: "Marsh Heron 1984", year: 2020 }]) await goes(args, 6)
+        await asks({ title: "Marsh Heron (1984)" }, [5, 6])
+        answers["Marsh Heron"] = [hero, sequel, film(7, "Marsh Heron", 1984)]
+        await goes({ title: "Marsh Heron (1984)" }, 7)
+        expect((await asks({ title: "Marsh Heron 1984" }, [6, 7])).human_action_reason).toContain("can be more than one of these")
+        const place = show(30, "Space: 1999", 1975), early = film(31, "Space", 1999)
+        for (const title of ["Space 1999", "Space: 1999"]) {
+          for (const list of [[place, early], [early, place]]) {
+            answers[title] = list
+            await asks({ title }, [30, 31])
+          }
+          answers[title] = [place]
+          await goes({ title }, 30)
+          answers[title] = [early]
+          await goes({ title }, 31)
+        }
+        answers["Ferry (1999)"] = [show(8, "Ferry (1999)", 2001)]
+        await goes({ title: "Ferry (1999)" }, 8)
+      })
+
+      it("takes a film or a show of that name and year by the kind, or a season", async () => {
+        answers = { "Tin Compass": [film(9, "Tin Compass", 2024), show(9, "Tin Compass", 2024)] }
+        for (const args of [{ title: "Tin Compass" }, { title: "Tin Compass", year: 2024 }, { title: "Tin Compass (2024)" }]) {
+          await goes(args, 9)
+          expect(posts[0]).toMatchObject({ mediaType: "movie" })
+          await goes({ ...args, season_number: 2 }, 9)
+          expect(posts[0]).toEqual({ mediaType: "tv", mediaId: 9, seasons: [2], is4k: false })
+          await goes({ ...args, season_number: 0 }, 9)
+          expect(posts[0]).toEqual({ mediaType: "tv", mediaId: 9, seasons: [0], is4k: false })
+        }
+        for (const title of ["Tin Compass all seasons", "Tin Compass (2024), every season"]) {
+          await goes({ title }, 9)
+          expect(posts[0]).toMatchObject({ mediaType: "tv", seasons: "all" })
+        }
+        answers["Tin Compass"].push(show(10, "Tin Compass", 2024))
+        answers["Tin Compass all seasons"] = [film(11, "Tin Compass All Seasons", 2020)]
+        await asks({ title: "Tin Compass all seasons" }, [11, 9])
+        await goes({ title: "Tin Compass all seasons", kind: "movie" }, 11)
+        answers["Tin Compass"].pop()
+        await goes({ title: "Tin Compass (2024)", kind: "series" }, 9)
+        expect(posts[0]).toMatchObject({ mediaType: "tv" })
+        await goes({ title: "Tin Compass (2024 film)" }, 9)
+        expect(posts[0]).toMatchObject({ mediaType: "movie" })
+        await goes({ title: "Tin Compass", season_number: "" }, 9)
+        expect(posts[0]).toEqual({ mediaType: "movie", mediaId: 9 })
+        await goes({ title: "Tin Compass", season_number: "2" }, 9)
+        expect(posts[0]).toEqual({ mediaType: "tv", mediaId: 9, seasons: [2], is4k: false })
+        await expect(mod.mediaRequest({ title: "Tin Compass", season_number: "two" })).rejects.toMatchObject({ code: "bad_arguments" })
+        expect(await mod.mediaRequest({ title: "Tin Compass", season_number: 2 })).toMatchObject({ kind: "series" })
+        answers = { "Tin Compass": [film(9, "Tin Compass", 2024)] }
+        expect(await mod.mediaRequest({ title: "Tin Compass", season_number: 2 })).toMatchObject({ resolved: false, searched: { kind: "series" }, human_action_reason: expect.stringContaining("among shows") })
+        // The name inside a title with a season is looked for, and only asked about.
+        answers = { "Tin Compass season 2": [show(40, "Compass Hour", 2010)], "Tin Compass": [show(9, "Tin Compass", 2024)] }
+        expect((await asks({ title: "Tin Compass season 2" }, [9, 40])).human_action_reason).toContain("season_number if they named a season")
+        delete answers["Tin Compass season 2"]
+        await asks({ title: "Tin Compass season 2" }, [9])
+        const films = [41, 42, 43, 44, 45].map((id) => film(id, "Tin Compass", 1980 + id))
+        answers = { "Tin Compass season 2": [], "Tin Compass": [...films, show(9, "Tin Compass", 2024)] }
+        expect((await mod.mediaRequest({ title: "Tin Compass season 2" })).candidates[0]).toMatchObject({ tmdb_id: 9, kind: "series" })
+        for (const title of ["Tin Compass season 2", "Tin Compass season two", "Tin Compass S02", "Tin Compass (2024) season 2"]) {
+          await goes({ title, season_number: 2, kind: "series" }, 9)
+          expect(posts[0]).toEqual({ mediaType: "tv", mediaId: 9, seasons: [2], is4k: false })
+          await asks({ title, season_number: 3, kind: "series" }, [9])
+        }
+        await asks({ title: "Tin Compass (2019) season 2", season_number: 2, kind: "series" }, [9])
+        for (const title of ["Tin Compass season 2 (2024)", "Tin Compass 2024 season 2"]) await goes({ title, season_number: 2, kind: "series" }, 9)
+        // A season makes the name no surer than it is without one.
+        const [ofWinter, winter, heron, longHeron] = [show(60, "Winter of 1984", 1990), show(61, "Winter", 1984), show(62, "Marsh Heron", 1984), show(63, "Marsh Heron 1984", 2020)]
+        const second = { season_number: 2, kind: "series" }
+        answers = { "Winter of 1984": [ofWinter], Winter: [winter], "Marsh Heron 1984": [longHeron], "Marsh Heron": [heron], "Space 1999": [show(30, "Space: 1999", 1975)], Space: [show(64, "Space", 1999)] }
+        await goes({ title: "Winter of 1984 season 2", ...second }, 60)
+        await asks({ title: "Marsh Heron 1984 season 2", ...second }, [63, 62])
+        await asks({ title: "Space 1999 season 2", ...second }, [30, 64])
+        for (const title of ["Season 2 of Space 1999", "Season 2: Space 1999", "S02 Space 1999", "S02E03 of Space 1999", "second season of Space 1999", "Space 1999 S02", "Space 1999 second season"]) await asks({ title, ...second }, [30, 64])
+        await asks({ title: "Season 2 of Marsh Heron 1984", ...second }, [63, 62])
+        const only = answers.Space
+        answers.Space = []
+        await goes({ title: "Season 2 of Space 1999", ...second }, 30)
+        answers = { "Space 1999": [], Space: only }
+        await goes({ title: "Season 2 of Space 1999", ...second }, 64)
+        answers = { Winter: [winter] }
+        for (const title of ["Season 2 of Winter from 1984", "S02 of Winter from 1984", "Winter from 1984 season 2", "season 2 of 1984 Winter"]) await goes({ title, ...second }, 61)
+        await asks({ title: "Season 2 of Winter from 1985", ...second }, [61])
+        // A show's own name can end in a season.
+        const short = show(9, "Tin Compass", 2020), long = show(65, "Tin Compass Season 2", 2022)
+        answers = { "Tin Compass season 2": [long], "Tin Compass": [short] }
+        await asks({ title: "Tin Compass season 2", ...second }, [65, 9])
+        answers = { "Tin Compass season 2": [long] }
+        await goes({ title: "Tin Compass season 2", ...second }, 65)
+        answers = { "Tin Compass season 2": 503, "Tin Compass": [short] }
+        await expect(mod.mediaRequest({ title: "Tin Compass season 2", ...second })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
+        const longer = show(66, "Winter of 1984 Season 2", 1992)
+        answers = { "Winter of 1984 season 2": [longer], Winter: [winter] }
+        await asks({ title: "Winter of 1984 season 2", ...second }, [66, 61])
+        answers = { "Winter of 1984 season 2": [longer] }
+        await goes({ title: "Winter of 1984 season 2", ...second }, 66)
+        answers = { "The Second Season": [show(67, "The Second Season", 2011)] }
+        for (const title of ["The Second Season season 2", "The Second Season S02", "The Second Season (2011) season 2", "season 2 of The Second Season"]) await goes({ title, ...second }, 67)
+        answers = { "Tin Compass": [short] }
+        for (const title of ["season 2 of Tin Compass episode 3", "season 2 of Tin Compass, episode 3", "season 2 of Tin Compass E03", "season 2 episode 3 of Tin Compass", "season 2 ep 3 Tin Compass"]) await goes({ title, ...second }, 9)
+        for (const title of ["episode 3 of season 2 of Tin Compass", "episode 3 of Tin Compass season 2", "ep 3 of Tin Compass S02", "Tin Compass episode 3 season 2", "Tin Compass episode 3 of season 2"]) await goes({ title, ...second }, 9)
+        // An episode's number can belong to the name.
+        const unit = show(70, "Unit", 2006), stories = show(71, "Stories", 2003)
+        for (const [title, name, id, other] of [["season 2 of Unit E5", "Unit E5", 72, unit], ["season 2 of Unit Episode 5", "Unit Episode 5", 73, unit], ["season 2 of Episode 1 Stories", "Episode 1 Stories", 74, stories]] as const) {
+          answers = { [name]: [show(id, name, 2001)], [other.name]: [other] }
+          await asks({ title, ...second }, [id, other.id])
+          answers = { [name]: [show(id, name, 2001)] }
+          await goes({ title, ...second }, id)
+        }
+        const [place, space] = [show(30, "Space: 1999", 1975), show(64, "Space", 1999)]
+        for (const title of ["episode 3 of season 2 of Space 1999", "season 2 episode 3 of Space 1999", "Season 2 of Space 1999 episode 3"]) {
+          answers = { "Space 1999": [place], Space: [space] }
+          await asks({ title, ...second }, [30, 64])
+          answers = { "Space 1999": [place] }
+          await goes({ title, ...second }, 30)
+          answers = { Space: [space] }
+          await goes({ title, ...second }, 64)
+        }
+        answers = { "Tin Compass": [short], "Tin Compass season 2 year:2020": 503 }
+        for (const title of ["Tin Compass season 2 (2020)", "Season 2 of Tin Compass (2020)"]) await goes({ title, ...second }, 9)
+        answers = { Winter: [winter], "Marsh Heron 1984": 503, "Marsh Heron": [heron] }
+        for (const title of ["Winter of 1984 season 2", "Winter of '84 season 2", "Winter in 1984 S02"]) await asks({ title, ...second }, [61])
+        await expect(mod.mediaRequest({ title: "Marsh Heron 1984 season 2", ...second })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
+        answers = { Harbour: [show(50, "Harbour", 2010)] }
+        await asks({ title: "Harbour 4x4", season_number: 4, kind: "series" }, [50])
+        answers["Harbour 4x4"] = [show(51, "Harbour 4x4", 2012)]
+        await goes({ title: "Harbour 4x4", season_number: 4, kind: "series" }, 51)
+      })
+
+      it("takes a title's other right names, and its own name before another's original one", async () => {
+        answers = {
+          "spider moth": [film(10, "Spider-Moth", 2002)], "La Linterna": [film(11, "The Lantern", 2011, { originalTitle: "La Linterna" })],
+          "錫の港": [show(12, "Tin Harbour", 2017, { originalName: "錫の港" })], "The Quay (US)": [show(13, "The Quay", 2001, { originCountry: ["GB"] }), show(14, "The Quay", 2005, { originCountry: ["US"] })],
+          Casa: [film(15, "Home", 2009, { originalTitle: "Casa" }), film(16, "Casa", 2012)],
+        }
+        const moth = film(10, "Spider-Moth", 2002), other = film(17, "Night Web", 1990, { originalTitle: "Spider Moth" })
+        for (const list of [[moth, other], [other, moth]]) {
+          answers["Spider Moth"] = list
+          await goes({ title: "Spider Moth" }, 10)
+        }
+        for (const [title, id] of [["spider moth", 10], ["La Linterna", 11], ["錫の港", 12], ["The Quay (US)", 14], ["Casa", 16]] as const) await goes({ title }, id)
+      })
+
+      it("takes the exact name before one that's only spelled like it, whichever comes first", async () => {
+        const pairs = [["I.T.", "It"], ["Us", "U.S."], ["The Visit", "Visit"], ["Rocky 2", "Rocky II"]] as const
+        for (const [x, y] of pairs) for (const list of [[film(20, x, 2016), film(21, y, 2016)], [film(21, y, 2016), film(20, x, 2016)]]) {
+          answers = { [x]: list, [y]: list }
+          for (const more of ["", " (2016)"]) {
+            await goes({ title: x + more }, 20)
+            await goes({ title: y + more }, 21)
+          }
+        }
+        for (const [said, is] of [["Rocky 2", "Rocky II"], ["Harbour Part 2", "Harbour Part II"], ["Ferry 11", "Ferry Eleven"], ["Aeon Tide", "Æon Tide"], ["Smorrebrod", "Smørrebrød"], ["$", "$"], ["…", "…"], ["Harbour Part I", "Harbour Part 1"], ["Twenty Eight Ferries Later", "28 Ferries Later"], ["Fourteen Quays", "14 Quays"], ["Louis 14", "Louis XIV"], ["One Hundred Quays", "100 Quays"], ["One Hundred and One Ferries", "101 Ferries"], ["Ten Thousand Quays", "10,000 Quays"], ["Nineteen Eighty-Four", "1984"], ["Twenty One", "21"], ["Salt and Smoke", "Salt & Smoke"]] as const) {
+          answers = { [said]: [film(22, is, 1979)] }
+          await goes({ title: said }, 22)
+        }
+        for (const [said, is] of [["Rocky 3", "Rocky II"], ["Paper Moth 2", "Paper Moth"], ["Rocky", "Rocky II"], ["Louis 15", "Louis XIV"], ["Harbour I", "Harbour 1"], ["Two One", "21"], ["Seven Twenty", "720"], ["Planet X", "Planet 10"], ["One Hundred Quays", "101 Quays"]] as const) {
+          answers = { [said]: [film(22, is, 1979)] }
+          await asks({ title: said }, [22])
+        }
+      })
+
+      it("asks when the year can be part of a longer name that wasn't found", async () => {
+        const winter = film(23, "Winter", 1984)
+        answers = { Winter: [winter], Born: [film(24, "Born", 1984)] }
+        expect((await asks({ title: "Winter of 1984" }, [23])).human_action_reason).toContain("It isn't certain")
+        await asks({ title: "Born in 1984" }, [24])
+        answers.Made = [film(27, "Made", 1984)]
+        answers["Man Made"] = [film(28, "Man Made", 1984)]
+        for (const title of ["Winter of '84", "Winter of ’84", "Winter of the year 1984", "Made in 1984", "Man Made in 1984"]) {
+          posts = []
+          expect(await mod.mediaRequest({ title })).toMatchObject({ resolved: false })
+          expect(posts).toEqual([])
+        }
+        for (const title of ["Winter.of.1984", "Winter_of_1984", "Winter of 1984 {tvdb-7}"]) {
+          answers[title] = []
+          await asks({ title }, [23])
+        }
+        await goes({ title: "Winter of 1984 {tmdb-23}" }, 23)
+        for (const title of ["Winter '84", "Winter from 1984", "Winter released in 1984"]) await goes({ title }, 23)
+        await goes({ title: "Winter, released in 1984" }, 23)
+        answers["Winter of 1984"] = [film(25, "Winter of 1984", 1990)]
+        await goes({ title: "Winter of 1984" }, 25)
+      })
+
+      it("puts the likeliest first when it asks, and doesn't say it wasn't found", async () => {
+        answers = { Sand: [2021, 2015, 2012, 2009, 2003, 1984].map((year) => film(year, "Sand", year)) }
+        for (const args of [{ title: "the movie Sand (1984)" }, { title: "Sand movie", year: 1984 }]) {
+          answers["Sand year:1984"] = [sand1984]
+          const out = await mod.mediaRequest(args)
+          expect(out).toMatchObject({ resolved: false, reason: "which_title" })
+          expect(out.candidates[0]).toMatchObject({ title: "Sand", year: 1984 })
+          expect(out.human_action_reason).not.toContain("Nothing found")
+        }
+        expect(posts).toEqual([])
+      })
+
+      it("reads a year given as text and a title given as a number", async () => {
+        answers = { Sand: [sand2021, sand1984], "1917": [film(26, "1917", 2019)] }
+        await goes({ title: "Sand", year: "1984" }, 3)
+        await goes({ title: 1917 }, 26)
+        answers.Reed = [film(46, "Reed", 2010)]
+        await goes({ title: "Reed", year: "" }, 46)
+        for (const title of ["Reed (UK)", "Reed UK", "Reed (U.K.)", "Reed (Japan)", "Reed (UK) (2010)"]) {
+          expect((await asks({ title }, [46])).human_action_reason).toContain("It isn't certain")
+        }
+        await goes({ title: "Sand (1984)." }, 3)
+        // Jellyseerr answers without a request when it has no such season to ask for.
+        answers.Reeds = [show(47, "Reeds", 2010)]
+        made = { message: "No seasons available to request" }
+        expect(await mod.mediaRequest({ title: "Reeds", season_number: 0 })).toMatchObject({ resolved: false, reason: "nothing_to_request", human_action_reason: "Nothing was requested. Jellyseerr made no request: No seasons available to request." })
+        expect(await mod.mediaRequest({ tmdb_id: 48, title: "Reed", season_number: 2 })).toMatchObject({ resolved: false, reason: "title_unavailable", human_action_reason: expect.stringContaining("only a show has seasons") })
+        const ofFilm = await mod.mediaRequest({ tmdb_id: 48, title: "Reed", season_number: 2, kind: "movie" })
+        expect(ofFilm).toMatchObject({ resolved: false, reason: "title_unavailable" })
+        expect(ofFilm.human_action_reason).not.toContain("show")
+        posts = []
+        for (const year of ["1984-12-14", "1984?", "the 80s", "0", 0]) for (const args of [{ title: "Sand", year }, { tmdb_id: 2, title: "Sand", kind: "movie", year }]) {
+          await expect(mod.mediaRequest(args)).rejects.toMatchObject({ code: "bad_arguments", message: expect.stringContaining("Nothing was requested.") })
+        }
+        expect(posts).toEqual([])
+      })
+
+      it("requests nothing when Jellyseerr couldn't be asked, and gets past words it can't search for", async () => {
+        answers = { "Sand (1984)": 400, Sand: [sand1984] }
+        await goes({ title: "Sand (1984)" }, 3)
+        posts = []
+        for (const [raw, status] of [[[documentary], 503], [[documentary], 400], [400, 400], [503, 503]] as const) {
+          answers = { "Sand (1984)": raw as any, Sand: status }
+          await expect(mod.mediaRequest({ title: "Sand (1984)" })).rejects.toMatchObject({ code: `jellyseerr_http_${status}` })
+        }
+        const heron = film(5, "Marsh Heron", 1984)
+        answers = { "Marsh Heron 1984": 503, "Marsh Heron": [heron], "Marsh Heron (1984)": 503 }
+        await expect(mod.mediaRequest({ title: "Marsh Heron 1984" })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
+        await goes({ title: "Marsh Heron (1984)" }, 5)
+        answers = { "Marsh Heron 1984": [film(6, "Marsh Heron 1984", 2020)], "Marsh Heron": 503 }
+        await goes({ title: "Marsh Heron 1984" }, 6)
+        posts = []
+        answers = { "Nothing Known": 400 }
+        await expect(mod.mediaRequest({ title: "Nothing Known" })).rejects.toMatchObject({ code: "jellyseerr_http_400" })
+        expect(posts).toEqual([])
+      })
+    })
+
     describe("one season of a show", () => {
       let info: any
       let shown: any
@@ -1656,7 +1970,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         name = "The Tin Seasons" // the word is in its own name
         expect(await compass({ title: "Tin Seasons" })).toMatchObject({ approval_state: "approved", title: "The Tin Seasons" })
         expect(posts().at(-1)).toMatchObject({ seasons: "all" })
-        expect(await compass({ title: "Tin Seasons season 2" })).toMatchObject({ seasons_requested: [2] })
+        expect(await compass({ tmdb_id: 700, title: "Tin Seasons season 2" })).toMatchObject({ seasons_requested: [2] })
       })
 
       it("requests nothing for a season the show doesn't have", async () => {
@@ -2286,6 +2600,7 @@ describe("media MCP — media_fill_missing", () => {
   let mod: any
   let fail: ((method: string, url: string) => boolean) | null
   let blocklist: any[]
+  let downloadIds: Record<string, string>
 
   const rel = (guid: string, title: string, seeders: number, over: Record<string, unknown> = {}) => ({ guid, indexerId: 5, indexer: "Lime", title, size: 5e9, seeders, quality: q, languages: langs, rejections: [], mappedEpisodeInfo: [], ...over })
   const mappedHave = [9, 10, 11, 12, 13, 14].map((n) => ({ id: 14451 + n, seasonNumber: 1, episodeNumber: n }))
@@ -2307,6 +2622,7 @@ describe("media MCP — media_fill_missing", () => {
     history = []
     manual = []
     blocklist = []
+    downloadIds = {}
     prowlarrRows = [{ title: "Vegas Kite Prizefight S01E03", seeders: 13, indexer: "Lime" }, { title: "The Kite Show [Season 2] (2020) [WEB DL 1080p]", seeders: 0, indexer: "LimeTorrents" }, { title: "The Kite Show S02 1080p WEB X264 STARZ", seeders: 3, indexer: "Lime" }]
     releases = {
       "seasonNumber=2": [
@@ -2344,7 +2660,7 @@ describe("media MCP — media_fill_missing", () => {
         const key = Object.keys(releases).find((k) => query.includes(k))
         return json(key ? releases[key] : [])
       }
-      if (url.startsWith("http://sonarr/api/v3/release") && method === "POST") { history = [...history, ...(body.episodeIds ?? []).map((episodeId: number, n: number) => ({ id: 90_000 + history.length + n, eventType: "grabbed", episodeId, date: new Date().toISOString(), sourceTitle: "", downloadId: `DL-${body.guid}`, data: { guid: body.guid } }))]; return json({ approved: false, downloadId: null, ...body }) }
+      if (url.startsWith("http://sonarr/api/v3/release") && method === "POST") { history = [...history, ...(body.episodeIds ?? []).map((episodeId: number, n: number) => ({ id: 90_000 + history.length + n, eventType: "grabbed", episodeId, date: new Date().toISOString(), sourceTitle: "", downloadId: downloadIds[body.guid] ?? `DL-${body.guid}`, data: { guid: body.guid } }))]; return json({ approved: false, downloadId: null, ...body }) }
       if (url.startsWith("http://sonarr/api/v3/manualimport")) return json(manualImportAnswer(url, manual))
       if (url.startsWith("http://sonarr/api/v3/command") && method === "GET") return json(commands)
       if (url.startsWith("http://sonarr/api/v3/command")) return json({ id: 42, name: body.name, status: "queued" })
@@ -2365,6 +2681,284 @@ describe("media MCP — media_fill_missing", () => {
     blocklist = [{ id: 77, seriesId: 191, sourceTitle: "The Kite Show [Season 2] (2020) [WEB-DL 1080p]", episodeIds: [14472, 14473, 14474, 14475, 14476] }, { id: 78, seriesId: 191, sourceTitle: "The Kite Show S02E05 1080p HEVC x265 MeGusta" }]
   }
   const s2 = ["S02E01", "S02E02", "S02E03", "S02E04", "S02E05"]
+
+  describe("a torrent that failed before", () => {
+    beforeEach(() => {
+      episodes = episodes.filter((e) => e.id === 14472)
+      history = [
+        { id: 1, eventType: "grabbed", episodeId: 14472, downloadId: "HASH-A", date: "2026-06-01T00:00:00Z", sourceTitle: "The Kite Show S02E01 Old" },
+        { id: 2, eventType: "downloadFailed", episodeId: 14472, downloadId: "hash-a", date: "2026-06-02T00:00:00Z", sourceTitle: "The Kite Show S02E01 Old", data: { message: "No files found" } },
+      ]
+      releases = { "seasonNumber=2": [
+        rel("first", "The Kite Show S02E01 First 1080p", 10, { seasonNumber: 2, episodeNumbers: [1], mappedEpisodeInfo: [{ id: 14472 }] }),
+        rel("second", "The Kite Show S02E01 Second 1080p", 5, { seasonNumber: 2, episodeNumbers: [1], mappedEpisodeInfo: [{ id: 14472 }] }),
+      ] }
+      downloadIds = { first: "HASH-A", second: "HASH-B" }
+    })
+
+    it("reports the repeated torrent and tries the next listing without removing it", async () => {
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(posts().map((c) => c.body?.guid)).toEqual(["first", "second"])
+      expect(out.actions).toEqual([
+        expect.objectContaining({ action: "repeated_failed_torrent", download_id: "HASH-A", last_failure: { date: "2026-06-02T00:00:00Z", title: "The Kite Show S02E01 Old", reason: "No files found" } }),
+        expect.objectContaining({ action: "grabbed", download_id: "HASH-B" }),
+      ])
+      expect(out.summary).toContain("Grabbed 1 release now.")
+      expect(out.summary).toContain("same torrent that failed before")
+      expect(out.summary).toContain("No files found")
+      expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "HASH-B" })])
+      expect(posts().some((c) => c.method === "DELETE")).toBe(false)
+    })
+
+    it("skips a known failed infoHash before grabbing", async () => {
+      releases["seasonNumber=2"][0].infoHash = "HaSh-A"
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(posts().map((c) => c.body?.guid)).toEqual(["second"])
+      expect(out.rejected_releases).toContainEqual(expect.objectContaining({ reason: "same_torrent_failed_before", last_failure: expect.objectContaining({ reason: "No files found" }) }))
+    })
+
+    it("recognizes a failed torrent by the earlier listing guid on a later fill", async () => {
+      const second = releases["seasonNumber=2"].pop()
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(posts().map((c) => c.body?.guid)).toEqual(["first"])
+      calls = []
+      releases["seasonNumber=2"].push(second)
+      vi.resetModules()
+      mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() + 16 * 60_000 })
+      expect(posts().map((c) => c.body?.guid)).toEqual(["second"])
+      expect(out.rejected_releases).toContainEqual(expect.objectContaining({ reason: "same_torrent_failed_before", last_failure: expect.objectContaining({ reason: "No files found" }) }))
+      expect(out.summary).toContain("same torrent that failed before")
+      expect(out.summary).toContain("No files found")
+    })
+
+    it("allows the owner's retry of a known failed guid on a later fill", async () => {
+      releases["seasonNumber=2"].pop()
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      calls = []
+      const later = { nowMs: Date.now() + 16 * 60_000 }
+      const unasked = await mod.mediaFillMissing({ service_id: 191 }, later)
+      expect(posts()).toEqual([])
+      expect(unasked.next_step).toContain("retry_blocklisted")
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, later)
+      expect(posts().map((c) => c.body?.guid)).toEqual(["first"])
+      expect(out.actions).toEqual([expect.objectContaining({ action: "grabbed", download_id: "HASH-A", failed_before: expect.objectContaining({ reason: "No files found" }) })])
+      expect(out.summary).toContain("tried again because the asker said to")
+      expect(out.summary).not.toContain("skipped before grabbing")
+    })
+
+    it.each([["known", "HASH-A", ["second"]], ["unknown until grabbed", undefined, ["first", "second"]]])("takes a fresh copy over the failed torrent even on the owner's retry: hash %s", async (_name, infoHash, guids) => {
+      releases["seasonNumber=2"][0].infoHash = infoHash
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(posts().map((c) => c.body?.guid)).toEqual(guids)
+      expect(out.actions.filter((a: any) => a.action === "grabbed")).toEqual([expect.objectContaining({ download_id: "HASH-B" })])
+    })
+
+    it("fetches the failed pack on the owner's retry only for the episode no fresh copy covers", async () => {
+      episodes.push({ id: 14473, seasonNumber: 2, episodeNumber: 2, title: s2Titles[1], airDate: "2020-09-24", airDateUtc: "2020-09-24T07:00:00Z", hasFile: false, monitored: true })
+      releases["seasonNumber=2"][0] = rel("first", "The Kite Show S02 1080p", 10, { infoHash: "HASH-A", fullSeason: true, seasonNumber: 2, mappedEpisodeInfo: [{ id: 14472 }, { id: 14473 }] })
+      await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(posts().map((c) => [c.body?.guid, c.body?.episodeIds])).toEqual([["second", [14472]], ["first", [14473]]])
+    })
+
+    it.each(["replacement", "no replacement", "known hash", "known hash no replacement"])("does not replace a stalled torrent with itself: %s", async (scenario) => {
+      history = [{ id: 1, eventType: "grabbed", episodeId: 14472, downloadId: "hash-a", date: "2026-06-01T00:00:00Z", sourceTitle: "The Kite Show S02E01 Old" }]
+      queue = [packRow(1, 14472, { title: "The Kite Show S02E01 Old", downloadId: "hash-a", sizeleft: 5914587502 })]
+      if (scenario.includes("no replacement")) releases["seasonNumber=2"].pop()
+      if (scenario.startsWith("known hash")) releases["seasonNumber=2"][0].infoHash = "HASH-A"
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      const grabs = out.actions.filter((a: any) => a.action === "grabbed")
+      const deletes = posts().filter((c) => c.method === "DELETE")
+      if (scenario.includes("no replacement")) {
+        expect(grabs).toEqual([])
+        expect(deletes).toEqual([])
+        expect(out.in_flight).toContainEqual(expect.objectContaining({ state: "stalled", download_id: "hash-a" }))
+      } else {
+        expect(grabs).toEqual([expect.objectContaining({ download_id: "HASH-B" })])
+        expect(deletes).toHaveLength(1)
+        expect(posts().findIndex((c) => c.body?.guid === "second")).toBeLessThan(posts().indexOf(deletes[0]))
+      }
+      expect(posts().some((c) => c.body?.guid === "first")).toBe(!scenario.startsWith("known hash"))
+    })
+
+    it("continues after the grab cap without treating repeated torrents as new or grabbing them twice", async () => {
+      const first = releases["seasonNumber=2"][0]
+      const second = releases["seasonNumber=2"][1]
+      releases["seasonNumber=2"] = [
+        first,
+        { ...first, guid: "repeat-two", title: "The Kite Show S02E01 Other 1080p", seeders: 9 },
+        { ...first, guid: "repeat-three", title: "The Kite Show S02E01 Again 1080p", seeders: 8 },
+        second,
+      ]
+      downloadIds["repeat-two"] = downloadIds["repeat-three"] = "HASH-A"
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(out.passes).toBe(2)
+      expect(posts().map((c) => c.body?.guid)).toEqual(["first", "repeat-two", "repeat-three", "second"])
+      expect(out.actions.filter((a: any) => a.action === "repeated_failed_torrent")).toHaveLength(3)
+      expect(out.actions.filter((a: any) => a.action === "grabbed")).toEqual([expect.objectContaining({ download_id: "HASH-B" })])
+      expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "HASH-B" })])
+      expect(out.summary).toContain("same torrent that failed before")
+    })
+
+    it("still grabs a blocklisted copy the owner explicitly requested", async () => {
+      releases["seasonNumber=2"] = [{ ...releases["seasonNumber=2"][0], infoHash: "HASH-A", rejections: ["Release is blocklisted"] }]
+      blocklist = [{ id: 77, seriesId: 191, sourceTitle: releases["seasonNumber=2"][0].title }]
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(posts().find((c) => c.method === "POST")?.body.guid).toBe("first")
+      expect(out.actions).toContainEqual(expect.objectContaining({ action: "grabbed", download_id: "HASH-A" }))
+      expect(out.actions.some((a: any) => a.action === "repeated_failed_torrent")).toBe(false)
+    })
+
+    const addEpisode = (n: number) => { episodes.push({ id: 14471 + n, seasonNumber: 2, episodeNumber: n, title: s2Titles[n - 1], airDate: "2020-09-24", airDateUtc: "2020-09-24T07:00:00Z", hasFile: false, monitored: true }) }
+    const packOf = (guid: string, seeders: number, over = {}) => rel(guid, "The Kite Show S02 1080p", seeders, { fullSeason: true, seasonNumber: 2, mappedEpisodeInfo: episodes.map((e) => ({ id: e.id })), ...over })
+    const grabbedPosts = () => posts().filter((c) => c.method === "POST").map((c) => [c.body.guid, c.body.episodeIds])
+    const stalledRow = (over = {}) => packRow(9, 14472, { title: "The Kite Show S02E01 Stuck", downloadId: "HASH-C", added: "2026-01-01T00:00:00Z", sizeleft: 5914587502, ...over })
+
+    it.each(["queued", "not queued yet"])("still looks for a copy on the next fill while the repeated torrent is %s, after a restart too", async (state) => {
+      const second = releases["seasonNumber=2"].pop()
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      if (state === "queued") queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", added: new Date().toISOString() })]
+      releases["seasonNumber=2"].push(second)
+      calls = []
+      vi.resetModules()
+      mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+      Object.assign(mod.GRAB_LOOK, { forMs: 0 })
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(posts().map((c) => [c.method, c.body?.guid])).toEqual([["POST", "second"]])
+      if (state === "queued") expect(out.in_flight).toContainEqual(expect.objectContaining({ download_id: "hash-a", state: "failed_before" }))
+    })
+
+    it("counts the repeated torrent in the queue as in progress once the owner asks for it, without another grab", async () => {
+      releases["seasonNumber=2"].pop()
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", added: new Date().toISOString() })]
+      calls = []
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: Date.now() })
+      expect(posts()).toEqual([])
+      expect(out.summary).not.toContain("skipped before grabbing")
+      expect(out.actions).toEqual([expect.objectContaining({ action: "retrying_failed_torrent", failed_before: expect.objectContaining({ reason: "No files found" }) })])
+      const next = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(next.in_flight).toEqual([expect.objectContaining({ download_id: "hash-a", state: "downloading" })])
+    })
+
+    it("keeps a stalled download when the owner's retry is the only other copy", async () => {
+      releases["seasonNumber=2"].pop()
+      releases["seasonNumber=2"][0].infoHash = "HASH-A"
+      queue = [stalledRow()]
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(posts().map((c) => c.method)).toEqual(["POST"])
+      expect(out.in_flight).toContainEqual(expect.objectContaining({ download_id: "HASH-C", state: "stalled" }))
+    })
+
+    it("removes nothing when the history can't say which torrent a grab became", async () => {
+      queue = [stalledRow()]
+      fail = (method, url) => method === "GET" && url.includes("/history/series") && posts().length > 0
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(posts().filter((c) => c.method === "POST")).not.toEqual([])
+      expect(posts().filter((c) => c.method === "DELETE")).toEqual([])
+      expect(out.actions).toContainEqual(expect.objectContaining({ action: "grabbed", download_id: null, note: expect.stringContaining("couldn't be compared") }))
+    })
+
+    it("counts the owner's retry of a pack for the episodes no fresh copy is left for", async () => {
+      addEpisode(2)
+      releases["seasonNumber=2"][0] = packOf("first", 10)
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(out.actions.filter((a: any) => a.action === "grabbed")).toEqual([
+        expect.objectContaining({ download_id: "HASH-A", episodes: ["S02E02"], failed_before: expect.anything() }),
+        expect.objectContaining({ download_id: "HASH-B", episodes: ["S02E01"] }),
+      ])
+      expect(out.not_found).toEqual([])
+    })
+
+    it("takes a fresh copy before a blocklisted pack on the owner's retry", async () => {
+      addEpisode(2)
+      history = []
+      releases["seasonNumber=2"][0] = packOf("first", 10, { rejections: ["Release is blocklisted"] })
+      blocklist = [{ id: 77, seriesId: 191, sourceTitle: "The Kite Show S02 1080p" }]
+      await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(grabbedPosts()).toEqual([["second", [14472]], ["first", [14473]]])
+    })
+
+    it.each(["HASH-P", undefined])("knows a queued pack also holds another episode instead of calling it new: hash %s", async (infoHash) => {
+      addEpisode(2)
+      history = [{ id: 1, eventType: "grabbed", episodeId: 14473, downloadId: "HASH-P", date: "2026-06-01T00:00:00Z", sourceTitle: "Kite Show Pack" }]
+      queue = [stalledRow(), packRow(10, 14473, { title: "Kite Show Pack", downloadId: "HASH-P", added: new Date(now).toISOString(), timeleft: "01:00:00" })]
+      releases["seasonNumber=2"] = [packOf("first", 10, { infoHash })]
+      downloadIds.first = "HASH-P"
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(out.actions.some((a: any) => a.action === "grabbed")).toBe(false)
+      expect(posts().filter((c) => c.method === "DELETE")).toEqual([])
+    })
+
+    describe("still in the queue", () => {
+      const repeatRow = () => packRow(8, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", added: new Date().toISOString() })
+      let second: any
+      beforeEach(async () => {
+        second = releases["seasonNumber=2"].pop()
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        queue = [repeatRow()]
+        calls = []
+      })
+      const retry = () => mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: Date.now() })
+
+      it.each(["HASH-A", undefined])("is not called new for another episode, and replaces nothing there: hash %s", async (infoHash) => {
+        addEpisode(2)
+        queue.push(stalledRow({ episodeId: 14473 }))
+        history.push({ id: 5, eventType: "grabbed", episodeId: 14473, downloadId: "HASH-C", date: "2026-01-01T00:00:00Z", sourceTitle: "The Kite Show S02E02 Stuck" })
+        releases["seasonNumber=2"] = [rel("other", "The Kite Show S02E02 1080p", 10, { infoHash, seasonNumber: 2, episodeNumbers: [2], mappedEpisodeInfo: [{ id: 14473 }] })]
+        downloadIds.other = "HASH-A"
+        const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+        expect(out.actions.some((a: any) => a.action === "grabbed")).toBe(false)
+        expect(posts().filter((c) => c.method === "DELETE")).toEqual([])
+        expect(out.in_flight).toContainEqual(expect.objectContaining({ download_id: "hash-a", state: "failed_before" }))
+      })
+
+      it("is not resumed on the owner's retry when the search failed, so a fresh copy is still taken later", async () => {
+        fail = (method, url) => method === "GET" && url.includes("/release")
+        const out = await retry()
+        expect(out.actions).toEqual([])
+        expect(out.in_flight).toContainEqual(expect.objectContaining({ state: "failed_before" }))
+        fail = null
+        releases["seasonNumber=2"].push(second)
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+        expect(grabbedPosts()).toEqual([["second", [14472]]])
+      })
+
+      it.each(["HASH-A", undefined])("is resumed on the owner's retry for an episode it never failed for: hash %s", async (infoHash) => {
+        episodes = []
+        addEpisode(2)
+        releases["seasonNumber=2"] = [rel("other", "The Kite Show S02E02 1080p", 10, { infoHash, seasonNumber: 2, episodeNumbers: [2], mappedEpisodeInfo: [{ id: 14473 }] })]
+        downloadIds.other = "HASH-A"
+        const out = await retry()
+        expect(out.actions).toEqual([expect.objectContaining({ action: "retrying_failed_torrent", episodes: ["S02E02"] })])
+        expect(out.summary).not.toContain("No usable release found")
+      })
+
+      it("counts as in progress once somebody grabs it by hand", async () => {
+        history.push({ id: 95_000, eventType: "grabbed", episodeId: 14472, downloadId: "HASH-A", date: new Date().toISOString(), sourceTitle: "The Kite Show S02E01 First 1080p", data: { guid: "first" } })
+        releases["seasonNumber=2"].push(second)
+        const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+        expect(posts()).toEqual([])
+        expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "hash-a", state: "downloading" })])
+      })
+
+      it("shows once, as retrying, when the owner's retry turns out to be it", async () => {
+        releases["seasonNumber=2"][0] = { ...releases["seasonNumber=2"][0], guid: "third" }
+        downloadIds.third = "HASH-A"
+        const out = await retry()
+        expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "hash-a", state: "retrying" })])
+        expect(out.summary).not.toContain("another copy is looked for")
+      })
+    })
+
+    it("does not mistake another episode's failure for this episode's", async () => {
+      history[1].episodeId = 999
+      releases["seasonNumber=2"][0].infoHash = "HASH-A"
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(posts().map((c) => c.body?.guid)).toEqual(["first"])
+      expect(out.actions).toContainEqual(expect.objectContaining({ action: "grabbed", download_id: "HASH-A" }))
+    })
+  })
 
   describe("titles that several episodes share", () => {
     const ep = (id: number, seasonNumber: number, episodeNumber: number, title: string, over: Record<string, unknown> = {}) => ({ id, seasonNumber, episodeNumber, title, airDate: "2020-09-24", airDateUtc: "2020-09-24T07:00:00Z", hasFile: false, monitored: false, ...over })
@@ -2566,7 +3160,8 @@ describe("media MCP — media_fill_missing", () => {
         const out = await fill()
         expect(choices()[191]).toMatchObject([{ blocklist_ids: [77] }])
         expect(out.next_step).toContain("retry_ids")
-        await fill({ retry_blocklisted: "yes, try it again" })
+        // Leaving the other one alone is no failure.
+        expect((await fill({ retry_blocklisted: "yes, try it again" })).next_step).not.toContain("could not take")
         expect(grabs().map((c) => c.body.guid)).toEqual(["g-2020"])
         expect(blocklist.map((b) => b.id)).toEqual([78, 79])
       })
@@ -2596,6 +3191,55 @@ describe("media MCP — media_fill_missing", () => {
         expect(out.blocklisted_matches[0]).toMatchObject({ fetched_before: 2 })
         expect(out.blocklisted_matches[0].turned_down).toBeUndefined()
       })
+      it("is still a question when only its latest fetch died, whatever an earlier one brought", async () => {
+        history.push(event("grabbed", first, HASH), event("downloadFolderImported", first, HASH), { ...event("grabbed", second, HASH), date: "2026-08-20T00:00:00Z" })
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id !== second }))
+        expect((await fill()).copies_without_them).toBeUndefined()
+        expect(choices()[191]).toMatchObject([{ fetched: 1, episode_ids: [second] }])
+        await fill({ retry_blocklisted: "yes" })
+        expect(grabs().map((c) => c.body.episodeIds)).toEqual([[second]])
+      })
+      it("isn't blamed for a fetch that died before one for another episode worked", async () => {
+        history.push(event("grabbed", second, HASH), { ...event("grabbed", first, HASH), date: "2026-08-20T00:00:00Z" }, { ...event("downloadFolderImported", first, HASH), date: "2026-08-21T00:00:00Z" })
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id !== second }))
+        expect((await fill()).copies_without_them).toBeUndefined()
+        expect(choices()[191]).toMatchObject([{ fetched: 1, episode_ids: [second] }])
+      })
+      it("is judged by what was on the shelf when it came", async () => {
+        const at = (date: string, eventType: string, id: number, downloadId?: string) => ({ ...event(eventType, id, downloadId), date })
+        grabbedOnce(HASH)
+        imported([first, second, third], HASH)
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || [first, second, third].includes(e.id) }))
+        // The fourth was lost before it came, so it had room for it. The fifth was there then, and lost after.
+        history.push(at("2026-01-01T00:00:00Z", "downloadFolderImported", fourth, "an earlier copy"), at("2026-03-01T00:00:00Z", "episodeFileDeleted", fourth), at("2026-08-20T00:00:00Z", "episodeFileDeleted", fifth))
+        const out = await fill()
+        expect(out.copies_without_them).toMatchObject([{ episodes: ["S02E04"] }])
+        expect(choices()[191]).toMatchObject([{ episode_ids: [fifth] }])
+      })
+      it("stays down with every torrent of its name once one was turned down, since the blocklist knows only names", async () => {
+        const other = "b".repeat(40)
+        listing().infoHash = HASH
+        releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", infoHash: other, seeders: 6 })
+        grabbedOnce(HASH)
+        grabbedOnce(other)
+        audited({ action: "turned_down", download_ids: [HASH] })
+        await fill()
+        expect(() => choices()).toThrow()
+        const out = await fill({ retry_blocklisted: "yes" })
+        expect(grabs()).toEqual([])
+        expect(blocklist.map((b) => b.id)).toEqual([77, 78])
+        expect(out.next_step).not.toContain("could not take")
+      })
+      it("is fetched alone when the yes names it and other copies are waiting too", async () => {
+        const [two, three, failedOne] = ["The Kite Show S02E02 1080p", "The Kite Show S02E03 1080p", "The Kite Show S02E04 1080p"]
+        const one = (guid: string, title: string, id: number, over = {}) => rel(guid, title, 9, { seasonNumber: 2, episodeNumbers: [id - first + 1], mappedEpisodeInfo: [{ id }], rejections: [{ reason: "Release is blocklisted" }], ...over })
+        releases = { "seasonNumber=2": [one("g-2", two!, second), one("g-3", three!, third), one("g-4", failedOne!, fourth, { infoHash: HASH, rejections: [] })] }
+        blocklist = [{ id: 2, seriesId: 191, sourceTitle: two }, { id: 3, seriesId: 191, sourceTitle: three }]
+        history.push(event("grabbed", fourth, HASH, failedOne), event("downloadFailed", fourth, HASH, failedOne))
+        await fill({ retry_blocklisted: "yes, the second one", retry_ids: [2] })
+        expect(grabs().map((c) => c.body.guid)).toEqual(["g-2"])
+        expect(blocklist.map((b) => b.id)).toEqual([3])
+      })
       it("is told apart from another torrent of the same name by its hash", async () => {
         grabbedOnce(HASH)
         imported([first, second, third], HASH)
@@ -2620,9 +3264,15 @@ describe("media MCP — media_fill_missing", () => {
         const out = await fill()
         expect(() => choices()).toThrow()
         expect(out.blocklisted_matches[0]).toMatchObject({ turned_down: true })
-        // Somebody asked for it after all and it died again, so it is a question like any other.
-        history.push({ ...event("grabbed", first, HASH), date: "2099-01-01T00:00:00Z" })
-        await mod.mediaFillMissing({ series: "kite show" }, { nowMs: Date.parse("2099-02-01T00:00:00Z") })
+        // Somebody picked it after all and it died again, so it is a question like any other. Sonarr's own fetch isn't that.
+        const again = (releaseSource: string) => history.push({ ...event("grabbed", first, HASH), date: "2099-01-01T00:00:00Z", data: { releaseSource } })
+        const later = () => mod.mediaFillMissing({ series: "kite show" }, { nowMs: Date.parse("2099-02-01T00:00:00Z") })
+        again("Rss")
+        expect((await later()).blocklisted_matches[0]).toMatchObject({ turned_down: true })
+        expect(() => choices()).toThrow()
+        history.pop()
+        again("InteractiveSearch")
+        await later()
         expect(choices()[191]).toMatchObject([{ blocklist_ids: [77], fetched: 2 }])
       })
       it("isn't asked about, or fetched, while its history can't be read", async () => {

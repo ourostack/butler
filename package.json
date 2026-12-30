@@ -17,7 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ouro.bot/cli": "0.1.0-alpha.3554"
+    "@ouro.bot/cli": "0.1.0-alpha.3572"
   },
   "devDependencies": {
     "@types/better-sqlite3": "7.6.13",
