@@ -1358,6 +1358,202 @@ describe("media MCP: playing what is on the shelf", () => {
 
     const notes = (x: any) => (x.notes ?? []).join(" ")
 
+    describe("ordered readings and bounded searches (#266 review)", () => {
+      let strict: boolean, queries: string[], failAfter: number
+      beforeEach(() => {
+        shows = []; films = []; requests = []; alsoFound = []
+        strict = false; queries = []; failAfter = Infinity
+        const real = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const u = new URL(url)
+          if (u.host !== "seerr" || !u.pathname.endsWith("/search")) return real(url, init)
+          const q = u.searchParams.get("query") ?? ""
+          queries.push(q)
+          if (queries.length > failAfter) return json({}, 503)
+          const results = [...requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, title: r.title, releaseDate: r.releaseDate, mediaInfo: { status: 3 } })), ...alsoFound]
+          const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+          return json({ results: results.filter((r) => strict
+            ? (r.title ?? r.name).toLowerCase().includes(q.toLowerCase())
+            : words(q).some((w) => words(r.title ?? r.name).includes(w))) })
+        })
+      })
+      const shelf = (id: number, title: string, year: number) => {
+        films.push(film(id, title, true, { year }))
+        requests.push({ ...longer(id, title, "movie", 3000 + id), releaseDate: `${year}-01-01` })
+      }
+      const catalogue = (id: number, title: string, year: number) => alsoFound.push({ id, mediaType: "movie", title, releaseDate: `${year}-01-01` })
+
+      it.each([false, true])("keeps the fuller Scary Movie reading (strict=%s)", async (picky) => {
+        strict = picky; shelf(1, "Scary", 1998); shelf(2, "Scary Movie 2", 2001); catalogue(77, "Scary Movie", 2000)
+        expect(await play({ title: "a Scary Movie" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "a Scary Movie" })).toMatchObject({ found: false })
+      })
+      it("keeps My Girl before Girl when movie is conversational", async () => {
+        shelf(1, "My Girl", 1991); catalogue(77, "Girl", 2018); catalogue(78, "The Girl", 2012)
+        expect(await play({ title: "my girl movie" })).toMatchObject({ playable: true, title: "My Girl" })
+      })
+      it.each([["My Girl", "Girl Movie"], ["Girl Movie", "My Girl"]])("asks when %s and %s are equally complete readings", async (onShelf, elsewhere) => {
+        shelf(1, onShelf, 1991); catalogue(77, elsewhere, 2000)
+        expect(await play({ title: "my girl movie" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "my girl movie" })).toMatchObject({ found: false })
+      })
+      it("keeps a short name when a subsequent search fails", async () => {
+        shelf(1, "Copper Lane", 2001); failAfter = 1
+        expect(await play({ title: "Copper" })).toMatchObject({ playable: true, title: "Copper Lane" })
+        expect(queries).toEqual(["Copper"])
+      })
+      it("searches again on the next call when the catalogue changes", async () => {
+        shelf(1, "Copper Lane", 2001)
+        expect(await play({ title: "Copper" })).toMatchObject({ playable: true, title: "Copper Lane" })
+        catalogue(77, "Copper", 2000)
+        expect(await play({ title: "Copper" })).toMatchObject({ playable: false, reason: "which_title" })
+      })
+      it.each([["that Scary Movie", 5], ["Toy Story movie 1995", 6], ["American Tail 1986", 2]])("%s uses bounded searches without invented articles", async (title, max) => {
+        shelf(1, "Scary Movie 2", 2001); shelf(2, "Toy Story 2", 1999); shelf(3, "An American Tail: Fievel Goes West", 1991)
+        if (title.startsWith("that")) { shelf(4, "Scary", 1998); catalogue(77, "Scary Movie", 2000) }
+        if (title.startsWith("Toy")) catalogue(78, "Toy Story", 1995)
+        if (title.startsWith("American")) catalogue(79, "An American Tail", 1986)
+        expect(await play({ title })).toMatchObject({ playable: false })
+        expect(queries.length, JSON.stringify(queries)).toBeLessThanOrEqual(max)
+        expect(queries.every((q) => !/^(?:a|an|the) /iu.test(q) || title.toLowerCase().startsWith(q.toLowerCase()))).toBe(true)
+      })
+      it.each([
+        ["American Tail 1986", "An American Tail", "An American Tail: Fievel Goes West", 1986, 1991],
+        ["the American Tail (1986)", "An American Tail", "An American Tail: Fievel Goes West", 1986, 1991],
+        ["a Toy Story 1995", "Toy Story", "Toy Story 2", 1995, 1999],
+        ["a Toy Story (1995)", "Toy Story", "Toy Story 2", 1995, 1999],
+      ])("%s asks instead of playing the longer film", async (title, wanted, longerTitle, year, longerYear) => {
+        shelf(1, longerTitle, longerYear); catalogue(77, wanted, year)
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
+      })
+      it.each(["a", "an", "the", "my", "this", "that"])("%s alone is not a partial title", async (title) => {
+        shelf(1, "La Torre Azul 2", 2000); shelf(2, "That Other Film", 2001)
+        expect(await play({ title })).toMatchObject({ playable: false })
+        films.push(film(3, title, true, { year: 2002 }))
+        expect(await play({ title })).toMatchObject({ playable: true, title })
+      })
+      it("does not play an unrelated title sharing only the", async () => {
+        shelf(1, "The Glass Ferry", 2000)
+        expect(await play({ title: "the Quiet Plank" })).toMatchObject({ playable: false })
+      })
+      it.each([["a Copper Lane 2001", "Copper Lane"], ["my Copper Lane", "Copper Lane"], ["the Copper", "Copper Lane"], ["Quiet Place", "A Quiet Place"]])("%s plays %s", async (title, onShelf) => {
+        shelf(1, onShelf, 2001)
+        expect(await play({ title })).toMatchObject({ playable: true, title: onShelf })
+      })
+    })
+
+    describe("whole names behind conversational wording (#266)", () => {
+      const pairs = [
+        ["Toy Story", "Toy Story 2"], ["Mad Max", "Mad Max 2"], ["Rocky", "Rocky 2"],
+        ["An American Tail", "An American Tail: Fievel Goes West"], ["2015", "The Finale of 2015"],
+        ["Brass Heron", "Brass Heron 2"], ["The Finale", "The Finale of 2015"],
+        ["Spider-Wren", "Spider-Wren 2"],
+      ]
+      beforeEach(() => {
+        shows = []
+        films = pairs.map(([, title], n) => film(n + 1, title, true))
+        requests = pairs.map(([, title], n) => longer(n + 1, title, "movie", 3001 + n))
+        alsoFound = pairs.map(([title], n) => ({ id: 77 + n, mediaType: "movie", title, releaseDate: "2010-03-04" }))
+        const real = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const u = new URL(url), query = u.searchParams.get("query")
+          if (u.host !== "seerr" || !u.pathname.endsWith("/search")) return real(url, init)
+          // A strict search preserves a title's own article and punctuation.
+          const results = alsoFound.filter((r) => r.title.toLowerCase().includes(query?.toLowerCase() ?? ""))
+          const longer = requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, title: r.title, mediaInfo: { status: 3 } }))
+          return json({ results: [...longer, ...results, ...(query === "the 2015" ? [{ id: 99, mediaType: "person", name: "2015" }] : [])] })
+        })
+      })
+
+      it.each([
+        ["a Toy Story", 77], ["an Toy Story", 77], ["a Mad Max", 78], ["a Rocky", 79],
+        ["the American Tail", 80], ["American Tail", 80], ["the 2015", 81],
+        ["that Brass Heron", 82], ["my Brass Heron", 82], ["Brass Heron movie", 82],
+        ["the The Finale", 83], ["the Spider-Wren", 84],
+      ])("%s: asks rather than playing or reporting the longer title", async (title, id) => {
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title" })
+        const status = await mod.mediaRequestStatus({ title })
+        expect(status).toMatchObject({ found: false })
+        expect(notes(status)).toContain(`tmdb_id ${id}`)
+        expect(changed).toEqual([])
+      })
+
+      it.each([
+        ["a Copper Lane", "Copper Lane"], ["an Copper Lane", "Copper Lane"], ["the Copper Lane", "Copper Lane"],
+        ["Copper", "Copper Lane"], ["Copper Lane", "Copper Lane"], ["a Vive la Fra", "Vive la Fra"], ["a Harbour", "Harbour"],
+      ])("%s still plays a shelf title", async (title, onShelf) => {
+        films.push(film(20, onShelf, true))
+        requests.push(longer(20, onShelf, "movie", 3020))
+        expect(await play({ title })).toMatchObject({ playable: true, title: onShelf })
+      })
+
+      it.each(["a Toy Story", "my Brass Heron", "the Spider-Wren"])("%s asks when the alternate lookup fails", async (title) => {
+        const real = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const u = new URL(url)
+          return u.host === "seerr" && u.pathname.endsWith("/search") && u.searchParams.get("query") !== title ? json({}, 503) : real(url, init)
+        })
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
+      })
+
+      it("a title's own article is retained when both full names are on the shelf", async () => {
+        films = [film(20, "A Copper Lane", true), film(21, "Copper Lane", true)]
+        expect(await play({ title: "A Copper Lane" })).toMatchObject({ playable: true, title: "A Copper Lane" })
+      })
+
+      it("a title's own article isn't discarded when only the article-less title is here", async () => {
+        films = [film(20, "Copper Lane", true)]
+        requests = [longer(20, "Copper Lane", "movie", 3020)]
+        alsoFound = [{ id: 97, mediaType: "movie", title: "A Copper Lane" }]
+        expect(await play({ title: "A Copper Lane" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "A Copper Lane" })).toMatchObject({ found: false })
+      })
+
+      it("another alphabet's letters still distinguish titles with the same number", async () => {
+        films = [film(20, "Сестра 2", true)]
+        requests = [longer(20, "Сестра 2", "movie", 3020)]
+        alsoFound = [{ id: 97, mediaType: "movie", title: "Брат 2" }]
+        expect(await play({ title: "a Брат 2" })).toMatchObject({ playable: false })
+        expect(await mod.mediaRequestStatus({ title: "a Брат 2" })).toMatchObject({ found: false })
+      })
+
+      it("a failed check isn't proof that an article belongs to a shelf title", async () => {
+        films = [film(20, "Copper Lane", true)]
+        requests = [longer(20, "Copper Lane", "movie", 3020)]
+        down = ["seerr"]
+        const real = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => new URL(url).host === "seerr" ? json({}, 503) : real(url, init))
+        expect(await play({ title: "A Copper Lane" })).toMatchObject({ playable: false, reason: "which_title" })
+      })
+
+      it("a same-name remake doesn't prevent an article-less shelf match", async () => {
+        films = [film(20, "Glass Orchard", true)]
+        requests = [longer(20, "Glass Orchard", "movie", 3020)]
+        alsoFound = [{ id: 97, mediaType: "movie", title: "Glass Orchard", releaseDate: "1990-03-04" }]
+        expect(await play({ title: "a Glass Orchard" })).toMatchObject({ playable: true, title: "Glass Orchard" })
+      })
+
+      it("article variants retain a title's punctuation too", async () => {
+        films = [film(20, "An American-Tail: Fievel Goes West", true)]
+        requests = [longer(20, films[0].title, "movie", 3020)]
+        alsoFound = [{ id: 97, mediaType: "movie", title: "An American-Tail" }]
+        expect(await play({ title: "the American-Tail" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "the American-Tail" })).toMatchObject({ found: false })
+      })
+
+      it.each(pairs)("%s plays by its exact name when both titles are here; %s keeps its full name", async (title, longerTitle) => {
+        const n = pairs.findIndex(([name]) => name === title)
+        films = [films[n]]
+        requests = [requests[n]]
+        alsoFound = [alsoFound[n]]
+        films.push(film(30 + n, title, true, { tmdbId: 77 + n }))
+        expect(await play({ title })).toMatchObject({ playable: true, title })
+        expect(await play({ title: longerTitle })).toMatchObject({ playable: true, title: longerTitle })
+      })
+    })
+
     /** Jellyseerr finds only `marked` for words with punctuation in them, and what it has for bare ones, or `bare`'s own answer. */
     const picky = (marked: any[] = [], bare?: () => Response) => {
       const real = globalThis.fetch
@@ -2028,7 +2224,7 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title }] })
     })
 
-    it.each([["Ekl season 1", "Elk", "Kel"], ["Ekl season 1", "Elk: Red Moon", "Elk: Blue Sun"], ["Mistyy season 1", "Misty", "Mistry"]])("a search for %s gives no one show's season when it may be %s or %s", async (query, ...titles) => {
+    it.each([["Ekl season 1", "Elk", "Kel"], ["watch Ekl season 1", "Elk", "Kel"], ["Ekl season 1", "Elk: Red Moon", "Elk: Blue Sun"], ["Mistyy season 1", "Misty", "Mistry"]])("a search for %s gives no one show's season when it may be %s or %s", async (query, ...titles) => {
       shows = titles.map((title, i) => show(i + 1, title, 2))
       const answer = await mod.mediaSearch({ query })
       expect(answer.episode_asked).toBe("Whether the episode they named is on the shelf isn't known yet.")
@@ -2091,6 +2287,147 @@ describe("media MCP: playing what is on the shelf", () => {
         "the 2025 Copper Lane series", "/tv/Copper Lane {tvdb-990002}/Season 1/S01E03.mkv", "[NONE] Copper Lane [1080p]", "/tv/Copper Lane/x.mkv",
         "pilot of Coper Lane", "season opener of Copper Lane", "Copper Lane miniseries", "Copper Lane Christmas special", "the original Copper Lane", "Copper Lane 4k", "Copper Lane in Italian", "[NONE] Copper Lane [BD 1080p][x265]",
         "watch the pilot of Copper Lane", "Copper Lane from the start", "episodio pilota di Copper Lane"]
+
+      it.each([
+        ["Ekl reunion", "Elk"], ["reunion of Ekl", "Elk"], ["Elk's Christmas reunion", "Elk"], ["Ekl HDR", "Elk"], ["Ekl in 4k HDR", "Elk"], ["Ekl 1080p", "Elk"], ["Ekl Blu-ray", "Elk"], ["Reunion Christmas special", "Reunion"],
+        ["Coper Lane Blu-Ray", "Copper Lane"], ["Coper Lane WEB-DL", "Copper Lane"], ["watch Coper-Lane", "Copper-Lane"], ["watch Coper-Lane 4k", "Copper-Lane"], ["Coper-Lane Christmas special", "Copper-Lane"],
+      ])("finds the show in %s (#363)", async (query, title) => {
+        shows = [show(1, title, 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title })])
+        expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
+        expect(changed).toEqual([])
+      })
+
+      it.each(["let's watch Elk's Christmas special", "Elk's Christmas special of 2019", "Elk's New Year special", "Elk's New Year's special", "Elk's New Year's Eve special"])("finds the possessive title in %s (#363)", async (query) => {
+        shows = [show(1, "Elk", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title: "Elk" })])
+        expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title: "Elk" })] })
+        expect(changed).toEqual([])
+      })
+
+      it.each([["watch Ekl season 1", "Elk"], ["all of Ekl season 1", "Elk"], ["Ekl season 1 in Italian", "Elk"], ["Misty y season 1", "Misty"], ["let's watch all of Ekl season 1 in Italian", "Elk"], ["season 1 of Ekl in Italian", "Elk"], ["watch Elk season 1", "Elk"], ["all of Elk season 1", "Elk"], ["Elk season 1 in Italian", "Elk"]])("counts the season in %s (#363)", async (query, title) => {
+        shows = [show(1, title, 2)]; seerrNeedsWords = true
+        expect(await mod.mediaSearch({ query })).toMatchObject({ episode_asked: `Season 1 of ${title}: 2 of 3 aired episodes are on the shelf.`, library_matches: [{ title }] })
+        expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
+        expect(changed).toEqual([])
+      })
+
+      it.each(["watch Watch Copper Lane 4k", "watch Watch Copper Lane", "please watch Watch Copper Lane 4k", "can you please play Watch Copper Lane"])("finds the title that starts with watch in %s (#363)", async (query) => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Watch Copper Lane", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query })).library_matches[0]).toMatchObject({ title: "Watch Copper Lane" })
+        expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Watch Copper Lane" }] })
+        expect(changed).toEqual([])
+      })
+
+      it.each(["Copper Lane-Red Moon", "Copper Lane - Red Moon 4k", "Copper Lane - Red Moon S01E01", "Copper Lane - Red Moon S01E01 4k", "Copper Lane - Red Moon season 1 episode 2", "watch Copper Lane-Red Moon", "Copper Lane: Reunion", "Copper Lane-Red Moon - Blue Sun"])("does not mistake the missing spin-off %s for its parent (#363)", async (title) => {
+        shows = [show(1, "Copper Lane", 2)]; seerrNeedsWords = true
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
+        expect(await status(title)).toMatchObject({ found: false, library_matches: [] })
+        expect(changed).toEqual([])
+      })
+
+      describe("the same wordings with more said around them (#363)", () => {
+        const known = (title: string) => ({ id: 77, mediaType: "tv", name: title, title })
+        const finds = async (query: string, title: string) => {
+          shows = [show(1, title, 2)]; seerrNeedsWords = true
+          const answer = await mod.mediaSearch({ query })
+          expect(answer.library_matches).toEqual([expect.objectContaining({ title })])
+          expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
+          expect(changed).toEqual([])
+          return answer.episode_asked
+        }
+        const findsNothing = async (query: string, title: string) => {
+          shows = [show(1, title, 2)]; seerrNeedsWords = true
+          expect((await mod.mediaSearch({ query })).library_matches).toEqual([])
+          expect(await play({ title: query })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+        }
+
+        it.each(["please watch The Last Harbour tv show all episodes", "please watch The Last Harbour tv show all episodes in Italian", "can you please play The Last Harbour season 1 all episodes in 4k please",
+          "please can you put on The Last Harbour tv show season 1 all episodes in Italian", "The Last Harbour on Blu-ray with subtitles", "watch The Last Harbour season 1", "The Last Harbour tv show all episodes"])("knows the longer title in %s", async (query) => {
+          shows = [show(1, "Harbour", 2)]; alsoFound = [known("The Last Harbour")]
+          // As Jellyseerr does: words that aren't in a name find nothing.
+          const found = alsoFound, fetchAll = fetch
+          vi.stubGlobal("fetch", async (url: string, init: any) => {
+            const { host, pathname, searchParams } = new URL(url)
+            if (host === "seerr" && pathname.endsWith("/search")) alsoFound = found.filter((r) => r.title.toLowerCase().includes((searchParams.get("query") ?? "").toLowerCase()))
+            return fetchAll(url, init)
+          })
+          const answer = await mod.mediaSearch({ query })
+          expect(answer.library_matches).toEqual([])
+          expect(JSON.stringify(answer)).toContain("The Last Harbour\"")
+          expect(await play({ title: query })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+          shows = [show(1, "Harbour", 2), show(2, "The Last Harbour", 2)]
+          expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title: "The Last Harbour" })])
+        })
+
+        it.each(["Coper Lane - Complete season 1", "Coper Lane - The Complete Season 1", "Coper Lane: all of season 1", "Copper Lane - Italian season 1", "Copper Lane - Christmas season 1", "Copper Lane-Complete season 1", "Copper Lane - Complete 4k",
+          "Copper Lane - Complete in Italian", "Copper Lane - Italian 4k", "Copper Lane: English with subtitles", "Copper Lane: everything in 4k", "Copper Lane - The whole thing in 4k", "Copper Lane-Italian", "Copper Lane - Dubbed", "Copper Lane - English Audio",
+          "Copper Lane - The Original", "Copper Lane - Uncut 4k", "Copper Lane - Anniversary Edition", "Copper Lane - the Christmas special", "Copper Lane - with the garden", "copper lane - my wife wants it", "tonight - copper lane 4k"])("takes %s for the show, not a spin-off", (query) => finds(query, "Copper Lane"))
+
+        it.each(["copper lane: red moon", "Copper Lane: Red Moon season 1", "Copper Lane - Red Moon first season", "Copper Lane - Red Moon seasons 1 and 2", "Copper Lane - Red Moon pilot", "Copper Lane - Red Moon Christmas special",
+          "Copper Lane - Red Moon tv show", "Copper Lane - Red Moon S01E01 1080p WEB-DL", "Copper Lane -Red Moon", "Copper Lane- Red Moon", "Copper Lane:Red Moon", "watch copper lane - Red Moon in Italian"])("takes %s for a spin-off, here or not", async (query) => {
+          await findsNothing(query, "Copper Lane")
+          shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane: Red Moon", 2)]
+          expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title: "Copper Lane: Red Moon" })])
+        })
+
+        // Asking about a show that's here costs less than hiding it, so in small letters only a colon makes a name of what follows.
+        it.each(["tonight", "tonight please", "asap", "living room", "on netflix", "no subtitles", "italian subs", "ideally in 4k", "police drama", "the bbc drama", "both seasons", "part 2", "christmas", "dad's favourite", "reunion", "red moon", "Tonight please", "Living room please", "French subtitles", "Both seasons"]
+          .map((after) => `Copper Lane - ${after}`).concat("Copper Lane-thanks", "copper lane \u2014 thanks!", "Copper Lane-style shows", "quick one - copper lane tonight", "for mum - copper lane tonight", "Hey - Watch Copper Lane 4k"))("asks about the show in %s", (query) => finds(query, "Copper Lane"))
+        it.each(["no way home", "the way back", "made for love", "still here", "it begins", "home"])("takes copper lane: %s for a spin-off", (after) => findsNothing(`copper lane: ${after}`, "Copper Lane"))
+
+        // Once a season, a kind or a copy is named, only two words of a name in capitals make it another show's.
+        it.each(["copper lane: start season 1", "copper lane: mum wants season 1", "copper lane: resume s01e02", "copper lane: unwatched episodes", "copper lane: Just season 1", "copper lane: ideally in 4k", "Copper Lane - 4K for Mum", "Copper Lane - Netflix please",
+          "Copper Lane - The 2019 BBC show", "Copper Lane - Continue season 1", "Copper Lane - Random episode", "Copper Lane - Italian dub with English subs", "Copper Lane - Grandma Jean wants season 1", "Copper Lane - Continue Watching Season 1"])("asks about the show in %s", (query) => finds(query, "Copper Lane"))
+        it.each(["Elk-for mum", "elk-like shows", "elk-mum wants season 1", "Elk-on netflix", "Elk-bbc drama", "Elk-dad's favourite show"])("asks about the show in %s", (query) => finds(query, "Elk"))
+        it.each([["Tomorrow: Red Moon", "Tomorrow"], ["Good Time - Red Moon", "Good Time"], ["Copper Lane: Italian Moon", "Copper Lane"], ["Copper Lane: Everything", "Copper Lane"]])("takes %s for a spin-off", findsNothing)
+
+        it.each([["please watch Copper Lane", "Copper Lane", "Watch Copper Lane"], ["can we watch copper lane 4k", "Copper Lane", "Watch Copper Lane"], ["let's watch Copper Lane season 1", "Copper Lane", "Watch Copper Lane"], ["can you play dirty", "Dirty", "Play Dirty"]])("takes the request off %s", async (query, title, other) => {
+          shows = [show(1, title, 2), show(2, other, 2)]; seerrNeedsWords = true
+          expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title })])
+          alsoFound = [known(other)]
+          await finds(query, title)
+        })
+        it.each(["first and second season of Ekl", "first and second season of Elk in 4k", "the first and second episode of Ekl season 1", "Ekl season 1 2", "watch Ekl season 1 - 2"])("doesn't answer about one season or episode in %s", async (query) => {
+          expect(await finds(query, "Elk")).toMatch(/as a whole/u)
+        })
+        it.each(["Copper Lane 4k remux Dolby Vision", "Copper Lane 4k WEB-DL Dolby Vision", "Copper Lane 4k remux in Italian"])("knows the longer title in %s", async (query) => {
+          alsoFound = [known("Copper Lane")]
+          await findsNothing(query, "Copper")
+        })
+
+        it.each([["class reunion", "Glass"], ["Class Reunion 4k", "Glass"], ["Madea's Family Reunion", "Madea"], ["Bob's Burgers Christmas special of 2019", "Bob"], ["last week's special of 2019", "Weak"], ["Elm on Blu-ray", "Elk"], ["my Dune HDR", "June"], ["watch spider-man season 1", "Spider"]])("doesn't take %s for %s", findsNothing)
+        it.each(["the Ekl reunion", "Elk's reunion"])("finds the show in %s", (query) => finds(query, "Elk"))
+
+        it.each(["Elk's Christmas special of 2019 in Italian", "Elk's Christmas special of 2019 4k", "let's watch Elk's Christmas special of 2019 please", "Elk's 2019 Christmas special", "Elk's New Year's Day special", "Elk's Christmas Day special",
+          "Ekl Blu ray", "Ekl on Blu-ray", "Ekl full hd", "Ekl ultra hd", "Ekl DV", "Ekl SDR", "Ekl Atmos"])("finds the show in %s", (query) => finds(query, "Elk"))
+
+        const seasons = ["season 1", "s1"].flatMap((s) => [`watch X ${s}`, `all X ${s}`, `the whole of X ${s}`, `X ${s} in Italian`, `X ${s} 4k`])
+        it.each([["Ekl", "Elk"], ["Coper Lane", "Copper Lane"]].flatMap(([said, title]) => [...seasons, "the whole first season of X", "X's first season", "all of X's first season", "watch X's season 1", "X complete season 1", "X season 1 complete", "all episodes of X season 1"].map((q) => [q.replace("X", said), title])))("counts the season in %s", async (query, title) => {
+          expect(await finds(query, title)).toBe(`Season 1 of ${title}: 2 of 3 aired episodes are on the shelf.`)
+        })
+        it("counts the season of a title with its last letter apart", async () => {
+          expect(await finds("Mist y season 1", "Misty")).toBe("Season 1 of Misty: 2 of 3 aired episodes are on the shelf.")
+        })
+        it.each(["watch Ekl S01E02", "Ekl S01E02 in Italian", "play S01E02 of Ekl"])("knows the episode in %s", async (query) => {
+          expect(await finds(query, "Elk")).toBe("S01E02 of Elk is on the shelf.")
+          shows = [show(1, "Elk", 2), show(2, "Kel", 2)]
+          expect((await mod.mediaSearch({ query })).episode_asked).toBe("Whether the episode they named is on the shelf isn't known yet.")
+        })
+        it.each(["watch Ekl season 1 last episode", "watch Ekl S01E02-03", "watch Ekl season 1 and 2"])("doesn't guess at the episode in %s", async (query) => {
+          expect(await finds(query, "Elk")).toBe("This is about Elk as a whole. It doesn't say whether the episode they named is on the shelf.")
+        })
+      })
+
+      it("does not mistake the spin-off of a hyphenated show for the show (#363)", async () => {
+        shows = [show(1, "Copper-Lane", 2)]; seerrNeedsWords = true
+        for (const title of ["Copper-Lane - Red Moon", "Copper-Lane-Red Moon"]) expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+      })
+
+      it("does not use a different extra word as a slip when counting a season (#363)", async () => {
+        shows = [show(1, "Misty", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query: "Misty x season 1" })).episode_asked).toBe("This is about Misty as a whole. It doesn't say whether the episode they named is on the shelf.")
+      })
 
       it.each([["Misty Christmas special", "Misty"], ["Mistyy Christmas special", "Misty"], ["episodio pilota di Misty", "Misty"], ["Kite Christmas special", "Kite"], ["Ktie Christmas special", "Kite"], ["Elk Christmas special", "Elk"], ["Ekl Christmas special", "Elk"], ["the Ekl Christmas special", "Elk"], ["Christmas special of Elk", "Elk"], ["Misty Christmas special 2024", "Misty"], ["Misty (2024) Christmas special", "Misty"], ["show me the Misty Christmas special", "Misty"],
         ...["watch Ekl", "play Ekl 4k", "Ekl 4k", "Ekl box set", "Ekl dubbed", "Ekl in Italian", "Ekl with subtitles", "the new Ekl", "Elk's Christmas special", "Ekl\u2019s Christmas special", "the finale of Elk's season 1"].map((q) => [q, "Elk"]), ["watch Mistyy", "Misty"]])("finds the one-word title in %s", async (query, title) => {
