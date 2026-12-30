@@ -2919,7 +2919,7 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it.each([
-        ["Copper Lane Season 2", ["Copper Lane Season 2", "Copper Lane Season 2 episode 3", "S01E03 of Copper Lane Season 2", "Copper Lane Season 2 finale"]],
+        ["Copper Lane Season 2", ["Copper Lane Season 2", "Copper Lane Season 2 episode 3", "S01E03 of Copper Lane Season 2", "Copper Lane Season 2 finale", "Copper Lane Season 2-episode 3", "Copper Lane Season 2's last episode"]],
         ["Copper Lane The Final Season", ["Copper Lane The Final Season"]],
         ["The Last Season of Copper Lane", ["The Last Season of Copper Lane"]],
         ["The First Season of Copper Lane", ["last episode of The First Season of Copper Lane"]],

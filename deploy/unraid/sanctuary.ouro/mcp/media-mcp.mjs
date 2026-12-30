@@ -1118,8 +1118,9 @@ async function anotherShowFits(asked, { title, tmdb_id, year }, read = () => rea
   const spelled = (name) => (inAnotherScript(name) ? letters(name) : unspaced(name))
   const longer = (name) => spelled(name).includes(spelled(plain)) && ![title, plain, dated].some((own) => sameName(name, own))
   // What follows "S01E05" is the episode's own name: "Copper Lane S01E05 Return to Copper Lane".
-  const all = spaced(asked).trim(), start = all.replace(FROM_EPISODE, ""), words = (spelled(start).includes(spelled(plain)) ? start : all).split(/\s+/u)
-  const said = (name) => words.some((_, i) => words.slice(i).some((_, n) => sameName(words.slice(i, i + n + 1).join(" "), name)))
+  const all = spaced(asked).trim(), start = all.replace(FROM_EPISODE, ""), text = spelled(start).includes(spelled(plain)) ? start : all
+  const wordings = [text.split(/\s+/u), text.replace(/['\u2019]s(?![\p{L}\p{N}])/gu, "").split(/[\s-]+/u)] // "Copper Lane Season 2's last episode", "Season 2-episode 3"
+  const said = (name) => wordings.some((words) => words.some((_, i) => words.slice(i).some((_, n) => sameName(words.slice(i, i + n + 1).join(" "), name))))
   const names = (name) => unclear.some((n) => sameName(n, name)) || [name, undated(name)].some((n) => longer(n) && said(n))
   const same = (c) => (tmdb_id && c.tmdb_id ? c.tmdb_id === tmdb_id : c.title === title)
   const other = (shows) => shows.some((c) => c.kind === "series" && !same(c) && names(c.title))
