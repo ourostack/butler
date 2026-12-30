@@ -15,7 +15,11 @@ const dc = (await sonarr("/downloadclient/schema")).find((s) => s.implementation
 await sonarr("/downloadclient", { method: "POST", body: { ...dc, name: "qbit", enable: true, priority: 1, tags: [], removeCompletedDownloads: false, removeFailedDownloads: true } })
 offers.push(["5040", "Other.Show.S01E01.1080p.WEB-X", 1000]); offer()
 sh("docker", ["run", "-d", "--name", "extra", "--network", "see", "-v", `${W}/files:/files:ro`, "-v", `${HERE}:/see229:ro`, "node:22-bookworm-slim", "node", "/see229/extra.mjs"]); await sleep(4000)
-const ix = (await sonarr("/indexer/schema")).find((s) => s.implementation === "Torznab"); for (const f of ix.fields) { if (f.name === "baseUrl") f.value = "http://extra:5070/torznab"; if (f.name === "apiPath") f.value = "/api"; if (f.name === "categories") f.value = [5030, 5040] }
+const prowlarr = (p, o = {}) => http(`http://prowlarr:9696/api/v1${p}`, { ...o, headers: { "X-Api-Key": "0123456789abcdef0123456789abcdef" } })
+await until("prowlarr", () => prowlarr("/system/status")); console.log("Prowlarr", (await prowlarr("/system/status")).version)
+const px = (await prowlarr("/indexer/schema")).find((s) => s.implementation === "Torznab" && /generic/i.test(s.name)); for (const f of px.fields) { if (f.name === "baseUrl") f.value = "http://extra:5070/torznab"; if (f.name === "apiPath") f.value = "/api" }
+const pid = (await prowlarr("/indexer", { method: "POST", body: { ...px, name: "See", enable: true, appProfileId: 1, priority: 25, tags: [] } })).id; console.log("Prowlarr's indexer", pid)
+const ix = (await sonarr("/indexer/schema")).find((s) => s.implementation === "Torznab"); for (const f of ix.fields) { if (f.name === "baseUrl") f.value = `http://prowlarr:9696/${pid}/`; if (f.name === "apiKey") f.value = "0123456789abcdef0123456789abcdef"; if (f.name === "apiPath") f.value = "/api"; if (f.name === "categories") f.value = [5030, 5040] }
 await sonarr("/indexer", { method: "POST", body: { ...ix, name: "See", enableRss: false, enableAutomaticSearch: true, enableInteractiveSearch: true, priority: 25, tags: [] } })
 const cdh = await sonarr("/config/downloadclient"); await sonarr(`/config/downloadclient/${cdh.id}`, { method: "PUT", body: { ...cdh, enableCompletedDownloadHandling: true, autoRedownloadFailed: false } })
 const show = await addShow(990002, "Copper Lane"); await until("episodes", async () => (await sonarr(`/episode?seriesId=${show.id}`)).length > 5)

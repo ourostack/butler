@@ -7,14 +7,17 @@ jobs:
     name: "${{ matrix.fix }}"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { fix: [released, changed] } }
+    strategy: { fail-fast: false, matrix: { fix: [released, changed, changed-unreadable] } }
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with: { node-version: 22 }
-      - run: bash see229/up.sh 224 sonarr qbit
-      - if: matrix.fix == 'changed'
+      - run: bash see229/up.sh 224 sonarr qbit prowlarr
+      - if: matrix.fix != 'released'
         run: sudo cp deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /srv/see/bundle/mcp/media-mcp.mjs
+      # The Butler doesn't know Prowlarr here, so he can't look a listing up before he fetches it.
+      - if: matrix.fix == 'changed-unreadable'
+        run: sudo sed -i 's/"prowlarr":{[^}]*},//' /srv/see/bundle/mcp/media-credentials.json && ! grep -q prowlarr /srv/see/bundle/mcp/media-credentials.json
       # A grab counts as on its way for 15 minutes; both versions wait 5 seconds here.
       - run: sudo sed -i 's/^const FILL_RECENT_GRAB_MS = .*/const FILL_RECENT_GRAB_MS = 5000/' /srv/see/bundle/mcp/media-mcp.mjs && grep -c 'FILL_RECENT_GRAB_MS = 5000' /srv/see/bundle/mcp/media-mcp.mjs
       - timeout-minutes: 35
@@ -22,7 +25,7 @@ jobs:
           set -o pipefail
           sudo -E env "PATH=$PATH" node see229/ta.mjs 2>&1 | tee /srv/see/out/look.txt
       - if: always()
-        run: for c in sonarr extra; do docker logs $c > /srv/see/out/$c.log 2>&1 || true; done
+        run: for c in sonarr extra prowlarr; do docker logs $c > /srv/see/out/$c.log 2>&1 || true; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "${{ matrix.fix }}", path: /srv/see/out }

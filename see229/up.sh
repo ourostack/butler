@@ -21,7 +21,7 @@ docker cp -q stage:/opt/ouro/deploy/unraid "$W/unraid"
 echo "the image as released, nothing replaced" | tee -a "$W/out/which-copy.txt"
 cp -r "$W/unraid/sanctuary.ouro" "$W/bundle"
 cat > "$W/bundle/mcp/media-credentials.json" <<J
-{"sonarr":{"url":"http://sonarr:8989","apiKey":"0123456789abcdef0123456789abcdef"},"radarr":{"url":"http://radarr:7878","apiKey":"0123456789abcdef0123456789abcdef"},"jellyseerr":{"url":"http://meta:5055","apiKey":"x"},"unmanic":{"url":"http://unmanic:8888"}}
+{"sonarr":{"url":"http://sonarr:8989","apiKey":"0123456789abcdef0123456789abcdef"},"radarr":{"url":"http://radarr:7878","apiKey":"0123456789abcdef0123456789abcdef"},"jellyseerr":{"url":"http://meta:5055","apiKey":"x"},"prowlarr":{"url":"http://prowlarr:9696","apiKey":"0123456789abcdef0123456789abcdef"},"unmanic":{"url":"http://unmanic:8888"}}
 J
 AGENT=$AGENT node -e '
   const fs=require("fs"),f=process.argv[1],c=JSON.parse(fs.readFileSync(f,"utf8"));c.mcpServers={...c.mcpServers,media:{...c.mcpServers?.media,command:"node",args:[`/home/ouro/AgentBundles/${process.env.AGENT}.ouro/mcp/media-mcp.mjs`]}};fs.writeFileSync(f,JSON.stringify(c,null,2))' "$W/bundle/agent.json"
