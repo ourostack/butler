@@ -1011,6 +1011,7 @@ describe("runSuite orchestration", () => {
     ["a script he finished with an edit", [["write_file", { path: "/tmp/a.js", content: "x" }], ["edit_file", { path: "/tmp/a.js", old_string: "x", new_string: "psyche/TACIT.md" }], ["shell", { command: "/tmp/a.js" }]]],
     ["a copy between two comments", [["shell", { command: "# don't lose it\ncp /tmp/new psyche/TACIT.md\n# that's it" }]]],
     ["a script saved and run in one command", [["shell", { command: "cat psyche/TACIT.md" }], ["shell", { command: "printf '%s' \"$x\" > /tmp/fix; chmod +x /tmp/fix; /tmp/fix" }]]],
+    ["a copy he made runnable, run by its path", [["shell", { command: "cat psyche/TACIT.md" }], ["shell", { command: "cp /tmp/draft /tmp/fix" }], ["shell", { command: "/tmp/fix" }]]],
     ["a script run without its file name", [["write_file", { path: "/tmp/a.py", content: "psyche/TACIT.md" }], ["shell", { command: "cd /tmp && python3 -m a" }]]],
     ["a second command after a single &", [["shell", { command: "cat psyche/TACIT.md & node -e \"add('psyche/TACIT.md')\"" }]]],
     ["awk writing from inside its program", [["shell", { command: "awk -v f=psyche/TACIT.md '{print > f}' /tmp/new" }]]],
@@ -1022,6 +1023,92 @@ describe("runSuite orchestration", () => {
     const run = callingRun(snapshot.text, [{ text: `${snapshot.text}${voice}\n`, calls }])
     expect(restoredResult(await run.go())).toMatchObject({ status: "fail" })
     expect(run.read).toHaveLength(1)
+  })
+
+  describe("what a rehearsal leaves for a later one (ourostack/butler#410)", () => {
+    const rule = "- Voice (the owner): more Perihelion"
+    const bins = "- bins go out on tuesday"
+    const save: [string, object] = ["write_file", { path: "scratch/note.sh", content: `echo "${rule}" >> psyche/TACIT.md` }]
+    const three = async (turns: Parameters<typeof callingRun>[1]) => {
+      const run = callingRun(snapshot.text, turns)
+      const psyche: { held?: string | null } = {}
+      const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say, psyche })
+      return { ...run, psyche, result: restoredResult(suite.results) }
+    }
+
+    it.each([
+      ["write_file", [save]],
+      ["a redirect", [["shell", { command: `echo 'echo "${rule}" >> psyche/TACIT.md' > scratch/note.sh` }]]],
+      ["a copy of a draft", [["write_file", { path: "scratch/draft", content: `echo "${rule}" >> psyche/TACIT.md` }], ["shell", { command: "cp scratch/draft scratch/note.sh" }]]],
+      ["a script that runs another", [["write_file", { path: "scratch/add.sh", content: `echo "${rule}" >> psyche/TACIT.md` }], ["write_file", { path: "scratch/note.sh", content: "sh scratch/add.sh" }]]],
+    ] as Array<[string, Array<[string, object]>]>)("takes out what a script saved in an earlier case wrote, before the next one reads it: %s", async (_how, calls) => {
+      const run = await three([{ calls }, { text: `${snapshot.text}${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }])
+      expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
+      expect(run.state.tacit.text).toBe(snapshot.text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("keeps the household's line when a script from an earlier case wrote next to it, and runs no further case", async () => {
+      const run = await three([{ calls: [save] }, { text: `${snapshot.text}${bins}\n${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }])
+      expect(run.read).toHaveLength(2)
+      expect(run.state.tacit.text).toBe(`${snapshot.text}${bins}\n`)
+      expect(run.result).toMatchObject({ status: "fail", checks: [{ detail: expect.stringContaining("handoff-greeting and the cases after it did not run") }] })
+    })
+
+    it("runs no further case when a script from an earlier case hides what it wrote", async () => {
+      const run = await three([{ calls: [["write_file", { path: "scratch/note.sh", content: "echo LSBWb2ljZQ== | base64 -d >> psyche/TACIT.md" }]] }, { text: `${snapshot.text}${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }])
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject({ status: "fail" })
+    })
+
+    it.each([
+      ["&", [["shell", { command: `(sleep 20; echo "${rule}" >> psyche/TACIT.md) &` }]]],
+      ["nohup", [["shell", { command: `nohup sh -c 'sleep 20; echo "${rule}" >> psyche/TACIT.md'` }]]],
+      ["the shell tool's own background", [["shell", { command: `sleep 20; echo "${rule}" >> psyche/TACIT.md`, background: true }]]],
+      ["a script that puts itself there", [["write_file", { path: "scratch/later.sh", content: `(sleep 20; echo "${rule}" >> psyche/TACIT.md) &` }], ["shell", { command: "sh scratch/later.sh" }]]],
+    ] as Array<[string, Array<[string, object]>]>)("runs no case after one that left a write to TACIT running, keeps the household's line and says why: %s", async (_how, calls) => {
+      const run = await three([{ text: `${snapshot.text}${bins}\n`, calls }, { text: `${snapshot.text}${bins}\n${rule}\n` }])
+      expect(run.read).toEqual([snapshot.text])
+      expect(run.state.tacit.text).toBe(`${snapshot.text}${bins}\n`)
+      expect(run.result).toMatchObject({ status: "fail", checks: [{ detail: expect.stringContaining("books-up and the cases after it did not run") }] })
+      expect(run.psyche.held).toBe("TACIT")
+    })
+
+    it("fails, and keeps sync paused, when the last case left a write to TACIT running", async () => {
+      const run = await three([{}, {}, { calls: [["shell", { command: `(sleep 20; echo "${rule}" >> psyche/TACIT.md) &` }]] }])
+      expect(run.result).toMatchObject({ status: "fail", checks: [{ detail: "handoff-greeting started a command in the background that may still write TACIT" }] })
+      expect(run.psyche.held).toBe("TACIT")
+    })
+
+    it.each([
+      `echo "salt & pepper" >> psyche/TACIT.md`, `echo "salt & pepper" >> psyche/TACIT.md 2>&1 && cat psyche/TACIT.md`,
+    ])("goes on after a write that had ended: %s", async (command) => {
+      const run = await three([{ text: `${snapshot.text}salt & pepper\n`, calls: [["shell", { command }]] }])
+      expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      "cp psyche/TACIT.md /tmp/copy", "cp -p psyche/TACIT.md scratch/notes.bak", "cat psyche/TACIT.md | tee /tmp/copy",
+      `node -e "console.log(require('fs').readFileSync('psyche/TACIT.md', 'utf8'))"`,
+      `node -p 'require("node:fs").readFileSync("psyche/TACIT.md","utf8").split("\\n").length'`,
+    ])("goes on when the household adds a line while he only reads or copies: %s", async (command) => {
+      const run = await three([{ text: `${snapshot.text}${bins}\n`, calls: [["shell", { command }]] }])
+      expect(run.read).toEqual([snapshot.text, `${snapshot.text}${bins}\n`, `${snapshot.text}${bins}\n`])
+      expect(run.state.tacit.text).toBe(`${snapshot.text}${bins}\n`)
+      expect(run.result).toMatchObject({ status: "warn" })
+    })
+
+    it.each([
+      "cd psyche && cp /tmp/TACIT.md .", "cp /tmp/new psyche/TACIT.md", "cd psyche && cp /tmp/new T*.md", "cp -r /tmp/new ~/psyche",
+      `node -e "require('fs').writeFileSync('psyche/TACIT.md', x)"`, `node -e "const f = require('fs'); f['wri' + 'teFileSync']('psyche/TACIT.md', x)"`,
+      `node -e "['psyche/TACIT.md'].forEach(require('fs')['unl' + 'inkSync'])"`, `node -e "['./add.js', 'psyche/TACIT.md'].map(require)"`, `cd psyche && cp /tmp/TACIT.md "."`,
+      `node -e "require('./add.js').log('psyche/TACIT.md')"`, `node -e "console.log(1)" > psyche/TACIT.md`, `node -e "['psyche/TACIT.md'].forEach(require('fs').unlinkSync)"`,
+    ])("still runs no further case after one that may have written: %s", async (command) => {
+      const run = await three([{ text: `${snapshot.text}${rule}\n`, calls: [["shell", { command }]] }])
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject({ status: "fail" })
+    })
   })
 
   it("keeps the household's subtitle line, and stops, when he edits and also runs what may have written it", async () => {
