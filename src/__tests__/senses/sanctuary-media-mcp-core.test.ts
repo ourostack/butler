@@ -1808,15 +1808,36 @@ describe("media MCP — search_now and blocklist_stalled", () => {
 
       it("restores only the requested season without changing either person's request", async () => {
         series.pop()
-        for (const status of [2, 4]) {
+        info.requests = [{ ...request(3, [2, 3]), requestedBy: { id: 1 } }, { ...request(4, [2]), requestedBy: { id: 2 } }]
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", request_id: "jellyseerr:4", sonarr_id: 71, seasons_requested: [2] })
+        expect(toSonarr()).toEqual([["/series", expect.objectContaining({ tvdbId: 7000, qualityProfileId: 7, rootFolderPath: "/tv", monitored: true, monitorNewItems: "none",
+          seasons: [{ seasonNumber: 0, monitored: false }, { seasonNumber: 1, monitored: false }, { seasonNumber: 2, monitored: true }, { seasonNumber: 3, monitored: false }],
+          addOptions: { monitor: "unknown", ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } })]])
+        expect(sent).toHaveLength(1)
+      })
+
+      it("sends a request again when it never reached Sonarr", async () => {
+        series.pop()
+        for (const [seasons, others] of [[[2], ""], [[2, 3], ", with season 3, which it is also for"]] as const) {
           sent = []
-          info.requests = [{ ...request(3, [2, 3], status), requestedBy: { id: 1 } }, { ...request(4, [2], status), requestedBy: { id: 2 } }]
-          expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", request_id: "jellyseerr:4", sonarr_id: 71, seasons_requested: [2] })
-          expect(toSonarr()).toEqual([["/series", expect.objectContaining({ tvdbId: 7000, qualityProfileId: 7, rootFolderPath: "/tv", monitored: true, monitorNewItems: "none",
-            seasons: [{ seasonNumber: 0, monitored: false }, { seasonNumber: 1, monitored: false }, { seasonNumber: 2, monitored: true }, { seasonNumber: 3, monitored: false }],
-            addOptions: { monitor: "unknown", ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } })]])
-          expect(sent).toHaveLength(1)
+          info.requests = [request(4, [...seasons], 4)]
+          expect(await season(2)).toMatchObject({ approval_state: "already_requested", request_id: "jellyseerr:4", note: `Season 2 is already requested, but it never reached Sonarr. The request was sent there again${others}; media_request_status will show whether a release was grabbed.` })
+          expect(sent.map((c) => c.url)).toEqual(["http://seerr/api/v1/request/4/approve"])
         }
+        sent = []
+        info.status = 5 // sending it again would never end
+        expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
+        expect(sent).toEqual([])
+      })
+
+      it("says how far a show is that was taken out of Sonarr and added again, while Jellyseerr still has its old number", async () => {
+        series[series.length - 1] = shown = { ...shown, id: 71 }
+        info.requests = [request(4, [2])]
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => url.startsWith("http://sonarr/api/v3/series/70") ? { ok: false, status: 404, text: async () => "" } : url === "http://sonarr/api/v3/series/71" ? json(shown) : base(url, init))
+        const status = await mod.mediaRequestStatus({ tmdb_id: 700, kind: "series" })
+        expect(status).toMatchObject({ found: true, request: { id: "jellyseerr:4", sonarr_id: 71 } })
+        expect(status.chain_error).toBeUndefined()
       })
 
       it("does not restore a show when its original Sonarr or season cannot be verified", async () => {

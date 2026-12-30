@@ -1658,7 +1658,8 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
     return { ...answer("sent_to_sonarr", `Season ${season} is turned on in Sonarr, ${next}.`, request), seasons_requested: [season] }
   }
   if (request && show) return requested(", and Sonarr doesn't list it yet. Nothing new was requested.")
-  if (request && !show && [2, 4].includes(request.status)) {
+  // Jellyseerr sends a request when it becomes approved and can't send that one again, so the show goes to Sonarr from here, with this season alone.
+  if (request?.status === 2 && !show) {
     if (look.on_shelf === null) return nothing(`Whether season ${season} is on the shelf couldn't be read.`)
     const settings = await seerr("/settings/sonarr").catch(() => null)
     const serverId = request.serverId ?? media?.serviceId
@@ -1677,11 +1678,16 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
       monitored: true, monitorNewItems: "none", seasons: match.seasons.map((s) => ({ seasonNumber: s.seasonNumber, monitored: s.seasonNumber === season })),
       addOptions: { monitor: "unknown", ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } } })
     if (!restored?.id) throw new ServiceError("sonarr_bad_reply", "Sonarr did not confirm whether it restored the show. The original Jellyseerr request was left unchanged.")
-    return { ...answer("sent_to_sonarr", `Season ${season} was added back to Sonarr for a search after its files are scanned. The original Jellyseerr request was left unchanged.`, request),
+    return { ...answer("sent_to_sonarr", `Sonarr didn't have the show any more. It is there again with only season ${season} turned on, and is searched for once Sonarr has read the show's folder.`, request),
       sonarr_id: restored.id, seasons_requested: [season] }
   }
   if (everyone) return nothing(`Jellyseerr lists the whole show as on the shelf, and ${show ? "Sonarr doesn't list this season yet" : "it isn't in Sonarr"}, so season ${season} couldn't be asked for.`)
-  if (request) return requested(", and Sonarr doesn't have the show. Nothing new was requested.")
+  if (request) {
+    // Only one that failed can be sent again: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/subscriber/MediaRequestSubscriber.ts
+    await seerr(`/request/${request.id}/approve`, { method: "POST" })
+    const others = request.seasons.map((s) => s.seasonNumber).filter((n) => n !== season)
+    return requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}; media_request_status will show whether a release was grabbed.`)
+  }
   // Without is4k, Jellyseerr compares its requests with "undefined" and files the same season twice. With it, a request it once made by itself for this user
   // blocks every other season (409). No open request covers this season when they could be read, so then it is safe to leave out.
   const post = (more) => seerr("/request", { method: "POST", body: { mediaType: "tv", mediaId: tmdb_id, seasons: [season], ...more } })
@@ -2469,7 +2475,7 @@ const asRequest = (c) => ({ type: c.kind === "series" ? "tv" : "movie", media: {
 async function statusOf(request, { language = true, byTitle = null } = {}) {
   const kind = request.type === "tv" ? "series" : "movie"
   const media = request.media ?? {}
-  const svcId = media.externalServiceId ?? null
+  let svcId = media.externalServiceId ?? null
 
   const result = {
     found: true,
@@ -2491,7 +2497,13 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   let entity = null, queueRecs = [], history = []
   try {
     if (kind === "series" && svcId) {
-      entity = await sonarr(`/series/${svcId}`)
+      entity = await sonarr(`/series/${svcId}`).catch(async (e) => {
+        // A show that was taken out and added again has a new number, which Jellyseerr learns only at its next scan.
+        const again = /_http_404$/u.test(e.code) && media.tvdbId && (await sonarr("/series")).find((show) => show.tvdbId === media.tvdbId)
+        if (!again) throw e
+        svcId = result.request.sonarr_id = again.id
+        return again
+      })
       queueRecs = await itemQueue(kind, svcId)
       history = await sonarr("/history/series", { query: { seriesId: svcId } }).catch(() => [])
       result.request.title = entity.title
