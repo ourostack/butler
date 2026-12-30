@@ -2024,9 +2024,29 @@ describe("media MCP — media_fill_missing", () => {
       releases["seasonNumber=2"].pop()
       await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
       calls = []
-      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: Date.now() + 16 * 60_000 })
+      const later = { nowMs: Date.now() + 16 * 60_000 }
+      const unasked = await mod.mediaFillMissing({ service_id: 191 }, later)
+      expect(posts()).toEqual([])
+      expect(unasked.next_step).toContain("retry_blocklisted")
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, later)
       expect(posts().map((c) => c.body?.guid)).toEqual(["first"])
-      expect(out.actions).toContainEqual(expect.objectContaining({ action: "grabbed", download_id: "HASH-A" }))
+      expect(out.actions).toEqual([expect.objectContaining({ action: "grabbed", download_id: "HASH-A", failed_before: expect.objectContaining({ reason: "No files found" }) })])
+      expect(out.summary).toContain("fetched again because the asker said to")
+      expect(out.summary).not.toContain("skipped before grabbing")
+    })
+
+    it.each([["known", "HASH-A", ["second"]], ["unknown until grabbed", undefined, ["first", "second"]]])("takes a fresh copy over the failed torrent even on the owner's retry: hash %s", async (_name, infoHash, guids) => {
+      releases["seasonNumber=2"][0].infoHash = infoHash
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(posts().map((c) => c.body?.guid)).toEqual(guids)
+      expect(out.actions.filter((a: any) => a.action === "grabbed")).toEqual([expect.objectContaining({ download_id: "HASH-B" })])
+    })
+
+    it("fetches the failed pack on the owner's retry only for the episode no fresh copy covers", async () => {
+      episodes.push({ id: 14473, seasonNumber: 2, episodeNumber: 2, title: s2Titles[1], airDate: "2020-09-24", airDateUtc: "2020-09-24T07:00:00Z", hasFile: false, monitored: true })
+      releases["seasonNumber=2"][0] = rel("first", "The Kite Show S02 1080p", 10, { infoHash: "HASH-A", fullSeason: true, seasonNumber: 2, mappedEpisodeInfo: [{ id: 14472 }, { id: 14473 }] })
+      await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(posts().map((c) => [c.body?.guid, c.body?.episodeIds])).toEqual([["second", [14472]], ["first", [14473]]])
     })
 
     it.each(["replacement", "no replacement", "known hash", "known hash no replacement"])("does not replace a stalled torrent with itself: %s", async (scenario) => {
