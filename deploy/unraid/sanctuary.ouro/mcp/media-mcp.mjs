@@ -1166,6 +1166,9 @@ async function byIdWithEpisode(a, ask, library, { whichOther = false } = {}) {
   if (!found || what(found).kind !== "series" || !(found.found || what(found).title)) found = await ask(rest).catch((e) => { if (!a.request_id) throw e })
   if (a.request_id && (!found || found.found === false || found.reason === "no_matching_request")) return { gone: true } // so the title is all there is
   if (what(found).kind === "movie" && (showOnly || (what(found).title && namesEpisode(a.title, what(found).title)))) return whole(what(found).title) ? { found } : { film: what(found) }
+  // Nobody has the film and nobody requested it, so requesting it is no advice for somebody who named an episode.
+  const [film, ...more] = found.reason === "no_matching_request" ? heardByNumber(a) : []
+  if (film?.kind === "movie" && film.title && !more.length && (showOnly || namesEpisode(a.title, film.title)) && ![film.title, film.original].some((t) => t && whole(t))) return { film: { ...film, in_library: false } }
   const { kind, tmdb_id, tvdb_id, jellyfin_id } = what(found)
   if (kind !== "series" || found.reason === "which_title") return { found }
   const known = what(found).title || !tmdb_id ? null : (await findExistingRequest(tmdb_id, "series", true, SHORTER_SEARCH_MS).catch(() => null))?.media
@@ -2019,8 +2022,10 @@ async function requestOfThatYear(a, exact, results) {
 // `passed` gets the first few requests it could have been, when the library has something closer.
 const OTHER_YEAR = 5
 // The request id says exactly which one is meant, so the number counts only when that request is gone. While it can't be
-// looked up, only a title with a name in it can be gone by.
+// looked up, only a title with a name in it can be gone by. It is asked once for a whole answer, and READ carries what it said.
+const READ = Symbol("what the request id is for")
 async function readRequest(a) {
+  if (a.request_id && a[READ]) return { request: a[READ] }
   const id = Number(String(a.request_id ?? "").replace(/^jellyseerr:/, ""))
   if (!a.request_id || !Number.isFinite(id)) return {}
   try { return { request: await seerr(`/request/${id}`, { timeoutMs: SHORTER_SEARCH_MS }) } } catch (e) {
@@ -2029,6 +2034,7 @@ async function readRequest(a) {
     return { unread: true, named: Boolean(a.title && !onlyEpisode(a.title)) }
   }
 }
+const unreadRequest = { stuck_stage: null, stuck_reason: "requests_unavailable", likely_fix: "Try again when Jellyseerr answers, or ask which title they mean.", human_action_required: false }
 const requestUnread = (by) => `Jellyseerr couldn't be asked about the request id given, so what it was for is unknown. This goes by the ${by} given with it, which may be another title's.`
 const withNote = (answer, note) => ({ ...answer, notes: [...new Set([...(answer.notes ?? []), note])] })
 
@@ -2302,10 +2308,11 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     const searched = { request_id: a.request_id, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null }
     if (!byRequest.named) return { found: false, reason: "requests_unavailable", request_unread: true, searched,
       notes: ["requests_unavailable: Jellyseerr couldn't be asked about the request id given, so what it was for is unknown."],
-      diagnosis: { stuck_stage: null, stuck_reason: "requests_unavailable", likely_fix: "Try again when Jellyseerr answers, or ask which title they mean.", human_action_required: false } }
+      diagnosis: unreadRequest }
     const found = await mediaRequestStatus({ ...a, request_id: undefined, tmdb_id: undefined }, { language, readOnce, titled, requestedOnly })
     return { ...withNote(found, requestUnread("title")), request_unread: true, ...(found.searched ? { searched } : {}) }
   }
+  if (byRequest.request) a = { ...a, [READ]: byRequest.request }
   const again = requestedOnly ? null : await byIdWithEpisode(a, (b) => mediaRequestStatus(b, { language, readOnce }), readOnce)
   if (again?.film) {
     const { first } = outages.getStore()
@@ -2874,7 +2881,9 @@ async function fixTitle(a, before, startedAt) {
 
   await new Promise((r) => setTimeout(r, 12_000))
   // By id: the title was looked up once already, and a slow Jellyfin needn't be waited for again.
-  const after = before.request.id ? await mediaRequestStatus({ request_id: before.request.id }, { language: false })
+  // The change is made by now, so Jellyseerr not answering here doesn't lose the answer.
+  const requested = before.request.id ? await mediaRequestStatus({ request_id: before.request.id }, { language: false }).catch(() => null) : null
+  const after = requested?.found ? requested
     : await statusOf(asRequest({ kind, tmdb_id: before.request.tmdb_id, tvdb_id: before.request.tvdb_id, service_id: svcId }), { language: false })
   return {
     action, dry_run: false, applied_at: new Date().toISOString(),
@@ -3056,10 +3065,13 @@ function howItStarts(source, original) {
 export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
   const withoutRequest = async (named) => {
     const note = `requests_unavailable: ${requestUnread(named ? "title" : a.tmdb_id ? "number" : "id")}`
-    return withNote(await mediaPlayOrResolve({ ...a, request_id: undefined, ...(named ? { tmdb_id: undefined } : {}) }, { readOnce, unread: note }), note)
+    const answer = withNote(await mediaPlayOrResolve({ ...a, request_id: undefined, ...(named ? { tmdb_id: undefined, jellyfin_id: undefined } : {}) }, { readOnce, unread: note }), note)
+    // What is on the shelf can be played on the number's word. Getting a title on it could get the wrong one.
+    return named || answer.playable || answer.reason === "which_title" ? answer : { ...answer, diagnosis: unreadRequest, next: null }
   }
   const byRequest = await readRequest(a)
   if (byRequest.unread) return withoutRequest(byRequest.named)
+  if (byRequest.request) a = { ...a, [READ]: byRequest.request }
   const again = await byIdWithEpisode(a, (b) => mediaPlayOrResolve(b, { readOnce, unread }), readOnce, { whichOther: true })
   if (again?.film) {
     // Whether Jellyseerr answered is worked out once, for both tools.
@@ -3070,6 +3082,10 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
   }
   if (again?.either) return { ...whichTitle(again.either, again.notes, true), note: `The id is for "${again.either[0].title}", and the title given with it was "${a.title}". Ask which they mean, then call again with the same title, the kind, and the tmdb_id of that one, or its jellyfin_id when it has no tmdb_id.` }
   if (again?.gone) return mediaPlayOrResolve({ ...a, request_id: undefined }, { readOnce })
+  if (again?.found.next === "media_request") {
+    const status = await mediaRequestStatus(a, { language: false, readOnce }).catch(() => null)
+    if (status?.reason === "which_title") return { ...whichTitle(status.library_matches.map((m) => ({ ...m, match: "other_kind" })), status.notes ?? []), note: status.note }
+  }
   if (again) return again.episode ? playWithEpisode(again.found, again.episode) : again.found
   const notes = unread ? [unread] : []
   const library = once(() => readOnce().catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))
@@ -3128,8 +3144,7 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     notes.push(`requests_unavailable: ${e.message}`)
     return { found: false }
   })
-  if (asked.request_unread) return withoutRequest(Boolean(a.title && !onlyEpisode(a.title)))
-  if (!asked.found && a.request_id && (a.title || a.tmdb_id)) return mediaPlayOrResolve({ ...a, request_id: undefined }, { readOnce })
+  if (!asked.found && a.request_id && !a[READ] && (a.title || a.tmdb_id)) return mediaPlayOrResolve({ ...a, request_id: undefined }, { readOnce })
   // What it says about the number is no answer about that request.
   if (unread && !asked.found) asked = { ...asked, diagnosis: { stuck_stage: null, stuck_reason: "requests_unavailable", likely_fix: "Try again when Jellyseerr answers; it may already be requested.", human_action_required: false } }
   if (asked.found && a.tmdb_id && !a.request_id && asked.request.tmdb_id !== a.tmdb_id) asked = { found: false } // found by its name, and it is another title

@@ -90,9 +90,9 @@ describe("media MCP: playing what is on the shelf", () => {
   })
 
   describe("a request id with a number, when Jellyseerr is asked what the request is for (#399)", () => {
-    let request: number, search: "works" | "fails" | "empty"
+    let request: number, search: "works" | "fails" | "empty", answersLeft: number
     beforeEach(() => {
-      request = 200; search = "works"
+      request = 200; search = "works"; answersLeft = 0
       shows = [show(1, "Paper Lantern", 3), show(4, "Kite", 3)]
       films = [film(2, "Tin Compass", true)]
       episodes = [1, 2, 3].map((n) => ({ id: n, seriesId: 1, seasonNumber: 1, episodeNumber: n, title: `Part ${n}`, hasFile: true, monitored: true, airDateUtc: "2020-01-01T00:00:00Z" }))
@@ -103,7 +103,7 @@ describe("media MCP: playing what is on the shelf", () => {
       ]
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", (url: string, init: any) => {
-        if (url.includes("/request/9") && request !== 200) return Promise.resolve(json({}, request))
+        if (url.includes("/request/9") && request !== 200 && answersLeft-- <= 0) return Promise.resolve(json({}, request))
         if (url.startsWith("http://seerr") && url.includes("/search?") && search !== "works") return Promise.resolve(search === "fails" ? json({}, 503) : json({ results: [] }))
         return answers(url, init)
       })
@@ -115,6 +115,7 @@ describe("media MCP: playing what is on the shelf", () => {
       try {
         let done = false
         const fixing = mod.mediaDiagnoseAndFix({ ...by, action: "rescan" }).finally(() => { done = true })
+        fixing.catch(() => {})
         while (!done) { await vi.advanceTimersByTimeAsync(1000); await new Promise((r) => setImmediate(r)) }
         return await fixing
       } finally { vi.useRealTimers() }
@@ -140,6 +141,40 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(JSON.stringify(fixed)).not.toMatch(/Tin Compass|Kite/u)
       expect(JSON.stringify(fixed)).toContain("couldn't be asked about the request id given")
       expect(changed.filter((c) => c.includes("radarr"))).toEqual([])
+    })
+
+    it.each([undefined, "S01E02", "Paper Lantern S01E02"])("stays with what the request is for once that was answered, whatever fails after it (%s)", async (title) => {
+      request = 503
+      const asked = { request_id: "jellyseerr:9", tmdb_id: 3002, ...(title ? { title } : {}) }
+      for (const times of [1, 2, 3]) {
+        for (const answer of [() => mod.mediaRequestStatus(asked), () => play(asked), () => fix(asked)]) {
+          answersLeft = times
+          const said = await answer()
+          expect(said.request?.title ?? said.title, `${times}`).toBe("Paper Lantern")
+          expect(JSON.stringify(said), `${times}`).not.toMatch(/Tin Compass|couldn't be asked/u)
+        }
+      }
+      expect(changed.filter((c) => c.includes("radarr"))).toEqual([])
+    })
+
+    it("plays the title named, whatever Jellyfin id came with a request that can't be looked up", async () => {
+      onJellyfin = [inJellyfin("j1", "Movie", "Glass Orchard", 3001)]
+      request = 503
+      const played = await play({ request_id: "9", jellyfin_id: "j1", title: "Paper Lantern" })
+      expect(played).toMatchObject({ playable: true, title: "Paper Lantern" })
+      expect(JSON.stringify(played)).not.toContain("Glass Orchard")
+      expect(await play({ jellyfin_id: "j1", title: "Paper Lantern" })).toMatchObject({ title: "Glass Orchard" })
+    })
+
+    it.each(["without a file", "nowhere"])("offers no way to get the number's title while the request can't be looked up (%s)", async (where) => {
+      films = where === "nowhere" ? [] : [film(2, "Tin Compass", false)]
+      requests = requests.filter((r) => r.id === 9)
+      request = 503
+      for (const title of [undefined, "S01E02"]) {
+        const played = await play({ request_id: "9", tmdb_id: 3002, ...(title ? { title } : {}) })
+        expect(played.playable).toBe(false)
+        expect(JSON.stringify(played)).not.toMatch(/media_diagnose_and_fix|media_request"|media_search_now|rescan|Submit it/u)
+      }
     })
 
     it("changes nothing for a loose title just because the number agrees with it", async () => {
@@ -3431,6 +3466,20 @@ describe("media MCP: playing what is on the shelf", () => {
             }
           }
         } finally { known["/movie/3001"] = { title: "Glass Orchard" } }
+      })
+
+      it("somebody who named an episode isn't told to request the film with that number", async () => {
+        shelve("nowhere")
+        requests = []; refuses = () => false; refusal = 500
+        for (const title of ["Paper Lantern S01E02", "Glass Orchard S01E02", "S01E02"]) {
+          const by = { tmdb_id: 3001, title }, status = await mod.mediaRequestStatus(by), played = await play(by), fixed = await mod.mediaDiagnoseAndFix({ ...by, action: "rescan" })
+          expect(status, title).toMatchObject({ found: false, reason: "which_title" })
+          expect(status.note, title).toContain("The id is for the film Glass Orchard, and they named an episode")
+          expect(played, title).toMatchObject({ playable: false, reason: "which_title", note: status.note })
+          expect(fixed, title).toMatchObject({ result: "which_title" })
+          for (const answer of [status, played, fixed]) expect(JSON.stringify(answer), title).not.toMatch(/Submit it|"next":"media_request"|couldn't be asked/u)
+        }
+        expect((await mod.mediaRequestStatus({ tmdb_id: 3001 })).diagnosis.likely_fix).toBe("Submit it with media_request.")
       })
 
       // Number 5001 is both the show Copper Lane and the film Tin Compass.
