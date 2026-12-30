@@ -245,7 +245,7 @@ describe("calling a connected app", () => {
       feeds[0].filter0 = ["", "", "", "A", "*", -100, "1"]
       feeds.push({ name: "Films", priority: -1, filter0: ["", "", "", "A", "*", "", "1"] })
       const read = async () => (JSON.parse((await callApp(file, "sabnzbd", "/api?mode=get_config&section=rss")).text.split("\nA priority")[0]) as Fields[])
-      expect((await read()).map(({ name, priority, filter0 }) => [name, priority, (filter0 as unknown[])[5]])).toEqual([["Feed", "default, which comes to normal (0)", "default, which comes to normal (0)"], ["Films", "low (-1)", ""]])
+      expect((await read()).map(({ name, priority, filter0 }) => [name, priority, (filter0 as unknown[])[5]])).toEqual([["Feed", "default, which comes to normal (0)", "default, which comes to normal (0)"], ["Films", "low (-1)", "default, which comes to low (-1)"]])
       for (const [sent, number, shown] of [["high (1)", 1, "high (1)"], ["Default, which comes to normal (0)", -100, "default, which comes to normal (0)"], ["Default (-100)", -100, "default, which comes to normal (0)"], ["low", -1, "low (-1)"], ["2", 2, "force (2)"]] as const) {
         const { answer } = await sab(`mode=set_config&section=categories&keyword=tv&priority=${encodeURIComponent(sent)}`)
         expect(answer.now).toEqual({ priority: shown })
@@ -269,7 +269,7 @@ describe("calling a connected app", () => {
 
     it("says what default comes to for the downloads", async () => {
       type Filter = unknown[]
-      const on = (category: string, { priority = -100, type = "A", enabled = "1" }: { priority?: number; type?: string; enabled?: string } = {}): Filter => [category, "", "", type, "*", priority, enabled]
+      const on = (category: string, { priority = -100, type = "A", enabled = "1", text = "A Show" }: { priority?: number | string; type?: string; enabled?: string; text?: string } = {}): Filter => [category, "", "", type, text, priority, enabled]
       const comes = async (section: string) => JSON.parse((await callApp(file, "sabnzbd", `/api?mode=get_config&section=${section}`)).text.split("\nA priority")[0]) as Fields[]
       const feed = async (cat: string, priority: number, ...filters: Filter[]) => {
         config.rss = [{ name: "Feed", cat, priority, ...Object.fromEntries(filters.map((filter, at) => [`filter${at}`, filter])) }]
@@ -291,7 +291,20 @@ describe("calling a connected app", () => {
         [await feed("films", -1, on("gone")), ["low (-1)", "= low (-1)"]],
         [await feed("Films", -100, on("")), [any, any]],
         [await feed("*", -100, on("Films")), ["= high (1)", "= high (1)"]],
+        // SABnzbd stops at the first filter that fits, so nothing gets past one that accepts everything.
+        [await feed("tv", -100, on("", { text: "*" }), on("slow")), ["= normal (0)", "= normal (0)", "= low (-1)"]],
+        [await feed("tv", -100, on("", { text: "re:.*" }), on("", { priority: 2 })), ["= normal (0)", "= normal (0)", "force (2)"]],
+        [await feed("tv", -100, on("slow"), on("", { text: "*" })), ["= low (-1) or normal (0) (depends)", "= low (-1)", "= normal (0)"]],
+        [await feed("tv", -100, on("", { text: "*", enabled: "0" }), on("slow")), ["= low (-1)", "= normal (0)", "= low (-1)"]],
+        // It saves None for a filter that was sent without a priority.
+        [await feed("slow", -100, on("", { priority: "None" }), on("", { priority: "None", type: "R" })), ["= low (-1)", "= low (-1)", "= low (-1)"]],
       ] as const) expect(read).toEqual(expected)
+
+      for (const priority of ["None", "default, which comes to low (-1)"]) {
+        expect((await sab(`mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=A Show&filter_type=A&enabled=1&cat=&priority=${priority}`)).ok).toBe(true)
+        expect(changes().at(-2)!.get("priority")).toBe("-100")
+        expect((config.rss as Fields[])[0].priority).toBe(-100)
+      }
 
       await feed("tv", -100, on("slow"))
       expect((await sab("mode=set_config&section=rss&keyword=Feed&priority=0")).answer).toMatchObject({ before: { priority: "default, which comes to low (-1)" }, now: { priority: "normal (0)" } })
@@ -301,6 +314,8 @@ describe("calling a connected app", () => {
       expect((await comes("categories")).map(({ priority }) => priority)).toEqual(["default", "high (1)"])
       expect(await feed("", -100, on(""))).toEqual(["= no priority at all or high (1) (depends)", "= no priority at all or high (1) (depends)"])
       expect(await feed("films", -100, on(""))).toEqual(["= high (1)", "= high (1)"])
+      delete (config as Partial<typeof config>).categories
+      expect(await feed("films", -100)).toEqual(["default"])
     })
 
     it("takes a question however it's written", async () => {
