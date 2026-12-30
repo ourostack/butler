@@ -1,0 +1,16 @@
+name: probe-386
+on: { push: { branches: [probe/386-image] } }
+permissions: { contents: read, packages: read }
+jobs:
+  see:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { version: [0.2.0-alpha.222, 0.2.0-alpha.224] } }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - run: |
+          docker create --name b ghcr.io/ourostack/butler:${{ matrix.version }}
+          docker cp b:/opt/ouro/deploy/unraid/sanctuary.ouro/mcp/. /tmp/mcp
+          node probe/try.mjs /tmp/mcp/media-mcp.mjs
