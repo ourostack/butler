@@ -1678,11 +1678,11 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   // Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as available, as it does when
   // a new season comes out: 2.7.3 then re-saves the request forever. It also leaves a season alone that Sonarr has on already, whatever its episodes say.
   const everyone = media?.status === 5
-  // A show just added is always read first, so then no answer counts as still reading.
-  const reading = show ? await isRefreshing(show.id) ?? Date.now() - Date.parse(show.added) < SONARR_READ.afterAddingMs : false
-  if (reading) {
+  // A season that is on stays on through a read. A show just added is always read first, so then no answer counts as still reading.
+  const reading = show && !(show.monitored && inSonarr?.monitored) ? await isRefreshing(show.id) : false
+  if (reading ?? Date.now() - Date.parse(show.added) < SONARR_READ.afterAddingMs) {
     return { resolved: false, reason: "sonarr_busy", ...about, ...shelf, sonarr_id: show.id, seasons_asked: [season], retryable: true, human_action_required: false,
-      note: `Season ${season} isn't on yet, and nothing was requested: Sonarr is still reading ${title}'s details, and would turn the season off again. Call this again in a few minutes. Until that says it is on, don't say it is coming.` }
+      note: `Season ${season} isn't on yet, and nothing was requested: ${reading ? `Sonarr is still reading ${title}'s details, and would turn the season off again` : `Sonarr was given ${title} less than an hour ago and couldn't be asked whether it is still reading its details, which would turn the season off again`}. Call this again in a few minutes. Until that says it is on, don't say it is coming.` }
   }
   if (inSonarr && (open.length || everyone || seasonState(media, season) !== null || inSonarr.monitored)) {
     await turnOn(show.id, season)

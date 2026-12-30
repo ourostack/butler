@@ -1965,7 +1965,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           await season(2)
           const asked = Promise.all([season(3), season(3)])
           await vi.advanceTimersByTimeAsync(35_000)
-          const busy = { resolved: false, reason: "sonarr_busy", retryable: true, human_action_required: false, note: expect.stringContaining("nothing was requested") }
+          const busy = { resolved: false, reason: "sonarr_busy", retryable: true, human_action_required: false, note: expect.stringContaining(status === "down" || status === "hangs" ? "couldn't be asked whether it is still reading" : "Sonarr is still reading") }
           expect(await asked).toMatchObject([busy, busy])
           finishRead()
           await vi.advanceTimersByTimeAsync(2 * 60 * 60_000)
@@ -1975,6 +1975,17 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           expect(on()).toEqual([2, 3])
           expect(searched(3)).toBe(1)
         } finally { timeout.mockRestore(); vi.useRealTimers() }
+      })
+
+      it.each([["started", "2020-01-01T00:00:00Z"], ["down", new Date().toISOString()]])("searches at once for what is missing of a season that is on, whatever Sonarr is reading (%s)", async (status, added) => {
+        info.requests = [request(4, [2], 5)]
+        watching(2)
+        shown.added = added
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => !url.endsWith("/command") || init.body ? base(url, init)
+          : status === "down" ? { ok: false, status: 503, text: async () => "busy" } : json([{ name: "RefreshSeries", status, body: { seriesIds: [70] } }]))
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr" })
+        expect(toSonarr().filter(([url, body]) => url === "/command" && body.name === "SeasonSearch")).toHaveLength(1)
       })
 
       it("turns a season on in a show Sonarr has had for long, though Sonarr doesn't say what it is doing", async () => {
