@@ -1,0 +1,27 @@
+name: probe-348
+on: push
+permissions: { contents: read }
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: { code: [new, old] }
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - id: harness
+        run: echo "version=$(node -p 'require("./package.json").dependencies["@ouro.bot/cli"]')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with: { repository: ourostack/ouroboros, ref: "v${{ steps.harness.outputs.version }}", path: .harness }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: .harness
+      - run: npm run build
+      - if: matrix.code == 'old'
+        run: git checkout origin/main -- deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs
+      - run: npx vitest run src/__tests__/senses/sanctuary-media-mcp --reporter=default 2>&1 | grep -v '✓' | tail -400
+        shell: bash
