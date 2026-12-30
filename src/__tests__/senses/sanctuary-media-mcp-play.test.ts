@@ -1361,7 +1361,7 @@ describe("media MCP: playing what is on the shelf", () => {
         if (title.startsWith("that")) { shelf(4, "Scary", 1998); catalogue(77, "Scary Movie", 2000) }
         if (title.startsWith("Toy")) catalogue(78, "Toy Story", 1995)
         if (title.startsWith("American")) catalogue(79, "An American Tail", 1986)
-        await play({ title })
+        expect(await play({ title })).toMatchObject({ playable: false })
         expect(queries.length, JSON.stringify(queries)).toBeLessThanOrEqual(max)
         expect(queries.every((q) => !/^(?:a|an|the) /iu.test(q) || title.toLowerCase().startsWith(q.toLowerCase()))).toBe(true)
       })
