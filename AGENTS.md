@@ -6,12 +6,10 @@
 - **Asked to create a new app, site or service, separate from this repository's own?** Open [what a new app starts with](https://github.com/ourostack/.github/blob/main/agents/new-app-stack.md) before you answer. In your first reply, name the choices it lists and say which of them, if any, it marks as still open, even if you also have to ask what the app does or where it goes; leave out only the parts you know it won't have. A new app doesn't take this repository's stack by default. Running, changing or splitting up what is already here isn't a new app.
 - **This repository is public.** No household's names, addresses, library, phone numbers or places, in code, tests, commits or pull requests. The guards in `.github/workflows/guards.yml` check what they can.
 - **The harness is pinned exactly** in `package.json`. An hourly job opens the pull request that moves it, and his tests decide. That needs three repository settings: the check `tests` required on main, auto-merge, and "Allow GitHub Actions to create and approve pull requests". Core modules he uses are opened by name in the harness's `exports`; to use another, open it there first.
-- **His tests run on the harness's source,** because they replace parts of it. A Copilot cloud agent starts with it in place (`.github/workflows/copilot-setup-steps.yml`) and needs only the last line. Anywhere else, check it out once at the pinned version, then run them:
+- **His tests run on the harness's source,** because they replace parts of it. The first step puts it in `.harness` at the pinned version and installs what's missing. When everything is in place already, as it is for a Copilot cloud agent (`.github/workflows/copilot-setup-steps.yml`), it fetches nothing, so run the whole line every time:
 
   ```bash
-  git clone --depth 1 --branch "v$(node -p 'require("./package.json").dependencies["@ouro.bot/cli"]')" https://github.com/ourostack/ouroboros .harness
-  (cd .harness && npm ci)
-  npm run build && npm test
+  node scripts/ready-for-tests.mjs && npm run build && npm test
   ```
 
 - **The image** is `deploy/unraid/Dockerfile`. `scripts/smoke-image.sh <image>` checks a built one; it needs Linux and refuses a machine that has a Butler. After each release, `.github/workflows/try-release.yml` installs it and updates older homes to it with the public commands, then checks that he answers his owner; it opens an issue when that fails.

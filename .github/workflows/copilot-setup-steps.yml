@@ -1,35 +1,26 @@
 # GitHub runs this before a Copilot cloud agent starts here, so it can build and test without fetching anything itself.
-# It reads this file only from main, and only the job with this exact name. AGENTS.md says why the tests need the harness's source.
+# It uses main's copy, and only the job with this exact name. AGENTS.md says why the tests need the harness's source.
 name: copilot-setup-steps
 
 on:
   workflow_dispatch:
   pull_request:
-    paths: [.github/workflows/copilot-setup-steps.yml]
-
-permissions:
-  contents: read
+    paths: [.github/workflows/copilot-setup-steps.yml, scripts/ready-for-tests.mjs]
 
 jobs:
   copilot-setup-steps:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    permissions:
+      contents: read
+    # The agent works inside this job, so this is its whole session's limit too: 59 is GitHub's longest, and what it has without this file.
+    timeout-minutes: 59
     steps:
       - uses: actions/checkout@v6
-      - id: harness
-        run: echo "version=$(node -p 'require("./package.json").dependencies["@ouro.bot/cli"]')" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v6
-        with:
-          repository: ourostack/ouroboros
-          ref: v${{ steps.harness.outputs.version }}
-          path: .harness
+        timeout-minutes: 5
       - uses: actions/setup-node@v6
+        timeout-minutes: 5
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            .harness/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm ci --no-audit --no-fund
-        working-directory: .harness
+      - run: node scripts/ready-for-tests.mjs
+        timeout-minutes: 10
