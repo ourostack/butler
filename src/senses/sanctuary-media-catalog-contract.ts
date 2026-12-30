@@ -65,7 +65,8 @@ const NOT_A_TITLE = /^(?:any|an|a|no|some)\s+(?:idea|clue|eta|update|updates|new
 function requestedTitle(request: string): string {
   if (/\bhow many\b/u.test(request)) return ""
   const conversationalSuffixRemoved = request.replace(/\s+(?:please|(?:right\s+)?now|currently)$/u, "")
-  const haveMatch = conversationalSuffixRemoved.match(/\b(?:do|did|can|could)\s+(?:we|you)\s+(?:have|got|stock)\s+(.+)$/u)
+  // "can you have SABnzbd ignore sample files?" asks for something to be done.
+  const haveMatch = conversationalSuffixRemoved.match(/\b(?:(?:do|did)\s+(?:we|you)|(?:can|could)\s+we)\s+(?:have|got|stock)\s+(.+)$/u)
   if (haveMatch) return NOT_A_TITLE.test(haveMatch[1]!) ? "" : haveMatch[1]!.replace(/^(?:the\s+)?(?:movie|film|show|book)\s+/u, "").trim()
   const locationMatch = conversationalSuffixRemoved.match(/\b(?:is|are)\s+(.+?)\s+(?:in|on)\s+(?:(?:the|our)\s+)?(?:jellyfin|library|lib|catalog|shelf)$/u)
   return locationMatch?.[1]?.replace(/^(?:the\s+)?(?:movie|film|show|book)\s+/u, "").trim() ?? ""

@@ -105,7 +105,7 @@ describe("calling a connected app", () => {
       ["/api/v1/settings/main", '{"apiKey":"[hidden]"}'],
       ["/api/v1/settings?key=%5Bhidden%5D", ""],
     ]) expect(await callApp(file, "jellyseerr", where, "PUT", body)).toEqual({ ok: false, text: expect.stringMatching(/^Nothing was sent\. \[hidden\] stands for a saved key/u) })
-    expect(await callApp(file, "jellyseerr", "/api/v1/user", "GET", "{}")).toEqual({ ok: false, text: expect.stringContaining("GET takes no body") })
+    expect(await callApp(file, "jellyseerr", "/api/v1/user", "GET", "{}")).toEqual({ ok: false, text: expect.stringMatching(/GET takes no body\..*again with method POST/u) })
     expect(seen).toEqual([])
   })
 
@@ -252,8 +252,12 @@ describe("calling a connected app", () => {
       expect((await sab("mode=get_config&section=servers&keyword=Spare%20News")).answer).toMatchObject({ name: "spare.example" })
       expect((await sab("mode=get_config&section=servers&keyword=Other")).text).toMatch(/^There is no "Other"/u)
       expect((await sab("mode=get_config&section=indexers")).answer).toEqual([])
-      expect((await sab("mode=get_config")).answer.config.rss[0].uri).toEqual(["https://feed.example/rss?t=5&apikey=[hidden]"])
       expect((await callApp(file, "sabnzbd", "/api?mode=get_config&section=categories")).text).toMatch(/"priority": -100,[^]*0 normal, 1 high/u)
+      for (const all of ["", "&category="]) {
+        const [note, ...settings] = (await callApp(file, "sabnzbd", `/api?mode=get_config${all}`)).text.split("\n")
+        expect(note).toContain("priority is -100 for default")
+        expect(JSON.parse(settings.join("\n")).config.rss[0].uri).toEqual(["https://feed.example/rss?t=5&apikey=[hidden]"])
+      }
       expect((await sab("mode=requeue&priority=1")).text).toContain("doesn't know that mode, or the name sent with it. mode=get_config reads")
       expect((await sab("mode=queue&apikey=wrong")).answer).toEqual({ queue: { slots: [] } })
     })

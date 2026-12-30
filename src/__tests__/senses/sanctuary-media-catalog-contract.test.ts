@@ -47,6 +47,8 @@ describe("Sanctuary media catalog contract", () => {
     "Deploy Jellyfin.",
     "Did Jellyfin crash?",
     "Jellyfin crashed.",
+    "can you have SABnzbd ignore sample files?",
+    "Could you have Unmanic skip small files?",
   ])("does not turn a service request into a catalog obligation (%s)", (request) => {
     expect(sanctuaryMediaCatalogRequiredToolCalls(request, requiredTools)).toBeUndefined()
   })
