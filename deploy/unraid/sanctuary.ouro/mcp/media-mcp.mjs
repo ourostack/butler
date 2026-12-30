@@ -3157,10 +3157,9 @@ const YEAR_RUN = "((?:19|20)\\d\\d)(?:\\s*[-\u2013\u2014]\\s*(?:(?:19|20)\\d\\d)
 const YEARS_IN_BRACKETS = new RegExp(`^(.+?)\\s*[([{\uFF08\uFF3B\uFF5B]\\s*(?:from\\s+)?${YEAR_RUN}(?:\\s+(${KIND_WORD}))?\\s*[)\\]}\uFF09\uFF3D\uFF5D]$`, "iu")
 // "(1999)", "(1999–)" and "(1999 film)" only say when. "(1999-2005)" and "(from 1999)" can be a name's own words in brackets.
 const ONLY_WHEN = new RegExp(`(?<!\\sfrom\\s*)[([{\uFF08\uFF3B\uFF5B]\\s*(?:19|20)\\d\\d\\s*[-\u2013\u2014]?(?:\\s+(?:${KIND_WORD}))?\\s*[)\\]}\uFF09\uFF3D\uFF5D]$`, "iu")
-const KIND_IN_BRACKETS = new RegExp(`^(.+?)\\s*[([{\uFF08\uFF3B\uFF5B]\\s*(?:(?:19|20)\\d\\d.*\\s)?(${KIND_WORD})\\s*[)\\]}\uFF09\uFF3D\uFF5D][\\s?!.]*$`, "iu")
 const isKind = (word, kind) => (/^(?:film|movie)$/iu.test(word) ? "movie" : "series") === kind
-// "Road (1999-2005) (US)" and "Road (1999-2005) {tmdb-7}" are Road (1999-2005).
-const undressed = (title) => String(title ?? "").replace(/(?:\s*[([{](?:us|uk|au|nz|ca|(?:tmdb|tvdb|imdb)(?:id)?[-=:\s][^)\]}]*)[)\]}])+\s*$/iu, "")
+// "Road (1999-2005) (US)" and "Road {tmdb-7} (1999-2005)" are Road (1999-2005).
+const undressed = (title) => String(title ?? "").replace(/\s*[([{](?:tmdb|tvdb|imdb)(?:id)?[-=:\s][^)\]}]*[)\]}]/giu, "").replace(/(?:\s*[([{](?:[A-Z]{2,3}|us|uk|au|nz|ca)[)\]}])+\s*$/u, "")
 const YEARS_AFTER = new RegExp(`^(.+?)(?:\\s+|\\s*/\\s*)${YEAR_RUN}$`, "iu")
 const YEAR_FIRST = /^(?:the\s+)?((?:19|20)\d\d)\s+(.+)$/iu
 const ONLY_A_KIND = /^(?:the\s+)?(?:films?|movies?|(?:tv\s+)?(?:shows?|series))$/iu // "1923 film" is about 1923, not a title called Film
@@ -3185,31 +3184,79 @@ function yearReadings(said, kind) {
 // The name and year in "Road (1999-2005)", for a title shelved that way.
 const shelvedYear = (title) => { const { apart, readings } = yearReadings(undressed(title)); return apart ? readings[0] : null }
 
-/** What Jellyseerr has under exactly these words, other than this one here: "Orbit 2024" can be a film that isn't here, as well as the Orbit from 2024 that is. */
-async function namedElsewhere(a, here, library) {
-  const { results, unlooked } = await searchRequests(a.title, a.kind).catch((e) => ({ results: [], unlooked: e }))
-  const others = results.filter((r) => r.mediaType === (a.kind === "series" ? "tv" : "movie") && r.id && namesOf(r).includes(normalizeTitle(a.title)))
+/** What Jellyseerr has under exactly these words, and from that year when one is given, other than the title here: "Orbit 2024" can be a film that isn't here, as well as the Orbit from 2024 that is. */
+async function namedElsewhere(kind, wanted, here, library, waitMs) {
+  if (!SEERR.url || !SEERR.apiKey) return { others: [] }
+  const answers = await Promise.all(wanted.map(async ({ title, year }) => {
+    const { results, unlooked } = await searchRequests(title, kind, waitMs).catch((e) => ({ results: [], unlooked: e }))
+    return { unlooked, found: results.filter((r) => r.mediaType === (kind === "series" ? "tv" : "movie") && r.id && namesOf(r).includes(normalizeTitle(title)) && (!year || releasedIn(r) === year)) }
+  }))
+  const others = answers.flatMap((x) => x.found).filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i)
     .map((r) => ({ r, tracked: library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId)) }))
-    .filter((x) => x.tracked?.service_id !== here.service_id)
+    .filter((x) => !x.tracked || x.tracked.service_id !== here)
     .map(({ r, tracked }) => {
       if (tracked) { const { overview, ...c } = tracked; return { ...c, match: "other_name" } }
-      return { kind: a.kind, title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id, not_in_library: true }
+      return { kind, title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id, not_in_library: true }
     })
-  return { others, unlooked }
+  return { others, unlooked: answers.find((x) => x.unlooked)?.unlooked }
 }
 
-/** Titles here that the words name once a season or another kind comes off: "Copper Vale season 1", or "Copper Vale (2019 series)" said of a film. */
-function namedWithMore(a, library) {
-  const [, name, word] = KIND_IN_BRACKETS.exec(a.title.trim()) ?? []
-  const shorter = [...(name && !isKind(word, a.kind) ? [{ title: name, year: null }] : []), ...allShorter(a.title).filter((x) => x.episode && !x.unsure)]
-  for (const { title, year } of shorter) {
-    const found = library.filter((c) => [c.title, shelvedYear(c.title)?.title].some((n) => n && howNamed(title, n) >= NAMED_SO))
-    if (found.length) return { found, sure: a.kind === "series" && !name && found.length === 1 && (!year || [found[0].year, shelvedYear(found[0].title)?.year].includes(year)) }
+const LAST_BRACKETS = /^(.*\S)\s*[([{\uFF08\uFF3B\uFF5B]([^()[\]{}\uFF08\uFF09\uFF3B\uFF3D\uFF5B\uFF5D]*)[)\]}\uFF09\uFF3D\uFF5D]$/u
+const ENDS_IN_KIND = new RegExp(`(?:^|[\\s,])(${KIND_WORD})$`, "iu")
+const KIND_THEN_YEAR = new RegExp(`^(${KIND_WORD})[\\s,]+(?:19|20)\\d\\d(?!\\d)`, "iu")
+/** "Copper Vale (2015 British series)" is Copper Vale (2015), said to be a series. */
+function withoutLabel(said) {
+  const [, name, brackets] = LAST_BRACKETS.exec(saidPlainly(said)) ?? [], inside = brackets?.trim()
+  if (!inside) return null
+  const year = /(?<!\d)(?:19|20)\d\d(?!\d)/u.exec(inside)?.[0], word = (ENDS_IN_KIND.exec(inside) ?? (year && KIND_THEN_YEAR.exec(inside)))?.[1]
+  return word && (year || word === inside) ? { title: year ? `${name} (${year})` : name, year, kind: isKind(word, "movie") ? "movie" : "series" } : null
+}
+
+/** What the words name once a label or a season comes off them, settled as those words alone would be: "Copper Vale (2019 series)", "Copper Vale (2019) season 1".
+ *  The words with it on can be a title too, "Open Season 2", and then that one is offered. */
+async function withoutMore(a, library, how) {
+  if (a.title.length > LONGEST) return null
+  const { checkCatalog, titleArg } = how
+  const settle = (title) => resolveLibraryItem({ ...a, title }, { ...how, library })
+  const thenUse = `call again with its service_id and no ${titleArg}`, nothing = checkCatalog ? "Nothing was started. " : ""
+  const offer = (found) => (found.item ? library.filter((c) => c.service_id === found.item.id).map(({ overview, ...c }) => ({ ...c, match: "token" })) : found.candidates)
+  const askWhich = (found, others) => ({ result: "ambiguous", candidates: [...others, ...offer(found).filter((c) => !others.some((o) => o.service_id && o.service_id === c.service_id))].slice(0, 10),
+    message: `${nothing}Ask which title they mean; if it is in the library, ${thenUse}, or use media_request if it is not.` })
+  const isMore = (found, then) => ({ result: "ambiguous", candidates: offer(found), message: `${nothing}"${a.title}" is more than the name of "${found.item.title}", which is here. ${then}` })
+
+  const label = withoutLabel(a.title)
+  if (label && !library.some((c) => howNamed(a.title, c.title) >= NAMED_SO)) {
+    const found = await settle(label.title)
+    if (found.item && checkCatalog && !label.year) {
+      const { others } = await namedElsewhere(a.kind, [{ title: a.title }], found.item.id, library)
+      if (others.length) return askWhich(found, others)
+    }
+    if (found.item && label.kind !== a.kind) return isMore(found, `Ask which they mean, then ${thenUse}.`)
+    if (found.item || found.candidates.length) return found
   }
-  return { found: [], sure: false }
+
+  const calledBy = (title) => {
+    const names = [title, ...yearReadings(title).readings.map((x) => x.title)]
+    return library.some((c) => [c.title, shelvedYear(c.title)?.title].some((n) => n && names.some((t) => howNamed(t, n) >= NAMED_SO)))
+  }
+  if (library.some((c) => howNamed(a.title, c.title)) || calledBy(a.title)) return null
+  for (const shorter of [shorterTitles(a.title), looserTitles(a.title).filter((x) => !x.unsure)]) {
+    // "Copper Vale season 1 episode 2" takes two steps. More than three is no way to say a title, and each is held against the whole library.
+    const steps = shorter.filter((x) => x.episode).slice(0, 3).map((x) => (x.year && !yearInBrackets(x.title) ? `${x.title} (${x.year})` : x.title))
+    const at = steps.findIndex((title) => calledBy(withoutLabel(title)?.title ?? title))
+    if (at < 0) continue
+    const found = await settle(steps[at])
+    if (!found.item && !found.candidates.length) continue
+    const { others, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at)].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
+    if (others.length) return askWhich(found, others)
+    if (!found.item || (a.kind === "series" && !checkCatalog)) return found
+    const unsure = unlooked ? ` Jellyseerr couldn't say whether "${a.title}" is a title of its own (${unlooked.message}).` : ""
+    return isMore(found, a.kind === "series" ? `This works on the whole show${titleArg === "series" ? " unless season_number is given" : ", not one season or episode"}. If that is what they want, ${thenUse}.${unsure}` : `Ask which they mean, then ${thenUse}.${unsure}`)
+  }
+  return null
 }
 
-async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" } = {}) {
+async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title", library: read } = {}) {
   let candidates
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id) {
     const list = await arrFor(a.kind)(a.kind === "series" ? "/series" : "/movie").catch(() => null)
@@ -3226,10 +3273,9 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
     candidates = hit
   } else if (a.title) {
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
-    const library = await readLibrary(a.kind)
-    const [, unlabelled, label] = KIND_IN_BRACKETS.exec(a.title.trim()) ?? []
-    // "Copper Vale (series)" is Copper Vale, unless one here is called that. With a year too, `yearReadings` has it.
-    if (label && isKind(label, a.kind) && !YEARS_IN_BRACKETS.test(saidPlainly(a.title)) && !library.some((c) => howNamed(a.title, c.title) >= NAMED_SO)) return resolveLibraryItem({ ...a, title: unlabelled }, { checkCatalog, titleArg })
+    const library = read ?? await readLibrary(a.kind)
+    const without = await withoutMore(a, library, { checkCatalog, titleArg })
+    if (without) return without
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
     const { apart, readings } = yearReadings(a.title, a.kind)
     if (readings.length) {
@@ -3253,7 +3299,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
         const place = (c, fits = () => true) => readings.findIndex((x) => readAs(c).includes(x) && fits(x))
         const otherwise = library.some((c) => isNamed(c) && place(c) < place(exact[0] ?? c, (x) => yearsOf(exact[0] ?? c).includes(x.year)))
         if (exact.length === 1 && !whole.length && !library.some(unknown) && !otherwise && longer.every((c) => c === exact[0])) {
-          const { others, unlooked } = checkCatalog && !onlyWhen && SEERR.url && SEERR.apiKey ? await namedElsewhere(a, exact[0], library) : { others: [] }
+          const { others, unlooked } = checkCatalog && !onlyWhen ? await namedElsewhere(a.kind, [{ title: a.title }], exact[0].service_id, library) : { others: [] }
           if (others.length) return { result: "ambiguous", candidates: [listed(exact[0]), ...others].slice(0, 10),
             message: `Nothing was started. Ask which title they mean; if it is in the library, call again with its service_id and no ${titleArg}, or use media_request if it is not.` }
           if (unlooked) return { result: "ambiguous", candidates: [listed(exact[0])],
@@ -3268,7 +3314,17 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
           if (choices.length) return { result: "ambiguous", candidates: choices,
             message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}${checkCatalog ? ", or use media_request if it is not in the library" : ""}.` }
         }
-      } else if (whole.length === 1 && isIt(whole[0])) return { item: { id: whole[0].service_id, title: whole[0].title } }
+      } else if (whole.length === 1 && isIt(whole[0])) {
+        const [it] = whole, asSaid = (t) => spaced(saidPlainly(t)).toLowerCase()
+        // Said without its country or brackets, it can still be the title of that name and year, here or not.
+        const { others, unlooked } = checkCatalog && asSaid(it.title) !== asSaid(a.title) && !readings.some((x) => x.year === it.year) ? await namedElsewhere(a.kind, readings, it.service_id, library) : { others: [] }
+        const { overview, ...c } = it, first = ranked.find((x) => x.service_id === it.service_id) ?? { ...c, match: "spacing" }
+        if (others.length) return { result: "ambiguous", candidates: [first, ...others].slice(0, 10),
+          message: `Nothing was started. Ask which title they mean; if it is in the library, call again with its service_id and no ${titleArg}, or use media_request if it is not.` }
+        if (unlooked) return { result: "ambiguous", candidates: [first],
+          message: `Nothing was started. Jellyseerr couldn't say whether "${a.title}" is another title (${unlooked.message}). Ask whether they mean "${it.title}", then call again with its service_id and no ${titleArg}.` }
+        return { item: { id: it.service_id, title: it.title } }
+      }
     }
     // Act only when one title has the words better than any other, by more than its spelling; otherwise name the candidates and let the caller pick.
     const farFrom = (c) => Math.abs(normalizeTitle(c.title).length - normalizeTitle(a.title).length)
@@ -3313,11 +3369,6 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
       if (!otherName && most === HAS_WORDS && !["prefix", "token"].includes(pick.match)) return { result: "ambiguous", candidates: known, message: `${checkCatalog ? "Nothing was started. " : ""}Ask whether they mean "${pick.title}", then ${thenUse}.` }
       return { item: { id: pick.service_id, title: pick.title } }
     }
-    const { found, sure } = namedWithMore(a, library)
-    if (sure && !checkCatalog) return { item: { id: found[0].service_id, title: found[0].title } }
-    if (found.length) return { result: "ambiguous", candidates: [...found.map(({ overview, ...c }) => ranked.find((r) => r.service_id === c.service_id) ?? { ...c, match: "token" }), ...ranked.filter((c) => !found.some((x) => x.service_id === c.service_id))].slice(0, 10),
-      message: `${checkCatalog ? "Nothing was started. " : ""}"${a.title}" is more than the name of ${found.length === 1 ? `"${found[0].title}", which is here` : "these, which are here"}. ${sure
-        ? `This works on the whole show${titleArg === "series" ? " unless season_number is given" : ", not one season or episode"}. If that is what they want, ${thenUse}.` : `Ask which they mean, then ${thenUse}.`}` }
     if (!ranked.length) {
       const lookup = (await lookupCandidates(a.title, a.kind)).filter((c) => !c.in_library).map((c) => ({ ...c, not_in_library: true }))
       return { result: "not_found", candidates: lookup }
