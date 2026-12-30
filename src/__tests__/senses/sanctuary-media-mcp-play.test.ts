@@ -731,6 +731,23 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(status.file).toMatchObject({ episodes_on_disk: 0, episodes_total: 0 })
       expect(status.diagnosis.summary).not.toContain("complete")
     })
+
+    it("does not call an unknown regular episode total complete", async () => {
+      shows = [show(1, "Paper Lantern", 2, {
+        statistics: { episodeFileCount: 2 },
+        seasons: [{ seasonNumber: 0, statistics: { episodeFileCount: 1, episodeCount: 2 } }],
+      })]
+      const fetchBefore = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => new URL(url).pathname === "/api/v3/history/series"
+        ? json([{ eventType: "grabbed", sourceTitle: "Paper Lantern" }])
+        : fetchBefore(url, init))
+      const status = await mod.mediaRequestStatus({ title: "paper lantern" })
+      expect(status.file).toMatchObject({ episodes_on_disk: 1, episodes_total: null })
+      expect(status.diagnosis).toMatchObject({ stuck_reason: "episode_total_unknown", summary: expect.stringContaining("The total is unknown.") })
+      expect(await play({ title: "paper lantern" })).toMatchObject({ playable: true, episodes_on_disk: 1, episodes_total: null })
+      expect(await mod.mediaDiagnoseAndFix({ title: "paper lantern" })).toMatchObject({ action: null, result: "reported" })
+      expect(changed).toEqual([])
+    })
   })
 
   it("a film or show only Jellyfin has plays, and he says its language wasn't checked", async () => {

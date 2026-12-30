@@ -2462,7 +2462,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       const extras = entity.seasons?.find((s) => s.seasonNumber === 0)?.statistics
       result.file = { on_shelf: (entity.statistics?.episodeFileCount ?? 0) > 0,
                       episodes_on_disk: (entity.statistics?.episodeFileCount ?? 0) - (extras?.episodeFileCount ?? 0),
-                      episodes_total: (entity.statistics?.episodeCount ?? 0) - (extras?.episodeCount ?? 0),
+                      episodes_total: entity.statistics?.episodeCount == null ? null : entity.statistics.episodeCount - (extras?.episodeCount ?? 0),
                       size_bytes: entity.statistics?.sizeOnDisk ?? 0,
                       path: entity.path ?? null }
     } else if (kind === "movie" && svcId) {
@@ -2699,6 +2699,10 @@ function diagnoseRest({ result, chain, entity, kind }) {
              summary: "Indexers are healthy but nothing has ever been grabbed. A fresh search (media_diagnose_and_fix action=rescan) is the next step." }
   }
   if (onShelf && !complete) {
+    if (file.episodes_total == null) {
+      return { stuck_stage: null, stuck_reason: "episode_total_unknown", likely_fix: null, human_action_required: false,
+               summary: `On the shelf: ${file.episodes_on_disk} episodes. The total is unknown.` }
+    }
     return { stuck_stage: "import", stuck_reason: "partially_imported", likely_fix: "rescan",
              human_action_required: false,
              summary: `Partly here: ${file.episodes_on_disk} of ${file.episodes_total} episodes. The rest still need grabbing.` }
@@ -2748,8 +2752,11 @@ export async function mediaDiagnoseAndFix(a) {
 
 async function fixTitle(a, before, startedAt) {
   const unread = before.notes ? { notes: before.notes } : {} // the part of the library that didn't answer
+  if (a.action === undefined && before.diagnosis?.stuck_reason === "episode_total_unknown") {
+    return { action: null, result: "reported", before, after: null, human_action_required: false, human_action_reason: null }
+  }
   if (a.action === undefined && before.request.kind === "series" && before.diagnosis?.stuck_reason === null &&
-      before.file?.episodes_on_disk > 0 && before.file.episodes_on_disk >= before.file.episodes_total) {
+      before.file?.episodes_on_disk > 0 && before.file.episodes_total != null && before.file.episodes_on_disk >= before.file.episodes_total) {
     return { action: null, result: "already_on_shelf", before, after: null, human_action_required: false, human_action_reason: null }
   }
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
