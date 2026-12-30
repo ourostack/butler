@@ -1252,6 +1252,25 @@ describe("media MCP: playing what is on the shelf", () => {
         changed.length = 0
       })
 
+      it.each(["Copper Vale's season 1", "Copper Vale\u2019s season one", "Copper Vale's s1", "season 1 of Copper Vale's", "Copper Vale's first season", "the first season of Copper Vale\u2019s"])("never fills Copper Vales for %s while the show that was said exists", async (said) => {
+        const fill = () => mod.mediaFillMissing({ series: said, season_number: 1 })
+        shelve("series", [["Copper Vales", 2010]])
+        for (const name of ["Copper Vale", "Copper Vale's"]) {
+          alsoFound = [outside("series", 4900, name)]
+          expect(await fill()).toMatchObject({ result: "ambiguous" })
+          expect(changed).toEqual([])
+        }
+        alsoFound = []
+        expect(await fill()).toMatchObject({ series: "Copper Vales" })
+        shelve("series", [["Copper Vales", 2010], ["Copper Vale", 2019]])
+        expect((await fill()).series).not.toBe("Copper Vales")
+        shelve("series", [["Copper Vale\u2018s", 2010], ["Copper Vale", 2019]])
+        expect(await fill()).toMatchObject({ result: "ambiguous" })
+        shelve("series", [["Copper Vale's", 2010]])
+        expect(await fill()).toMatchObject({ series: "Copper Vale's" })
+        changed.length = 0
+      })
+
       it("starts nothing for Copper Vale's first season finale", async () => {
         shelve("series", [["Copper Vale", 2019]])
         expect(await mod.mediaFillMissing({ series: "Copper Vale's first season finale", season_number: 1 })).toMatchObject({ result: expect.stringMatching(/^(?:ambiguous|not_found)$/u) })

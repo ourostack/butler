@@ -3667,6 +3667,11 @@ function ownerOf(said, title) {
   const at = said.toLowerCase().indexOf(title.toLowerCase()), ending = at < 0 ? null : /^['\u2019]s?(?![\p{L}\p{N}])/iu.exec(said.slice(at + title.length))?.[0]
   return ending && normalizeTitle(title + ending) !== normalizeTitle(title) ? title + ending : null
 }
+/** `title` without the "'s" it ends in, when that makes it another name: Harbor Bob for "Harbor Bob's". */
+function ownedBy(title) {
+  const plain = title.replace(/['\u2019]s?$/iu, "")
+  return plain !== title && plain && normalizeTitle(plain) !== normalizeTitle(title) ? plain : null
+}
 const SEASON_WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:season|series)\\.?\\s*${NUMBER}|s\\d{1,2}|${ORDINAL}\\s+(?:season|series))(?![\\p{L}\\p{N}])`, "giu")
 /** Whether the words are that show and that season with nothing else: "the last episode of season 1 of Copper Vale" and "Copper Vale season finale season 1" ask for less than the season. */
 function onlyThatSeason(said, season, show) {
@@ -3702,7 +3707,8 @@ async function withoutMore(a, library, how) {
     if (found.item || found.candidates.length) return found
   }
 
-  const hasApostrophe = (c) => /['\u2019]/u.test(c.title)
+  // Only the one its name ends in: Ada's Kites isn't "Ada's Kite's".
+  const hasApostrophe = (c) => /['\u2019\u2018\u02BC\u2032`\u00B4]s?(?=\s*(?:$|[([]))/iu.test(c.title)
   const calledBy = (title, among = () => true) => {
     const names = [title, ...yearReadings(title).readings.map((x) => x.title)]
     return library.some((c) => among(c) && [c.title, shelvedYear(c.title)?.title].some((n) => n && names.some((t) => howNamed(t, n) >= NAMED_SO)))
@@ -3712,17 +3718,24 @@ async function withoutMore(a, library, how) {
     // "Copper Vale season 1 episode 2" takes two steps. More than three is no way to say a title, and each is held against the whole library.
     const said = shorter.filter((x) => x.episode).slice(0, 3).map((x) => (x.year && !yearInBrackets(x.title) ? `${x.title} (${x.year})` : x.title))
     // "Harbor Bob's first season" is the first of Harbor Bob, or of a show called Harbor Bob's.
-    const steps = said.flatMap((title) => [...[ownerOf(a.title, title)].filter((x) => x && !said.includes(x)), title])
-    const owners = steps.filter((title) => !said.includes(title)), called = (title, among) => calledBy(withoutLabel(title)?.title ?? title, among)
+    const plainOf = new Map()
+    const steps = said.flatMap((title) => {
+      const owner = ownedBy(title) ? title : ownerOf(a.title, title), plain = ownedBy(title) ?? title
+      if (!owner || (owner !== title && said.includes(owner))) return [title]
+      plainOf.set(owner, plain)
+      return owner === title && said.includes(plain) ? [title] : [owner, plain]
+    })
+    const owners = [...plainOf.keys()], called = (title, among) => calledBy(withoutLabel(title)?.title ?? title, among)
     // Copper Vales has no apostrophe, so "Copper Vale's first season" is Copper Vale's when that is here.
-    const at = steps.findIndex((title, i) => called(title) && !(owners.includes(title) && called(steps[i + 1]) && !called(title, hasApostrophe)))
+    const at = steps.findIndex((title, i) => called(title) && !(owners.includes(title) && called(plainOf.get(title)) && !called(title, hasApostrophe)))
     if (at < 0) continue
     const found = await settle(steps[at])
     if (!found.item && !found.candidates.length) continue
-    const plain = steps.find((title) => ownerOf(a.title, title) === steps[at])
-    const { others: outside, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at), ...(plain ? [plain] : [])].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
+    // The show called Copper Vale's itself may be elsewhere, when the one found here is Copper Vales.
+    const plain = plainOf.get(steps[at]), itself = plain && !called(steps[at], hasApostrophe) ? [steps[at]] : []
+    const { others: outside, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at), ...itself, ...(plain ? [plain] : [])].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
     const fits = (names, c) => names.some((name) => howNamed(name, c.title) >= NAMED_SO)
-    const others = outside.filter((c) => hasApostrophe(c) || !fits(owners, c) || fits([a.title, ...said], c))
+    const others = outside.filter((c) => hasApostrophe(c) || !fits(owners, c) || fits([a.title, ...said.filter((title) => !owners.includes(title))], c))
     const twin = plain && calledBy(plain) ? offer(await settle(plain)).filter((c) => c.service_id !== found.item?.id && !others.some((o) => o.service_id === c.service_id)) : []
     if (others.length || twin.length) return askWhich(found, [...twin, ...others])
     if (!found.item || (a.kind === "series" && !checkCatalog)) return found
