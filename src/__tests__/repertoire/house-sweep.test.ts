@@ -764,6 +764,18 @@ describe("runHouseSweep reporting ledger", () => {
     expect(report.digest_draft).toContain("Which to keep is your choice.")
     expect(report.digest_draft).toContain("Only you know whether you still want them.")
   })
+  it("keeps what a digest recorded while the sweep was reading the house", async () => {
+    const gone = { fingerprint: "x", reportedAt: iso(-DAY) }
+    const told = { fingerprint: "y", reportedAt: iso(0) }
+    writeLedger(root, { "downloads:sonarr:98": gone })
+    const read = fakeFetch({})
+    const fetch = (async (...args: Parameters<typeof read>) => {
+      writeLedger(root, { "downloads:sonarr:98": gone, "downloads:sonarr:99": told })
+      return read(...args)
+    }) as typeof read
+    await sweep({ fetch })
+    expect(readLedger(root)).toMatchObject({ "downloads:sonarr:98": { goneSince: iso(0) }, "downloads:sonarr:99": told })
+  })
   it("sends no digest when nothing needs the owner", async () => {
     const report = await sweep({}, { sonarr: { missing: { records: [{ seriesId: 1, series: { title: "Show" }, seasonNumber: 1, airDateUtc: iso(-20 * DAY), monitored: true }] } } })
     expect(report.findings).toHaveLength(1)

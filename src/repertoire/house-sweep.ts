@@ -806,7 +806,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const fetchImpl = deps.fetch ?? fetch
   const scope: "live" | "replay" = deps.replay ? "replay" : "live"
   const findings: Omit<Finding, "alreadyReported">[] = []
-  const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
+  const toldBefore = deps.replay ? {} : readLedger(deps.agentRoot)
   const sources: HouseSweepReport["sources"] = { sonarr: "ok", radarr: "ok", host: "ok", policy: "ok", grants: "ok" }
   const queue: HouseSweepReport["queue"] = { sonarr: { unavailable: "not read" }, radarr: { unavailable: "not read" } }
   const unavailable = (source: keyof HouseSweepReport["sources"], reason: string): void => {
@@ -835,7 +835,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const tests = testDownloadIds(grabsPayload)
       const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)) && (subjectOf(service, item) !== null || leftBehind(item)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress, ledger)
+      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress, toldBefore)
       queue[service] = summary.queue
       findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
       moving.push(...summary.moving)
@@ -871,8 +871,10 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const grantsStatus = await sweepGrants(deps.agentRoot, policy, nowMs, findings)
   if (grantsStatus !== "ok") unavailable("grants", grantsStatus)
 
-  // What the owner has already been told. A replay sweep reads and writes none of it.
   const releases = await releasesRead
+  // What the owner has already been told. A replay sweep reads and writes none of it. Read again here, because a digest
+  // sent while the house was being read has added to it, and it's written back below.
+  const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
   findings.push(...newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs))
   const ordered = findings
     .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
@@ -917,7 +919,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
 }
 
 /** A finding as the owner reads it: what it is, and under it what was looked at and what only he can give. */
-export const ownerLine = ({ summary, why }: Pick<Finding, "summary" | "why">): string => why ? `${summary}\n  ${why}` : summary
+export const ownerLine = ({ summary, why }: Pick<Finding, "summary" | "why">): string => [summary, why].filter(Boolean).join("\n  ")
 
 export function draftDigest(findings: readonly Pick<Finding, "summary" | "why">[]): string {
   if (findings.length === 0) return ""
