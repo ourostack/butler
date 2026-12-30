@@ -2723,16 +2723,16 @@ describe("media MCP: playing what is on the shelf", () => {
 
     describe("a number Jellyseerr answered for, though another question failed (#343)", () => {
       // As Jellyseerr does: 500 for a number TMDB doesn't have as that kind. `refuses` is what else fails.
-      let refuses: (path: string) => boolean
+      let refuses: (path: string) => boolean, refusal = 500
       const known: Record<string, any> = { "/tv/1001": { name: "Paper Lantern" }, "/movie/3001": { title: "Glass Orchard" } }
       beforeEach(() => {
-        shows = []; films = []; refuses = () => false
+        shows = []; films = []; refuses = () => false; refusal = 500
         const answers = globalThis.fetch
         vi.stubGlobal("fetch", (url: string, init: any) => {
           const { host, pathname } = new URL(url), path = pathname.replace("/api/v1", "")
           if (host !== "seerr") return answers(url, init)
-          if (refuses(path)) return Promise.resolve(json({}, 500))
-          if (!/^\/(tv|movie)\//u.test(path) || requests.length) return answers(url, init)
+          if (refuses(path)) return Promise.resolve(json({}, refusal))
+          if (!/^\/(tv|movie)\//u.test(path) || requests.some((r) => path === `/${r.type}/${r.media.tmdbId}`)) return answers(url, init)
           return Promise.resolve(known[path] ? json(known[path]) : json({}, 500))
         })
       })
@@ -2840,14 +2840,21 @@ describe("media MCP: playing what is on the shelf", () => {
         const by = { tmdb_id: 3001, kind: "movie", title: "Harbour Lights" }
         expect((await mod.mediaRequestStatus(by)).notes).toEqual(['Jellyseerr has this number as the film "Glass Orchard", and nobody has requested it. The title given with it was "Harbour Lights".'])
         refuses = (path) => path === "/search"
-        await unknown(by)
-        await unknown({ tmdb_id: 3001, title: "Harbour Lights" })
+        for (refusal of [500, 400]) {
+          await unknown(by)
+          await unknown({ tmdb_id: 3001, title: "Harbour Lights" })
+        }
       })
 
       it.each(["arr", "nowhere"])("playing agrees with the status when only the search fails (%s)", async (where) => {
         shelve(where)
         refuses = (path) => path === "/search"
-        expect(JSON.stringify(await play({ tmdb_id: 3001, kind: "movie", title: "Glass Orchard" }))).not.toMatch(silence)
+        for (refuses of [(path: string) => path === "/search", () => true]) {
+          const by = { tmdb_id: 3001, kind: "movie", title: "Glass Orchard" }
+          const said = (answer: any) => silence.test(JSON.stringify(answer))
+          expect(said(await play(by))).toBe(said(await mod.mediaRequestStatus(by)))
+          expect(said(await play(by))).toBe(refuses("/movie/3001"))
+        }
       })
 
       it("an old request id doesn't change what is known about the number", async () => {
@@ -2862,7 +2869,49 @@ describe("media MCP: playing what is on the shelf", () => {
         shows = []; films = []
         shelve("jellyfin")
         refuses = () => false
-        expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "404" }))).not.toContain("Submit it with")
+        const shelved = await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "404" })
+        expect(shelved).toMatchObject({ found: false, searched: { request_id: "404", tmdb_id: 1001 } })
+        expect(JSON.stringify(shelved)).not.toContain("Submit it with")
+      })
+
+      it("a request id that couldn't be looked up is said by every tool, and one that is gone changes nothing", async () => {
+        for (const by of [{}, { kind: "series" }]) {
+          refuses = (path) => path.startsWith("/request/")
+          for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "9", ...by }), await play({ tmdb_id: 1001, request_id: "9", ...by })]) {
+            expect(JSON.stringify(answer), JSON.stringify(by)).toMatch(silence)
+            expect(JSON.stringify(answer), JSON.stringify(by)).not.toMatch(/never_requested|Submit it with/u)
+          }
+          refuses = () => false
+          expect(JSON.stringify(await play({ tmdb_id: 1001, request_id: "9", ...by }))).not.toMatch(silence)
+        }
+        shelve("arr")
+        refuses = (path) => path.startsWith("/request/")
+        const by = { tmdb_id: 1001, request_id: "9", title: "Paper Lantern S01E02" }
+        for (const answer of [await play(by), await mod.mediaRequestStatus(by)]) expect(JSON.stringify(answer)).toMatch(silence)
+      })
+
+      it("with Jellyfin down, an old request id doesn't lead to requesting what may be on its shelf", async () => {
+        shelve("jellyfin")
+        down = ["jellyfin"]
+        for (const by of [{}, { kind: "series" }]) {
+          const found = await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "404", ...by })
+          expect(found.notes, JSON.stringify(by)).toEqual(expect.arrayContaining([expect.stringContaining("jellyfin_unavailable")]))
+          expect(JSON.stringify(found)).not.toContain("Submit it with")
+          expect((await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, request_id: "404", ...by })).next).toBeNull()
+        }
+      })
+
+      it("with Sonarr or Radarr down, nothing is called unrequested or offered for requesting", async () => {
+        shelve("jellyfin")
+        for (const [kind, title, tmdb_id] of titles) {
+          down = [kind === "series" ? "sonarr" : "radarr"]
+          for (const by of [{}, { title }]) {
+            const found = JSON.stringify(await mod.mediaRequestStatus({ tmdb_id, ...by }))
+            expect(found, title).toContain("library_unavailable")
+            expect(found, title).toMatch(silence)
+            expect(found, title).not.toMatch(/never_requested|Submit it with|nobody has requested/iu)
+          }
+        }
       })
 
       it("doesn't take the other kind's answer for a title that is here", async () => {
