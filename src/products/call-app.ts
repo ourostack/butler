@@ -29,8 +29,8 @@ const LISTS = ["sort_type", "sort_cats"]
 const SHARED = ["cat", "pp", "script", "priority"]
 const PRIORITIES = new Map([["-100", "default"], ["-2", "paused"], ["-1", "low"], ["0", "normal"], ["1", "high"], ["2", "force"]])
 const meant = (number: string) => `${PRIORITIES.get(number)} (${number})`
-/** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. */
-const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send the word or the number.`
+/** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. Without the last sentence he set 0 when they asked for default. */
+const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send the word or the number. To put one back to default, send priority=default: normal is a priority of its own, so it is not the same, even where default comes to normal.`
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
