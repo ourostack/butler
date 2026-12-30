@@ -48,6 +48,22 @@ describe("Sanctuary cross-process health lease", () => {
     }
   })
 
+  it("waits for a live owner and takes the lease once that owner lets go", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sanctuary-health-released-lease-"))
+    const statePath = path.join(root, "state.json")
+    const leasePath = `${statePath}.lease`
+    try {
+      fs.mkdirSync(leasePath, { mode: 0o700 })
+      fs.writeFileSync(path.join(leasePath, "owner.json"), `${JSON.stringify({ schemaVersion: 1, pid: process.pid, nonce: "a".repeat(64) })}\n`, { mode: 0o600 })
+      // The timer can only run while the lease is being waited for, so a slow machine can't skip the wait.
+      setTimeout(() => fs.rmSync(leasePath, { recursive: true }), 1)
+      await expect(withSanctuaryHealthStateLease(statePath, async () => "acquired")).resolves.toBe("acquired")
+      expect(fs.existsSync(leasePath)).toBe(false)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it("retries an owner-file creation race and recovers the completed stale lease", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "sanctuary-health-owner-race-"))
     const statePath = path.join(root, "state.json")
