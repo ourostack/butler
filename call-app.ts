@@ -35,6 +35,8 @@ const FILTER = "A filter's priority is its own: send &keyword=NAME&filter_action
 const noteFor = (section: string) => section === "rss" ? `${PRIORITY} ${FILTER}` : PRIORITY
 /** A filter's fields, in the order of its list. */
 const FILTER_FIELDS = ["cat", "pp", "script", "filter_type", "filter_text", "priority", "enabled"]
+/** What a filter starts with: no category or priority of its own, accepting, and on. */
+const NEW_FILTER = ["", "", "", "A", "*", "-100", "1"]
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
@@ -138,7 +140,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     asked.delete("value")
   }
   // Of a setting's field sent twice, SABnzbd takes the last, so that is the one to check. It takes the first value, and every item of a list.
-  if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
+  if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "newzbin", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   const section = asked.get("section")
   // A server's priority is a plain number. A download's is sent as value2. Sent twice, the last one counts.
   const urgency = mode === "queue" && asked.get("name") === "priority" ? "value2" : "priority"
@@ -193,9 +195,16 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     return answer.ok ? { ok: true, text: json({ removed: readable(found, section, categoriesOf(config)) }) } : answer
   }
 
-  // SABnzbd empties each field of a filter that isn't sent, and ignores a change without its text, so the rest is sent as it was.
-  const filter = asked.get("filter_action") === "update" && found?.[`filter${Number(asked.get("index"))}`]
-  if (Array.isArray(filter)) FILTER_FIELDS.forEach((field, at) => { if (!asked.has(field)) asked.set(field, field === "priority" ? numbered(String(filter[at])) : String(filter[at])) })
+  const action = asked.get("filter_action")
+  if (section === "rss" && action !== null) {
+    const filters = Object.keys(found ?? { filter0: NEW_FILTER }).filter((field) => /^filter\d+$/u.test(field)), index = asked.get("index"), text = asked.get("filter_text")
+    // Without a number SABnzbd changes the first filter, and with a wrong one it can change or make the feed before it refuses. Its add replaces the filter that has the number.
+    const right = filters.includes(`filter${index}`) ? action !== "add" && (found || text) : found && action !== "delete" && index === String(filters.length) && text
+    if (!right) return refuse(found ? `Say which filter with &index=<its number>. "${name}" has ${filters.join(", ") || "none"}. A new one takes index=${filters.length} and needs a filter_text.` : "A new feed has one filter, which accepts everything. Give it yours with filter_action=update&index=0&filter_text=<text>.")
+    // SABnzbd empties each field of a filter that isn't sent, and ignores a change without its text, so the rest is sent as it was.
+    const kept = (found?.[`filter${index}`] ?? NEW_FILTER) as unknown[]
+    if (action !== "delete") FILTER_FIELDS.forEach((field, at) => { if (!asked.has(field)) asked.set(field, field === "priority" ? numbered(String(kept[at])) : String(kept[at])) })
+  }
 
   const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
   // A feed also takes the fields of its filters, which it doesn't list.
@@ -216,9 +225,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (section === "servers" && found && !asked.has("quota")) asked.set("quota", String(found.quota))
   const answer = await ask(asked)
   if (!answer.ok) return answer
-  // SABnzbd gives what is sent for a filter to its feed as well, so the feed's own are put back.
+  // SABnzbd gives what is sent for a filter to its feed as well, so the feed's own are put back. Without a text, the filter action changes no filter, but makes SABnzbd judge the matches it lists again, by the feed's own.
   const forFilter = found && asked.has("filter_action") ? SHARED.filter((field) => fields.includes(field)) : []
-  if (forFilter.length) await ask(new URLSearchParams({ mode, section, keyword: name, ...Object.fromEntries(forFilter.map((field) => [field, String(found![field])])) }))
+  if (forFilter.length) await ask(new URLSearchParams({ mode, section, keyword: name, filter_action: "update", ...Object.fromEntries(forFilter.map((field) => [field, String(found![field])])) }))
   const after = (await settings()).body?.config as Record<string, Entry[]> | undefined
   const now = after?.[section]?.find((entry) => entry.name === name)
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)

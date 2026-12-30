@@ -31,6 +31,7 @@ const Q = {
 const entry = async () => { const c = (await api("mode=get_config")).config[Q.section]; return Q.keyword ? c.find((x) => x.name === Q.keyword) : { [Q.field]: Number(c[Q.field]) } }
 const setting = async () => { try { return String((await entry())[Q.field]) } catch { return "?" } }
 await (await import("./home.mjs")).feeds()
+await api("mode=get_cats"); await api("mode=get_config")
 if (Q.filter) for (const [i, pr] of [[0, 2], [1, -100]]) await api(`mode=set_config&section=rss&keyword=Shows&filter_action=update&index=${i}&filter_type=A&filter_text=*&enabled=1&cat=&pp=&script=&priority=${pr}`)
 if (Q.filter) await api("mode=set_config&section=rss&keyword=Shows&priority=-100")
 else await api(Q.keyword ? `mode=set_config&section=${Q.section}&keyword=${Q.keyword}&${Q.field}=${Q.from}${Q.set ?? ""}` : `mode=set_config&section=${Q.section}&keyword=${Q.field}&value=${Q.from}`)

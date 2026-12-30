@@ -11,44 +11,12 @@ jobs:
       max-parallel: 10
       matrix:
         include:
-          - { q: U, v: "fix", take: 1 }
-          - { q: U, v: "fix", take: 2 }
-          - { q: U, v: "fix", take: 3 }
-          - { q: U, v: "fix", take: 4 }
-          - { q: U, v: "fix", take: 5 }
-          - { q: L, v: "fix", take: 1 }
-          - { q: L, v: "fix", take: 2 }
-          - { q: L, v: "fix", take: 3 }
-          - { q: L, v: "fix", take: 4 }
-          - { q: E, v: "fix", take: 1 }
-          - { q: E, v: "fix", take: 2 }
-          - { q: E, v: "fix", take: 3 }
-          - { q: V, v: "fix", take: 1 }
-          - { q: V, v: "fix", take: 2 }
-          - { q: V, v: "fix", take: 3 }
-          - { q: T, v: "fix", take: 1 }
-          - { q: T, v: "fix", take: 2 }
-          - { q: T, v: "fix", take: 3 }
-          - { q: G, v: "fix", take: 1 }
-          - { q: G, v: "fix", take: 2 }
-          - { q: G, v: "fix", take: 3 }
-          - { q: H, v: "fix", take: 1 }
-          - { q: H, v: "fix", take: 2 }
-          - { q: H, v: "fix", take: 3 }
-          - { q: U, v: "224", take: 1 }
-          - { q: U, v: "224", take: 2 }
-          - { q: L, v: "224", take: 1 }
-          - { q: L, v: "224", take: 2 }
-          - { q: A, v: "fix", take: 1 }
-          - { q: A, v: "fix", take: 2 }
-          - { q: A, v: "fix", take: 3 }
-          - { q: B, v: "fix", take: 1 }
-          - { q: B, v: "fix", take: 2 }
-          - { q: C, v: "fix", take: 1 }
-          - { q: C, v: "fix", take: 2 }
-          - { q: D, v: "fix", take: 1 }
-          - { q: D, v: "fix", take: 2 }
-          - { q: D, v: "fix", take: 3 }
+          - { q: T, v: "fix", take: 11 }
+          - { q: T, v: "fix", take: 12 }
+          - { q: T, v: "fix", take: 13 }
+          - { q: G, v: "fix", take: 11 }
+          - { q: H, v: "fix", take: 11 }
+          - { q: U, v: "fix", take: 11 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
