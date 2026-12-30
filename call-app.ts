@@ -30,7 +30,7 @@ const SHARED = ["cat", "pp", "script", "priority"]
 const PRIORITIES = new Map([["-100", "default"], ["-2", "paused"], ["-1", "low"], ["0", "normal"], ["1", "high"], ["2", "force"]])
 const meant = (number: string) => `${PRIORITIES.get(number)} (${number})`
 /** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. */
-const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one: a filter then takes its feed's, a feed its category's, and a category that of *. So compare by what default comes to. To change one, send the word or the number.`
+const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send the word or the number.`
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
@@ -44,31 +44,36 @@ function withoutSecrets(value: unknown): unknown {
 }
 
 const isOwn = (priority: unknown) => PRIORITIES.has(String(priority)) && String(priority) !== "-100"
+const isFilter = (field: string, value: unknown): value is unknown[] => /^filter\d+$/u.test(field) && Array.isArray(value)
 
-/** An entry of a section as he reads it. SABnzbd's -100 for default looked like the lowest priority to him (#412), so he reads what default comes to instead. */
+/** An entry of a section as he reads it. SABnzbd's -100 for default looked like the lowest priority to him (#412), so he reads what its downloads get instead. */
 function readable(value: unknown, section: string, categories: Entry[]): unknown {
   if (!["categories", "rss"].includes(section)) return withoutSecrets(value)
   if (Array.isArray(value)) return value.map((entry) => readable(entry, section, categories))
   const entry = value as Entry
-  const category = (name: unknown) => categories.find((one) => one.name === String(name).toLowerCase())
+  const category = (name: unknown) => categories.find((one) => one.name === name)
   const ofCategory = (name: unknown) => [category(name)?.priority, category("*")?.priority].find(isOwn)
   // Without a category SABnzbd knows, each download brings its own, so it can be that of any.
-  const ofCategories = (...names: unknown[]) => {
-    const name = names.find((one) => one !== "*" && category(one))
-    return (name === undefined ? categories.map((one) => one.name) : [name]).map(ofCategory)
+  const ofAny = categories.map((one) => ofCategory(one.name))
+  const ofFeed = isOwn(entry.priority) ? [entry.priority] : entry.cat !== "*" && category(entry.cat) ? [ofCategory(entry.cat)] : ofAny
+  // A filter is a list: category, two more, type, text, priority, and whether it is on. Unlike a feed's, its category counts in any letter case, and an unknown one still replaces the feed's.
+  const ofFilter = (filter: unknown[]) => {
+    const name = String(filter[0]).trim().toLowerCase()
+    return isOwn(entry.priority) || ["", "*", "default"].includes(name) ? ofFeed : category(name) ? [ofCategory(name)] : ofAny
   }
+  // Only these two types add downloads; the others keep them out.
+  const adding = Object.entries(entry).flatMap(([field, inner]) => isFilter(field, inner) && ["A", "S"].includes(String(inner[3])) && String(inner[6]) !== "0" ? [inner] : [])
+  const ofDownloads = adding.length ? adding.flatMap((filter) => isOwn(filter[5]) ? [filter[5]] : ofFilter(filter)) : ofFeed
   const worded = (priority: unknown, inherited: unknown[]) => {
     if (!PRIORITIES.has(String(priority))) return priority
     if (isOwn(priority)) return meant(String(priority))
-    const comesTo = [...new Set(inherited.filter(isOwn).map(String))]
-    return comesTo.length ? `default, which comes to ${comesTo.map(meant).join(" or ")}${comesTo.length > 1 ? ", by the download's category" : ""}` : "default"
+    const comesTo = [...new Set(inherited.map((one) => one === undefined ? "no priority at all" : meant(String(one))))]
+    return inherited.some(isOwn) ? `default, which comes to ${comesTo.join(" or ")}${comesTo.length > 1 ? ", depending on the download" : ""}` : "default"
   }
-  return withoutSecrets(Object.fromEntries(Object.entries(entry).map(([field, inner]) => {
-    if (field === "priority") return [field, worded(inner, section === "rss" ? ofCategories(entry.cat) : [ofCategory(entry.name)])]
-    // A filter is a list, with its category first and its priority sixth.
-    if (/^filter\d+$/u.test(field) && Array.isArray(inner)) return [field, inner.map((item, at) => at === 5 ? worded(item, isOwn(entry.priority) ? [entry.priority] : ofCategories(inner[0], entry.cat)) : item)]
-    return [field, inner]
-  })))
+  return withoutSecrets(Object.fromEntries(Object.entries(entry).map(([field, inner]) => [field,
+    field === "priority" ? worded(inner, section === "rss" ? ofDownloads : [ofCategory(entry.name)])
+      : isFilter(field, inner) ? inner.map((item, at) => at === 5 ? worded(item, ofFilter(inner)) : item)
+        : inner])))
 }
 
 /** The number SABnzbd takes for a priority, however he writes it: "-1", "low", "low (-1)", or default with what it comes to. */
