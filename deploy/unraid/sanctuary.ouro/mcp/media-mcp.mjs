@@ -4217,20 +4217,20 @@ const formatOf = (name) => BOOK_FORMATS.find((f) => new RegExp(`(?<![\\p{L}\\p{N
 
 /**
  * The name to give Bookshelf for a copy. It reads "Title by Author (" before any other form and splits at the last "by", so a title with
- * brackets or a "by" of its own comes through whole. Bookshelf turns underscores into spaces after matching its patterns.
+ * brackets or a "by" of its own comes through whole. It turns underscores into spaces only after that, so an author's own "by" is tied to the next word with one.
  * Its blocklist knows a copy by this name, so the name ends in a mark of the copy's own, made from the guid its indexer gives it: a copy
  * keeps its mark for as long as its indexer keeps its guid, and another copy gets another. The mark is consonants only, as Bookshelf looks for years and formats in a name.
  */
 function bookCopyName(book, name, guid) {
   const mark = createHash("sha256").update(String(guid)).digest("hex").slice(0, 8).replace(/./gu, (d) => "bcdfghjklmnpqrst"[Number.parseInt(d, 16)])
   const copy = `(${formatOf(name) ?? "x"}, copy ${mark})`
-  if (!/\bby\b/iu.test(book.authors)) return `${book.title} by ${book.authors} ${copy}`
-  const old = `${book.authors} - ${book.title} ${copy}`
   const by = /(?<![\p{L}\p{N}\p{M}\p{Pc}])by(?![\p{L}\p{N}\p{M}\p{Pc}])/iu
-  if (!new RegExp(`^.+${by.source}.+?[\\[(]`, "iu").test(old)) return old
   const author = book.authors.replace(/ by(?![\p{L}\p{N}\p{M}\p{Pc}])/giu, (part) => `_${part.slice(1)}`)
     .replace(/(?<![\p{L}\p{N}\p{M}\p{Pc}])by /giu, (part) => `${part.slice(0, -1)}_`)
-  return by.test(author) ? null : `${book.title} by ${author} ${copy}`
+  if (!by.test(author)) return `${book.title} by ${author} ${copy}`
+  // "By-Vale" can't be written with underscores. "Author - Title" is read whole only when nothing in either name can end it early.
+  const whole = /^by/iu.test(author) && !by.test(`${author.slice(2)} ${book.title}`) && !/ - |[([]/u.test(author) && !/[([]| - \d{4}\W*$/u.test(book.title)
+  return whole ? `${author} - ${book.title} ${copy}` : null
 }
 
 const queuedFor = async (bookId) => ((await bookshelf("/queue", { query: { pageSize: 200 } }))?.records ?? []).filter((r) => r.bookId === bookId)

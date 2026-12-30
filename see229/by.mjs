@@ -60,7 +60,7 @@ const DB = `${W}/cfg/bookshelf/readarr.db`, sql = (q) => sh("sudo", ["sqlite3", 
 console.log("databases:", sh("sudo", ["find", `${W}/cfg/bookshelf`, "-maxdepth", "1", "-name", "*.db"]))
 console.log(sql(".schema AuthorMetadata"), sql(".schema Authors"))
 const clean = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
-const rest = (await shelf("/book")).filter((b) => b.authorId === by.id && !b.monitored && /^[a-z' ]+$/i.test(b.title) && !/dracula|drakula|\bby\b/i.test(b.title)); console.log("his other books:", rest.map((b) => `${b.id} ${b.title}`).join(" | "))
+const rest = (await shelf("/book")).filter((b) => b.authorId === by.id && !b.monitored && !/^dracula/i.test(b.title)); console.log("his other books:", rest.map((b) => `${b.id} ${b.title}`).join(" | "))
 const grabbed = async () => (await shelf("/history?pageSize=200&sortKey=date&sortDirection=descending")).records.filter((r) => r.eventType === "grabbed")
 const lines = []
 let k = 0
@@ -77,5 +77,5 @@ const kase = async (author, title) => {
   const mine = (await grabbed()).filter((x) => !had.has(x.id)), after = (await shelf(`/book/${b.id}`)).monitored
   lines.push(`>>> ${process.argv[2]} | "${now.title}" by "${who.authorName}" | he says: ${r.result}${r.reasons ? ` ${JSON.stringify(r.reasons)}` : ""} | Bookshelf grabbed: ${mine.length ? mine.map((x) => `${x.bookId === b.id ? "THE RIGHT BOOK" : `ANOTHER BOOK (${x.bookId})`} as ${x.sourceTitle}`).join("; ") : "nothing"} | monitored before ${b.monitored} after ${after}`); console.log(lines.at(-1))
 }
-for (const [a, t] of [["Ada Vale"], ["Stand By Vale"], ["Stand By Vale", "Stone by Stone"], ["By Vale"], ["Vale By"], ["Ada By-Vale"], ["Stand By By Vale"], ["Stand-By-Vale"]]) await step(`${t ?? "a book"} by ${a}`, () => kase(a, t))
+for (const [a, t] of [["By Vale", "Salt"], ["By Vale", "Salt (A Novel)"], ["By Vale - Star", "Glass Orchard"], ["By-Vale", "Tin Compass"], ["Stand By By Vale", "Copper Lane"], ["Ada By-Vale", "Paper Lantern"], ["Ada Vale", "Stone Lantern"]]) await step(`${t ?? "a book"} by ${a}`, () => kase(a, t))
 A.end(); say("ALL"); console.log(lines.join("\n"))
