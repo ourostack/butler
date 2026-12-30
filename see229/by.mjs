@@ -77,5 +77,5 @@ const kase = async (author, title) => {
   const mine = (await grabbed()).filter((x) => !had.has(x.id)), after = (await shelf(`/book/${b.id}`)).monitored
   lines.push(`>>> ${process.argv[2]} | "${now.title}" by "${who.authorName}" | he says: ${r.result}${r.reasons ? ` ${JSON.stringify(r.reasons)}` : ""} | Bookshelf grabbed: ${mine.length ? mine.map((x) => `${x.bookId === b.id ? "THE RIGHT BOOK" : `ANOTHER BOOK (${x.bookId})`} as ${x.sourceTitle}`).join("; ") : "nothing"} | monitored before ${b.monitored} after ${after}`); console.log(lines.at(-1))
 }
-for (const [a, t] of [["By Vale", "Salt"], ["By Vale", "Salt (A Novel)"], ["By Vale - Star", "Glass Orchard"], ["By-Vale", "Tin Compass"], ["Stand By By Vale", "Copper Lane"], ["Ada By-Vale", "Paper Lantern"], ["Ada Vale", "Stone Lantern"]]) await step(`${t ?? "a book"} by ${a}`, () => kase(a, t))
+for (const [a, t] of [["By Vale", "Salt"], ["By Vale", "Salt (A Novel)"], ["By-Vale", "Tin Compass (A Novel)"], ["Stand-By-Vale", "Paper Lantern"], ["Stand By Vale", "Stone by Stone"], ["By.Vale", "Copper Lane"], ["Vale By", "Glass Orchard"], ["By", "Stone Lantern"], ["Stand By By Vale", "Quiet Harbour"], ["By Vale - Star", "Blue Kettle"], ["Ada Vale", "Green Ladder (A Novel)"]]) await step(`${t ?? "a book"} by ${a}`, () => kase(a, t))
 A.end(); say("ALL"); console.log(lines.join("\n"))
