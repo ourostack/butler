@@ -275,6 +275,86 @@ describe("media MCP: playing what is on the shelf", () => {
       })
     })
 
+    describe("a request id that can't be looked up, beside titles of one name", () => {
+      const missing = /not_on_shelf|"media_request"/u
+      const refuse = (paths: RegExp) => {
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => (url.startsWith("http://seerr") && paths.test(url) ? Promise.resolve(json({}, 503)) : answers(url, init)))
+      }
+      const all = async (asked: object) => [await play(asked as any), await mod.mediaRequestStatus(asked), await fix(asked)]
+      const nine = { id: 9, type: "tv", status: 2, title: "Kite", media: { tmdbId: 1001, externalServiceId: 1 } }
+      const four = { id: 4, type: "movie", status: 2, title: "Kite", media: { tmdbId: 3002, externalServiceId: 2 } }
+      beforeEach(() => { request = 503; shows = []; films = []; requests = [] })
+
+      it.each([
+        ["both here", 3002, true, true, []], ["both here, the film requested too", 3002, true, true, [four]], ["only the show here", 3002, true, false, []],
+        ["only the film here", 3002, false, true, []], ["a number nobody has", 3009, true, true, []], ["a number nobody has", 7777, true, true, []],
+      ] as const)("means the title that Jellyseerr lists the request with: %s, number %i", async (_, tmdb_id, showHere, filmHere, more) => {
+        if (showHere) shows = [show(1, "Kite", 3)]
+        if (filmHere) films = [film(2, "Kite", true)]
+        requests = [nine, ...more]
+        const [played, status, fixed] = await all({ request_id: "9", tmdb_id, title: "Kite" })
+        expect(played).toMatchObject({ playable: showHere, kind: "series", tmdb_id: 1001 })
+        expect(status).toMatchObject({ found: true, request: { id: "jellyseerr:9", kind: "series", tmdb_id: 1001 } })
+        expect(fixed.kind).toBe("series")
+        expect(changed.filter((c) => c.includes("radarr"))).toEqual([])
+      })
+
+      it.each([
+        ["the number is a show's that isn't here", 1001, []], ["that show was requested", 1001, [{ ...nine, id: 4, media: { tmdbId: 1001 } }]],
+        ["the number is a film's", 3002, []], ["that film was requested", 3002, [{ ...four, media: { tmdbId: 3002 } }]],
+      ] as const)("plays the film that only Jellyfin has, without a number: %s", async (_, tmdb_id, asked) => {
+        onJellyfin = [inJellyfin("j1", "Movie", "Kite")]
+        requests = [...asked]
+        if (!asked.length) {
+          const kind = tmdb_id === 1001 ? "tv" : "movie", answers = globalThis.fetch
+          alsoFound = [{ id: tmdb_id, mediaType: kind, title: "Kite" }]
+          vi.stubGlobal("fetch", (url: string, init: any) => (url.endsWith(`/${kind}/${tmdb_id}`) ? Promise.resolve(json({ title: "Kite" })) : answers(url, init)))
+        }
+        const [played, status] = await all({ request_id: "9", tmdb_id, title: "Kite" })
+        expect(played).toMatchObject({ playable: true, kind: "movie", title: "Kite" })
+        expect(status.library_matches).toMatchObject([{ kind: "movie", title: "Kite", in_jellyfin: true }])
+        for (const answer of [played, status]) expect(JSON.stringify(answer)).not.toMatch(missing)
+        expect(changed).toEqual([])
+      })
+
+      it("asks about the one on the shelf when the number is another title's of that name", async () => {
+        shows = [show(1, "Kite", 3)]
+        alsoFound = [{ id: 3002, mediaType: "movie", title: "Kite" }]
+        refuse(/\/movie\/3002/u)
+        const [played, status, fixed] = await all({ request_id: "9", tmdb_id: 3002, title: "Kite" })
+        expect(played).toMatchObject({ playable: false, reason: "which_title", candidates: [{ kind: "series", tmdb_id: 1001 }] })
+        expect(status).toMatchObject({ found: false, reason: "which_title", library_matches: [{ kind: "series", tmdb_id: 1001 }] })
+        expect(fixed).toMatchObject({ result: "which_title" })
+        for (const answer of [played, status, fixed]) expect(JSON.stringify(answer)).not.toMatch(missing)
+        expect(changed).toEqual([])
+      })
+
+      it("asks about the film when an episode was named, unless the show is here", async () => {
+        films = [film(2, "Kite", true)]
+        for (const id of [{ request_id: "9" }, {}]) {
+          const [played, status] = await all({ ...id, tmdb_id: 3002, title: "Kite S01E02" })
+          expect(played).toMatchObject({ playable: false, reason: "which_title", candidates: [{ kind: "movie", title: "Kite" }] })
+          expect(status).toMatchObject({ found: false, reason: "which_title", library_matches: [{ kind: "movie", title: "Kite" }] })
+          for (const answer of [played, status]) expect(answer.note).toContain("they named an episode")
+        }
+        expect(changed).toEqual([])
+        shows = [show(1, "Kite", 3)]
+        expect(await play({ request_id: "9", tmdb_id: 3002, title: "Kite S01E02" })).toMatchObject({ playable: true, kind: "series" })
+      })
+
+      it.each([["all of Jellyseerr", /./u], ["only the films' details", /\/movie\//u]])("plays an unnumbered film by its name, and asks about one with another number (%s down)", async (_, paths) => {
+        refuse(paths)
+        const asked = { request_id: "9", tmdb_id: 3009, title: "Glass Orchard" }
+        onJellyfin = [inJellyfin("j1", "Movie", "Glass Orchard")]
+        const played = await play(asked)
+        expect(played).toMatchObject({ playable: true, title: "Glass Orchard" })
+        expect(JSON.stringify(played.notes)).toContain("couldn't be asked about the request id given")
+        onJellyfin = [inJellyfin("j1", "Movie", "Glass Orchard", 3005)]
+        expect(await play(asked)).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3005 }] })
+      })
+    })
+
     it.each([undefined, "S01E02"])("plays what is there of the number's title, without a way to get the rest of it (%s)", async (title) => {
       shows = [show(1, "Paper Lantern", 1)]; request = 503
       episodes = [1, 2, 3].map((n) => ({ id: n, seriesId: 1, seasonNumber: 1, episodeNumber: n, title: `Part ${n}`, hasFile: n === 2, monitored: true, airDateUtc: "2020-01-01T00:00:00Z" }))
