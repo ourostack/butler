@@ -4,6 +4,7 @@ name: copilot-setup-steps
 
 on:
   workflow_dispatch:
+  push:
   pull_request:
     paths: [.github/workflows/copilot-setup-steps.yml, scripts/ready-for-tests.mjs]
 
@@ -24,3 +25,17 @@ jobs:
           cache: npm
       - run: node scripts/ready-for-tests.mjs
         timeout-minutes: 10
+      - name: the documented line with no network
+        run: |
+          printf 'ip link set lo up\nexec sudo -u runner env PATH="%s" HOME="%s" bash -c "cd %s && ! curl -sm5 https://github.com >/dev/null && node scripts/ready-for-tests.mjs && npm run build && npm test"\n' "$PATH" "$HOME" "$PWD" > /tmp/offline.sh
+          sudo unshare -n bash /tmp/offline.sh
+      - name: the pin moves
+        if: always()
+        run: |
+          sed -i 's/alpha.3554/alpha.3575/' package.json
+          node scripts/ready-for-tests.mjs | grep -v '^$' | tail -5
+          git -C .harness describe --tags --exact-match
+          rm -rf .harness/node_modules .harness/.git
+          node scripts/ready-for-tests.mjs | tail -2 || true
+          rm -rf .harness
+          node scripts/ready-for-tests.mjs | tail -1
