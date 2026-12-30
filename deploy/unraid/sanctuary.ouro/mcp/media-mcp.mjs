@@ -1456,8 +1456,9 @@ async function titleToRequest(a, kind) {
   const words = spaced(title.replace(ID_TAGS, ""))
   const oneName = /\s(?:of|in|to)\s+(?:the\s+year\s+)?(?:(?:19|20)\d\d|['\u2018\u2019]\d\d)$/iu.test(words) && !/(?:\s(?:released|premiered|aired|came\s+out|was\s+made)|,\s*(?:made|out))\s+in\s+\S+$/iu.test(words)
   const dated = datedNames(title).map((x) => ({ ...x, unsure: x.unsure || oneName }))
-  const ofCountry = title.replace(/\s*\((?:us|usa|uk|au|nz|ca)\)$/iu, "") // a film found doesn't say where it's from
-  const spoken = [...allShorter(title).filter((x) => x.episode), ...(ofCountry !== title ? [{ title: ofCountry }] : []), ...spokenTitles(title)]
+  // "The Quay (UK)", with or without its year after it. A film found doesn't say where it's from, so this is only asked about.
+  const [, inCountry, itsYear] = /^(.+?)\s+(?:\(\p{L}[\p{L}. ]*\)|[A-Z]{2}|U\.[SK]\.|USA)(?:\s*\(((?:19|20)\d\d)\))?$/u.exec(title) ?? []
+  const spoken = [...allShorter(title).filter((x) => x.episode), ...(inCountry ? [{ title: inCountry, year: Number(itsYear) || null }] : []), ...spokenTitles(title)]
   // How surely the title found has this name, by its own name or its original one, or null.
   const called = (asked, r) => {
     const own = r.title ?? r.name, original = r.originalTitle ?? r.originalName
@@ -1469,8 +1470,8 @@ async function titleToRequest(a, kind) {
   // "Wonder Woman (1984)" is not Wonder Woman 1984: a year in brackets isn't part of the name.
   const whole = (r) => (ofYear(r, a.year) && (!apart || yearSetApart(r.title ?? r.name ?? "")) ? (apart ? nameFit(title, r.title ?? r.name) : called(title, r)) : null)
   const reads = (x, r) => (ofYear(r, x.year) && ofYear(r, a.year) && !saysOther(x, { kind: kindOf(r), tmdb_id: r.id, tvdb_id: r.mediaInfo?.tvdbId }) ? called(x.title, r) : null)
-  // An id in the words settles which title it is, and so does a season that was also given by itself.
-  const isSure = (x, r) => (x.episode ? kind === "series" && a.season_number !== undefined && episodeIn(x.cut)?.season === a.season_number && x.year === null
+  // An id in the words settles which title it is, and so does a season that was also given by itself. "Extreme 4x4" can be a name.
+  const isSure = (x, r) => (x.episode ? kind === "series" && a.season_number !== undefined && episodeIn(x.cut)?.season === a.season_number && !/^\W*\d+x\d+\W*$/iu.test(x.cut)
     : !x.unsure || x.tmdb === r.id || Boolean(x.tvdb && x.tvdb === r.mediaInfo?.tvdbId))
   const byYear = (r) => { const fits = [...dated, ...spoken.filter((x) => x.episode)].filter((x) => isSure(x, r)).map((x) => reads(x, r)).filter((n) => n !== null); return fits.length ? Math.min(...fits) : null }
   // I.T. is not It, when both turn up.
@@ -1561,7 +1562,7 @@ export async function mediaRequest(asked) {
     }
     const title = existing?.media?.title
     if (!title) return { resolved: false, reason: "title_unavailable", kind, tmdb_id: tmdbId, human_action_required: true,
-      human_action_reason: ofSeason ? "Nothing was requested. No show was found with this id, and only a show has seasons. If it's a film's id, call again without season_number."
+      human_action_reason: ofSeason && !a.kind ? "Nothing was requested. This id couldn't be verified as a show's, and only a show has seasons. If it's a film's id, call again without season_number."
         : "Nothing was requested. The title for this id could not be verified; check the id and try again." }
     resolvedTitle = title
     resolvedYear = existing.media.year
@@ -1588,9 +1589,9 @@ export async function mediaRequest(asked) {
   const seasons = kind === "series" ? (ofSeason ? [a.season_number] : "all") : null
   const payload = { mediaType: kind === "series" ? "tv" : "movie", mediaId: tmdbId, ...(seasons ? { seasons } : {}) }
   const created = await seerr("/request", { method: "POST", body: payload })
-  // Jellyseerr answers without a request when it has no such season left to ask for, and never takes specials.
+  // Jellyseerr answers without a request when it has no such season left to ask for, or is set not to take specials.
   if (!created?.id) return { resolved: false, reason: "nothing_to_request", title: resolvedTitle, year: resolvedYear, kind, tmdb_id: tmdbId, seasons_asked: seasons,
-    human_action_required: true, human_action_reason: `Jellyseerr made no request${created?.message ? `: ${created.message}` : ""}.${a.season_number === 0 ? " It doesn't take requests for specials." : ""}` }
+    human_action_required: true, human_action_reason: `Jellyseerr made no request${created?.message ? `: ${created.message}` : ""}.${a.season_number === 0 ? " It may be set not to take requests for specials." : ""}` }
   return {
     resolved: true, title: resolvedTitle, year: resolvedYear, kind, tmdb_id: tmdbId,
     request_id: `jellyseerr:${created.id}`,
