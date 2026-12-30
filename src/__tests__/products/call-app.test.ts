@@ -186,6 +186,8 @@ describe("calling a connected app", () => {
 
     it("finds a server by the name its pages show, and makes a new one only when told to", async () => {
       expect((await sab("mode=set_config&section=servers&keyword=spare%20news&connections=4")).answer).toMatchObject({ name: "spare.example", now: { connections: 4 } })
+      expect((await sab("mode=set_config&section=servers&keyword=spare%20news&keyword=connections&value=5")).answer).toMatchObject({ name: "spare.example", now: { connections: 5 } })
+      expect((await sab("mode=set_config&section=servers&keyword=spare%20news&keyword=conections&value=5")).text).toContain("has no field conections")
       const unknown = await sab("mode=set_config&section=servers&keyword=Other&connections=4")
       expect(unknown).toMatchObject({ ok: false, text: expect.stringMatching(/^Nothing was changed\. There is no "Other" in servers\. It has: .*spare\.example \(shown as "Spare News"\)\. .*&create=1/u) })
       expect(config.servers).toHaveLength(2)
