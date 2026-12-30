@@ -2570,6 +2570,56 @@ describe("media MCP — media_fill_missing", () => {
       expect(posts().filter((c) => c.method === "DELETE")).toEqual([])
     })
 
+    describe("still in the queue", () => {
+      const repeatRow = () => packRow(8, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", added: new Date().toISOString() })
+      let second: any
+      beforeEach(async () => {
+        second = releases["seasonNumber=2"].pop()
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        queue = [repeatRow()]
+        calls = []
+      })
+      const retry = () => mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: Date.now() })
+
+      it.each(["HASH-A", undefined])("is not called new for another episode, and replaces nothing there: hash %s", async (infoHash) => {
+        addEpisode(2)
+        queue.push(stalledRow({ episodeId: 14473 }))
+        history.push({ id: 5, eventType: "grabbed", episodeId: 14473, downloadId: "HASH-C", date: "2026-01-01T00:00:00Z", sourceTitle: "The Kite Show S02E02 Stuck" })
+        releases["seasonNumber=2"] = [rel("other", "The Kite Show S02E02 1080p", 10, { infoHash, seasonNumber: 2, episodeNumbers: [2], mappedEpisodeInfo: [{ id: 14473 }] })]
+        downloadIds.other = "HASH-A"
+        const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+        expect(out.actions.some((a: any) => a.action === "grabbed")).toBe(false)
+        expect(posts().filter((c) => c.method === "DELETE")).toEqual([])
+        expect(out.in_flight).toContainEqual(expect.objectContaining({ download_id: "hash-a", state: "failed_before" }))
+      })
+
+      it("is not resumed on the owner's retry when the search failed, so a fresh copy is still taken later", async () => {
+        fail = (method, url) => method === "GET" && url.includes("/release")
+        const out = await retry()
+        expect(out.actions).toEqual([])
+        fail = null
+        releases["seasonNumber=2"].push(second)
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+        expect(grabbedPosts()).toEqual([["second", [14472]]])
+      })
+
+      it("counts as in progress once somebody grabs it by hand", async () => {
+        history.push({ id: 95_000, eventType: "grabbed", episodeId: 14472, downloadId: "HASH-A", date: new Date().toISOString(), sourceTitle: "The Kite Show S02E01 First 1080p", data: { guid: "first" } })
+        releases["seasonNumber=2"].push(second)
+        const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+        expect(posts()).toEqual([])
+        expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "hash-a", state: "downloading" })])
+      })
+
+      it("shows once, as retrying, when the owner's retry turns out to be it", async () => {
+        releases["seasonNumber=2"][0] = { ...releases["seasonNumber=2"][0], guid: "third" }
+        downloadIds.third = "HASH-A"
+        const out = await retry()
+        expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "hash-a", state: "retrying" })])
+        expect(out.summary).not.toContain("another copy is looked for")
+      })
+    })
+
     it("does not mistake another episode's failure for this episode's", async () => {
       history[1].episodeId = 999
       releases["seasonNumber=2"][0].infoHash = "HASH-A"
