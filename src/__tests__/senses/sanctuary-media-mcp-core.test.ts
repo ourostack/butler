@@ -1493,9 +1493,9 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           sent = []
           info.requests = [{ ...request(3, [2, 3], status), requestedBy: { id: 1 } }, { ...request(4, [2], status), requestedBy: { id: 2 } }]
           expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", request_id: "jellyseerr:4", sonarr_id: 71, seasons_requested: [2] })
-          expect(toSonarr()).toEqual([["/series", expect.objectContaining({ tvdbId: 7000, qualityProfileId: 7, rootFolderPath: "/tv", monitored: true,
+          expect(toSonarr()).toEqual([["/series", expect.objectContaining({ tvdbId: 7000, qualityProfileId: 7, rootFolderPath: "/tv", monitored: true, monitorNewItems: "none",
             seasons: [{ seasonNumber: 0, monitored: false }, { seasonNumber: 1, monitored: false }, { seasonNumber: 2, monitored: true }, { seasonNumber: 3, monitored: false }],
-            addOptions: { ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } })]])
+            addOptions: { monitor: "unknown", ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } })]])
           expect(sent).toHaveLength(1)
         }
       })
@@ -1503,13 +1503,24 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       it("does not restore a show when its original Sonarr or season cannot be verified", async () => {
         series.pop()
         info.requests = [request(4, [2])]
-        for (const setup of [() => { settings = [] }, () => { settings[0].apiKey = "other" }, () => { lookedUp = [1, 3] }]) {
+        for (const setup of [() => { settings = [] }, () => { settings[0].apiKey = "other" }, () => { settings.push({ ...settings[0], id: 2 }) }, () => { lookedUp = [1, 3] }]) {
           settings = [{ id: 1, isDefault: true, is4k: false, apiKey: "k", activeProfileId: 7, activeDirectory: "/tv" }]
           lookedUp = [0, 1, 2, 3]
           setup()
           expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
           expect(sent).toEqual([])
         }
+      })
+
+      it("uses the original request's Sonarr and overrides, even if the show was marked available", async () => {
+        series.pop()
+        info.status = 5
+        info.requests = [{ ...request(4, [2]), serverId: 2, profileId: 8, rootFolder: "/other", tags: [6] }]
+        settings[0] = { ...settings[0], apiKey: "different" }
+        settings.push({ id: 2, apiKey: "k", activeProfileId: 7, activeDirectory: "/tv", enableSeasonFolders: true })
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", request_id: "jellyseerr:4" })
+        expect(toSonarr()[0][1]).toMatchObject({ qualityProfileId: 8, rootFolderPath: "/other", tags: [6] })
+        expect(sent).toHaveLength(1)
       })
 
       it("leaves a season alone that only Jellyfin has", async () => {

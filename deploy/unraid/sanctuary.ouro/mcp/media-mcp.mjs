@@ -1554,7 +1554,7 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
     const serverId = request.serverId ?? media?.serviceId
     const server = Array.isArray(settings) && settings.find((s) => serverId != null && serverId >= 0 ? s.id === serverId : s.isDefault && !s.is4k)
     const match = media?.tvdbId && (await sonarr("/series/lookup", { query: { term: `tvdb:${media.tvdbId}` } }).catch(() => null))?.find((s) => s.tvdbId === media.tvdbId)
-    if (!server || !SONARR.apiKey || server.apiKey !== SONARR.apiKey || !Array.isArray(media?.keywords) || !match?.seasons?.some((s) => s.seasonNumber === season)) {
+    if (!server || !SONARR.apiKey || server.apiKey !== SONARR.apiKey || settings.filter((s) => s.apiKey === SONARR.apiKey).length !== 1 || !Array.isArray(media?.keywords) || !match?.seasons?.some((s) => s.seasonNumber === season)) {
       return nothing(`The show's Sonarr settings or season ${season} couldn't be verified. The original request was left unchanged.`)
     }
     const anime = media.keywords.some((k) => k.id === 210024), seriesType = anime ? server.animeSeriesType ?? "anime" : "standard"
@@ -1564,9 +1564,9 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
     const restored = await sonarr("/series", { method: "POST", body: { tvdbId: media.tvdbId, title, qualityProfileId,
       languageProfileId: request.languageProfileId || (seriesType === "anime" && server.activeAnimeLanguageProfileId) || server.activeLanguageProfileId,
       rootFolderPath, seasonFolder: server.enableSeasonFolders, seriesType, tags: request.tags ?? (seriesType === "anime" ? server.animeTags : server.tags) ?? [],
-      monitored: true, seasons: match.seasons.map((s) => ({ seasonNumber: s.seasonNumber, monitored: s.seasonNumber === season })),
-      addOptions: { ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } } })
-    if (!restored?.id) return nothing("Sonarr did not confirm that it restored the show. The original request was left unchanged.")
+      monitored: true, monitorNewItems: "none", seasons: match.seasons.map((s) => ({ seasonNumber: s.seasonNumber, monitored: s.seasonNumber === season })),
+      addOptions: { monitor: "unknown", ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } } })
+    if (!restored?.id) throw new ServiceError("sonarr_bad_reply", "Sonarr did not confirm whether it restored the show. The original Jellyseerr request was left unchanged.")
     return { ...answer("sent_to_sonarr", `Season ${season} was added back to Sonarr for a search after its files are scanned. The original Jellyseerr request was left unchanged.`, request),
       sonarr_id: restored.id, seasons_requested: [season] }
   }
