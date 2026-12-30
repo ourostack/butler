@@ -1470,10 +1470,9 @@ async function titleToRequest(a, kind) {
   // "Wonder Woman (1984)" is not Wonder Woman 1984: a year in brackets isn't part of the name.
   const whole = (r) => (ofYear(r, a.year) && (!apart || yearSetApart(r.title ?? r.name ?? "")) ? (apart ? nameFit(title, r.title ?? r.name) : called(title, r)) : null)
   const reads = (x, r) => (ofYear(r, x.year) && ofYear(r, a.year) && !saysOther(x, { kind: kindOf(r), tmdb_id: r.id, tvdb_id: r.mediaInfo?.tvdbId }) ? called(x.title, r) : null)
-  // An id in the words settles which title it is, and so does a season that was also given by itself. "Extreme 4x4" can be a name.
-  const isSure = (x, r) => (x.episode ? kind === "series" && a.season_number !== undefined && episodeIn(x.cut)?.season === a.season_number && !/^\W*\d+x\d+\W*$/iu.test(x.cut)
-    : !x.unsure || x.tmdb === r.id || Boolean(x.tvdb && x.tvdb === r.mediaInfo?.tvdbId))
-  const byYear = (r) => { const fits = [...dated, ...spoken.filter((x) => x.episode)].filter((x) => isSure(x, r)).map((x) => reads(x, r)).filter((n) => n !== null); return fits.length ? Math.min(...fits) : null }
+  // An id in the words settles which title it is.
+  const isSure = (x, r) => !x.unsure || x.tmdb === r.id || Boolean(x.tvdb && x.tvdb === r.mediaInfo?.tvdbId)
+  const byYear = (r) => { const fits = dated.filter((x) => isSure(x, r)).map((x) => reads(x, r)).filter((n) => n !== null); return fits.length ? Math.min(...fits) : null }
   // I.T. is not It, when both turn up.
   const best = (fit) => {
     const fits = [...found.values()].map((r) => [r, fit(r)]).filter(([, n]) => n !== null), top = Math.min(...fits.map(([, n]) => n))
@@ -1515,6 +1514,13 @@ async function titleToRequest(a, kind) {
     why: likely.length ? `It isn't certain that "${a.title}" is one of these.` : `Nothing found is called "${a.title}"${a.year ? ` and from ${a.year}` : ""}.` }
 }
 
+/** "Tin Compass season 2" without its season, when season_number says it too. "Extreme 4x4" can be a name. */
+function withoutItsSeason({ title, season_number }) {
+  const read = allShorter(title).filter((x) => x.episode && episodeIn(x.cut)?.season === season_number && !/^\W*\d+x\d+\W*$/iu.test(x.cut))
+  const x = read.find((r) => r.year === null) ?? read[0]
+  return x ? (x.year && !yearSetApart(x.title) ? `${x.title} (${x.year})` : x.title) : null
+}
+
 export async function mediaRequest(asked) {
   if (asked.kind === "book") return bookAdd(asked)
   // "1984" as text, or 1917 as a number. What is blank wasn't given, and what can't be read is never passed over.
@@ -1534,8 +1540,13 @@ export async function mediaRequest(asked) {
 
   if (!tmdbId) {
     if (!a.title) throw new ServiceError("bad_arguments", "media_request needs tmdb_id, or title (year optional).")
-    const { pick, found, why } = await titleToRequest(a, a.kind ?? (ofSeason ? "series" : undefined))
-    const among = a.kind ?? (ofSeason ? "series" : "any")
+    const only = a.kind ?? (ofSeason ? "series" : undefined), among = only ?? "any"
+    let { pick, found, why } = await titleToRequest(a, only)
+    const name = !pick && ofSeason && only === "series" ? withoutItsSeason(a) : null
+    if (name) {
+      const named = await titleToRequest({ ...a, title: name }, only)
+      if (named.pick || named.found.length) ({ pick, found, why } = named)
+    }
     if (!pick && found.length) {
       return { resolved: false, reason: "which_title", searched: { title: a.title, year: a.year ?? null, kind: among },
                candidates: found.slice(0, 5).map((r) => ({ title: r.title ?? r.name, year: releasedIn(r) || null, kind: kindOf(r), tmdb_id: r.id })),

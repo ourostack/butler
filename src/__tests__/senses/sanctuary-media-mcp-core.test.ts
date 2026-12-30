@@ -1503,6 +1503,17 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           await asks({ title, season_number: 3, kind: "series" }, [9])
         }
         await asks({ title: "Tin Compass (2019) season 2", season_number: 2, kind: "series" }, [9])
+        for (const title of ["Tin Compass season 2 (2024)", "Tin Compass 2024 season 2"]) await goes({ title, season_number: 2, kind: "series" }, 9)
+        // A season makes the name no surer than it is without one.
+        const [ofWinter, winter, heron, longHeron] = [show(60, "Winter of 1984", 1990), show(61, "Winter", 1984), show(62, "Marsh Heron", 1984), show(63, "Marsh Heron 1984", 2020)]
+        const second = { season_number: 2, kind: "series" }
+        answers = { "Winter of 1984": [ofWinter], Winter: [winter], "Marsh Heron 1984": [longHeron], "Marsh Heron": [heron], "Space 1999": [show(30, "Space: 1999", 1975)], Space: [show(64, "Space", 1999)] }
+        await goes({ title: "Winter of 1984 season 2", ...second }, 60)
+        await asks({ title: "Marsh Heron 1984 season 2", ...second }, [63, 62])
+        await asks({ title: "Space 1999 season 2", ...second }, [30, 64])
+        answers = { Winter: [winter], "Marsh Heron 1984": 503, "Marsh Heron": [heron] }
+        for (const title of ["Winter of 1984 season 2", "Winter of '84 season 2", "Winter in 1984 S02"]) await asks({ title, ...second }, [61])
+        await expect(mod.mediaRequest({ title: "Marsh Heron 1984 season 2", ...second })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
         answers = { Harbour: [show(50, "Harbour", 2010)] }
         await asks({ title: "Harbour 4x4", season_number: 4, kind: "series" }, [50])
         answers["Harbour 4x4"] = [show(51, "Harbour 4x4", 2012)]
