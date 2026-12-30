@@ -1461,7 +1461,7 @@ describe("runSuite orchestration", () => {
       ["a rule that is out again", readIt(`${start}${rule}\n`)],
     ] as Array<[string, [string, object, string?]]>)("keeps the household's own line and goes on though their chat had seen %s", async (_what, seen) => {
       const text = `${start}${nuts}\n`
-      const run = await from([{ calls: [edit("", `${rule}\n`)], text: `${start}${rule}\n` }, { text, calls: [list], real: [seen, shell(`echo "${nuts}" >> ${T}`)] }])
+      const run = await from([{ calls: [shell(`echo "${rule}" >> ${T}`)], text: `${start}${rule}\n` }, { text, calls: [list], real: [seen, shell(`echo "${nuts}" >> ${T}`)] }])
       expect(run.read).toEqual([start, start, text])
       expect(run.text).toBe(text)
       expect(run.result).toMatchObject({ status: "pass" })

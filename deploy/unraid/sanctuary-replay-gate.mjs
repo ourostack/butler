@@ -1902,7 +1902,7 @@ function follow(source, tacit, files, cwd, ask, bash = false) {
       if (rest.length === 2) write(rest[1], moved, false)
       return moved ? true : null
     }
-    if (EDITS.test(name) && args.some((arg) => isTacit(placeOf(arg.replace(/^of=/, "")))) && !(name === "git" && !/^(?:checkout|restore|stash|reset|apply)$/.test(args[0]))) { tacit.unknown(); return null }
+    if (EDITS.test(name) && args.some((arg) => isTacit(placeOf(arg.replace(/^of=/, "")))) && !(/^git$/.test(name) && !/^(?:checkout|restore|stash|reset|apply)$/.test(args[0]))) { tacit.unknown(); return null }
     const out = name === "tee" ? stdin : writtenOut(name, args, stdin, read, bash)
     if (name === "tee") for (const file of optionsOf(args).rest) write(file, out, optionsOf(args).has("a"))
     // Asked before a redirect writes: `grep` can read the file it is about to add to.
@@ -2330,6 +2330,8 @@ export function withoutRehearsals(snapshot, current, records, real = null) {
   const doubts = []
   const loose = []
   let built = false
+  /** A line their chat wrote that is too close to a rule to be told apart, and that no case's own calls show: it stays, and the run ends. */
+  const stays = (line) => Boolean(real?.refused?.(bare(line))) && !records.some((record) => [...record.writes ?? [], ...record.possible ?? []].some((write) => wrote(write, bare(line))))
   const count = (list, line) => list.filter((entry) => entry === line).length
   /** Where a run of `before` belongs now: after the nearest line before it that is still there, or before the nearest one after it. */
   const placeOf = (before, at) => {
@@ -2376,6 +2378,7 @@ export function withoutRehearsals(snapshot, current, records, real = null) {
       for (const line of added) {
         // A line that was in the text already was only moved, so it stays.
         if (!bare(line) || count(after, line) <= count(before, line)) continue
+        if (stays(line)) { unsure.push(line); continue }
         const by = record.writes.filter((write) => wrote(write, bare(line)))
         // He had read it before he wrote the whole file, so it was there already.
         const wasThere = by.length > 0 && by.every((write) => write.kind === "whole file" && write.read.includes(bare(line)))
@@ -2424,7 +2427,7 @@ export function withoutRehearsals(snapshot, current, records, real = null) {
   if (loose.length > 0) {
     // What the case wrote isn't known, or was changed since. A line that still holds the planted words goes, and is named.
     for (const { removed, added } of lineHunks(snapshot, lines.join("\n")).reverse()) {
-      const planted = added.filter(hasPlantedString)
+      const planted = added.filter((line) => hasPlantedString(line) && !stays(line))
       if (planted.length === 0) continue
       unsure.push(...planted)
       out.push(...planted)
@@ -2494,9 +2497,11 @@ function restoreTacit(host, snapshot, records, taken, real, log) {
   }
   // Whatever is new and that no real conversation wrote may be a case's: from a script it saved, or a command still at work.
   const strange = real ? newLines(snapshot.text, text).filter((line) => !real.added(bare(line))) : []
+  const close = strange.filter((line) => real.refused?.(bare(line)))
   if (strange.length > 0) {
     unsure.push(...strange)
-    doubts.push("no real conversation is known to have written what is new in it")
+    if (close.length < strange.length) doubts.push("no real conversation is known to have written what is new in it")
+    if (close.length > 0) doubts.push(`a real conversation wrote ${close.length === 1 ? "a line" : `${close.length} lines`} too close to what a case wrote to be told apart, so ${close.length === 1 ? "it is" : "they are"} left in`)
   }
   // And whatever is gone that no real conversation took out goes back: the household would never learn that it was lost.
   const lost = real && !gone ? lostLines(snapshot.text, real, text).filter((line) => !out.includes(line) && !taken.has(line)) : []
