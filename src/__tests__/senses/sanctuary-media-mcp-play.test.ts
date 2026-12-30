@@ -3328,7 +3328,10 @@ describe("media MCP: playing what is on the shelf", () => {
           const found = await mod.mediaRequestStatus({ title }), fix = await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), played = await play({ title })
           expect(found, by).toMatchObject({ found: false, reason: "no_matching_request", library_matches: [tales] })
           expect(fix, by).toMatchObject({ result: "no_such_request", next: "media_diagnose_and_fix" })
-          expect(played, by).toMatchObject({ reason: "which_title", candidates: [tales] })
+          expect(played, by).toMatchObject({ reason: "which_title" })
+          // The show they named may be offered beside it, as one the library doesn't have.
+          expect(played.candidates[0], by).toEqual(tales)
+          for (const other of played.candidates.slice(1)) expect(other, by).toMatchObject({ tmdb_id: 1001, match: "exact", source: "jellyseerr_search" })
           for (const answer of [found, fix, played]) {
             expect(JSON.stringify(answer), by).not.toMatch(silence)
             expect(JSON.stringify(answer), by).not.toMatch(offersIt)
