@@ -2002,15 +2002,20 @@ async function requestOfThatYear(a, exact, results) {
 // `passed` gets the first few requests it could have been, when the library has something closer.
 const OTHER_YEAR = 5
 async function resolveTarget(a, titled, matches, library, passed = []) {
+  // The request id says exactly which one is meant, so the number counts only when that request is gone.
+  let unread = null
   if (a.request_id) {
     const id = Number(String(a.request_id).replace(/^jellyseerr:/, ""))
     if (Number.isFinite(id)) {
       try { return await seerr(`/request/${id}`, { timeoutMs: SHORTER_SEARCH_MS }) } catch (e) {
-        if (e.code !== "jellyseerr_http_404") throw e
+        if (e.code !== "jellyseerr_http_404") {
+          if (!a.title) throw e
+          unread = e
+        }
       }
     }
   }
-  if (a.tmdb_id) {
+  if (a.tmdb_id && !unread) {
     const r = await findExistingRequest(a.tmdb_id, a.kind, false, SHORTER_SEARCH_MS).catch((e) => { if (!a.request_id && !a.title) throw e })
     if (r?.hasRequest) return r
   }

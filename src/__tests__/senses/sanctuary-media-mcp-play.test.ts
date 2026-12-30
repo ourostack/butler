@@ -102,6 +102,23 @@ describe("media MCP: playing what is on the shelf", () => {
     }
   })
 
+  it("goes by the title, not the number, when the request id can't be looked up", async () => {
+    // Number 1001 is both the show and the film, and each has a request.
+    shows = [show(1, "Paper Lantern", 3)]
+    films = [{ ...film(1, "Glass Orchard", true), tmdbId: 1001 }]
+    requests = [
+      { id: 9, type: "tv", status: 2, title: "Paper Lantern", media: { tmdbId: 1001, externalServiceId: 1 } },
+      { id: 7, type: "movie", status: 2, title: "Glass Orchard", media: { tmdbId: 1001, externalServiceId: 1 } },
+    ]
+    const answers = globalThis.fetch
+    vi.stubGlobal("fetch", (url: string, init: any) => url.includes("/request/9") ? Promise.resolve(json({}, 503)) : answers(url, init))
+    for (const tmdb_id of [undefined, 1001]) {
+      const by = { request_id: "jellyseerr:9", tmdb_id, title: "Paper Lantern" }
+      expect(await mod.mediaRequestStatus(by)).toMatchObject({ found: true, request: { id: "jellyseerr:9", kind: "series", title: "Paper Lantern" } })
+      expect(await play(by)).toMatchObject({ playable: true, kind: "series", title: "Paper Lantern" })
+    }
+  })
+
   describe("a partial film title beside a shorter show (#324)", () => {
     beforeEach(() => {
       shows = [show(1, "Kite", 2)]
