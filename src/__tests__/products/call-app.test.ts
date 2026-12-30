@@ -155,7 +155,7 @@ describe("calling a connected app", () => {
         const mode = query.get("mode"), section = query.get("section")!, keyword = query.get("keyword")!
         if (mode === "get_config") return broken === "unreadable" ? response.end("busy") : send({ config })
         if (mode === "requeue") return send({ status: false, error: "not implemented" })
-        if (mode === "queue") return send({ queue: { slots: [] } })
+        if (mode === "queue" || mode === "addurl") return send({ queue: { slots: [] } })
         if (broken === "refuses") return send({ status: false, error: "not now" })
         const values = Object.fromEntries([...query].filter(([field]) => !["mode", "section", "keyword", "output", "apikey"].includes(field)).map(([field, value]) => [field, /^-?\d+$/u.test(value) ? Number(value) : value]))
         const kept = config[section]
@@ -267,23 +267,40 @@ describe("calling a connected app", () => {
       }
     })
 
-    it("says what default comes to", async () => {
-      const filter = (category: string) => [category, "", "", "A", "*", -100, "1"]
-      const comes = async (section: string) => (JSON.parse((await callApp(file, "sabnzbd", `/api?mode=get_config&section=${section}`)).text.split("\nA priority")[0]) as Fields[]).map(({ priority, filter0 }) => [priority, ...(filter0 ? [(filter0 as unknown[])[5]] : [])])
-      config.categories = [{ name: "*", priority: 0 }, { name: "tv", priority: -100 }, { name: "films", priority: 1 }]
-      config.rss = [
-        { name: "Low", cat: "films", priority: -1, filter0: filter("films") },
-        { name: "By category", cat: "Films", priority: -100, filter0: filter("tv") },
-        { name: "By download", cat: "", priority: -100, filter0: filter("films") },
-        { name: "By a lost category", cat: "gone", priority: -100, filter0: filter("*") },
-      ]
-      const normal = "default, which comes to normal (0)", high = "default, which comes to high (1)", either = "default, which comes to normal (0) or high (1), by the download's category"
-      expect(await comes("categories")).toEqual([["normal (0)"], [normal], ["high (1)"]])
-      expect(await comes("rss")).toEqual([["low (-1)", "default, which comes to low (-1)"], [high, normal], [either, high], [either, either]])
-      expect((await sab("mode=set_config&section=rss&keyword=By category&priority=0")).answer).toMatchObject({ before: { priority: high }, now: { priority: "normal (0)" } })
-      expect((await sab(`mode=set_config&section=rss&keyword=By category&priority=${either}`)).answer).toMatchObject({ now: { priority: high } })
-      config.categories = [{ name: "*", priority: -100 }]
-      expect(await comes("categories")).toEqual([["default"]])
+    it("says what default comes to for the downloads", async () => {
+      type Filter = unknown[]
+      const on = (category: string, { priority = -100, type = "A", enabled = "1" }: { priority?: number; type?: string; enabled?: string } = {}): Filter => [category, "", "", type, "*", priority, enabled]
+      const comes = async (section: string) => JSON.parse((await callApp(file, "sabnzbd", `/api?mode=get_config&section=${section}`)).text.split("\nA priority")[0]) as Fields[]
+      const feed = async (cat: string, priority: number, ...filters: Filter[]) => {
+        config.rss = [{ name: "Feed", cat, priority, ...Object.fromEntries(filters.map((filter, at) => [`filter${at}`, filter])) }]
+        const [read] = await comes("rss")
+        return [read.priority, ...filters.map((_, at) => (read[`filter${at}`] as Filter)[5])].map((text) => String(text).replace("default, which comes to ", "= ").replace(", depending on the download", " (depends)"))
+      }
+      config.categories = [{ name: "*", priority: 0 }, { name: "tv", priority: -100 }, { name: "films", priority: 1 }, { name: "slow", priority: -1 }]
+      const any = "= normal (0) or high (1) or low (-1) (depends)"
+      expect((await comes("categories")).map(({ priority }) => priority)).toEqual(["normal (0)", "default, which comes to normal (0)", "high (1)", "low (-1)"])
+      for (const [read, expected] of [
+        [await feed("films", -1, on("films")), ["low (-1)", "= low (-1)"]],
+        [await feed("tv", -100), ["= normal (0)"]],
+        [await feed("tv", -100, on("")), ["= normal (0)", "= normal (0)"]],
+        [await feed("tv", -100, on("slow")), ["= low (-1)", "= low (-1)"]],
+        [await feed("tv", -100, on("Slow", { type: "S" }), on("")), ["= low (-1) or normal (0) (depends)", "= low (-1)", "= normal (0)"]],
+        [await feed("tv", -100, on(""), on("slow", { enabled: "0" }), on("slow", { type: "R" })), ["= normal (0)", "= normal (0)", "= low (-1)", "= low (-1)"]],
+        [await feed("tv", -100, on("", { priority: 2 })), ["= force (2)", "force (2)"]],
+        [await feed("films", -100, on("gone"), on("*"), on("Default")), [any, any, "= high (1)", "= high (1)"]],
+        [await feed("films", -1, on("gone")), ["low (-1)", "= low (-1)"]],
+        [await feed("Films", -100, on("")), [any, any]],
+        [await feed("*", -100, on("Films")), ["= high (1)", "= high (1)"]],
+      ] as const) expect(read).toEqual(expected)
+
+      await feed("tv", -100, on("slow"))
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&priority=0")).answer).toMatchObject({ before: { priority: "default, which comes to low (-1)" }, now: { priority: "normal (0)" } })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&priority=default, which comes to low (-1) or normal (0), depending on the download")).answer).toMatchObject({ now: { priority: "default, which comes to low (-1)" } })
+
+      config.categories = [{ name: "*", priority: -100 }, { name: "films", priority: 1 }]
+      expect((await comes("categories")).map(({ priority }) => priority)).toEqual(["default", "high (1)"])
+      expect(await feed("", -100, on(""))).toEqual(["= no priority at all or high (1) (depends)", "= no priority at all or high (1) (depends)"])
+      expect(await feed("films", -100, on(""))).toEqual(["= high (1)", "= high (1)"])
     })
 
     it("takes a question however it's written", async () => {
