@@ -166,7 +166,7 @@ describe("calling a connected app", () => {
         if (mode === "del_config") return send({ status: true })
         if (values.filter_action === "delete") { const { filter1: _, ...left } = kept.find((entry) => entry.name === keyword)!; config[section].push(left); return send({ config: {} }) }
         // It gives a filter's fields to the feed as well.
-        if (values.filter_action === "update") {
+        if (["add", "update"].includes(values.filter_action as string)) {
           const text = query.get("filter_text"), sent = (field: string) => query.get(field) ?? "None"
           const filter = text && { [`filter${query.get("index") ?? 0}`]: [sent("cat"), query.get("pp") ?? "", sent("script"), sent("filter_type"), text, sent("priority"), query.get("enabled") ?? "0"] }
           const shared = Object.fromEntries(["cat", "pp", "script", "priority"].filter((field) => field in values).map((field) => [field, values[field]]))
