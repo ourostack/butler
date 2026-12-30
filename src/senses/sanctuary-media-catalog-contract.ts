@@ -62,12 +62,15 @@ function requestedListCount(request: string): number | null {
 // "do you have any idea when…" asks about something, it does not name a title (2026-10-24 Telegram step-limit loop).
 const NOT_A_TITLE = /^(?:any|an|a|no|some)\s+(?:idea|clue|eta|update|updates|news|word|sense|guess|info|information|time|way|chance)\b/u
 
+// "can we have SABnzbd ignore sample files?" asks for something to be done in an app.
+const NAMES_AN_APP = /^(?:sabnzbd|sab|deluge|unmanic|sonarr|radarr|lidarr|bookshelf|prowlarr|bazarr|jellyseerr|jellyfin)\b/u
+
 function requestedTitle(request: string): string {
   if (/\bhow many\b/u.test(request)) return ""
   const conversationalSuffixRemoved = request.replace(/\s+(?:please|(?:right\s+)?now|currently)$/u, "")
-  // "can you have SABnzbd ignore sample files?" asks for something to be done.
+  // "can you have …" asks for something to be done, not what is on the shelf.
   const haveMatch = conversationalSuffixRemoved.match(/\b(?:(?:do|did)\s+(?:we|you)|(?:can|could)\s+we)\s+(?:have|got|stock)\s+(.+)$/u)
-  if (haveMatch) return NOT_A_TITLE.test(haveMatch[1]!) ? "" : haveMatch[1]!.replace(/^(?:the\s+)?(?:movie|film|show|book)\s+/u, "").trim()
+  if (haveMatch) return NOT_A_TITLE.test(haveMatch[1]!) || NAMES_AN_APP.test(haveMatch[1]!) ? "" : haveMatch[1]!.replace(/^(?:the\s+)?(?:movie|film|show|book)\s+/u, "").trim()
   const locationMatch = conversationalSuffixRemoved.match(/\b(?:is|are)\s+(.+?)\s+(?:in|on)\s+(?:(?:the|our)\s+)?(?:jellyfin|library|lib|catalog|shelf)$/u)
   return locationMatch?.[1]?.replace(/^(?:the\s+)?(?:movie|film|show|book)\s+/u, "").trim() ?? ""
 }

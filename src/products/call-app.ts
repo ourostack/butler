@@ -83,8 +83,8 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if ((mode === "config" && asked.get("name") === "set_apikey") || (mode === "set_config" && asked.getAll("section").includes("misc") && asked.getAll("keyword").includes("api_key"))) return no("Nothing was changed. That is the key you reach SABnzbd with, so a new one would lock you out. They can change it on SABnzbd's own page, and then the saved one here has to be changed too.")
   if (!section || !["get_config", "set_config", "del_config"].includes(mode)) {
     const answer = await ask(asked)
-    // All the settings at once hold the categories too. It comes first, because only the start of a long answer is shown.
-    return answer.body?.config && mode === "get_config" ? { ...answer, text: `${PRIORITY}\n${answer.text}` } : answer
+    // All the settings at once hold the categories and feeds too. It comes first, because only the start of a long answer is shown.
+    return answer.body?.config && mode === "get_config" ? { ...answer, text: json({ note: PRIORITY, ...(withoutSecrets(answer.body) as Entry) }) } : answer
   }
 
   const settings = () => ask(new URLSearchParams({ mode: "get_config" }))
@@ -94,7 +94,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const named = NAMED.includes(section), keyword = asked.get("keyword") ?? (named ? asked.get("name") : null)
   const refuse = (why: string) => no(mode === "get_config" ? why : `Nothing was changed. ${why}`)
   if (!named && !(section in config)) return refuse(`SABnzbd has no section "${section}". It has ${[...new Set([...NAMED, ...Object.keys(config)])].join(", ")}.`)
-  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${section === "categories" ? `\n${PRIORITY}` : ""}` })
+  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}` })
   if (!keyword) return mode === "get_config" ? shows(config[section] ?? []) : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
