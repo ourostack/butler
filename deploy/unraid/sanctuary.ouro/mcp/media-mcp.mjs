@@ -1604,7 +1604,22 @@ async function seasonsMissing(show) {
  * One season of a show. Whether it is here, or being looked for, comes from Sonarr as it is now: Jellyseerr's state for a season can be a day old,
  * and stays "available" or "processing" after somebody deletes the files or turns the season off.
  */
-async function requestSeason(season, media, { title, year, tmdb_id }) {
+const seasonAsks = new Map()
+// One ask at a time for a show: two that both find it gone would both add it, and Sonarr refuses the second.
+function requestSeason(season, media, about) {
+  const mine = (seasonAsks.get(about.tmdb_id) ?? Promise.resolve()).catch(() => {}).then(() => askForSeason(season, media, about))
+  seasonAsks.set(about.tmdb_id, mine)
+  return mine.finally(() => { if (seasonAsks.get(about.tmdb_id) === mine) seasonAsks.delete(about.tmdb_id) })
+}
+
+const REFRESH_LOOK = { times: 40, everyMs: 500 }
+/** Whether Sonarr is reading this show from its source now. It saves the seasons as they were when it began, so one turned on meanwhile goes off again. */
+const isRefreshing = async (id) => {
+  const commands = await sonarr("/command").catch(() => null)
+  return Array.isArray(commands) && commands.some((c) => c.name === "RefreshSeries" && ["queued", "started"].includes(c.status) && (c.body?.seriesIds?.includes(id) || c.body?.seriesId === id))
+}
+
+async function askForSeason(season, media, { title, year, tmdb_id }) {
   const shows = await sonarr("/series").catch(() => null), show = shows?.find((s) => (media?.tvdbId && s.tvdbId === media.tvdbId) || (s.tmdbId && s.tmdbId === tmdb_id))
   const inSonarr = show?.seasons?.find((s) => s.seasonNumber === season)
   const look = await episodeAsked(`season ${season}`, { service_id: show?.id, title, year, tmdb_id, tvdb_id: show?.tvdbId ?? media?.tvdbId }, { sonarrRead: Boolean(shows) })
@@ -1652,6 +1667,13 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
   // a new season comes out: 2.7.3 then re-saves the request forever. It also leaves a season alone that Sonarr has on already, whatever its episodes say.
   const everyone = media?.status === 5
   if (inSonarr && (open.length || everyone || seasonState(media, season) !== null || inSonarr.monitored)) {
+    if (await isRefreshing(show.id)) {
+      for (let look = 0; look < REFRESH_LOOK.times; look += 1) {
+        await new Promise((r) => setTimeout(r, REFRESH_LOOK.everyMs))
+        if (!await isRefreshing(show.id)) return askForSeason(season, media, { title, year, tmdb_id })
+      }
+      return nothing(`Sonarr is still reading ${title}'s details, and season ${season} can't be turned on until it is done. Ask again in a minute.`)
+    }
     await mediaMonitor({ service_id: show.id, season_numbers: [season], monitored: true }, { andShow: true })
     const failed = now.missing.length > 0 && await sonarr("/command", { method: "POST", body: { name: "SeasonSearch", seriesId: show.id, seasonNumber: season } }).then(() => null, (e) => e.message)
     const next = !now.listed ? "which lists no episodes for it yet" : !now.missing.length ? "and is fetched as it airs" : failed ? `but the search for it didn't start: ${failed}. media_search_now starts one` : "and is being searched for now"
@@ -1660,18 +1682,19 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
   if (request && show) return requested(", and Sonarr doesn't list it yet. Nothing new was requested.")
   // Jellyseerr sends a request when it becomes approved and can't send that one again, so the show goes to Sonarr from here, with this season alone.
   if (request?.status === 2 && !show) {
-    if (look.on_shelf === null) return nothing(`Whether season ${season} is on the shelf couldn't be read.`)
+    const unsent = (why) => ({ ...nothing(`Season ${season} is already requested, and Sonarr doesn't have the show. ${why}`), request_id: `jellyseerr:${request.id}`, jellyseerr_status: "approved" })
+    if (look.on_shelf === null) return unsent(`Whether season ${season} is on the shelf couldn't be read.`)
     const settings = await seerr("/settings/sonarr").catch(() => null)
     const serverId = request.serverId ?? media?.serviceId
     const server = Array.isArray(settings) && settings.find((s) => serverId != null && serverId >= 0 ? s.id === serverId : s.isDefault && !s.is4k)
     const match = media?.tvdbId && (await sonarr("/series/lookup", { query: { term: `tvdb:${media.tvdbId}` } }).catch(() => null))?.find((s) => s.tvdbId === media.tvdbId)
-    if (!server || !SONARR.apiKey || server.apiKey !== SONARR.apiKey || settings.filter((s) => s.apiKey === SONARR.apiKey).length !== 1 || !Array.isArray(media?.keywords) || !match?.seasons?.some((s) => s.seasonNumber === season)) {
-      return nothing(`The show's Sonarr settings or season ${season} couldn't be verified. The original request was left unchanged.`)
+    if (!server || !SONARR.apiKey || server.apiKey !== SONARR.apiKey || !Array.isArray(media?.keywords) || !match?.seasons?.some((s) => s.seasonNumber === season)) {
+      return unsent(`The show's Sonarr settings or season ${season} couldn't be verified. The original request was left unchanged.`)
     }
     const anime = media.keywords.some((k) => k.id === 210024), seriesType = anime ? server.animeSeriesType ?? "anime" : "standard"
     const rootFolderPath = request.rootFolder || (seriesType === "anime" && server.activeAnimeDirectory) || server.activeDirectory
     const qualityProfileId = request.profileId || (seriesType === "anime" && server.activeAnimeProfileId) || server.activeProfileId
-    if (!rootFolderPath || !qualityProfileId) return nothing("The show's Sonarr folder or quality profile couldn't be verified. The original request was left unchanged.")
+    if (!rootFolderPath || !qualityProfileId) return unsent("The show's Sonarr folder or quality profile couldn't be verified. The original request was left unchanged.")
     const restored = await sonarr("/series", { method: "POST", body: { tvdbId: media.tvdbId, title, qualityProfileId,
       languageProfileId: request.languageProfileId || (seriesType === "anime" && server.activeAnimeLanguageProfileId) || server.activeLanguageProfileId,
       rootFolderPath, seasonFolder: server.enableSeasonFolders, seriesType, tags: request.tags ?? (seriesType === "anime" ? server.animeTags : server.tags) ?? [],
@@ -2495,11 +2518,13 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   if (media.title) result.request.title = media.title // Sonarr's or Radarr's own name replaces it
 
   let entity = null, queueRecs = [], history = []
+  // Jellyseerr learns a show's number in Sonarr only at a scan, so one that was taken out and added again has a new number, or none yet.
+  const byTvdb = async () => (media.tvdbId ? (await sonarr("/series")).find((show) => show.tvdbId === media.tvdbId) : undefined)
   try {
+    if (kind === "series" && !svcId && request.status === 2) svcId = result.request.sonarr_id = (await byTvdb())?.id ?? null
     if (kind === "series" && svcId) {
       entity = await sonarr(`/series/${svcId}`).catch(async (e) => {
-        // A show that was taken out and added again has a new number, which Jellyseerr learns only at its next scan.
-        const again = /_http_404$/u.test(e.code) && media.tvdbId && (await sonarr("/series")).find((show) => show.tvdbId === media.tvdbId)
+        const again = /_http_404$/u.test(e.code) && await byTvdb()
         if (!again) throw e
         svcId = result.request.sonarr_id = again.id
         return again
@@ -2679,7 +2704,7 @@ export function diagnose({ result, chain, entity, kind }) {
 function diagnoseRest({ result, chain, entity, kind }) {
   const file = result.file ?? {}
   const onShelf = kind === "series" ? (file.episodes_on_disk ?? 0) > 0 : Boolean(file.on_shelf)
-  const complete = kind === "series" ? (file.episodes_on_disk ?? 0) >= (file.episodes_total ?? Infinity) : onShelf
+  const complete = kind === "series" ? onShelf && (file.episodes_on_disk ?? 0) >= (file.episodes_total ?? Infinity) : onShelf
 
   if (complete) {
     return { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false,

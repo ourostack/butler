@@ -1840,14 +1840,78 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(status.chain_error).toBeUndefined()
       })
 
+      it("finds a restored show that Jellyseerr has no Sonarr number for, and doesn't call it complete before its episodes are listed", async () => {
+        series[series.length - 1] = shown = { ...shown, id: 71, statistics: { episodeFileCount: 0, episodeCount: 0 } }
+        Object.assign(info, { externalServiceId: null, requests: [request(4, [2])] })
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => url === "http://sonarr/api/v3/series/71" ? json(shown) : base(url, init))
+        const status = await mod.mediaRequestStatus({ tmdb_id: 700, kind: "series" })
+        expect(status).toMatchObject({ request: { id: "jellyseerr:4", sonarr_id: 71 }, file: { on_shelf: false } })
+        expect(status.diagnosis.summary).not.toContain("complete")
+      })
+
+      it("restores through the entry the request names when Jellyseerr lists one Sonarr twice", async () => {
+        series.pop()
+        settings.push({ id: 2, isDefault: true, is4k: true, apiKey: "k", activeProfileId: 9, activeDirectory: "/tv-4k" })
+        for (const [serverId, folder] of [[undefined, "/tv"], [1, "/tv"], [2, "/tv-4k"]] as const) {
+          sent = []
+          info.requests = [{ ...request(4, [2]), serverId }]
+          expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr" })
+          expect(toSonarr()[0][1]).toMatchObject({ rootFolderPath: folder })
+        }
+      })
+
+      /** A Sonarr that takes a show once, as the real one does, and is still reading its details for the first two looks. */
+      const sonarrThatAdds = (looks = 2) => {
+        series.pop()
+        info.requests = [request(3, [2]), request(4, [3])]
+        const base = (globalThis as any).fetch
+        let earlier: any
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          const answer = await base(url, init)
+          const body = init.body ? JSON.parse(init.body) : undefined
+          if (url === "http://sonarr/api/v3/series" && init.method === "POST") {
+            if (series.includes(shown)) return { ok: false, status: 400, text: async () => "This series has already been added" }
+            shown = { ...shown, seasons: body.seasons }
+            earlier = shown.seasons
+            series.push(shown)
+            return json({ id: 70 })
+          }
+          if (url === "http://sonarr/api/v3/series/70" && init.method === "PUT") { series[series.length - 1] = shown = body; return json(shown) }
+          if (url === "http://sonarr/api/v3/command" && (init.method ?? "GET") === "GET") {
+            if (earlier && looks-- > 0) return json([{ name: "RefreshSeries", status: "started", body: { seriesIds: [70] } }])
+            if (earlier) { series[series.length - 1] = shown = { ...shown, seasons: earlier }; earlier = undefined }
+            return json([])
+          }
+          return answer
+        })
+      }
+      const on = () => shown.seasons.filter((s: any) => s.monitored).map((s: any) => s.seasonNumber)
+
+      it("gets both seasons when two are asked for at once, and keeps both on after Sonarr has read the show", async () => {
+        sonarrThatAdds()
+        const answers = await Promise.all([season(2), season(3)])
+        expect(answers).toMatchObject([{ approval_state: "sent_to_sonarr", seasons_requested: [2] }, { approval_state: "sent_to_sonarr", seasons_requested: [3] }])
+        expect(on()).toEqual([2, 3])
+        expect(sent.filter((c) => c.url === "http://sonarr/api/v3/series")).toHaveLength(1)
+      })
+
+      it("answers both people who ask for the same season at once", async () => {
+        sonarrThatAdds(0)
+        const answers = await Promise.all([season(2), season(2)])
+        expect(answers.map((a: any) => a.resolved)).toEqual([true, true])
+        expect(on()).toEqual([2])
+        expect(sent.filter((c) => c.url === "http://sonarr/api/v3/series")).toHaveLength(1)
+      })
+
       it("does not restore a show when its original Sonarr or season cannot be verified", async () => {
         series.pop()
         info.requests = [request(4, [2])]
-        for (const setup of [() => { settings = [] }, () => { settings[0].apiKey = "other" }, () => { settings.push({ ...settings[0], id: 2 }) }, () => { lookedUp = [1, 3] }]) {
+        for (const setup of [() => { settings = [] }, () => { settings[0].apiKey = "other" }, () => { settings[0].isDefault = false }, () => { lookedUp = [1, 3] }]) {
           settings = [{ id: 1, isDefault: true, is4k: false, apiKey: "k", activeProfileId: 7, activeDirectory: "/tv" }]
           lookedUp = [0, 1, 2, 3]
           setup()
-          expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
+          expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request", request_id: "jellyseerr:4", human_action_reason: expect.stringContaining("Season 2 is already requested, and Sonarr doesn't have the show.") })
           expect(sent).toEqual([])
         }
       })
