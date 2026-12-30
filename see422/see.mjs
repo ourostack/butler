@@ -67,7 +67,7 @@ say("\n######## #423")
 const FARGO = 60622, find = async () => (await sonarr("/series")).find((s) => s.title.startsWith("Fargo"))
 const labels = async (s) => { const tags = await sonarr("/tag"); return JSON.stringify(s.tags.map((t) => tags.find((x) => x.id === t)?.label)) }
 const all = async () => JSON.stringify((await sonarr("/tag")).map((t) => t.label))
-const gone = async (tagToo) => { const s = await find(); await sonarr(`/series/${s.id}?deleteFiles=true`, "DELETE"); await until("the show gone", async () => !(await find())); if (tagToo) for (const t of await sonarr("/tag")) await sonarr(`/tag/${t.id}`, "DELETE") }
+const gone = async (tagToo) => { const s = await find(); await sonarr(`/series/${s.id}?deleteFiles=true`, "DELETE"); await until("the show gone", async () => !(await find())); if (tagToo) for (const t of await sonarr("/tag")) await until("the tag gone", () => sonarr(`/tag/${t.id}`, "DELETE")) }
 const back = async (title) => {
   const r = await ask("media_request", { tmdb_id: FARGO, kind: "series", title: "Fargo", season_number: 1 }).catch((e) => ({ threw: e.message })), s = await find()
   say(`\n== ${title}\n  ${r.approval_state ?? r.reason ?? r.threw ?? r.said}: ${r.note ?? r.human_action_reason}\n  in Sonarr: ${s ? `yes, with the tags ${await labels(s)}` : "no"}; every tag Sonarr has: ${await all()}`)
