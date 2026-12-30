@@ -5417,8 +5417,16 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         await new Promise((done) => setTimeout(done, GRAB_LOOK.everyMs))
         rows = await rowsNow()
       }
+      // One that isn't listed yet when the time ends may be a moment later.
+      const late = !mayAct()
       for (const [key, d] of turnedAway) {
-        if (d.keptOff || !rows.has(key) || !mayAct()) continue
+        if (d.keptOff) continue
+        if (!mayAct() && (late || rows.has(key))) {
+          d.late = true
+          if (d.repeat) d.repeat.note = "Somebody turned this same torrent down before, but there was no time left to remove it. The next call tries again."
+          continue
+        }
+        if (!rows.has(key)) continue
         d.keptOff = await attempt(step, async () => {
           try { await sonarr(`/queue/${rows.get(key)}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: true } }) }
           catch (e) { if ((await rowsNow()).has(key)) throw e }
@@ -5431,7 +5439,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         actions.push({ action: "kept_off_shelf", title: d.title, turned_down_as: d.as, download_id: d.id, note: "This copy was turned down before, so it was removed from the download client and put on the blocklist under this name too." })
       }
       // Sonarr leaves a torrent that was on the shelf before out of its queue, and shelves it again when it next starts.
-      for (const [key, d] of turnedAway) if (d.repeat && !d.keptOff && !rows.has(key)) {
+      for (const [key, d] of turnedAway) if (d.repeat && !d.keptOff && !d.late && !rows.has(key)) {
         d.unlisted = true
         d.repeat.note = "Somebody turned this same torrent down before, but Sonarr doesn't list the download, so it couldn't be removed. Sonarr can still put it on the shelf when it next starts, unless it is removed in the download client."
       }
@@ -5440,7 +5448,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     if (after && !after.truncated) watchBlocklist(after, (id) => [turnedAway.get(id)?.title])
     return turnedAway
   }
-  const turnedAwayLine = (d) => `${d.title ?? "A download"} is the same torrent that was turned down before${d.as && d.as !== d.title ? ` as ${d.as}` : ""}. ${d.unlisted ? "Sonarr doesn't list the download, so it couldn't be removed: Sonarr can still put it on the shelf when it next starts, unless it is removed in the download client." : d.keptOff ? "It was removed from the download client again and stays off the shelf until somebody asks for it." : "It couldn't be turned away yet, so Sonarr could still put it on the shelf; the next call tries again."}`
+  const turnedAwayLine = (d) => `${d.title ?? "A download"} is the same torrent that was turned down before${d.as && d.as !== d.title ? ` as ${d.as}` : ""}. ${d.late ? "There was no time left to remove it, so Sonarr can still put it on the shelf until the next call removes it." : d.unlisted ? "Sonarr doesn't list the download, so it couldn't be removed: Sonarr can still put it on the shelf when it next starts, unless it is removed in the download client." : d.keptOff ? "It was removed from the download client again and stays off the shelf until somebody asks for it." : "It couldn't be turned away yet, so Sonarr could still put it on the shelf; the next call tries again."}`
   if (!wanted.length) {
     const lines = [...(await keepOff()).values()].map(turnedAwayLine)
     const out = nothingMissing()
@@ -5652,14 +5660,15 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const canLookUp = refusing.some((id) => /^[0-9A-F]{40}$/u.test(id))
   const passedOver = new Set()
   const askedFor = (c) => Boolean(c.blocklistIds) && named.size > 0
-  // Looking takes only the time that no fetch still to come needs, in this pass or, when it can't make them all, in the next.
+  // Looking takes only the time that no fetch still to come needs, in this pass or, when it can't make them all, in the next. The last one
+  // has to end with time left to take a turned-down copy off again.
   const searchMs = Date.now() - startedAt
   let slowestFetch = 0
   const spareMs = (rank) => {
     const others = ranked.slice(rank).filter((o) => o.ids.some((id) => remaining.has(id)))
     const all = Math.min(others.length, new Set(others.flatMap((o) => o.ids.filter((id) => remaining.has(id)))).size)
     const now = Math.min(all, FILL_MAX_GRABS - attempts), each = slowestFetch || FETCH_GUESS_MS
-    const left = remainingMs() + FILL_ACTION_GRACE_MS
+    const left = remainingMs() + FILL_ACTION_GRACE_MS - each - GRAB_LOOK.forMs
     const here = left - (now - 1) * each
     const later = lastPass || all === now ? 0 : Math.min(remainingMs() - FILL_MIN_PASS_MS - now * each, left - searchMs - (all - 1) * each)
     return (later > 0 ? Math.min(here, later) : here) - LINK_MIN_MS

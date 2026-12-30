@@ -3159,23 +3159,55 @@ describe("media MCP — media_fill_missing", () => {
         expect(deletes()).toEqual([])
       })
 
+      // Every answer and every wait moves the clock on by the time it would take.
+      const clocked = async (takes: (url: string, post: boolean) => number, run: () => Promise<any>) => {
+        vi.useFakeTimers({ toFake: ["Date"] })
+        try {
+          const limits = new WeakMap<AbortSignal, number>(), timeout = AbortSignal.timeout.bind(AbortSignal), answers = globalThis.fetch, later = globalThis.setTimeout
+          vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const signal = timeout(60_000); limits.set(signal, ms); return signal })
+          vi.stubGlobal("setTimeout", (done: () => void, ms: number) => later(ms === mod.GRAB_LOOK.everyMs ? () => { vi.setSystemTime(Date.now() + ms); done() } : done, ms === mod.GRAB_LOOK.everyMs ? 0 : ms))
+          vi.stubGlobal("fetch", (url: string, init: any = {}) => {
+            const ms = takes(url, init.method === "POST"), limit = limits.get(init.signal) ?? Infinity
+            vi.setSystemTime(Date.now() + Math.min(ms, limit))
+            return ms > limit ? Promise.reject(new DOMException("too late", "TimeoutError")) : answers(url, init)
+          })
+          return await run()
+        } finally { vi.useRealTimers(); vi.restoreAllMocks() }
+      }
+
       it.each([["slow links", 100], ["slow settings too", 20_000]])("fetches as much in one call as it would without looking: %s", async (_how, settingsMs) => {
         episodes = [1, 2, 3, 4, 5].map((n) => ({ ...episodes[0], id: 14471 + n, episodeNumber: n, title: s2Titles[n - 1] }))
         releases["seasonNumber=2"] = [1, 2, 3, 4, 5].map((n) => rel(`e${n}`, `The Kite Show S02E0${n} 1080p`, 5, { seasonNumber: 2, episodeNumbers: [n], mappedEpisodeInfo: [{ id: 14471 + n }], downloadUrl: LINK }))
         torrentLink = () => new Response("no", { status: 500 })
-        vi.useFakeTimers({ toFake: ["Date"] })
-        try {
-          const limits = new WeakMap<AbortSignal, number>(), timeout = AbortSignal.timeout.bind(AbortSignal), answers = globalThis.fetch
-          vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const signal = timeout(60_000); limits.set(signal, ms); return signal })
-          vi.stubGlobal("fetch", (url: string, init: any = {}) => {
-            const takes = url.includes("/5/download?") ? 16_000 : url.endsWith("/indexer/5") ? settingsMs : url.includes("/release") ? (init.method === "POST" ? 18_000 : 35_000) : 0
-            const limit = limits.get(init.signal) ?? Infinity
-            vi.setSystemTime(Date.now() + Math.min(takes, limit))
-            return takes > limit ? Promise.reject(new DOMException("too late", "TimeoutError")) : answers(url, init)
-          })
-          await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-        } finally { vi.useRealTimers(); vi.restoreAllMocks() }
+        await clocked((url, post) => url.includes("/5/download?") ? 16_000 : url.endsWith("/indexer/5") ? settingsMs : url.includes("/release") ? (post ? 18_000 : 35_000) : 0,
+          () => mod.mediaFillMissing({ service_id: 191 }, { nowMs: now }))
         expect(grabbed()).toEqual(["e1", "e2", "e3", "e4", "e5"])
+      })
+
+      it.each([
+        ["removes a turned-down copy it fetched", { search: 30_000, link: 14_000, fetch: 15_000 }, [REMOVED], "It was removed from the download client again"],
+        ["says there was no time left to", { search: 35_000, link: 16_000, fetch: 18_000 }, [], "There was no time left to remove it, so Sonarr can still put it on the shelf until the next call removes it."],
+      ])("%s when searches and links are slow, and still answers in time", async (_what, takes, removed, said) => {
+        episodes = [1, 2, 3, 4, 5].map((n) => ({ ...episodes[0], id: 14471 + n, episodeNumber: n, title: s2Titles[n - 1] }))
+        releases = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`episodeId=${14471 + n}`, [rel(`e${n}`, `The Kite Show S02E0${n} 1080p`, 5, { seasonNumber: 2, episodeNumbers: [n], mappedEpisodeInfo: [{ id: 14471 + n }], downloadUrl: LINK, magnetUrl: `${LINK}&magnet` })]]))
+        downloadIds.e3 = OLD
+        torrentLink = () => new Response("no", { status: 500 })
+        Object.assign(mod.GRAB_LOOK, { forMs: 12_000, everyMs: 1_500 })
+        // Sonarr lists a new download five seconds after its fetch.
+        let fetchedAt = Infinity
+        fail = (method, url) => {
+          if (method === "POST" && calls.at(-1)!.body?.guid === "e3") fetchedAt = Date.now()
+          if (method === "GET" && url.includes("/queue?") && Date.now() >= fetchedAt + 5_000 && !deletes().length) queue = [packRow(9, 14474, { title: "The Kite Show S02E03 1080p", downloadId: OLD })]
+          return false
+        }
+        let ms = 0
+        const out = await clocked((url, post) => url.includes("/5/download?") ? takes.link : !url.includes("/release") ? 0 : post ? takes.fetch : url.includes("episodeId=") ? takes.search : 0,
+          async () => { const from = Date.now(), answer = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now }); ms = Date.now() - from; return answer })
+        expect(grabbed()).toEqual(["e1", "e2", "e3"])
+        expect(deletes()).toEqual(removed)
+        expect(out.summary).toContain(said)
+        expect(out.summary).not.toContain("doesn't list the download")
+        expect(ms).toBeLessThan(240_000)
       })
 
       it("opens no link of a tracker's own, and none at all when nothing was turned down", async () => {
