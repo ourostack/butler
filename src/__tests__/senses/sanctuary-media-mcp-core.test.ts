@@ -2674,6 +2674,11 @@ describe("media MCP — media_fill_missing", () => {
   const packRow = (id: number, episodeId: number, over: Record<string, unknown> = {}) => ({ id, seriesId: 191, episodeId, title: "The Kite Show [Season 2] (2020) [WEB-DL 1080p]", status: "downloading", trackedDownloadState: "downloading",
     size: 5914587502, sizeleft: 1426063360, timeleft: "00:00:00", added: "2026-10-03T02:10:43Z", downloadId: "743E301E", ...over })
   const posts = () => calls.filter((c) => c.method !== "GET")
+  const markFailed = (downloadId: string, title: string) => {
+    const at = Math.max(0, ...history.filter((h) => String(h.downloadId).toUpperCase() === String(downloadId).toUpperCase()).map((h) => Date.parse(h.date)))
+    history = [...history, { id: 97_000 + history.length, eventType: "downloadFailed", downloadId, date: new Date(at + 1).toISOString(), sourceTitle: title, data: { message: "Manually marked as failed" } }]
+    if (!blocklist.some((b) => b.sourceTitle === title)) blocklist = [...blocklist, { id: 500 + blocklist.length, seriesId: 191, sourceTitle: title }]
+  }
 
   beforeEach(async () => {
     calls = []
@@ -2721,10 +2726,15 @@ describe("media MCP — media_fill_missing", () => {
       if (url.startsWith("http://sonarr/api/v3/queue/") && method === "DELETE") {
         const id = Number(url.split("/queue/")[1]!.split("?")[0]), row = queue.find((x) => x.id === id)
         queue = queue.filter((r) => r.downloadId !== row?.downloadId)
-        if (row && query.includes("blocklist=true") && !blocklist.some((b) => b.sourceTitle === row.title)) blocklist = [...blocklist, { id: 500 + blocklist.length, seriesId: 191, sourceTitle: row.title }]
+        if (row && query.includes("blocklist=true")) markFailed(row.downloadId, row.title)
         return json({})
       }
       if (url.startsWith("http://sonarr/api/v3/queue")) return json({ records: queue, totalRecords: queue.length })
+      if (url.startsWith("http://sonarr/api/v3/history/failed/") && method === "POST") {
+        const grab = history.find((h) => h.id === Number(url.split("/failed/")[1]))
+        markFailed(grab.downloadId, grab.sourceTitle)
+        return json({})
+      }
       if (url.startsWith("http://sonarr/api/v3/history/series")) return json(history)
       if (url.startsWith("http://sonarr/api/v3/blocklist/bulk") && method === "DELETE") { blocklist = blocklist.filter((b) => !body.ids.includes(b.id)); return json({}) }
       if (url.startsWith("http://sonarr/api/v3/blocklist")) return json({ records: blocklist, totalRecords: blocklist.length })
@@ -2732,7 +2742,7 @@ describe("media MCP — media_fill_missing", () => {
         const key = Object.keys(releases).find((k) => query.includes(k))
         return json(key ? releases[key] : [])
       }
-      if (url.startsWith("http://sonarr/api/v3/release") && method === "POST") { history = [...history, ...(body.episodeIds ?? []).map((episodeId: number, n: number) => ({ id: 90_000 + history.length + n, eventType: "grabbed", episodeId, date: new Date().toISOString(), sourceTitle: "", downloadId: downloadIds[body.guid] ?? `DL-${body.guid}`, data: { guid: body.guid } }))]; return json({ approved: false, downloadId: null, ...body }) }
+      if (url.startsWith("http://sonarr/api/v3/release") && method === "POST") { history = [...history, ...(body.episodeIds ?? []).map((episodeId: number, n: number) => ({ id: 90_000 + history.length + n, eventType: "grabbed", episodeId, date: new Date().toISOString(), sourceTitle: Object.values(releases).flat().find((r) => r.guid === body.guid)?.title ?? "", downloadId: downloadIds[body.guid] ?? `DL-${body.guid}`, data: { guid: body.guid } }))]; return json({ approved: false, downloadId: null, ...body }) }
       if (url.startsWith("http://sonarr/api/v3/manualimport")) return json(manualImportAnswer(url, manual))
       if (url.startsWith("http://sonarr/api/v3/command") && method === "GET") return json(commands)
       if (url.startsWith("http://sonarr/api/v3/command")) return json({ id: 42, name: body.name, status: "queued" })
@@ -2916,11 +2926,30 @@ describe("media MCP — media_fill_missing", () => {
       ])
     })
 
+    it("marks a turned-down repeat as failed when Sonarr's queue never lists it, once, and tries again if that didn't work", async () => {
+      rejectOldCopy()
+      const marks = () => posts().filter((c) => c.url.includes("/history/failed/"))
+      fail = (_method, url) => url.includes("/history/failed/")
+      const first = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(first.summary).toContain("so Sonarr could still put it on the shelf; the next call tries again.")
+      fail = null
+      calls = []
+      const second = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(marks()).toHaveLength(1)
+      const failed = history.find((h) => h.id === Number(marks()[0].url.split("/failed/")[1]))
+      expect(failed).toMatchObject({ eventType: "grabbed", downloadId: "HASH-A", sourceTitle: "The Kite Show S02E01 First 1080p" })
+      expect(second.actions).toContainEqual(expect.objectContaining({ action: "kept_off_shelf", download_id: "HASH-A" }))
+      calls = []
+      const third = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(marks()).toEqual([])
+      expect(third.summary).not.toContain("turned down before as")
+    })
+
     it.each(["finishes", "is still downloading"])("keeps a turned-down repeat off the shelf when it %s before a later look", async (how) => {
       rejectOldCopy()
       episodes[0].title = "Lantern Parade"
       const first = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-      expect(first.summary).toContain("so Sonarr could still put it on the shelf; the next call tries again.")
+      expect(first.summary).toContain("It stays off the shelf until somebody asks for it, but may still be in the download client.")
       finished(how === "finishes" ? {} : { status: "downloading", trackedDownloadState: "downloading", sizeleft: 5 })
       const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
       expect(imports()).toEqual([])

@@ -5530,6 +5530,12 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const turnedAway = new Map([...failedAgain].filter(([key, f]) => f.down && f.entry.state === "turned_down" && fetchedSince(key) && !askedNow(key))
     .map(([key, f]) => [key, { title: f.entry.title, as: f.entry.turned_down_as, id: f.entry.download_id, entry: f.entry }]))
   for (const x of repeated) if (x.turned_down) turnedAway.set(upper(x.download_id), { ...turnedAway.get(upper(x.download_id)), title: x.title, as: x.turned_down_as, id: x.download_id, repeat: x, keptOff: x.kept_off })
+  // Once a torrent has been on the shelf, Sonarr leaves it out of its queue when it is fetched again, until Sonarr restarts and shelves it.
+  const inQueue = new Set(queue.map((r) => upper(r.downloadId)))
+  for (const h of history) {
+    const key = upper(h.downloadId)
+    if (h.downloadId && !turnedAway.has(key) && !inQueue.has(key) && refused(key) && fetchedSince(key) && !failedSinceGrab(key) && !askedNow(key)) turnedAway.set(key, { title: h.sourceTitle, as: turnedDownAs(key), id: h.downloadId })
+  }
   // While the blocklist can't be read, somebody may have taken the copy off it, so it is only left alone.
   if ([...turnedAway.values()].some((d) => !d.keptOff) && blocklistNow && !blocklistNow.truncated) {
     const rowsNow = async () => new Map((await itemQueue("series", seriesId)).map((r) => [upper(r.downloadId), r.id]))
@@ -5548,6 +5554,17 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         if (d.repeat) d.repeat.kept_off = true
         if (inFlight.includes(d.entry)) inFlight.splice(inFlight.indexOf(d.entry), 1)
         actions.push({ action: "kept_off_shelf", title: d.title, turned_down_as: d.as, download_id: d.id, note: "This copy was turned down before, so it was removed from the download client and put on the blocklist under this name too." })
+      }
+      const unlisted = [...turnedAway].filter(([key, d]) => !d.keptOff && !rows.has(key))
+      if (!unlisted.length || !mayAct()) return
+      const grabbed = await seriesHistory(seriesId, "grabbed")
+      for (const [key, d] of unlisted) {
+        const grab = grabbed.filter((h) => upper(h.downloadId) === key).sort((x, y) => eventTime(y) - eventTime(x))[0]
+        if (!grab || !mayAct()) continue
+        await sonarr(`/history/failed/${grab.id}`, { method: "POST" })
+        d.keptOff = d.marked = true
+        if (d.repeat) d.repeat.kept_off = true
+        actions.push({ action: "kept_off_shelf", title: d.title, turned_down_as: d.as, download_id: d.id, note: "This copy was turned down before and Sonarr's queue doesn't list it, so it was marked as failed in Sonarr, which won't put it on the shelf. Its torrent may still be in the download client." })
       }
     })
   }
@@ -5628,7 +5645,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     `${have.length} of ${base.on_shelf.of} aired episodes are on the shelf; ${wanted.length} monitored ${wanted.length === 1 ? "episode is" : "episodes are"} missing.`,
     grabs ? `Grabbed ${grabs} release${grabs === 1 ? "" : "s"} now.` : "",
     retriedFailures.length ? `${retriedFailures.map((x) => sameFailure(x.title, x.failed_before)).join("; ")}; tried again because the asker said to.` : "",
-    ...[...turnedAway.values()].map((d) => `${d.title ?? "A download"} is the same torrent that was turned down before${d.as && d.as !== d.title ? ` as ${d.as}` : ""}. ${d.keptOff ? "It was removed from the download client again and stays off the shelf until somebody asks for it." : "It couldn't be removed from the download client yet, so Sonarr could still put it on the shelf; the next call tries again."}`),
+    ...[...turnedAway.values()].map((d) => `${d.title ?? "A download"} is the same torrent that was turned down before${d.as && d.as !== d.title ? ` as ${d.as}` : ""}. ${d.marked ? "It stays off the shelf until somebody asks for it, but may still be in the download client." : d.keptOff ? "It was removed from the download client again and stays off the shelf until somebody asks for it." : "It couldn't be turned away yet, so Sonarr could still put it on the shelf; the next call tries again."}`),
     ...[...failedAgain].filter(([key, f]) => f.ids.length && f.entry.state === "turned_down" && !turnedAway.has(key)).map(([, f]) => `${f.entry.title ?? "A download"} was turned down and is still in the download client, so another copy is looked for.`),
     repeatedFailures.length ? `${repeatedFailures.map((r) => sameFailure(r.title, r.last_failure)).join("; ")}. It was not removed from the download client; no data was removed.` : "",
     [...failedAgain.values()].some((f) => f.ids.length && f.entry.state === "failed_before") ? `${[...failedAgain.values()].filter((f) => f.ids.length && f.entry.state === "failed_before").map((f) => f.entry.title ?? "A download").join("; ")} is still in the download client but failed before, so another copy is looked for.` : "",
