@@ -166,7 +166,8 @@ const seerrDown = (e) => /_unreachable$|_bad_reply$|_http_50[234]$/u.test(e.code
 const seerr = async (path, opts = {}) => {
   const heard = onlyAsks(opts) ? outages.getStore() : null
   const number = /^\/(?:tv|movie)\/\d+$/u.test(path)
-  if (heard?.late) { // never asked, so just as unknown
+  if (heard?.late) { // what it already said still stands, and anything else was never asked, so is just as unknown
+    if (number && heard.byNumber.get(path)) return heard.byNumber.get(path)
     if (number) heard.unread.add(path)
     heard.failed.add(path.split("/")[1])
     throw heard.late
@@ -178,7 +179,7 @@ const seerr = async (path, opts = {}) => {
     return answer
   } catch (e) {
     if (number && /_http_(?:404|500)$/u.test(e.code ?? "") && !heard?.byNumber.get(path)) heard?.byNumber.set(path, null)
-    if (number && !/_http_404$/u.test(e.code ?? "")) heard?.unread.add(path)
+    if (number && !/_http_404$/u.test(e.code ?? "") && !heard?.byNumber.get(path)) heard?.unread.add(path)
     if (path === "/search" || !/_http_40[04]$/u.test(e.code ?? "")) heard?.failed.add(path.split("/")[1])
     // A detail 500 can mean either an unknown TMDB id or an outage; neither proves a request is absent.
     if (heard && !/_http_40[04]$/u.test(e.code ?? "")) {
@@ -2018,9 +2019,10 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   // Another question may have failed, but what Jellyseerr said about the very titles this answer is about settles them.
   let heard = false
   const misfit = (c) => Boolean(a.title && c.title) && [c.title, c.original].every((n) => !n || namesOther(a.title, n, c.kind, c.year))
+  const unasked = (c) => Boolean(heardAbout(c)) && !heardAbout(c).mediaInfo?.requests?.length
   const answeredAbout = async (titles) => {
     const { listed, failed } = outages.getStore(), unread = [...notes, ...((await library()).notes ?? [])].some((n) => /^(?:library|jellyfin)_unavailable/u.test(n))
-    if (!a.tmdb_id || unread || !titles.length || !titles.every(heardAbout) || failed.has("request")) return
+    if (!a.tmdb_id || unread || !titles.length || !titles.every(unasked) || failed.has("request")) return
     const other = titles.some(misfit)
     if (other && failed.has("search")) return // the title given may be another one, and nobody could look
     // With no kind given, the number may be another title too. One refusal says it isn't, unless something here points to it.
@@ -2053,8 +2055,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       theirs.push(...(passed.showOf?.(x) ?? []), ...shows)
     }
     if ([...notes, ...seen, ...((await library()).notes ?? [])].some((n) => /^(?:library|jellyfin)_unavailable/u.test(n))) return
-    const unasked = (c) => { const detail = heardAbout(c); return detail ? !detail.mediaInfo?.requests?.length : listed.has(numberPath(c)) && !listed.get(numberPath(c)).mediaInfo }
-    if (theirs.length && theirs.every((c) => c.tmdb_id && unasked(c))) settled()
+    if (theirs.length && theirs.every((c) => c.tmdb_id && (unasked(c) || (!heardAbout(c) && listed.has(numberPath(c)) && !listed.get(numberPath(c)).mediaInfo)))) settled()
   }
   const noticeSilence = () => {
     if (heard) return

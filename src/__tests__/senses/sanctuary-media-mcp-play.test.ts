@@ -3318,7 +3318,8 @@ describe("media MCP: playing what is on the shelf", () => {
         own = { mediaInfo: { status: 5, requests: [] } }
         expect(JSON.stringify(await mod.mediaRequestStatus({ title: "Paper Lantern" }))).not.toMatch(silence)
         own = requested(9, 1001)
-        expect(await mod.mediaRequestStatus({ title: "Paper Lantern" })).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
+        // Nowhere on the shelf, a show named with an episode takes another search, and after a hang nothing more is asked.
+        for (const title of where === "nowhere" ? ["Paper Lantern"] : words) expect(await mod.mediaRequestStatus({ title }), title).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
       })
 
       // The other one of that name was requested, and only its details fail.
