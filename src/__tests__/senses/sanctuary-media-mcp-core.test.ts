@@ -2790,10 +2790,11 @@ describe("media MCP — media_fill_missing", () => {
       expect(grabbedAgain.in_flight).toEqual([expect.objectContaining({ download_id: "HASH-A", state: "just_grabbed" })])
     })
 
-    it("says only that it was tried again when another listing of the same torrent was passed over", async () => {
+    it.each([["its hash", { infoHash: "HASH-A" }], ["the listing it was fetched from", {}], ["that listing, its hash empty", { infoHash: "" }], ["that listing, under another hash", { infoHash: "HASH-Z" }]])("says only that it was tried again when another listing of the torrent, known by %s, was passed over", async (_name, known) => {
+      history[0].data = { guid: "other" }
       releases["seasonNumber=2"] = [
         { ...releases["seasonNumber=2"][0], infoHash: "HASH-A", rejections: ["Release is blocklisted"] },
-        { ...releases["seasonNumber=2"][0], guid: "other", title: "The Kite Show S02E01 First 1080p [two]", infoHash: "HASH-A" },
+        { ...releases["seasonNumber=2"][0], guid: "other", title: "The Kite Show S02E01 First 1080p [two]", ...known },
       ]
       downloadIds.other = "HASH-A"
       blocklist = [{ id: 77, seriesId: 191, sourceTitle: "The Kite Show S02E01 First 1080p" }]
@@ -2804,6 +2805,30 @@ describe("media MCP — media_fill_missing", () => {
       expect(out.summary).not.toContain("on the blocklist")
       expect(out.next_step).not.toContain("could not take")
       expect(out).not.toHaveProperty("rejected_releases")
+    })
+
+    it("reports one retry when two listings turn out to be the same failed torrent", async () => {
+      downloadIds.second = "HASH-A"
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(out.actions).toEqual([expect.objectContaining({ action: "grabbed", download_id: "HASH-A", failed_before: expect.anything() })])
+      expect(out.summary).toContain("tried again because the asker said to")
+      expect(out.summary).not.toContain("It was not removed from the download client")
+    })
+
+    it.each([true, false])("looks again in the same call for a copy that failed between its passes: %s", async (fails) => {
+      history = []
+      downloadIds = {}
+      episodes = [1, 2, 3, 4].map((n) => ({ ...episodes[0], id: 14471 + n, episodeNumber: n, title: s2Titles[n - 1] }))
+      const copy = (guid: string, n: number, seeders: number) => rel(guid, `The Kite Show S02E0${n} ${guid} 1080p`, seeders, { infoHash: `DL-${guid}`, seasonNumber: 2, episodeNumbers: [n], mappedEpisodeInfo: [{ id: 14471 + n }] })
+      releases["seasonNumber=2"] = [copy("one", 1, 10), copy("two", 2, 9), copy("three", 3, 8), copy("four", 4, 7), copy("one-again", 1, 5)]
+      fail = (_method, url) => {
+        if (fails && url.includes("/queue") && history.length === 3) history.push({ id: 95_000, eventType: "downloadFailed", episodeId: 14472, downloadId: "dl-one", date: new Date(Date.now() + 1_000).toISOString(), sourceTitle: "The Kite Show S02E01 one 1080p" })
+        return false
+      }
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(out.passes).toBe(2)
+      expect(posts().map((c) => c.body?.guid)).toEqual(["one", "two", "three", "four", ...(fails ? ["one-again"] : [])])
+      expect(out.in_flight.map((x: any) => x.download_id).sort()).toEqual(["DL-four", fails ? "DL-one-again" : "DL-one", "DL-three", "DL-two"].sort())
     })
 
     it("still reports another failed torrent as skipped when one is tried again", async () => {
