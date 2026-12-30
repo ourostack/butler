@@ -1055,6 +1055,7 @@ const inAnotherScript = (title) => /(?![\p{Script=Latin}\p{Script=Common}\p{Scri
 const letters = (title) => title.normalize("NFKD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").normalize("NFC").toLowerCase().replace(/ё/gu, "е").replace(/&/gu, " and ").replace(/\bthe\s+/gu, "").replace(/[^\p{L}\p{M}\p{N}]+/gu, "") // Russian is often typed without the ё
 // `strictly` is for a request, where a wrong title costs most: "Naruto 疾風伝" is a show of its own.
 function sameName(a, b, strictly) {
+  if (a.trim() && a.trim() === b.trim()) return true // "$" is a film
   if (strictly && (inAnotherScript(a) || inAnotherScript(b))) return Boolean(letters(a)) && letters(a) === letters(b)
   if (!unspaced(a) || unspaced(a) !== unspaced(b)) return false
   if (inAnotherScript(a) && inAnotherScript(b)) return letters(a) === letters(b)
@@ -1464,6 +1465,115 @@ function otherYear({ title, year, season_number }, media) {
   return `The id is for "${media.title}" from ${media.year}, and the year given with it was ${year}.`
 }
 
+const kindOf = (r) => (r.mediaType === "tv" ? "series" : "movie")
+
+const literally = (t) => String(t).normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[\u2018\u2019]/gu, "'").replace(/\s+/gu, " ").trim()
+// "Rocky 2" is Rocky II, "Ocean's 11" is Ocean's Eleven, and "Aeon Flux" is Æon Flux.
+const TO_39 = ["", "x", "xx", "xxx"].flatMap((tens) => ["", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"].map((ones) => tens + ones))
+const LETTERS = { æ: "ae", œ: "oe", ø: "o", ß: "ss", ł: "l", đ: "d" }
+const respelled = (t) => inDigits(normalizeTitle(t.toLowerCase().replace(/(\d),(?=\d{3}\b)/gu, "$1").replace(/[æœøßłđ]/gu, (c) => LETTERS[c])))
+  .replace(/\b(?:(\d\d?|a) )?hundred(?: (?:and )?(\d\d?)\b)?/gu, (_, n, more) => String((Number(n) || 1) * 100 + Number(more ?? 0)))
+  .replace(/\b(?:(\d{1,3}|a) )?thousand(?: (?:and )?(\d{1,3})\b)?/gu, (_, n, more) => String((Number(n) || 1) * 1000 + Number(more ?? 0)))
+  .split(" ").map((w, n) => (n && !/^[ix]$/u.test(w) && TO_39.indexOf(w) > 0 ? String(TO_39.indexOf(w)) : w)).join(" ") // an "I" can be a word, and an "X" a letter
+  .replace(/\b(19|20) (?=\d\d\b)/gu, "$1").replace(/(\d) (?=\d)/gu, "$1.") // "Nineteen Eighty-Four" is 1984, and "Two One" isn't 21
+  .replace(/\bvolume\b/gu, "vol").replace(/ /gu, "")
+/** How surely a title found has the name asked for: 0 is letter for letter, and null is another name. */
+function nameFit(asked, title) {
+  if (literally(asked) === literally(title)) return 0
+  if (sameName(asked, title, true)) return 1
+  return !inAnotherScript(asked + title) && respelled(asked) && respelled(asked) === respelled(title) ? 2 : null
+}
+
+/**
+ * What to request for a title given without an id. A search can answer with anything, so `pick` has the name asked for, and its year if one was given.
+ * Without a pick, `found` is what to ask about, the likeliest first, and `why` says what isn't sure.
+ */
+async function titleToRequest(a, kind) {
+  const title = a.title.trim().replace(/(?<=(?:19|20)\d\d[)\]]?)[.?!]+$/u, ""), apart = yearSetApart(title)
+  // "Blade Runner 2049" is a name of its own, and "Dune 1984" is Dune from 1984. Words can be both.
+  // "Winter of 1984" is a name too, so Winter from 1984 is only asked about. So is what's left once words like "movie" or "season 2" are gone.
+  const words = spaced(title.replace(ID_TAGS, ""))
+  const oneName = /\s(?:of|in|to)\s+(?:the\s+year\s+)?(?:(?:19|20)\d\d|['\u2018\u2019]\d\d)$/iu.test(words) && !/(?:\s(?:released|premiered|aired|came\s+out|was\s+made)|,\s*(?:made|out))\s+in\s+\S+$/iu.test(words)
+  const dated = datedNames(title).map((x) => ({ ...x, unsure: x.unsure || oneName }))
+  // "The Quay (UK)", with or without its year after it. A film found doesn't say where it's from, so this is only asked about.
+  const [, inCountry, itsYear] = /^(.+?)\s+(?:\(\p{L}[\p{L}. ]*\)|[A-Z]{2}|U\.[SK]\.|USA)(?:\s*\(((?:19|20)\d\d)\))?$/u.exec(title) ?? []
+  const spoken = [...allShorter(title).filter((x) => x.episode), ...(inCountry ? [{ title: inCountry, year: Number(itsYear) || null }] : []), ...spokenTitles(title)]
+  // How surely the title found has this name, by its own name or its original one, or null.
+  const called = (asked, r) => {
+    const own = r.title ?? r.name, original = r.originalTitle ?? r.originalName
+    const fit = (name) => Math.min(...[asked, withoutItsCountry(asked, r.originCountry ?? [])].map((t) => nameFit(t, name) ?? Infinity))
+    const fits = Math.min(...[own, own?.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")].filter(Boolean).map(fit), original ? 3 + fit(original) : Infinity)
+    return fits < Infinity ? fits : null
+  }
+  const ofYear = (r, year) => !year || releasedIn(r) === year
+  // "Wonder Woman (1984)" is not Wonder Woman 1984: a year in brackets isn't part of the name.
+  const whole = (r) => (ofYear(r, a.year) && (!apart || yearSetApart(r.title ?? r.name ?? "")) ? (apart ? nameFit(title, r.title ?? r.name) : called(title, r)) : null)
+  const reads = (x, r) => (ofYear(r, x.year) && ofYear(r, a.year) && !saysOther(x, { kind: kindOf(r), tmdb_id: r.id, tvdb_id: r.mediaInfo?.tvdbId }) ? called(x.title, r) : null)
+  // An id in the words settles which title it is.
+  const isSure = (x, r) => !x.unsure || x.tmdb === r.id || Boolean(x.tvdb && x.tvdb === r.mediaInfo?.tvdbId)
+  const byYear = (r) => { const fits = dated.filter((x) => isSure(x, r)).map((x) => reads(x, r)).filter((n) => n !== null); return fits.length ? Math.min(...fits) : null }
+  // I.T. is not It, when both turn up.
+  const best = (fit) => {
+    const fits = [...found.values()].map((r) => [r, fit(r)]).filter(([, n]) => n !== null), top = Math.min(...fits.map(([, n]) => n))
+    return fits.filter(([, n]) => n === top).map(([r]) => r)
+  }
+
+  const found = new Map()
+  let failed = null, unlooked = null
+  const look = async (queries, mayReject) => {
+    const answers = await Promise.all([...new Set(queries)].map((query) => seerr("/search", { query: { query, page: 1 } })
+      .catch((e) => {
+        if (!mayReject(query) || e.code !== "jellyseerr_http_400") failed ??= e
+        if (query === title && e.code !== "jellyseerr_http_400") unlooked = e
+        return null
+      })))
+    for (const r of answers.flatMap((x) => x?.results ?? [])) {
+      const key = `${r.mediaType}:${r.id}`
+      if ((r.mediaType === "movie" || r.mediaType === "tv") && (!kind || kind === kindOf(r)) && !found.has(key)) found.set(key, r)
+    }
+    return [best(whole), best(byYear)]
+  }
+  // Jellyseerr finds nothing once a year is in the words, so the name is looked up without it too.
+  const names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
+  let [wholes, years] = await look([title, ...names], (query) => names.length > 0 && query === title)
+  // One of many with that name can be missing from the first page, and "year:" finds only that year's.
+  const others = [...(a.year ? [`${title} year:${a.year}`] : []), ...dated.slice(0, 3).map((x) => `${x.title} year:${x.year}`), ...spoken.slice(0, 2).map((x) => `${x.title}${a.year ? ` year:${a.year}` : ""}`)]
+  if (!wholes.length && !years.length && others.length) [wholes, years] = await look(others, () => true)
+  // No answer is not "no such title", and "Wonder Woman 1984" can't be read as Wonder Woman from 1984 while nobody could look for the longer name.
+  if (!wholes.length && (unlooked && !apart ? unlooked : !years.length && failed)) throw Object.assign(unlooked ?? failed, { unlooked: Boolean(unlooked) })
+
+  const alsoOfYear = years.filter((r) => whole(r) === null)
+  if (wholes.length && alsoOfYear.length) return { pick: null, found: [...wholes, ...alsoOfYear], maybe: [...wholes, ...alsoOfYear], why: `"${a.title}" can be more than one of these.` }
+  if (wholes.length || years.length) return { pick: wholes[0] ?? years[0] }
+  const all = [...found.values()], readings = [...dated, ...spoken]
+  const likely = all.filter((r) => readings.some((x) => reads(x, r) !== null))
+  if (readings.some((x) => x.episode)) likely.sort((x, y) => (kindOf(y) === "series") - (kindOf(x) === "series")) // only a show has seasons
+  const named = all.filter((r) => [title, ...readings.map((x) => x.title)].some((t) => called(t, r) !== null))
+  return { pick: null, found: [...new Set([...likely, ...named, ...all])], maybe: likely,
+    why: likely.length ? `It isn't certain that "${a.title}" is one of these.` : `Nothing found is called "${a.title}"${a.year ? ` and from ${a.year}` : ""}.` }
+}
+
+const SEASON_FIRST = new RegExp(`^(?:the\\s+)?${LOOSE}${BETWEEN}+(?:of\\s+)?(?=\\S)`, "iu")
+const EPISODE_WORDS = "(?:episode|ep\\.?|e)\\s*\\d+"
+const EPISODE_FIRST = new RegExp(`^${EPISODE_WORDS}[\\s,]+(?:of\\s+)?(?=\\S)`, "iu"), EPISODE_LAST = new RegExp(`(?<=\\S)[\\s,]+${EPISODE_WORDS}$`, "iu")
+/** The names "Tin Compass season 2 episode 3" can be for, when season_number says the season too: first without the season, then without the episode. */
+function withoutItsSeason({ title, season_number }) {
+  const says = (cut) => episodeIn(cut)?.season === season_number && !/^\W*\d+x\d+\W*$/iu.test(cut) // "Extreme 4x4" can be a name
+  const nameIn = (words) => {
+    const start = words.replace(EPISODE_AFTER, "") // "The Second Season season 2"
+    if (start !== words && says(words.slice(start.length))) return start
+    const name = words.replace(SEASON_FIRST, "") // "Season 2 of Space 1999": the name is all that follows
+    return name !== words && says(words.slice(0, words.length - name.length)) ? name : null
+  }
+  const words = spaced(title)
+  let name = nameIn(words) ?? nameIn(words.replace(EPISODE_FIRST, ""))
+  if (!name) {
+    const read = allShorter(title).filter((x) => x.episode && says(x.cut)), x = read.find((r) => r.year === null) ?? read[0]
+    if (x) name = x.year && !yearSetApart(x.title) ? `${x.title} (${x.year})` : x.title
+  }
+  return name ? [...new Set([name, name.replace(EPISODE_FIRST, "").replace(EPISODE_LAST, "")])] : []
+}
+
 // A request for 4K is another copy's.
 const requestsOf = (media) => (media?.requests ?? []).filter((r) => !r.is4k)
 // What Jellyseerr holds a season to be, or null for "unknown" (1) and "deleted" (7), the only two it takes a request for.
@@ -1572,30 +1682,52 @@ const SEASON_NUMBER = "(?:\\d{1,2}(?!\\d)|one|two|three|four|five|six|seven|eigh
 const SEVERAL_SEASONS = new RegExp(`\\b(?:(?:seasons?|series)\\s+|s)${SEASON_NUMBER}\\s*(?:,|&|-|–|to\\b|and\\b|through\\b)\\s*(?:and\\s+)?(?:(?:seasons?|series)\\s+|s)?${SEASON_NUMBER}`, "iu")
 const seasonsUnclear = (title, show) => (SEVERAL_SEASONS.test(title) && !SEVERAL_SEASONS.test(show)) || (/\bseasons?\b/iu.test(title) && !/\bseasons?\b/iu.test(show) && seasonIn(title) === undefined && !/\b(?:all|every|complete|entire|whole)\b/iu.test(title))
 
-export async function mediaRequest(a) {
-  if (a.kind === "book") return bookAdd(a)
+const ALL_SEASONS = /(?<=\S)[\s,:(-]+(?:all(?:\s+of)?(?:\s+(?:the|its))?\s+seasons|every\s+season)\)?\s*$/iu
+
+export async function mediaRequest(asked) {
+  if (asked.kind === "book") return bookAdd(asked)
+  // "1984" as text, or 1917 as a number. What is blank wasn't given, and what can't be read is never passed over.
+  const given = (value) => String(value ?? "").trim()
+  const a = { ...asked, title: given(asked.title) || undefined, year: given(asked.year) || undefined, season_number: given(asked.season_number) || undefined }
+  if (a.year && !/^(?:1[89]|20)\d\d$/u.test(a.year)) throw new ServiceError("bad_arguments", `year is four digits, such as 1984, and "${a.year}" isn't one. Nothing was requested.`)
+  if (a.season_number && !/^\d{1,4}$/u.test(a.season_number)) throw new ServiceError("bad_arguments", `season_number is a whole number, such as 2, and "${a.season_number}" isn't. Nothing was requested.`)
+  const ofSeason = a.season_number !== undefined // only a show has seasons, and 0 is its specials
+  if (a.year) a.year = Number(a.year)
+  if (ofSeason) a.season_number = Number(a.season_number)
   const forBooks = ["author", "series", "series_index", "md5"].filter((k) => a[k] !== undefined)
   if (forBooks.length) throw new ServiceError("bad_arguments", `${forBooks.join(" and ")} is for books. Pass kind: "book" with it. A film or series is requested without it. Nothing was requested.`)
   let tmdbId = a.tmdb_id
-  let kind = a.kind ?? "movie"
+  let kind = a.kind ?? (ofSeason ? "series" : "movie")
   let resolvedTitle = a.title ?? null
   let resolvedYear = a.year ?? null
 
   if (!tmdbId) {
     if (!a.title) throw new ServiceError("bad_arguments", "media_request needs tmdb_id, or title (year optional).")
-    const body = await seerr("/search", { query: { query: a.title, page: 1 } })
-    let cands = (body.results ?? []).filter((r) => r.mediaType === "movie" || r.mediaType === "tv")
-    if (a.kind) cands = cands.filter((r) => (a.kind === "series" ? r.mediaType === "tv" : r.mediaType === "movie"))
-    if (a.year) cands = cands.filter((r) => ((r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4)) === String(a.year))
-    const pick = cands[0]
+    const only = a.kind ?? (ofSeason ? "series" : undefined), among = only ?? "any"
+    // "Tin Compass all seasons" is the whole show, which is what a request without season_number gets.
+    const ofAll = !ofSeason && a.kind !== "movie" && ALL_SEASONS.test(a.title)
+    const names = ofSeason && only === "series" ? withoutItsSeason(a) : ofAll ? [a.title.replace(ALL_SEASONS, "")] : []
+    // A show can also be called "Tin Compass Season 2", so the words as given are looked up too.
+    const [asGiven, ...named] = await Promise.all([titleToRequest(a, only).catch((e) => ({ failed: e })), ...names.map((title) => titleToRequest({ ...a, title }, ofAll ? "series" : only))])
+    if (asGiven.failed && (!named.some((x) => x.pick) || asGiven.failed.unlooked)) throw asGiven.failed
+    // The longest name comes first. It has to be asked about when a shorter one is, or may be, another show.
+    const readings = [asGiven, ...named], first = readings.findIndex((x) => x.pick), sure = readings[first]?.pick
+    const others = sure ? readings.slice(first + 1).flatMap((x) => (x.pick ? [x.pick] : x.maybe)).filter((r, i, all) => r.id !== sure.id && all.findIndex((o) => o.id === r.id) === i) : []
+    const { pick, found, why } = others.length ? { pick: null, found: [sure, ...others], why: `"${a.title}" can be more than one of these.` }
+      : readings[first] ?? named.findLast((x) => x.maybe.length) ?? named.findLast((x) => x.found.length) ?? asGiven
+    if (!pick && found.length) {
+      return { resolved: false, reason: "which_title", searched: { title: a.title, year: a.year ?? null, kind: among },
+               candidates: found.slice(0, 5).map((r) => ({ title: r.title ?? r.name, year: releasedIn(r) || null, kind: kindOf(r), tmdb_id: r.id })),
+               human_action_required: true, human_action_reason: `Nothing was requested. ${why} Ask which they mean, then call again with that candidate's tmdb_id, title and kind, and season_number if they named a season.` }
+    }
     if (!pick) {
-      return { resolved: false, reason: "no_tmdb_match", searched: { title: a.title, year: a.year ?? null, kind: a.kind ?? "any" },
-               human_action_required: true, human_action_reason: `No TMDB match for "${a.title}"${a.year ? ` (${a.year})` : ""}. Check the title or give a year.` }
+      return { resolved: false, reason: "no_tmdb_match", searched: { title: a.title, year: a.year ?? null, kind: among },
+               human_action_required: true, human_action_reason: `No TMDB match for "${a.title}"${a.year ? ` (${a.year})` : ""}${among === "any" ? "" : among === "series" ? " among shows" : " among films"}. Check the title or give a year.` }
     }
     tmdbId = pick.id
-    kind = pick.mediaType === "tv" ? "series" : "movie"
+    kind = kindOf(pick)
     resolvedTitle = pick.title ?? pick.name
-    resolvedYear = Number((pick.releaseDate ?? pick.firstAirDate ?? "").slice(0, 4)) || null
+    resolvedYear = releasedIn(pick) || null
   }
 
   let existing = await findExistingRequest(tmdbId, kind, true)
@@ -1609,7 +1741,8 @@ export async function mediaRequest(a) {
     }
     const title = existing?.media?.title
     if (!title) return { resolved: false, reason: "title_unavailable", kind, tmdb_id: tmdbId, human_action_required: true,
-      human_action_reason: "Nothing was requested. The title for this id could not be verified; check the id and try again." }
+      human_action_reason: ofSeason && !a.kind ? "Nothing was requested. This id couldn't be verified as a show's, and only a show has seasons. If it's a film's id, call again without season_number."
+        : "Nothing was requested. The title for this id could not be verified; check the id and try again." }
     resolvedTitle = title
     resolvedYear = existing.media.year
     const differs = !named(existing) ? `The id is for "${title}", and the title given with it was "${a.title}".` : otherYear(a, existing.media)
@@ -1618,13 +1751,12 @@ export async function mediaRequest(a) {
   }
   if (kind === "series") {
     // "Tin Compass season 3" says which one too, unless that is the show's own name.
-    const given = String(a.season_number ?? "").trim(), named = given || (unspaced(a.title) !== unspaced(resolvedTitle) ? seasonIn(a.title) : undefined)
-    if (given && !/^\d+$/u.test(given)) throw new ServiceError("bad_arguments", `season_number is a whole number, and "${given}" isn't. Nothing was requested.`)
-    if (!given && seasonsUnclear(a.title ?? "", resolvedTitle ?? "")) {
+    const named = a.season_number ?? (unspaced(a.title) !== unspaced(resolvedTitle) ? seasonIn(a.title) : undefined)
+    if (!ofSeason && seasonsUnclear(a.title ?? "", resolvedTitle ?? "")) {
       return { resolved: false, reason: "which_season", title: resolvedTitle, year: resolvedYear, kind, tmdb_id: tmdbId, human_action_required: false,
         next: `Nothing was requested yet: "${a.title}" doesn't name one season. Call again with season_number, once for each season they named, or with only the show's name for all of it.` }
     }
-    if (named !== undefined) return requestSeason(Number(named), existing?.media, { title: resolvedTitle, year: resolvedYear, tmdb_id: tmdbId })
+    if (named !== undefined) return requestSeason(named, existing?.media, { title: resolvedTitle, year: resolvedYear, tmdb_id: tmdbId })
   }
   // Never request a title Jellyseerr lists as available: 2.7.3 then re-saves the approved request forever (sendToRadarr <-> afterUpdate).
   if (existing?.hasRequest || existing?.media?.status === 5) {
@@ -6720,7 +6852,7 @@ const TOOL_LIST = [
   {
     name: "media_request",
     _meta: { [TIMEOUT_META_KEY]: 600_000 },
-    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. When the title or year isn't the id's, reason 'which_title' means nothing was requested: ask which they mean. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. With season_number it is about that season: one nobody has asked for is requested even when others were, and season_asked says how much of it is on the shelf. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
+    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Reason 'which_title' means nothing was requested, because the title or year isn't the id's, nothing found surely has that name and year, or more than one thing does: ask which they mean, from `candidates` when it's there. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. With season_number it is about that season: one nobody has asked for is requested even when others were, and season_asked says how much of it is on the shelf. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
     inputSchema: { type: "object", properties: {
       tmdb_id: { type: "number" },
       title: { type: "string" },
