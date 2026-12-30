@@ -2680,7 +2680,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     status.notes = [...(status.notes ?? []), `This is about ${status.request.title}, which Jellyseerr's search gives for "${a.title}". Unless you know that as another name for it, ask whether it's the one they mean.`]
   }
   // A request that isn't in Sonarr or Radarr yet, or that they can't be asked about, has only its number.
-  if (a.title && !status.request.title && status.request.tmdb_id && foundById(a, status.request)) {
+  if (!status.request.title && status.request.tmdb_id && foundById(a, status.request)) {
     const known = (await findExistingRequest(status.request.tmdb_id, status.request.kind, true).catch(() => null))?.media
     if (known?.title) Object.assign(status.request, { title: known.title, year: status.request.year ?? known.year })
   }
@@ -3293,11 +3293,15 @@ function howItStarts(source, original) {
 // only Jellyfin knows. So the libraries are asked first, and Jellyseerr only when they don't have that very title: its
 // search also knows a title's other names, and a request says why something hasn't come.
 // `unread` says that the request id given couldn't be looked up, for the second try without it.
-export const mediaPlayOrResolve = (a, how = {}) => withTitleSearches(() => playOrResolve(a, how))
-async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
+export const mediaPlayOrResolve = (a, how = {}) => withTitleSearches(async () => {
   const byRequest = await readRequest(a)
   if (a.request_id) a = { ...a, [READ]: byRequest.request ?? null }
-  if (byRequest.unread) unread = `requests_unavailable: ${requestUnread}`
+  if (!byRequest.unread) return playOrResolve(a, how)
+  // Said on whatever the answer turns out to be, because it's no reason not to ask Jellyseerr about the title.
+  const note = `requests_unavailable: ${requestUnread}`, played = await playOrResolve(a, { ...how, unread: note })
+  return { ...played, notes: [...new Set([...(played.notes ?? []), note])] }
+})
+async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
   const again = await byIdWithEpisode(a, (b) => mediaPlayOrResolve(b, { readOnce, unread }), readOnce, { whichOther: true })
   if (again?.film) {
     // Whether Jellyseerr answered is worked out once, for both tools.
@@ -3310,7 +3314,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
     return { ...whichTitle([{ ...film, match: "other_kind" }], notes), note: filmNotShow(film) }
   }
   if (again?.either) return { ...whichTitle(again.either, again.notes, true), note: `The id is for "${again.either[0].title}", and the title given with it was "${a.title}". Ask which they mean, then call again with the same title, the kind, and the tmdb_id of that one, or its jellyfin_id when it has no tmdb_id.` }
-  if (again?.gone) return mediaPlayOrResolve({ ...a, request_id: undefined }, { readOnce, unread })
+  if (again?.gone) return mediaPlayOrResolve({ ...a, request_id: undefined }, { readOnce })
   if (again?.found.next === "media_request") {
     const status = await mediaRequestStatus(a, { language: false, readOnce }).catch(() => null)
     if (status?.reason === "which_title") return { ...whichTitle(status.library_matches.map((m) => ({ ...m, match: "other_kind" })), status.notes ?? []), note: status.note }
