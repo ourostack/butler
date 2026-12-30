@@ -2828,7 +2828,7 @@ describe("media MCP — media_fill_missing", () => {
       const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
       expect(out.passes).toBe(2)
       expect(posts().map((c) => c.body?.guid)).toEqual(["one", "two", "three", "four", ...(fails ? ["one-again"] : [])])
-      expect(out.in_flight.map((x: any) => x.download_id).sort()).toEqual(["DL-four", fails ? "DL-one-again" : "DL-one", "DL-three", "DL-two"].sort())
+      expect(out.in_flight.map((x: any) => x.download_id.toUpperCase()).sort()).toEqual(["DL-FOUR", fails ? "DL-ONE-AGAIN" : "DL-ONE", "DL-THREE", "DL-TWO"])
     })
 
     it("still reports another failed torrent as skipped when one is tried again", async () => {
