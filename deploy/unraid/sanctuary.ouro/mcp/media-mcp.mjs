@@ -3080,7 +3080,9 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
     const note = `requests_unavailable: ${requestUnread(named ? "title" : a.tmdb_id ? "number" : "id")}`
     const answer = withNote(await mediaPlayOrResolve({ ...a, request_id: undefined, ...(named ? { tmdb_id: undefined, jellyfin_id: undefined } : {}) }, { readOnce, unread: note }), note)
     // What is on the shelf can be played on the number's word. Getting a title on it could get the wrong one.
-    return named || answer.playable || answer.reason === "which_title" ? answer : { ...answer, diagnosis: unreadRequest, next: null }
+    // The number may be another title's, so nothing here says how to get what it is for.
+    const unadvised = (x) => (named || x.playable ? x : { ...x, diagnosis: unreadRequest, next: null })
+    return answer.reason === "which_title" ? { ...answer, candidates: answer.candidates.map(unadvised) } : unadvised(answer)
   }
   const byRequest = await readRequest(a)
   if (byRequest.unread) return withoutRequest(byRequest.named)
