@@ -1306,6 +1306,59 @@ describe("media MCP: playing what is on the shelf", () => {
 
     const notes = (x: any) => (x.notes ?? []).join(" ")
 
+    describe("whole names behind conversational wording (#266)", () => {
+      const pairs = [
+        ["Toy Story", "Toy Story 2"], ["Mad Max", "Mad Max 2"], ["Rocky", "Rocky 2"],
+        ["An American Tail", "An American Tail: Fievel Goes West"], ["2015", "The Finale of 2015"],
+        ["Brass Heron", "Brass Heron 2"], ["The Finale", "The Finale of 2015"],
+        ["Spider-Wren", "Spider-Wren 2"],
+      ]
+      beforeEach(() => {
+        shows = []
+        films = pairs.map(([, title], n) => film(n + 1, title, true))
+        requests = pairs.map(([, title], n) => longer(n + 1, title, "movie", 3001 + n))
+        alsoFound = pairs.map(([title], n) => ({ id: 77 + n, mediaType: "movie", title, releaseDate: "2010-03-04" }))
+        const real = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const u = new URL(url), query = u.searchParams.get("query")
+          if (u.host !== "seerr" || !u.pathname.endsWith("/search")) return real(url, init)
+          // A strict search preserves a title's own article and punctuation.
+          const results = alsoFound.filter((r) => r.title.toLowerCase() === query?.toLowerCase())
+          const longer = requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, title: r.title, mediaInfo: { status: 3 } }))
+          return json({ results: [...longer, ...results, ...(query === "the 2015" ? [{ id: 99, mediaType: "person", name: "2015" }] : [])] })
+        })
+      })
+
+      it.each([
+        ["a Toy Story", 77], ["an Toy Story", 77], ["a Mad Max", 78], ["a Rocky", 79],
+        ["the American Tail", 80], ["American Tail", 80], ["the 2015", 81],
+        ["that Brass Heron", 82], ["my Brass Heron", 82], ["Brass Heron movie", 82],
+        ["the The Finale", 83], ["the Spider-Wren", 84],
+      ])("%s: asks rather than playing or reporting the longer title", async (title, id) => {
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title" })
+        const status = await mod.mediaRequestStatus({ title })
+        expect(status).toMatchObject({ found: false })
+        expect(notes(status)).toContain(`tmdb_id ${id}`)
+        expect(changed).toEqual([])
+      })
+
+      it.each(["a Copper Lane", "an Copper Lane", "the Copper Lane", "Copper", "Copper Lane"])("%s still plays a shelf title", async (title) => {
+        films.push(film(20, "Copper Lane", true))
+        requests.push(longer(20, "Copper Lane", "movie", 3020))
+        expect(await play({ title })).toMatchObject({ playable: true, title: "Copper Lane" })
+      })
+
+      it.each(pairs)("%s plays by its exact name when both titles are here; %s keeps its full name", async (title, longerTitle) => {
+        const n = pairs.findIndex(([name]) => name === title)
+        films = [films[n]]
+        requests = [requests[n]]
+        alsoFound = [alsoFound[n]]
+        films.push(film(30 + n, title, true, { tmdbId: 77 + n }))
+        expect(await play({ title })).toMatchObject({ playable: true, title })
+        expect(await play({ title: longerTitle })).toMatchObject({ playable: true, title: longerTitle })
+      })
+    })
+
     /** Jellyseerr finds only `marked` for words with punctuation in them, and what it has for bare ones, or `bare`'s own answer. */
     const picky = (marked: any[] = [], bare?: () => Response) => {
       const real = globalThis.fetch
