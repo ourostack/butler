@@ -1771,6 +1771,7 @@ async function requesterTag({ requestedBy: by }) {
 }
 /** Sonarr's season search also looks for what is here already, and its episode search takes no season packs. So the first is for a season with nothing here or on its way. */
 const searchMissing = (id, season, episodeIds, whole) => sonarr("/command", { method: "POST", body: whole ? { name: "SeasonSearch", seriesId: id, seasonNumber: season } : { name: "EpisodeSearch", episodeIds } })
+const NO_SEARCH = "Jellyseerr is set not to search by itself, so nothing is being looked for yet. Once Sonarr has the show, media_search_now starts a search."
 /** The Sonarr that Jellyseerr sends a request to, or null when that can't be read. */
 const sonarrOf = async (serverId) => {
   const settings = await seerr("/settings/sonarr").catch(() => null)
@@ -1821,13 +1822,15 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
       note: isOn ? `Season ${season} is on, and nothing was searched for: ${unread}, so what is missing isn't known yet. Call this again in a few minutes.`
         : `Season ${season} isn't on yet, and nothing was requested: ${unread}, which would turn the season off again. Call this again in a few minutes. Until that says it is on, don't say it is coming.` }
   }
+  const unsure = (why) => (request ? requested(`. ${why}. Nothing was searched for. Call this again in a few minutes.`) : nothing(`${why}. Call this again in a few minutes.`))
   const queue = now.missing.length ? await itemQueue("series", show.id).catch(() => null) : []
-  if (!queue) {
-    const unread = `Sonarr's downloads couldn't be read, so whether what is missing of season ${season} is on its way isn't known`
-    return request ? requested(`. ${unread}. Nothing was searched for. Call this again in a few minutes.`) : nothing(`${unread}. Call this again in a few minutes.`)
-  }
+  if (!queue) return unsure(`Sonarr's downloads couldn't be read, so whether what is missing of season ${season} is on its way isn't known`)
   const coming = new Set(queue.map((r) => r.episodeId)), toFind = now.missing.filter((id) => !coming.has(id))
   const wanted = toFind.length, loading = now.missing.length - wanted
+  // Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as available, as it does when
+  // a new season comes out: 2.7.3 then re-saves the request forever. It also leaves a season alone that Sonarr has on already, whatever its episodes say.
+  const everyone = media?.status === 5, straightToSonarr = Boolean(inSonarr && (open.length || everyone || seasonState(media, season) !== null || inSonarr.monitored))
+  if (wanted && look.on_shelf === null && straightToSonarr) return unsure(`Jellyfin couldn't be asked, so whether what Sonarr doesn't have of season ${season} is here isn't known`)
   const search = () => searchMissing(show.id, season, toFind, !now.here && !loading)
   const are = (n) => `${n} ${n === 1 ? "is" : "are"}`
   const here = look.on_shelf === null ? `Sonarr has ${now.here} of its ${now.aired} aired episodes (Jellyfin couldn't be asked)` : `${now.here} of its ${now.aired} aired episodes ${now.here === 1 ? "is" : "are"} on the shelf`
@@ -1841,10 +1844,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
     return nothing(`Jellyseerr is set to take no requests for specials.${inSonarr ? " media_monitor turns season 0 on in Sonarr." : ""}`)
   }
 
-  // Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as available, as it does when
-  // a new season comes out: 2.7.3 then re-saves the request forever. It also leaves a season alone that Sonarr has on already, whatever its episodes say.
-  const everyone = media?.status === 5
-  if (inSonarr && (open.length || everyone || seasonState(media, season) !== null || inSonarr.monitored)) {
+  if (straightToSonarr) {
     await turnOn(show.id, season, now.elsewhere)
     const failed = wanted > 0 && await search().then(() => null, (e) => e.message)
     const next = !now.listed ? ", which lists no episodes for it yet." : !now.missing.length ? ", and is fetched as it airs." : `. ${hunt(failed)}`
@@ -1882,7 +1882,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
     // Only one that failed can be sent again: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/subscriber/MediaRequestSubscriber.ts
     await seerr(`/request/${request.id}/approve`, { method: "POST" })
     const others = request.seasons.map((s) => s.seasonNumber).filter((n) => n !== season)
-    return requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}; media_request_status will show whether a release was grabbed.`)
+    return requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}${(await sonarrOf(request.serverId ?? media?.serviceId))?.preventSearch ? `. ${NO_SEARCH}` : "; media_request_status will show whether a release was grabbed."}`)
   }
   // Without is4k, Jellyseerr compares its requests with "undefined" and files the same season twice. With it, a request it once made by itself for this user
   // blocks every other season (409). No open request covers this season when they could be read, so then it is safe to leave out.
@@ -1894,8 +1894,9 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
     : show && !wanted ? hunt() : await (async () => {
       // Jellyseerr can be set not to search, and then only turns the season on.
       const server = await sonarrOf()
+      if (server?.preventSearch && show && look.on_shelf === null) return "Nothing is being looked for yet: Jellyseerr is set not to search by itself, and Jellyfin couldn't be asked what is here. Call this again in a few minutes."
       if (server?.preventSearch && show) return hunt(await turnOn(show.id, season, now.elsewhere).then(search).then(() => null, (e) => e.message))
-      if (server?.preventSearch) return "Jellyseerr is set not to search by itself, so nothing is being looked for yet. Once Sonarr has the show, media_search_now starts a search."
+      if (server?.preventSearch) return NO_SEARCH
       const runs = `runs next${server ? "" : ", unless Jellyseerr is set not to search, which couldn't be read"}; media_request_status will show whether a release was grabbed.`
       return show ? `${counts}, and the indexer hunt for the other ${wanted} ${runs}` : `The indexer hunt ${runs}`
     })()

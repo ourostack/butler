@@ -1893,7 +1893,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
       })
 
-      it("counts what only Jellyfin has as here, and says so when Jellyfin can't be asked", async () => {
+      it("counts what only Jellyfin has as here, and doesn't fetch it again", async () => {
         watching(1, 3)
         info.requests = [request(4, [3])]
         episodes = of(3, [true, false, false])
@@ -1911,10 +1911,22 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         sent = []
         expect(await season(3)).toMatchObject({ approval_state: "already_available" })
         expect(sent).toEqual([])
-        episodes = of(3, [true, false, false])
+      })
+
+      it.each([["on, requested", [1, 3], [request(4, [3])]], ["on, came before", [1, 3], [request(4, [3], 5)]], ["on, never requested", [1, 3], []], ["off, requested", [1], [request(4, [3])]], ["off, failed", [1], [request(4, [3], 4)]], ["first request, Jellyseerr doesn't search", [1], null]] as [string, number[], any[] | null][])("doesn't fetch what may be here while Jellyfin can't be asked, and says so (%s)", async (_, on, requests) => {
+        watching(...on)
+        info.requests = requests ?? []
+        settings[0].preventSearch = !requests
+        episodes = of(3, [true, false, false]).map((e) => ({ ...e, monitored: e.id !== 302 }))
+        jellyfinItems = [{ Id: "j7", Name: "Tin Compass", Type: "Series", ProviderIds: { Tmdb: "700" }, Path: "/x.mkv", ParentIndexNumber: 3, IndexNumber: 2 }]
         const base = (globalThis as any).fetch
         vi.stubGlobal("fetch", async (url: string, init: any) => url.startsWith("http://jellyfin") ? { ok: false, status: 503, text: async () => "" } : base(url, init))
-        expect(await season(3)).toMatchObject({ note: "Season 3 is turned on in Sonarr. Sonarr has 1 of its 3 aired episodes (Jellyfin couldn't be asked), and 2 are being searched for now." })
+        const got = await season(3)
+        expect(got.note ?? got.human_action_reason).toContain("Jellyfin couldn't be asked")
+        expect(toSonarr()).toEqual([])
+        vi.stubGlobal("fetch", base)
+        await season(3)
+        expect(toSonarr().at(-1)).toEqual(["/command", { name: "EpisodeSearch", episodeIds: [303] }])
       })
 
       it("says how much is here and looked for when a season partly here is requested for the first time", async () => {
@@ -1944,7 +1956,11 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(commands()).toEqual([])
         vi.stubGlobal("fetch", base)
         series.pop()
-        expect(await season(3)).toMatchObject({ note: expect.stringContaining("Jellyseerr is set not to search by itself, so nothing is being looked for yet.") })
+        const silent = { note: expect.stringContaining("Jellyseerr is set not to search by itself, so nothing is being looked for yet.") }
+        expect(await season(3)).toMatchObject(silent)
+        info.requests = [request(4, [3], 4)]
+        expect(await season(3)).toMatchObject(silent)
+        info.requests = []
         settings = null as any
         expect(await season(3)).toMatchObject({ note: expect.stringContaining("unless Jellyseerr is set not to search, which couldn't be read") })
       })
@@ -2360,7 +2376,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           sent = []
           setUp()
           expect(await season(2), name).toMatchObject({ approval_state: "sent_to_sonarr", note: `Season 2 is turned on in Sonarr. 0 of its 2 aired episodes are on the shelf, ${queue.length ? "1 is in the downloads, and 1 is" : "and 2 are"} being searched for now.` })
-          expect(toSonarr().slice(1), name).toEqual([["/episode/monitor", { episodeIds: [201, 202], monitored: true }], ["/command", { name: "SeasonSearch", seriesId: 70, seasonNumber: 2 }]])
+          expect(toSonarr().slice(1), name).toEqual([["/episode/monitor", { episodeIds: [201, 202], monitored: true }], ["/command", queue.length ? { name: "EpisodeSearch", episodeIds: [202] } : { name: "SeasonSearch", seriesId: 70, seasonNumber: 2 }]])
           expect(posts(), name).toEqual([])
         }
         searchDown = true
@@ -2387,7 +2403,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           expect(toSonarr(), name).toEqual([
             ["/series/70", { ...shown, monitored: true, seasons: shown.seasons.map((s: any) => (s.seasonNumber === 2 ? { ...s, monitored: true } : s)) }],
             ["/episode/monitor", { episodeIds: [201, 202], monitored: true }],
-            ["/command", { name: "SeasonSearch", seriesId: 70, seasonNumber: 2 }],
+            ["/command", episodes[0].hasFile ? { name: "EpisodeSearch", episodeIds: [202] } : { name: "SeasonSearch", seriesId: 70, seasonNumber: 2 }],
           ])
         }
       })
