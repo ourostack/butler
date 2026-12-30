@@ -1962,7 +1962,10 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(await season(3)).toMatchObject(silent)
         info.requests = []
         settings = null as any
-        expect(await season(3)).toMatchObject({ note: expect.stringContaining("unless Jellyseerr is set not to search, which couldn't be read") })
+        for (const requests of [[], [request(4, [3], 4)]]) {
+          info.requests = requests
+          expect(await season(3)).toMatchObject({ note: expect.stringContaining("unless Jellyseerr is set not to search, which couldn't be read") })
+        }
       })
 
       it.each([["on, requested", [1, 2], [2]], ["off, requested", [1], [2]], ["on, never requested", [1, 2], []], ["off, never requested", [1], []]] as [string, number[], number[]][])("searches for nothing while Sonarr's downloads can't be read, and says so (%s)", async (_, on, requested) => {
