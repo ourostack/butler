@@ -1306,6 +1306,77 @@ describe("media MCP: playing what is on the shelf", () => {
 
     const notes = (x: any) => (x.notes ?? []).join(" ")
 
+    describe("ordered readings and bounded searches (#266 review)", () => {
+      let strict: boolean, queries: string[], failAfter: number
+      beforeEach(() => {
+        shows = []; films = []; requests = []; alsoFound = []
+        strict = false; queries = []; failAfter = Infinity
+        const real = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const u = new URL(url)
+          if (u.host !== "seerr" || !u.pathname.endsWith("/search")) return real(url, init)
+          const q = u.searchParams.get("query") ?? ""
+          queries.push(q)
+          if (queries.length > failAfter) return json({}, 503)
+          const results = [...requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, title: r.title, releaseDate: r.releaseDate, mediaInfo: { status: 3 } })), ...alsoFound]
+          const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+          return json({ results: results.filter((r) => strict
+            ? (r.title ?? r.name).toLowerCase().includes(q.toLowerCase())
+            : words(q).some((w) => words(r.title ?? r.name).includes(w))) })
+        })
+      })
+      const shelf = (id: number, title: string, year: number) => {
+        films.push(film(id, title, true, { year }))
+        requests.push({ ...longer(id, title, "movie", 3000 + id), releaseDate: `${year}-01-01` })
+      }
+      const catalogue = (id: number, title: string, year: number) => alsoFound.push({ id, mediaType: "movie", title, releaseDate: `${year}-01-01` })
+
+      it.each([false, true])("keeps the fuller Scary Movie reading (strict=%s)", async (picky) => {
+        strict = picky; shelf(1, "Scary", 1998); shelf(2, "Scary Movie 2", 2001); catalogue(77, "Scary Movie", 2000)
+        expect(await play({ title: "a Scary Movie" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "a Scary Movie" })).toMatchObject({ found: false })
+      })
+      it("keeps My Girl before Girl when movie is conversational", async () => {
+        shelf(1, "My Girl", 1991); catalogue(77, "Girl", 2018); catalogue(78, "The Girl", 2012)
+        expect(await play({ title: "my girl movie" })).toMatchObject({ playable: true, title: "My Girl" })
+      })
+      it("keeps a short name when a subsequent search fails", async () => {
+        shelf(1, "Copper Lane", 2001); failAfter = 1
+        expect(await play({ title: "Copper" })).toMatchObject({ playable: true, title: "Copper Lane" })
+        expect(queries).toEqual(["Copper"])
+      })
+      it.each([["that Scary Movie", 5], ["Toy Story movie 1995", 6], ["American Tail 1986", 2]])("%s uses bounded searches without invented articles", async (title, max) => {
+        shelf(1, "Scary Movie 2", 2001); shelf(2, "Toy Story 2", 1999); shelf(3, "An American Tail: Fievel Goes West", 1991)
+        await play({ title })
+        expect(queries.length).toBeLessThanOrEqual(max)
+        expect(queries.every((q) => !/^(?:a|an|the) /iu.test(q) || title.toLowerCase().startsWith(q.toLowerCase()))).toBe(true)
+      })
+      it.each([
+        ["American Tail 1986", "An American Tail", "An American Tail: Fievel Goes West", 1986, 1991],
+        ["the American Tail (1986)", "An American Tail", "An American Tail: Fievel Goes West", 1986, 1991],
+        ["a Toy Story 1995", "Toy Story", "Toy Story 2", 1995, 1999],
+        ["a Toy Story (1995)", "Toy Story", "Toy Story 2", 1995, 1999],
+      ])("%s asks instead of playing the longer film", async (title, wanted, longerTitle, year, longerYear) => {
+        shelf(1, longerTitle, longerYear); catalogue(77, wanted, year)
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
+      })
+      it.each(["a", "an", "the", "my", "this", "that"])("%s alone is not a partial title", async (title) => {
+        shelf(1, "La Torre Azul 2", 2000); shelf(2, "That Other Film", 2001)
+        expect(await play({ title })).toMatchObject({ playable: false })
+        films.push(film(3, title, true, { year: 2002 }))
+        expect(await play({ title })).toMatchObject({ playable: true, title })
+      })
+      it("does not play an unrelated title sharing only the", async () => {
+        shelf(1, "The Glass Ferry", 2000)
+        expect(await play({ title: "the Quiet Plank" })).toMatchObject({ playable: false })
+      })
+      it.each([["a Copper Lane 2001", "Copper Lane"], ["my Copper Lane", "Copper Lane"], ["the Copper", "Copper Lane"], ["Quiet Place", "A Quiet Place"]])("%s plays %s", async (title, onShelf) => {
+        shelf(1, onShelf, 2001)
+        expect(await play({ title })).toMatchObject({ playable: true, title: onShelf })
+      })
+    })
+
     describe("whole names behind conversational wording (#266)", () => {
       const pairs = [
         ["Toy Story", "Toy Story 2"], ["Mad Max", "Mad Max 2"], ["Rocky", "Rocky 2"],
