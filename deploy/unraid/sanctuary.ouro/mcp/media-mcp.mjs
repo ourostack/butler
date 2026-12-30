@@ -1524,16 +1524,16 @@ async function titleToRequest(a, kind) {
   const others = [...(a.year ? [`${title} year:${a.year}`] : []), ...dated.slice(0, 3).map((x) => `${x.title} year:${x.year}`), ...spoken.slice(0, 2).map((x) => `${x.title}${a.year ? ` year:${a.year}` : ""}`)]
   if (!wholes.length && !years.length && others.length) [wholes, years] = await look(others, () => true)
   // No answer is not "no such title", and "Wonder Woman 1984" can't be read as Wonder Woman from 1984 while nobody could look for the longer name.
-  if (!wholes.length && (unlooked && !apart ? unlooked : !years.length && failed)) throw unlooked ?? failed
+  if (!wholes.length && (unlooked && !apart ? unlooked : !years.length && failed)) throw Object.assign(unlooked ?? failed, { unlooked: Boolean(unlooked) })
 
   const alsoOfYear = years.filter((r) => whole(r) === null)
-  if (wholes.length && alsoOfYear.length) return { pick: null, found: [...wholes, ...alsoOfYear], why: `"${a.title}" can be more than one of these.` }
+  if (wholes.length && alsoOfYear.length) return { pick: null, found: [...wholes, ...alsoOfYear], maybe: true, why: `"${a.title}" can be more than one of these.` }
   if (wholes.length || years.length) return { pick: wholes[0] ?? years[0] }
   const all = [...found.values()], readings = [...dated, ...spoken]
   const likely = all.filter((r) => readings.some((x) => reads(x, r) !== null))
   if (readings.some((x) => x.episode)) likely.sort((x, y) => (kindOf(y) === "series") - (kindOf(x) === "series")) // only a show has seasons
   const named = all.filter((r) => [title, ...readings.map((x) => x.title)].some((t) => called(t, r) !== null))
-  return { pick: null, found: [...new Set([...likely, ...named, ...all])],
+  return { pick: null, found: [...new Set([...likely, ...named, ...all])], maybe: likely.length > 0,
     why: likely.length ? `It isn't certain that "${a.title}" is one of these.` : `Nothing found is called "${a.title}"${a.year ? ` and from ${a.year}` : ""}.` }
 }
 
@@ -1541,8 +1541,10 @@ const SEASON_FIRST = new RegExp(`^(?:the\\s+)?${LOOSE}${BETWEEN}+(?:of\\s+)?(?=\
 /** "Tin Compass season 2" without its season, when season_number says it too. "Extreme 4x4" can be a name. */
 function withoutItsSeason({ title, season_number }) {
   const says = (cut) => episodeIn(cut)?.season === season_number && !/^\W*\d+x\d+\W*$/iu.test(cut)
-  const words = spaced(title), name = words.replace(SEASON_FIRST, "") // "Season 2 of Space 1999": the name is all that follows
-  if (name !== words && says(words.slice(0, words.length - name.length))) return name
+  const words = spaced(title), start = words.replace(EPISODE_AFTER, "") // "The Second Season season 2"
+  if (start !== words && says(words.slice(start.length))) return start
+  const name = words.replace(SEASON_FIRST, "") // "Season 2 of Space 1999": the name is all that follows, but for an episode
+  if (name !== words && says(words.slice(0, words.length - name.length))) return name.replace(/^(?:episode|ep\.?|e)\s*\d+\s+(?:of\s+)?(?=\S)|(?<=\S)[\s,]+(?:episode|ep\.?|e)\s*\d+$/iu, "")
   const read = allShorter(title).filter((x) => x.episode && says(x.cut))
   const x = read.find((r) => r.year === null) ?? read[0]
   return x ? (x.year && !yearSetApart(x.title) ? `${x.title} (${x.year})` : x.title) : null
@@ -1571,9 +1573,9 @@ export async function mediaRequest(asked) {
     const name = ofSeason && only === "series" ? withoutItsSeason(a) : null
     // A show can also be called "Tin Compass Season 2", so the words as given are looked up too.
     const [named, asGiven] = await Promise.all([name && titleToRequest({ ...a, title: name }, only), titleToRequest(a, only).catch((e) => ({ failed: e }))])
-    if (asGiven.failed && !named?.pick) throw asGiven.failed
-    const two = named?.pick && asGiven.pick && named.pick.id !== asGiven.pick.id
-    const { pick, found, why } = two ? { pick: null, found: [asGiven.pick, named.pick], why: `"${a.title}" can be more than one of these.` }
+    if (asGiven.failed && (!named?.pick || asGiven.failed.unlooked)) throw asGiven.failed
+    const others = asGiven.pick ? (named?.pick ? [named.pick] : named?.maybe ? named.found : []).filter((r) => r.id !== asGiven.pick.id) : []
+    const { pick, found, why } = others.length ? { pick: null, found: [asGiven.pick, ...others], why: `"${a.title}" can be more than one of these.` }
       : asGiven.pick || !named?.found?.length && !named?.pick ? asGiven : named
     if (!pick && found.length) {
       return { resolved: false, reason: "which_title", searched: { title: a.title, year: a.year ?? null, kind: among },

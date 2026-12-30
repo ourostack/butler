@@ -1527,6 +1527,17 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         await asks({ title: "Tin Compass season 2", ...second }, [65, 9])
         answers = { "Tin Compass season 2": [long] }
         await goes({ title: "Tin Compass season 2", ...second }, 65)
+        answers = { "Tin Compass season 2": 503, "Tin Compass": [short] }
+        await expect(mod.mediaRequest({ title: "Tin Compass season 2", ...second })).rejects.toMatchObject({ code: "jellyseerr_http_503" })
+        const longer = show(66, "Winter of 1984 Season 2", 1992)
+        answers = { "Winter of 1984 season 2": [longer], Winter: [winter] }
+        await asks({ title: "Winter of 1984 season 2", ...second }, [66, 61])
+        answers = { "Winter of 1984 season 2": [longer] }
+        await goes({ title: "Winter of 1984 season 2", ...second }, 66)
+        answers = { "The Second Season": [show(67, "The Second Season", 2011)] }
+        for (const title of ["The Second Season season 2", "The Second Season S02", "The Second Season (2011) season 2", "season 2 of The Second Season"]) await goes({ title, ...second }, 67)
+        answers = { "Tin Compass": [short] }
+        for (const title of ["season 2 of Tin Compass episode 3", "season 2 of Tin Compass, episode 3", "season 2 of Tin Compass E03", "season 2 episode 3 of Tin Compass", "season 2 ep 3 Tin Compass"]) await goes({ title, ...second }, 9)
         answers = { "Tin Compass": [short], "Tin Compass season 2 year:2020": 503 }
         for (const title of ["Tin Compass season 2 (2020)", "Season 2 of Tin Compass (2020)"]) await goes({ title, ...second }, 9)
         answers = { Winter: [winter], "Marsh Heron 1984": 503, "Marsh Heron": [heron] }
