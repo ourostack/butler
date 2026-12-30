@@ -2834,20 +2834,84 @@ describe("media MCP: playing what is on the shelf", () => {
         } finally { vi.useRealTimers() }
       })
 
-      it.each(["seerr", "jellyfin", "sonarr"])("sends nothing if %s cannot be read", async (service) => {
-        shows = [show(1, "Copper Lane", 2)]
+      const failing = (service: string) => {
         const answers = globalThis.fetch
         vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
           if (new URL(url).host === service && (service !== "sonarr" || new URL(url).pathname.endsWith("/series"))) return json({}, 503)
           return answers(url, init)
         })
-        for (const { title, name } of wordings.filter((x) => x.name === "Copper Lane")) {
-          for (const tool of tools) {
-            const answer = await call(tool, title)
-            expect(answer.result, `${tool}: ${name}`).toMatch(/which_title|ambiguous|no_such_request/u)
+      }
+      const searchesFor = async (seriesId: number, titles: string[], over: object = {}, tool = "mediaDiagnoseAndFix") => {
+        const commands: any[] = [], answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          if (url.includes("/command") && init.method === "POST") commands.push(JSON.parse(init.body))
+          return answers(url, init)
+        })
+        vi.useFakeTimers()
+        try {
+          for (const title of titles) {
+            commands.length = 0
+            const result = mod[tool]({ title, tmdb_id: 1000 + seriesId, kind: "series", action: "rescan", ...over })
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect((await result).result, title).not.toMatch(/which_title|ambiguous|no_such_request/u)
+            expect(commands, title).toEqual([{ name: "SeriesSearch", seriesId }])
           }
-        }
-        expect(changed).toEqual([])
+        } finally { vi.useRealTimers() }
+      }
+      const asks = async (title: string, id: number, using = tools) => {
+        for (const tool of using) expect((await call(tool, title, id)).result, `${tool}: ${title}`).toMatch(/which_title|ambiguous|no_such_request/u)
+        expect(changed, title).toEqual([])
+      }
+      const plain = ["Copper Lane S01E02", "Copper Lane last episode", "latest season of Copper Lane", "latest episode of Copper Lane", "last episode of Copper Lane", "first episode of Copper Lane"]
+      const said = ["latest", "last", "first", "new"]
+
+      it.each(["seerr", "jellyfin", "sonarr"])("needs no answer from %s when the words can only mean the id's show", async (service) => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Hill", 2)]
+        requests = [{ id: 1, status: 2, type: "tv", media: { tmdbId: 1001, tvdbId: 2001, externalServiceId: 1, status: 3 }, title: "Copper Lane" }]
+        failing(service)
+        await searchesFor(1, plain)
+        if (service !== "sonarr") await searchesFor(1, plain, {}, "mediaSearchNow")
+      })
+
+      it.each(["seerr", "jellyfin", "sonarr"])("still asks when %s cannot be read and the words may mean another show", async (service) => {
+        shows = [show(1, "Copper Lane", 2), show(2, "The Ninth Season", 2)]
+        failing(service)
+        for (const { title } of wordings.filter((x) => x.name === "Copper Lane" && !/ of /u.test(x.title))) await asks(title, 1)
+        for (const title of [...plain, "last Copper Lane episode"]) await asks(title, 2)
+        for (const title of ["last episode of The Ninth Season", "last The Ninth Season episode"]) await asks(title, 1)
+      })
+
+      it.each([["The Ninth Season", "Ninth"], ["Signal 1988", "Signal"]])("uses the id of %s, also with a show called %s", async (name, shorter) => {
+        shows = [show(1, name, 2), show(2, shorter, 2, { year: 1988 })]
+        const titles = said.flatMap((word) => [`${word} episode of ${name}`, `${word} ${name} episode`, `please ${word} ${name} episode`, `the ${word} ${name} episode please`])
+        await searchesFor(1, titles)
+        await searchesFor(1, titles, {}, "mediaSearchNow")
+      })
+
+      it.each([["The Ninth Season", 0], ["Signal 1988", 0], ["Signal 1988", 1988]])("asks when the words name %s and the id is another show's", async (name, year) => {
+        shows = [show(1, name as string, 2), show(2, "Signal", 2, year ? { year } : {}), show(3, "Copper Lane", 2)]
+        for (const word of said) for (const title of [`${word} episode of ${name}`, `${word} ${name} episode`]) for (const id of [2, 3]) await asks(title, id)
+      })
+
+      it.each([["Last Copper Lane", "last"], ["New Copper Lane", "new"], ["First Copper Lane", "first"], ["First Copper Lane Episode", "first"]])("asks when a show is called %s, and uses its own id", async (name, word) => {
+        shows = [show(1, "Copper Lane", 2), show(2, name, 2)]
+        await asks(`${word} Copper Lane episode`, 1)
+        await searchesFor(2, [`${word} Copper Lane episode`])
+      })
+
+      it("takes the id's word for it when the title names only an episode or a season", async () => {
+        shows = [show(1, "Copper Lane", 2)]
+        await searchesFor(1, ["S01E02", "s01 e02", "season 2 episode 3", "latest episode of season 2", "last episode of the second season"])
+        shows.push(show(2, "The Second Season", 2))
+        await asks("last episode of the second season", 1)
+        await searchesFor(2, ["last episode of the second season"])
+      })
+
+      it("asks when a year in the words can be a name's, and there is a show with that name", async () => {
+        shows = [show(1, "Signal", 2, { year: 1988 })]
+        await searchesFor(1, ["Signal 1988 S01E02", "Signal (1988) S01E02"])
+        shows.push(show(2, "Signal 1988", 2))
+        await asks("Signal 1988 S01E02", 1)
       })
 
       it.each(wordings)("does not act on a film's id for $title", async ({ title, name }) => {
