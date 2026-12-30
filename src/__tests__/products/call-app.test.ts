@@ -126,7 +126,7 @@ describe("calling a connected app", () => {
 
   describe("in SABnzbd", () => {
     type Fields = Record<string, unknown>
-    let config: Record<string, Fields | Fields[]>, broken: "" | "refuses" | "forgets" | "unreadable"
+    let config: Record<string, Fields | Fields[]>, broken: "" | "refuses" | "forgets" | "unreadable", judgedBy: Fields
     const changes = () => seen.map((request) => new URL(request.url, "http://sab").searchParams).filter((query) => /^(?:set|del)_/u.test(query.get("mode")!))
     const sab = async (question: string) => {
       const { ok, text } = await callApp(file, "sabnzbd", `/api/?${question}`)
@@ -147,6 +147,7 @@ describe("calling a connected app", () => {
         rss: [{ name: "Feed", uri: ["https://feed.example/rss?t=5&apikey=hush"], cat: "tv", pp: "", script: "", priority: -100, filter0: ["a"], filter1: ["b"] }],
       }
       // As SABnzbd 5.2.0 does: it makes an entry for a name it doesn't know, and takes a missing quota for a changed one.
+      judgedBy = {}
       const url = await listen((request, response) => {
         const { searchParams: query, pathname } = new URL(request.url, "http://sab")
         const send = (body: unknown) => { response.end(JSON.stringify(body)) }
@@ -168,7 +169,9 @@ describe("calling a connected app", () => {
         if (values.filter_action === "update") {
           const text = query.get("filter_text"), sent = (field: string) => query.get(field) ?? "None"
           const filter = text && { [`filter${query.get("index") ?? 0}`]: [sent("cat"), query.get("pp") ?? "", sent("script"), sent("filter_type"), text, sent("priority"), query.get("enabled") ?? "0"] }
-          config[section].push({ ...(kept.find((entry) => entry.name === keyword) ?? { name: keyword }), cat: values.cat, priority: values.priority, ...filter })
+          const shared = Object.fromEntries(["cat", "pp", "script", "priority"].filter((field) => field in values).map((field) => [field, values[field]]))
+          config[section].push({ ...(kept.find((entry) => entry.name === keyword) ?? { name: keyword }), ...shared, ...filter })
+          judgedBy = shared
           return send({ config: {} })
         }
         for (const list of ["sort_type", "sort_cats", "uri", "newzbin"]) if (list in values) values[list] = query.getAll(list)
@@ -333,6 +336,8 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=Other")).ok).toBe(true)
       expect((config.rss as Fields[])[0]).toEqual({ name: "Feed", cat: "tv", pp: "", script: "", priority: -100, filter0: ["slow", "", "", "A", "A Show", "-100", "1"], filter1: ["", "", "", "A", "Other", "-100", "1"] })
 
+      // SABnzbd judges the matches it lists by what the feed had at that moment.
+      expect(judgedBy).toEqual({ cat: "tv", pp: "", script: "", priority: -100 })
       await sab("mode=set_config&section=rss&keyword=Feed&filter_action=add&index=2&filter_text=Third")
       expect((config.rss as Fields[])[0]).toMatchObject({ filter1: ["", "", "", "A", "Other", "-100", "1"], filter2: ["", "", "", "A", "Third", "-100", "1"] })
       await sab("mode=set_config&section=rss&keyword=New&create=1&uri=https://a.example/r&filter_action=update&index=0&filter_text=A Show")

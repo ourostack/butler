@@ -225,9 +225,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (section === "servers" && found && !asked.has("quota")) asked.set("quota", String(found.quota))
   const answer = await ask(asked)
   if (!answer.ok) return answer
-  // SABnzbd gives what is sent for a filter to its feed as well, so the feed's own are put back.
+  // SABnzbd gives what is sent for a filter to its feed as well, so the feed's own are put back. Without a text, the filter action changes no filter, but makes SABnzbd judge the matches it lists again, by the feed's own.
   const forFilter = found && asked.has("filter_action") ? SHARED.filter((field) => fields.includes(field)) : []
-  if (forFilter.length) await ask(new URLSearchParams({ mode, section, keyword: name, ...Object.fromEntries(forFilter.map((field) => [field, String(found![field])])) }))
+  if (forFilter.length) await ask(new URLSearchParams({ mode, section, keyword: name, filter_action: "update", ...Object.fromEntries(forFilter.map((field) => [field, String(found![field])])) }))
   const after = (await settings()).body?.config as Record<string, Entry[]> | undefined
   const now = after?.[section]?.find((entry) => entry.name === name)
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
