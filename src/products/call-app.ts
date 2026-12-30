@@ -29,10 +29,10 @@ const LISTS = ["sort_type", "sort_cats"]
 const SHARED = ["cat", "pp", "script", "priority"]
 const PRIORITIES = new Map([["-100", "default"], ["-2", "paused"], ["-1", "low"], ["0", "normal"], ["1", "high"], ["2", "force"]])
 const meant = (number: string) => `${PRIORITIES.get(number)} (${number})`
-/** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. Without the last sentence he set 0 when they asked for default. */
-const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send &keyword=NAME&priority=low, or another of these words. To put one back to default, send &keyword=NAME&priority=default: normal is a priority of its own, so it is not the same, even where default comes to normal.`
-const FILTER = "A filter's priority is its own: send &keyword=NAME&filter_action=update&index=0&priority=low, where 0 is for filter0, and 1 for filter1. The feed's stays as it is."
-const noteFor = (section: string) => section === "rss" ? `${PRIORITY} ${FILTER}` : PRIORITY
+/** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. Without the last sentence he set 0 when they asked for default, and without the mode he sent changes with the one that reads. */
+const priorityNote = (section: string) => `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send mode=set_config&section=${section}&keyword=NAME&priority=low, or another of these words. To put one back to default, send mode=set_config&section=${section}&keyword=NAME&priority=default: normal is a priority of its own, so it is not the same, even where default comes to normal.`
+const FILTER = "A filter's priority is its own: send mode=set_config&section=rss&keyword=NAME&filter_action=update&index=0&priority=low, where 0 is for filter0, and 1 for filter1. The feed's own stays as it is, even when its default then comes to something else."
+const noteFor = (section: string) => section === "rss" ? `${priorityNote(section)} ${FILTER}` : priorityNote(section)
 /** A filter's fields, in the order of its list. */
 const FILTER_FIELDS = ["cat", "pp", "script", "filter_type", "filter_text", "priority", "enabled"]
 /** What a filter starts with: no category or priority of its own, accepting, and on. */
@@ -72,14 +72,16 @@ function readable(value: unknown, section: string, categories: Entry[]): unknown
   const all = accepting.findIndex((filter) => filter[3] === "A" && /^(?:\**|re:\s*(?:\.\*)?)$/iu.test(String(filter[4]).trim()))
   const adding = all < 0 ? accepting : accepting.slice(0, all + 1)
   const ofDownloads = adding.length ? adding.flatMap((filter) => isOwn(filter[5]) ? [filter[5]] : ofFilter(filter)) : ofFeed
-  const worded = (priority: unknown, inherited: unknown[]) => {
+  // Without saying so he took what a filter gives for the feed's own, and "restored" it after he had changed the filter.
+  const byFilters = adding.some((filter) => isOwn(filter[5]) || ofFilter(filter) !== ofFeed)
+  const worded = (priority: unknown, inherited: unknown[], through = "") => {
     if (!PRIORITIES.has(String(priority))) return priority
     if (isOwn(priority)) return meant(String(priority))
     const comesTo = [...new Set(inherited.map((one) => one === undefined ? "no priority at all" : meant(String(one))))]
-    return inherited.some(isOwn) ? `default, which comes to ${comesTo.join(" or ")}${comesTo.length > 1 ? ", depending on the download" : ""}` : "default"
+    return inherited.some(isOwn) ? `default, which comes to ${comesTo.join(" or ")}${comesTo.length > 1 ? ", depending on the download" : ""}${through}` : "default"
   }
   return withoutSecrets(Object.fromEntries(Object.entries(entry).map(([field, inner]) => [field,
-    field === "priority" ? worded(inner, section === "rss" ? ofDownloads : [ofCategory(entry.name)])
+    field === "priority" ? section === "rss" ? worded(inner, ofDownloads, byFilters ? ", because of its filters" : "") : worded(inner, [ofCategory(entry.name)])
       : isFilter(field, inner) ? inner.map((item, at) => at === 5 ? worded(["", "None"].includes(String(item)) ? "-100" : item, ofFilter(inner)) : item)
         : inner])))
 }
@@ -108,6 +110,7 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
     fields.every((field) => !differs(field) && !SECRET.test(field)) && "Nothing is different from before.",
     other.length && `SABnzbd didn't take what was sent for ${other.join(", ")} as it is: see now.`,
     fields.includes("priority") && section !== "servers" && noteFor(section),
+    section === "rss" && !fields.includes("priority") && numbered(String(now.priority)) === "-100" && fields.some((field) => field.startsWith("filter")) && "The feed's own priority is still default, as it was.",
     differs("quota") && "The quota changed, so SABnzbd counts its use from now on. Tell them.",
   ].filter(Boolean)
   return { ok: true, text: json({ name, before: pick(before, categories.before), now: pick(now, categories.now), ...(notes.length && { note: notes.join(" ") }) }) }
@@ -152,7 +155,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     if (!answer.body?.config || mode !== "get_config") return answer
     const all = answer.body.config as Entry
     const shown = Object.fromEntries(Object.entries(all).map(([name, value]) => [name, readable(value, name, categoriesOf(all))]))
-    return { ...answer, text: json({ note: noteFor("rss"), ...(withoutSecrets({ ...answer.body, config: shown }) as Entry) }) }
+    return { ...answer, text: json({ note: `${noteFor("rss")} For a category, send section=categories.`, ...(withoutSecrets({ ...answer.body, config: shown }) as Entry) }) }
   }
 
   const settings = () => ask(new URLSearchParams({ mode: "get_config" }))
@@ -168,10 +171,12 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
   if (mode === "set_config" && [...asked.values()].some((value) => STAND_IN.test(value) || /^\*{2,}$/u.test(value))) return refuse("[hidden] and stars stand for a saved key or password, so they can't be sent as a value. Leave that field out and it stays as it is.")
 
+  // Answered as a read, he sent the same change five times, and then looked for another way in.
+  const onlyReads = no("Nothing was changed: mode=get_config only reads. To change it, send the same with mode=set_config.")
   if (!named) {
     const before = config[section] as Entry
     if (!(keyword in before)) return refuse(`"${section}" has no setting "${keyword}". It has ${Object.keys(before).join(", ")}.`)
-    if (mode === "get_config") return shows({ [keyword]: before[keyword] })
+    if (mode === "get_config") return asked.has("value") ? onlyReads : shows({ [keyword]: before[keyword] })
     if (mode === "del_config" || !asked.has("value")) return refuse("A setting can't be removed, only changed: mode=set_config with &value=<new>.")
     const answer = await ask(asked)
     return answer.ok ? changed(keyword, before, { ...before, ...(answer.body?.config as Record<string, Entry> | undefined)?.[section] }, new Map([[keyword, String(asked.get("value"))]]), section, { before: [], now: [] }) : answer
@@ -186,7 +191,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     const names = entries.map((entry) => `${entry.name}${entry.displayname && entry.displayname !== entry.name ? ` (shown as "${entry.displayname}")` : ""}`)
     return refuse(`There is no "${keyword}" in ${section}. It has: ${names.join(", ") || "nothing"}.${mode === "set_config" ? " Only if they asked for a new one, add &create=1." : ""}`)
   }
-  if (mode === "get_config") return shows(found)
+  if (mode === "get_config") return [...asked.keys()].some((field) => ["filter_action", "value"].includes(field) || (field !== "name" && field in found!)) ? onlyReads : shows(found)
   const name = String(found?.name ?? wanted)
   asked.delete("name")
   asked.set("keyword", name)

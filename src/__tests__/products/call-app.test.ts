@@ -243,8 +243,8 @@ describe("calling a connected app", () => {
     it("changes categories, feeds and plain settings", async () => {
       expect((await sab("mode=set_config&section=categories&keyword=TV&priority=1")).answer).toEqual({ name: "tv", before: { priority: "default, which comes to normal (0)" }, now: { priority: "high (1)" }, note: expect.stringContaining("high (1)") })
       expect((await sab("mode=set_config&section=categories&keyword=tv&dir=Shows")).answer).toEqual({ name: "tv", before: { dir: "" }, now: { dir: "Shows" } })
-      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=delete&index=1")).answer).toEqual({ name: "Feed", before: { filter1: ["b"] }, now: { filter1: null } })
-      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=c&cat=films&priority=")).answer).toEqual({ name: "Feed", before: { filter1: null }, now: { filter1: ["films", "", "", "A", "c", "default, which comes to normal (0) or high (1), depending on the download", "1"] } })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=delete&index=1")).answer).toEqual({ name: "Feed", before: { filter1: ["b"] }, now: { filter1: null }, note: "The feed's own priority is still default, as it was." })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=c&cat=films&priority=")).answer).toEqual({ name: "Feed", before: { filter1: null }, now: { filter1: ["films", "", "", "A", "c", "default, which comes to normal (0) or high (1), depending on the download", "1"] }, note: "The feed's own priority is still default, as it was." })
       expect((config.rss as Fields[])[0]).toMatchObject({ cat: "tv", priority: -100 })
       expect((await sab("mode=set_config&section=misc&keyword=cleanup_list&value=nfo,%20sfv")).answer.note).toBeUndefined()
       expect((await sab("mode=set_config&section=rss&keyword=Feed&uri=https://a.example/r&uri=https://b.example/r")).answer.now).toEqual({ uri: ["https://a.example/r", "https://b.example/r"] })
@@ -296,7 +296,7 @@ describe("calling a connected app", () => {
       const feed = async (cat: string, priority: number, ...filters: Filter[]) => {
         config.rss = [{ name: "Feed", cat, pp: "", script: "", priority, ...Object.fromEntries(filters.map((filter, at) => [`filter${at}`, filter])) }]
         const [read] = await comes("rss")
-        return [read.priority, ...filters.map((_, at) => (read[`filter${at}`] as Filter)[5])].map((text) => String(text).replace("default, which comes to ", "= ").replace(", depending on the download", " (depends)"))
+        return [read.priority, ...filters.map((_, at) => (read[`filter${at}`] as Filter)[5])].map((text) => String(text).replace("default, which comes to ", "= ").replace(", depending on the download", " (depends)").replace(", because of its filters", " (filters)"))
       }
       config.categories = [{ name: "*", priority: 0 }, { name: "tv", priority: -100 }, { name: "films", priority: 1 }, { name: "slow", priority: -1 }]
       const any = "= normal (0) or high (1) or low (-1) (depends)"
@@ -305,19 +305,19 @@ describe("calling a connected app", () => {
         [await feed("films", -1, on("films")), ["low (-1)", "= low (-1)"]],
         [await feed("tv", -100), ["= normal (0)"]],
         [await feed("tv", -100, on("")), ["= normal (0)", "= normal (0)"]],
-        [await feed("tv", -100, on("slow")), ["= low (-1)", "= low (-1)"]],
-        [await feed("tv", -100, on("Slow", { type: "S" }), on("")), ["= low (-1) or normal (0) (depends)", "= low (-1)", "= normal (0)"]],
+        [await feed("tv", -100, on("slow")), ["= low (-1) (filters)", "= low (-1)"]],
+        [await feed("tv", -100, on("Slow", { type: "S" }), on("")), ["= low (-1) or normal (0) (depends) (filters)", "= low (-1)", "= normal (0)"]],
         [await feed("tv", -100, on(""), on("slow", { enabled: "0" }), on("slow", { type: "R" })), ["= normal (0)", "= normal (0)", "= low (-1)", "= low (-1)"]],
-        [await feed("tv", -100, on("", { priority: 2 })), ["= force (2)", "force (2)"]],
-        [await feed("films", -100, on("gone"), on("*"), on("Default")), [any, any, "= high (1)", "= high (1)"]],
+        [await feed("tv", -100, on("", { priority: 2 })), ["= force (2) (filters)", "force (2)"]],
+        [await feed("films", -100, on("gone"), on("*"), on("Default")), [`${any} (filters)`, any, "= high (1)", "= high (1)"]],
         [await feed("films", -1, on("gone")), ["low (-1)", "= low (-1)"]],
         [await feed("Films", -100, on("")), [any, any]],
-        [await feed("*", -100, on("Films")), ["= high (1)", "= high (1)"]],
+        [await feed("*", -100, on("Films")), ["= high (1) (filters)", "= high (1)"]],
         // SABnzbd stops at the first filter that fits, so nothing gets past one that accepts everything.
         [await feed("tv", -100, on("", { text: "*" }), on("slow")), ["= normal (0)", "= normal (0)", "= low (-1)"]],
         [await feed("tv", -100, on("", { text: "re:.*" }), on("", { priority: 2 })), ["= normal (0)", "= normal (0)", "force (2)"]],
-        [await feed("tv", -100, on("slow"), on("", { text: "*" })), ["= low (-1) or normal (0) (depends)", "= low (-1)", "= normal (0)"]],
-        [await feed("tv", -100, on("", { text: "*", enabled: "0" }), on("slow")), ["= low (-1)", "= normal (0)", "= low (-1)"]],
+        [await feed("tv", -100, on("slow"), on("", { text: "*" })), ["= low (-1) or normal (0) (depends) (filters)", "= low (-1)", "= normal (0)"]],
+        [await feed("tv", -100, on("", { text: "*", enabled: "0" }), on("slow")), ["= low (-1) (filters)", "= normal (0)", "= low (-1)"]],
         // A number it has no word for reads as it is.
         [await feed("tv", 7, on("")), ["7", "= normal (0)"]],
         // It saves None for a filter that was sent without a priority.
@@ -332,7 +332,7 @@ describe("calling a connected app", () => {
 
       // A filter's priority changes alone: not its other fields, another filter or the feed.
       await feed("tv", -100, on("slow", { priority: 2 }), on("", { priority: "None" }))
-      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=0&priority=default")).ok).toBe(true)
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=0&priority=default")).answer.note).toBe("The feed's own priority is still default, as it was.")
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=Other")).ok).toBe(true)
       expect((config.rss as Fields[])[0]).toEqual({ name: "Feed", cat: "tv", pp: "", script: "", priority: -100, filter0: ["slow", "", "", "A", "A Show", "-100", "1"], filter1: ["", "", "", "A", "Other", "-100", "1"] })
 
@@ -344,8 +344,8 @@ describe("calling a connected app", () => {
       expect((config.rss as Fields[])[1]).toMatchObject({ name: "New", filter0: ["", "", "", "A", "A Show", "-100", "1"] })
 
       await feed("tv", -100, on("slow"))
-      expect((await sab("mode=set_config&section=rss&keyword=Feed&priority=0")).answer).toMatchObject({ before: { priority: "default, which comes to low (-1)" }, now: { priority: "normal (0)" } })
-      expect((await sab("mode=set_config&section=rss&keyword=Feed&priority=default, which comes to low (-1) or normal (0), depending on the download")).answer).toMatchObject({ now: { priority: "default, which comes to low (-1)" } })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&priority=0")).answer).toMatchObject({ before: { priority: "default, which comes to low (-1), because of its filters" }, now: { priority: "normal (0)" } })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&priority=default, which comes to low (-1) or normal (0), depending on the download, because of its filters")).answer).toMatchObject({ now: { priority: "default, which comes to low (-1), because of its filters" } })
 
       config.categories = [{ name: "*", priority: -100 }, { name: "films", priority: 1 }]
       expect((await comes("categories")).map(({ priority }) => priority)).toEqual(["default", "high (1)"])
@@ -365,6 +365,7 @@ describe("calling a connected app", () => {
       expect((await sab("mode=get_config&section=misc")).answer).toEqual({ bandwidth_perc: 100, api_key: "[hidden]", email_pwd: "[hidden]", cleanup_list: ["nfo"], proxy: "socks5://[hidden]@proxy.example:1080" })
       expect((await sab("mode=get_config&section=misc&keyword=bandwidth_perc")).answer).toEqual({ bandwidth_perc: 100 })
       expect((await sab("mode=get_config&section=servers&keyword=Spare%20News")).answer).toMatchObject({ name: "spare.example" })
+      for (const change of ["servers&keyword=Spare%20News&enable=0", "rss&keyword=Feed&filter_action=update&index=0", "categories&keyword=tv&value=low", "misc&keyword=bandwidth_perc&value=50"]) expect(await sab(`mode=get_config&section=${change}`)).toMatchObject({ ok: false, text: expect.stringMatching(/^Nothing was changed: .*mode=set_config/u) })
       expect((await sab("mode=get_config&section=servers&keyword=Other")).text).toMatch(/^There is no "Other"/u)
       expect((await sab("mode=get_config&section=indexers")).answer).toEqual([])
       for (const section of ["categories", "rss"]) expect((await callApp(file, "sabnzbd", `/api?mode=get_config&section=${section}`)).text).toMatch(/"priority": "default, which comes to normal \(0\)"[^]*normal \(0\), high \(1\)/u)
