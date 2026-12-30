@@ -736,9 +736,50 @@ describe("runHouseSweep reporting ledger", () => {
     const old = (await sweep({}, { sonarr: { missing: { records: [episode(STALE_MISSING_DAYS + 1)] } } })).findings[0]!
     expect(recent.summary).not.toContain("stop monitoring")
     expect(old.summary).toContain("If it is no longer wanted, I can stop monitoring those episodes")
-    expect(old.fingerprint).toBe(recent.fingerprint)
+    expect(recent.why).toBeUndefined()
+    // What he heard while it was only late doesn't count as the question; once asked, it stays asked.
+    const asked = async (reportedAt: string, fingerprint: string) => {
+      writeLedger(root, { [old.id]: { fingerprint, reportedAt } })
+      return (await sweep({}, { sonarr: { missing: { records: [episode(STALE_MISSING_DAYS + 9)] } } })).fresh
+    }
+    expect(await asked(iso(-60 * DAY), recent.fingerprint)).toEqual([old.id])
+    expect(await asked(iso(-DAY), old.fingerprint)).toEqual([])
+    expect(await asked(iso(-DAY), recent.fingerprint)).toEqual([])
+    writeLedger(root, {})
     const movie = (await sweep({}, { radarr: { missing: { records: [{ id: 2, title: "SIX", monitored: true, added: iso(-400 * DAY) }] } } })).findings[0]!
     expect(movie.summary).not.toContain("stop monitoring")
+  })
+  it("asks the owner only what he alone can settle, and says for each what that is", async () => {
+    const extra = (seriesId: number, days: number) => ({ seriesId, series: { title: `Show ${seriesId}` }, seasonNumber: 0, airDateUtc: iso(-days * DAY), monitored: true })
+    const report = await sweep({}, {
+      sonarr: {
+        missing: { records: [extra(1, 400), extra(2, 900), extra(3, 30), extra(4, 2000), { ...extra(5, 20), seasonNumber: 1 }, { ...extra(6, 400), seasonNumber: 1 }] },
+        queue: { records: [{ id: 12, seriesId: 8, series: { title: "Pawn Parade" }, episodeId: 81, title: "Pawn.Parade.S01E01", size: 10, sizeleft: 0, trackedDownloadState: "importBlocked" }] },
+        episodes: [{ id: 81, hasFile: true }],
+        history: { records: [{ id: 70, seriesId: 7, episodeId: 71, sourceTitle: "Show.7.S01E01", date: iso(-DAY) }] },
+      },
+    })
+    expect(report.findings.map((f) => f.id).sort()).toEqual(["downloads:sonarr:failed:70", "imports:sonarr:12", "missing:sonarr:5", "missing:sonarr:6"])
+    expect([...report.fresh].sort()).toEqual(["imports:sonarr:12", "missing:sonarr:6"])
+    expect(report.digest_draft).toContain("Which to keep is your choice.")
+    expect(report.digest_draft).toContain("Only you know whether you still want them.")
+  })
+  it("keeps what a digest recorded while the sweep was reading the house", async () => {
+    const gone = { fingerprint: "x", reportedAt: iso(-DAY) }
+    const told = { fingerprint: "y", reportedAt: iso(0) }
+    writeLedger(root, { "downloads:sonarr:98": gone })
+    const read = fakeFetch({})
+    const fetch = (async (...args: Parameters<typeof read>) => {
+      writeLedger(root, { "downloads:sonarr:98": gone, "downloads:sonarr:99": told })
+      return read(...args)
+    }) as typeof read
+    await sweep({ fetch })
+    expect(readLedger(root)).toMatchObject({ "downloads:sonarr:98": { goneSince: iso(0) }, "downloads:sonarr:99": told })
+  })
+  it("sends no digest when nothing needs the owner", async () => {
+    const report = await sweep({}, { sonarr: { missing: { records: [{ seriesId: 1, series: { title: "Show" }, seasonNumber: 1, airDateUtc: iso(-20 * DAY), monitored: true }] } } })
+    expect(report.findings).toHaveLength(1)
+    expect(report).toMatchObject({ fresh: [], digest_due: false, digest_draft: "" })
   })
   it("keeps a finding's fingerprint when only its numbers drift", async () => {
     const row = (days: number) => ({ seriesId: 1, series: { title: "Old Show" }, airDateUtc: iso(-days * DAY), monitored: true })
@@ -764,9 +805,24 @@ describe("runHouseSweep reporting ledger", () => {
     expect(report.omitted).toBe(4)
     expect(report.digest_draft).toContain(`and ${LIST_CAP * 3 - LIST_CAP} more`)
   })
+  it("never lets findings without a question crowd out one with a question", async () => {
+    const history = Array.from({ length: LIST_CAP * 3 + 4 }, (_, i) => ({ id: i + 1, seriesId: 7, episodeId: i + 1, sourceTitle: `Failed.${i}`, date: iso(-DAY) }))
+    const missing = [{ seriesId: 5, series: { title: "The Kite Show" }, seasonNumber: 1, airDateUtc: iso(-400 * DAY), monitored: true }]
+    const report = await sweep({}, { sonarr: { history: { records: history }, missing: { records: missing } } })
+    expect(report).toMatchObject({ fresh: ["missing:sonarr:5"], digest_due: true, omitted: 5 })
+    expect(report.digest_draft).toContain("The Kite Show")
+  })
+  it("doesn't ask for an approval the owner already gave", async () => {
+    const down = { sanctuary: host({ containers: [{ name: "books", state: "exited", autostart: true }] }) }
+    expect((await sweep(down)).findings[0]!.why).toContain("needs your approval")
+    state.policy = { desiredStates: {}, routineActionGrants: { "unraid.restart:books": { expiresAt: iso(90 * DAY) } } }
+    expect((await sweep(down)).findings[0]!.why).toContain("You already let me restart it")
+    state.policy = { desiredStates: {}, routineActionGrants: { "unraid.restart:books": { expiresAt: iso(-DAY) } } }
+    expect((await sweep(down)).findings.find((f) => f.id === "containers:books")!.why).toContain("needs your approval")
+  })
   it("draftDigest handles empty and short lists", () => {
     expect(draftDigest([])).toBe("")
-    expect(draftDigest([{ summary: "a" }])).toBe("- a")
+    expect(draftDigest([{ summary: "a", why: "Your choice." }])).toBe("- a\n  Your choice.")
   })
 })
 
