@@ -1,0 +1,28 @@
+# Throwaway check for issue 369. Not for merging. Old public-domain titles, made-up files.
+name: see-369
+on: { push: { branches: [probe/see-369] } }
+permissions: { contents: read }
+jobs:
+  look:
+    name: "${{ matrix.tag }}, ${{ matrix.fix }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy: { fail-fast: false, matrix: { tag: [hardcover, softcover], fix: [released, changed] } }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - run: bash see229/up.sh 224 prowlarr qbit
+      - if: matrix.fix == 'changed'
+        run: sudo cp deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /srv/see/bundle/mcp/media-mcp.mjs
+      - run: sudo sha256sum /srv/see/bundle/mcp/media-mcp.mjs deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs
+      - timeout-minutes: 45
+        run: |
+          set -o pipefail
+          cat /srv/see/out/which-copy.txt
+          sudo -E env "PATH=$PATH" node see229/by.mjs ${{ matrix.tag }} 2>&1 | tee /srv/see/out/look.txt
+      - if: always()
+        run: for c in bookshelf prowlarr extra; do docker logs $c > /srv/see/out/$c.log 2>&1 || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.tag }}-${{ matrix.fix }}", path: /srv/see/out }
