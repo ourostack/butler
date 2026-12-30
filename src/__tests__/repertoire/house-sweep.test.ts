@@ -694,6 +694,26 @@ describe("runHouseSweep reporting ledger", () => {
     const movie = (await sweep({}, { radarr: { missing: { records: [{ id: 2, title: "SIX", monitored: true, added: iso(-400 * DAY) }] } } })).findings[0]!
     expect(movie.summary).not.toContain("stop monitoring")
   })
+  it("asks the owner only what he alone can settle, and says for each what that is", async () => {
+    const extra = (seriesId: number, days: number) => ({ seriesId, series: { title: `Show ${seriesId}` }, seasonNumber: 0, airDateUtc: iso(-days * DAY), monitored: true })
+    const report = await sweep({}, {
+      sonarr: {
+        missing: { records: [extra(1, 400), extra(2, 900), extra(3, 30), extra(4, 2000), { ...extra(5, 20), seasonNumber: 1 }, { ...extra(6, 400), seasonNumber: 1 }] },
+        queue: { records: [{ id: 12, seriesId: 8, series: { title: "Pawn Parade" }, episodeId: 81, title: "Pawn.Parade.S01E01", size: 10, sizeleft: 0, trackedDownloadState: "importBlocked" }] },
+        episodes: [{ id: 81, hasFile: true }],
+        history: { records: [{ id: 70, seriesId: 7, episodeId: 71, sourceTitle: "Show.7.S01E01", date: iso(-DAY) }] },
+      },
+    })
+    expect(report.findings.map((f) => f.id)).toEqual(expect.arrayContaining(["missing:sonarr:1", "missing:sonarr:2", "missing:sonarr:3", "missing:sonarr:4", "missing:sonarr:5", "downloads:sonarr:failed:70"]))
+    expect([...report.fresh].sort()).toEqual(["imports:sonarr:12", "missing:sonarr:6"])
+    expect(report.digest_draft).toContain("Which to keep is your choice.")
+    expect(report.digest_draft).toContain("Only you know whether you still want them.")
+  })
+  it("sends no digest when nothing needs the owner", async () => {
+    const report = await sweep({}, { sonarr: { missing: { records: [{ seriesId: 1, series: { title: "Show" }, seasonNumber: 1, airDateUtc: iso(-20 * DAY), monitored: true }] } } })
+    expect(report.findings).toHaveLength(1)
+    expect(report).toMatchObject({ fresh: [], digest_due: false, digest_draft: "" })
+  })
   it("keeps a finding's fingerprint when only its numbers drift", async () => {
     const row = (days: number) => ({ seriesId: 1, series: { title: "Old Show" }, airDateUtc: iso(-days * DAY), monitored: true })
     const before = await sweep({}, { sonarr: { missing: { records: [row(10), row(20)] } } })
@@ -720,7 +740,7 @@ describe("runHouseSweep reporting ledger", () => {
   })
   it("draftDigest handles empty and short lists", () => {
     expect(draftDigest([])).toBe("")
-    expect(draftDigest([{ summary: "a" }])).toBe("- a")
+    expect(draftDigest([{ summary: "a", why: "Your choice." }])).toBe("- a\n  Your choice.")
   })
 })
 
