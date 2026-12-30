@@ -34,7 +34,7 @@ describe("media MCP: a book copy found on the indexers", () => {
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const asked = new URL(url), at = asked.pathname.replace(/^\/api\/v\d/u, ""), body = init.body ? JSON.parse(init.body) : null
       if (asked.hostname === "openlibrary") return library ? json(library) : json({}, 503)
-      if (asked.hostname === "prowlarr") return json(["g:1", "g:2"].map((guid) => ({ guid, indexerId: 4, indexer: "Tracker", title: copyName, size: 3e6, seeders: 12, age: 3, protocol: "torrent", publishDate: "2026-11-01T00:00:00Z", downloadUrl: `http://192.0.2.10:9696/4/download?apikey=${KEY}&link=abc` })))
+      if (asked.hostname === "prowlarr") return json(["g:1", "g:another"].map((guid) => ({ guid, indexerId: 4, indexer: "Tracker", title: copyName, size: 3e6, seeders: 12, age: 3, protocol: "torrent", publishDate: "2026-11-01T00:00:00Z", downloadUrl: `http://192.0.2.10:9696/4/download?apikey=${KEY}&link=abc` })))
       if (asked.hostname !== "bookshelf") return json({ records: [], totalRecords: 0 })
       if (init.method === "POST" && at === "/book") {
         authors.push({ id: 5, ...body.author }); books.push({ ...body, id: 9, authorId: 5 })
@@ -133,7 +133,7 @@ describe("media MCP: a book copy found on the indexers", () => {
     expect(await take()).toMatchObject({ result: "grabbed" })
     blocklist = [posts[0].body.title]
     expect(await take()).toMatchObject({ result: "rejected_by_bookshelf", reasons: ["Release is blocklisted"] })
-    expect(await take({ guid: "g:2" })).toMatchObject({ result: "grabbed" })
+    expect(await take({ guid: "g:another" })).toMatchObject({ result: "grabbed" })
   })
 
   it("says a copy is held while the download client is down, and keeps the author on for it", async () => {
