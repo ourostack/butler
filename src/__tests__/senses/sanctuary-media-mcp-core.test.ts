@@ -1511,6 +1511,24 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         await goes({ title: "Winter of 1984 season 2", ...second }, 60)
         await asks({ title: "Marsh Heron 1984 season 2", ...second }, [63, 62])
         await asks({ title: "Space 1999 season 2", ...second }, [30, 64])
+        for (const title of ["Season 2 of Space 1999", "Season 2: Space 1999", "S02 Space 1999", "S02E03 of Space 1999", "second season of Space 1999", "Space 1999 S02", "Space 1999 second season"]) await asks({ title, ...second }, [30, 64])
+        await asks({ title: "Season 2 of Marsh Heron 1984", ...second }, [63, 62])
+        const only = answers.Space
+        answers.Space = []
+        await goes({ title: "Season 2 of Space 1999", ...second }, 30)
+        answers = { "Space 1999": [], Space: only }
+        await goes({ title: "Season 2 of Space 1999", ...second }, 64)
+        answers = { Winter: [winter] }
+        for (const title of ["Season 2 of Winter from 1984", "S02 of Winter from 1984", "Winter from 1984 season 2", "season 2 of 1984 Winter"]) await goes({ title, ...second }, 61)
+        await asks({ title: "Season 2 of Winter from 1985", ...second }, [61])
+        // A show's own name can end in a season.
+        const short = show(9, "Tin Compass", 2020), long = show(65, "Tin Compass Season 2", 2022)
+        answers = { "Tin Compass season 2": [long], "Tin Compass": [short] }
+        await asks({ title: "Tin Compass season 2", ...second }, [65, 9])
+        answers = { "Tin Compass season 2": [long] }
+        await goes({ title: "Tin Compass season 2", ...second }, 65)
+        answers = { "Tin Compass": [short], "Tin Compass season 2 year:2020": 503 }
+        for (const title of ["Tin Compass season 2 (2020)", "Season 2 of Tin Compass (2020)"]) await goes({ title, ...second }, 9)
         answers = { Winter: [winter], "Marsh Heron 1984": 503, "Marsh Heron": [heron] }
         for (const title of ["Winter of 1984 season 2", "Winter of '84 season 2", "Winter in 1984 S02"]) await asks({ title, ...second }, [61])
         await expect(mod.mediaRequest({ title: "Marsh Heron 1984 season 2", ...second })).rejects.toMatchObject({ code: "jellyseerr_http_503" })

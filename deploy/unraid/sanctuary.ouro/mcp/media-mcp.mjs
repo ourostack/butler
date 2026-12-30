@@ -1537,9 +1537,13 @@ async function titleToRequest(a, kind) {
     why: likely.length ? `It isn't certain that "${a.title}" is one of these.` : `Nothing found is called "${a.title}"${a.year ? ` and from ${a.year}` : ""}.` }
 }
 
+const SEASON_FIRST = new RegExp(`^(?:the\\s+)?${LOOSE}${BETWEEN}+(?:of\\s+)?(?=\\S)`, "iu")
 /** "Tin Compass season 2" without its season, when season_number says it too. "Extreme 4x4" can be a name. */
 function withoutItsSeason({ title, season_number }) {
-  const read = allShorter(title).filter((x) => x.episode && episodeIn(x.cut)?.season === season_number && !/^\W*\d+x\d+\W*$/iu.test(x.cut))
+  const says = (cut) => episodeIn(cut)?.season === season_number && !/^\W*\d+x\d+\W*$/iu.test(cut)
+  const words = spaced(title), name = words.replace(SEASON_FIRST, "") // "Season 2 of Space 1999": the name is all that follows
+  if (name !== words && says(words.slice(0, words.length - name.length))) return name
+  const read = allShorter(title).filter((x) => x.episode && says(x.cut))
   const x = read.find((r) => r.year === null) ?? read[0]
   return x ? (x.year && !yearSetApart(x.title) ? `${x.title} (${x.year})` : x.title) : null
 }
@@ -1564,12 +1568,13 @@ export async function mediaRequest(asked) {
   if (!tmdbId) {
     if (!a.title) throw new ServiceError("bad_arguments", "media_request needs tmdb_id, or title (year optional).")
     const only = a.kind ?? (ofSeason ? "series" : undefined), among = only ?? "any"
-    let { pick, found, why } = await titleToRequest(a, only)
-    const name = !pick && ofSeason && only === "series" ? withoutItsSeason(a) : null
-    if (name) {
-      const named = await titleToRequest({ ...a, title: name }, only)
-      if (named.pick || named.found.length) ({ pick, found, why } = named)
-    }
+    const name = ofSeason && only === "series" ? withoutItsSeason(a) : null
+    // A show can also be called "Tin Compass Season 2", so the words as given are looked up too.
+    const [named, asGiven] = await Promise.all([name && titleToRequest({ ...a, title: name }, only), titleToRequest(a, only).catch((e) => ({ failed: e }))])
+    if (asGiven.failed && !named?.pick) throw asGiven.failed
+    const two = named?.pick && asGiven.pick && named.pick.id !== asGiven.pick.id
+    const { pick, found, why } = two ? { pick: null, found: [asGiven.pick, named.pick], why: `"${a.title}" can be more than one of these.` }
+      : asGiven.pick || !named?.found?.length && !named?.pick ? asGiven : named
     if (!pick && found.length) {
       return { resolved: false, reason: "which_title", searched: { title: a.title, year: a.year ?? null, kind: among },
                candidates: found.slice(0, 5).map((r) => ({ title: r.title ?? r.name, year: releasedIn(r) || null, kind: kindOf(r), tmdb_id: r.id })),
