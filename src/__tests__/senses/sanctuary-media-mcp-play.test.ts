@@ -2927,6 +2927,76 @@ describe("media MCP: playing what is on the shelf", () => {
       } finally { vi.useRealTimers() }
     })
 
+    describe("a title Jellyseerr answered about, though a similar one's details failed (#351)", () => {
+      // Paper Lantern Tales was requested, and its details fail. Paper Lantern is the one asked about.
+      let refuses: (path: string) => boolean, refusal = 500, own: any
+      const requested = (id: number, tmdbId: number) => ({ mediaInfo: { tmdbId, status: 2, requests: [{ id, status: 2 }] } })
+      const silence = /requests_unavailable|couldn't be asked/u, offersIt = /never_requested|Submit it with|nobody has requested/u
+      const others = (path: string) => path === "/tv/1002"
+      const words = ["Paper Lantern", "Paper Lantern S01E02", "latest episode of Paper Lantern"]
+      beforeEach(() => {
+        shows = []; films = []; refuses = others; refusal = 500; own = {}
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => {
+          const { host, pathname, searchParams } = new URL(url), path = pathname.replace("/api/v1", "")
+          if (host !== "seerr") return answers(url, init)
+          if (refuses(path)) return Promise.resolve(json({}, refusal))
+          const known: Record<string, any> = { "/tv/1002": { name: "Paper Lantern Tales", ...requested(8, 1002) }, "/tv/1001": { name: "Paper Lantern", ...own } }
+          if (path !== "/search") return Promise.resolve(known[path] ? json(known[path]) : json({}, path.startsWith("/request/") ? 404 : 500))
+          const asked = searchParams.get("query")!.toLowerCase()
+          return Promise.resolve(json({ results: Object.entries(known).filter(([, x]) => x.name.toLowerCase().split(" ").some((w: string) => asked.includes(w))).map(([p, x]) => ({ id: Number(p.split("/")[2]), mediaType: "tv", ...x })) }))
+        })
+      })
+      const shelve = (where: string) => {
+        if (where === "jellyfin") onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 2)]
+        if (where === "arr") shows = [show(1, "Paper Lantern", 2)]
+      }
+
+      it.each(["arr", "jellyfin", "nowhere"])("says nobody requested it (%s)", async (where) => {
+        shelve(where)
+        for (refusal of [500, 503]) for (own of [{}, { mediaInfo: { status: 5, requests: [] } }]) for (const title of words) {
+          const by = `${title} ${refusal} ${JSON.stringify(own)}`, found = await mod.mediaRequestStatus({ title })
+          if (where === "arr") expect(found, by).toMatchObject({ found: true, request: { title: "Paper Lantern", jellyseerr_status: "never_requested" } })
+          else expect(found, by).toMatchObject({ found: false, reason: where === "jellyfin" && title !== "Paper Lantern" ? "only_in_jellyfin" : "no_matching_request" })
+          for (const answer of [found, await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), await play({ title })]) expect(JSON.stringify(answer), by).not.toMatch(silence)
+        }
+      })
+
+      it.each(["arr", "jellyfin", "nowhere"])("still finds its own request (%s)", async (where) => {
+        shelve(where)
+        own = requested(9, 1001)
+        for (refusal of [500, 503]) for (const title of words) {
+          const found = await mod.mediaRequestStatus({ title })
+          expect(found, `${title} ${refusal}`).toMatchObject({ found: true, request: { id: 9, tmdb_id: 1001 } })
+          expect(JSON.stringify(found), `${title} ${refusal}`).not.toMatch(silence)
+          expect(JSON.stringify(await play({ title })), `${title} ${refusal}`).not.toMatch(offersIt)
+        }
+      })
+
+      it.each(["arr", "jellyfin", "nowhere"])("still says Jellyseerr couldn't be asked when the search or its own details fail (%s)", async (where) => {
+        shelve(where)
+        own = requested(9, 1001)
+        const outages: ((path: string) => boolean)[] = [(path) => path === "/search", (path) => path === "/tv/1001", (path) => path.startsWith("/tv/"), () => true]
+        for (refusal of [500, 503]) for (const [i, outage] of outages.entries()) for (const title of words) {
+          refuses = outage
+          const found = JSON.stringify(await mod.mediaRequestStatus({ title }))
+          expect(found, `${title} ${refusal} ${i}`).toMatch(silence)
+          expect(found, `${title} ${refusal} ${i}`).not.toMatch(offersIt)
+          expect(JSON.stringify(await play({ title })), `${title} ${refusal} ${i}`).not.toMatch(offersIt)
+        }
+      })
+
+      it("says so too when Jellyfin can't be read, or the title given is only close", async () => {
+        shelve("arr")
+        expect(JSON.stringify(await mod.mediaRequestStatus({ title: "Paper Lantrn" }))).not.toMatch(offersIt)
+        shows = []
+        down = ["jellyfin"]
+        const found = JSON.stringify(await mod.mediaRequestStatus({ title: "Paper Lantern" }))
+        expect(found).toMatch(silence)
+        expect(found).not.toMatch(offersIt)
+      })
+    })
+
     describe("a number Jellyseerr answered for, though another question failed (#343)", () => {
       // As Jellyseerr does: 500 for a number TMDB doesn't have as that kind. `refuses` is what else fails.
       let refuses: (path: string) => boolean, refusal = 500
@@ -3085,7 +3155,7 @@ describe("media MCP: playing what is on the shelf", () => {
           refuses = (path) => path.startsWith("/request/")
           for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "9", ...by }), await play({ tmdb_id: 1001, request_id: "9", ...by })]) {
             expect(JSON.stringify(answer), JSON.stringify(by)).toMatch(silence)
-            expect(JSON.stringify(answer), JSON.stringify(by)).not.toMatch(/never_requested|Submit it with/u)
+            expect(JSON.stringify(answer), JSON.stringify(by)).not.toMatch(/never_requested|Submit it with|nobody has requested/u)
           }
           expect((await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, request_id: "9", ...by })).result).toBe("requests_unavailable")
           refuses = () => false
