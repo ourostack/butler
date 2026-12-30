@@ -2040,6 +2040,43 @@ describe("media MCP: playing what is on the shelf", () => {
         "pilot of Coper Lane", "season opener of Copper Lane", "Copper Lane miniseries", "Copper Lane Christmas special", "the original Copper Lane", "Copper Lane 4k", "Copper Lane in Italian", "[NONE] Copper Lane [BD 1080p][x265]",
         "watch the pilot of Copper Lane", "Copper Lane from the start", "episodio pilota di Copper Lane"]
 
+      it.each([
+        ["Ekl reunion", "Elk"],
+      ])("finds the misspelled title in %s (#363)", async (query, title) => {
+        shows = [show(1, title, 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title })])
+        expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
+        expect(changed).toEqual([])
+      })
+
+      it.each(["let's watch Elk's Christmas special", "Elk's Christmas special of 2019", "Elk's New Year special"])("finds the possessive title in %s (#363)", async (query) => {
+        shows = [show(1, "Elk", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title: "Elk" })])
+        expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title: "Elk" })] })
+        expect(changed).toEqual([])
+      })
+
+      it.each([["watch Ekl season 1", "Elk"], ["all of Ekl season 1", "Elk"], ["Ekl season 1 in Italian", "Elk"], ["Misty y season 1", "Misty"]])("counts the season in %s (#363)", async (query, title) => {
+        shows = [show(1, title, 2)]; seerrNeedsWords = true
+        expect(await mod.mediaSearch({ query })).toMatchObject({ episode_asked: `Season 1 of ${title}: 2 of 3 aired episodes are on the shelf.`, library_matches: [{ title }] })
+        expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
+        expect(changed).toEqual([])
+      })
+
+      it("finds the complete title after a repeated watch (#363)", async () => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Watch Copper Lane", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query: "watch Watch Copper Lane 4k" })).library_matches[0]).toMatchObject({ title: "Watch Copper Lane" })
+        expect(await play({ title: "watch Watch Copper Lane 4k" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: "Watch Copper Lane" }] })
+        expect(changed).toEqual([])
+      })
+
+      it.each(["Copper Lane-Red Moon", "Copper Lane - Red Moon 4k", "Copper Lane - Red Moon S01E01"])("does not mistake the missing spin-off %s for its parent (#363)", async (title) => {
+        shows = [show(1, "Copper Lane", 2)]; seerrNeedsWords = true
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
+        expect(await status(title)).toMatchObject({ found: false, library_matches: [] })
+        expect(changed).toEqual([])
+      })
+
       it.each([["Misty Christmas special", "Misty"], ["Mistyy Christmas special", "Misty"], ["episodio pilota di Misty", "Misty"], ["Kite Christmas special", "Kite"], ["Ktie Christmas special", "Kite"], ["Elk Christmas special", "Elk"], ["Ekl Christmas special", "Elk"], ["the Ekl Christmas special", "Elk"], ["Christmas special of Elk", "Elk"], ["Misty Christmas special 2024", "Misty"], ["Misty (2024) Christmas special", "Misty"], ["show me the Misty Christmas special", "Misty"],
         ...["watch Ekl", "play Ekl 4k", "Ekl 4k", "Ekl box set", "Ekl dubbed", "Ekl in Italian", "Ekl with subtitles", "the new Ekl", "Elk's Christmas special", "Ekl\u2019s Christmas special", "the finale of Elk's season 1"].map((q) => [q, "Elk"]), ["watch Mistyy", "Misty"]])("finds the one-word title in %s", async (query, title) => {
         shows = [show(1, title, 2)]; seerrNeedsWords = true
