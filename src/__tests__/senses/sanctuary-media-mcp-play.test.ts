@@ -1252,7 +1252,7 @@ describe("media MCP: playing what is on the shelf", () => {
         changed.length = 0
       })
 
-      it.each(["Copper Vale's season 1", "Copper Vale\u2019s season one", "Copper Vale's s1", "season 1 of Copper Vale's", "Copper Vale's first season", "the first season of Copper Vale\u2019s"])("never fills Copper Vales for %s while the show that was said exists", async (said) => {
+      it.each(["Copper Vale's season 1", "Copper Vale\u2019s season one", "Copper Vale's s1", "season 1 of Copper Vale's", "Copper Vale's first season", "the first season of Copper Vale\u2019s", "Copper Vale\u2018s season 1", "Copper Vale\u0060s first season", "Copper Vale\u00B4s season 1"])("never fills Copper Vales for %s while the show that was said exists", async (said) => {
         const fill = () => mod.mediaFillMissing({ series: said, season_number: 1 })
         shelve("series", [["Copper Vales", 2010]])
         for (const name of ["Copper Vale", "Copper Vale's"]) {
@@ -1268,6 +1268,13 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await fill()).toMatchObject({ result: "ambiguous" })
         shelve("series", [["Copper Vale's", 2010]])
         expect(await fill()).toMatchObject({ series: "Copper Vale's" })
+        changed.length = 0
+      })
+
+      it("fills Denny's for Denny's season 1, though a show called Denny is outside the library", async () => {
+        shelve("series", [["Denny's", 2010]])
+        alsoFound = [outside("series", 4900, "Denny")]
+        expect(await mod.mediaFillMissing({ series: "Denny's season 1", season_number: 1 })).toMatchObject({ series: "Denny's" })
         changed.length = 0
       })
 

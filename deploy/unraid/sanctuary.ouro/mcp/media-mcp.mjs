@@ -264,8 +264,10 @@ export function shelfItem(item, library) {
 // typo-tolerant, in-library candidates always come first, and the TVDB/TMDB
 // lookup only runs when the library has nothing.
 
+// The marks people type for an apostrophe, a backtick (\u0060) among them.
+const APOSTROPHES = /['\u2019\u2018\u02BC\u2032\u0060\u00B4]/gu
 export function normalizeTitle(s) {
-  const latin = String(s ?? "")
+  const latin = String(s ?? "").replace(APOSTROPHES, "'")
     .normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/&/g, " and ").replace(/['\u2019]/g, "")
     .replace(/[^a-z0-9]+/g, " ").trim().replace(/^the /, "")
@@ -3687,6 +3689,7 @@ function onlyThatSeason(said, season, show) {
  *  The words with it on can be a title too, "Open Season 2", and then that one is offered. */
 async function withoutMore(a, library, how) {
   if (a.title.length > LONGEST) return null
+  a = { ...a, title: a.title.replace(APOSTROPHES, "'") }
   const { checkCatalog, titleArg } = how
   const settle = (title) => resolveLibraryItem({ ...a, title }, { ...how, library })
   const thenUse = `call again with its service_id and no ${titleArg}`, nothing = checkCatalog ? "Nothing was started. " : ""
@@ -3708,7 +3711,7 @@ async function withoutMore(a, library, how) {
   }
 
   // Only the one its name ends in: Ada's Kites isn't "Ada's Kite's".
-  const hasApostrophe = (c) => /['\u2019\u2018\u02BC\u2032`\u00B4]s?(?=\s*(?:$|[([]))/iu.test(c.title)
+  const hasApostrophe = (c) => /'s?(?=\s*(?:$|[([]))/iu.test(c.title.replace(APOSTROPHES, "'"))
   const calledBy = (title, among = () => true) => {
     const names = [title, ...yearReadings(title).readings.map((x) => x.title)]
     return library.some((c) => among(c) && [c.title, shelvedYear(c.title)?.title].some((n) => n && names.some((t) => howNamed(t, n) >= NAMED_SO)))
@@ -3733,7 +3736,9 @@ async function withoutMore(a, library, how) {
     if (!found.item && !found.candidates.length) continue
     // The show called Copper Vale's itself may be elsewhere, when the one found here is Copper Vales.
     const plain = plainOf.get(steps[at]), itself = plain && !called(steps[at], hasApostrophe) ? [steps[at]] : []
-    const { others: outside, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at), ...itself, ...(plain ? [plain] : [])].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
+    // "Denny's season 1" is that of Denny's when it is here. "Denny's first season" can also be that of a show called Denny.
+    const exact = said.includes(steps[at]) && itself.length === 0
+    const { others: outside, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at), ...itself, ...(plain && !exact ? [plain] : [])].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
     const fits = (names, c) => names.some((name) => howNamed(name, c.title) >= NAMED_SO)
     const others = outside.filter((c) => hasApostrophe(c) || !fits(owners, c) || fits([a.title, ...said.filter((title) => !owners.includes(title))], c))
     const twin = plain && calledBy(plain) ? offer(await settle(plain)).filter((c) => c.service_id !== found.item?.id && !others.some((o) => o.service_id === c.service_id)) : []
