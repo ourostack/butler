@@ -37,4 +37,4 @@ jobs:
         run: |
           { echo '```'; head -c 900000 /tmp/log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - if: failure()
-        run: docker logs --tail 60 sonarr; docker logs --tail 80 seerr; docker logs --tail 30 jellyfin
+        run: docker logs --tail 15 sonarr; docker logs --tail 40 seerr

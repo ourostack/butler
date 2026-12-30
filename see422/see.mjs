@@ -18,7 +18,9 @@ const K = "probe422probe422", H = { "X-Api-Key": K }, L = "http://127.0.0.1:5055
 const seerr = (p, method = "GET", body) => http(`${L}${p}`, { method, body, headers: H })
 const { version } = await until("Jellyseerr", () => http(`${L}/status`))
 await http(`${L}/auth/jellyfin`, { method: "POST", body: { username: "Robin", password: "see", email: "robin@example.invalid", hostname: "127.0.0.1", port: 8096, useSsl: false, urlBase: "", serverType: 2 } })
-const libraries = await seerr("/settings/jellyfin/library?sync=true"); await seerr(`/settings/jellyfin/library?enable=${libraries.map((l) => l.id).join()}`)
+await http(`${J}/Library/Refresh`, { method: "POST", headers: JH })
+await until("Jellyfin's first scan", async () => (await http(`${J}/Items?Recursive=true&IncludeItemTypes=Episode&IsMissing=false`, { headers: JH })).Items.length === 5)
+const libraries = await until("Jellyseerr sees the library", () => seerr("/settings/jellyfin/library?sync=true")); await seerr(`/settings/jellyfin/library?enable=${libraries.map((l) => l.id).join()}`)
 await seerr("/settings/initialize", "POST")
 const profile = (await sonarr("/qualityprofile")).find((p) => p.name === "Any")
 const server = { name: "Sonarr", hostname: "127.0.0.1", port: 8989, apiKey: KEY, useSsl: false, baseUrl: "", activeProfileId: profile.id, activeProfileName: profile.name, activeDirectory: "/tv", activeLanguageProfileId: 1, seriesType: "standard", animeSeriesType: "anime", tags: [], animeTags: [], is4k: false, isDefault: true, enableSeasonFolders: true, syncEnabled: true, preventSearch: false, tagRequests: true }
