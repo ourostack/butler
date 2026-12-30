@@ -4217,14 +4217,15 @@ const formatOf = (name) => BOOK_FORMATS.find((f) => new RegExp(`(?<![\\p{L}\\p{N
 
 /**
  * The name to give Bookshelf for a copy. It reads "Title by Author (" before any other form and splits at the last "by", so a title with
- * brackets or a "by" of its own comes through whole. An author with a "by" can't be named that way.
+ * brackets or a "by" of its own comes through whole. An author's own "by" gets an underscore after it, which makes it no word of its own there, and which Bookshelf drops once it has split the name.
  * Its blocklist knows a copy by this name, so the name ends in a mark of the copy's own, made from the guid its indexer gives it: a copy
  * keeps its mark for as long as its indexer keeps its guid, and another copy gets another. The mark is consonants only, as Bookshelf looks for years and formats in a name.
  */
 function bookCopyName(book, name, guid) {
   const mark = createHash("sha256").update(String(guid)).digest("hex").slice(0, 8).replace(/./gu, (d) => "bcdfghjklmnpqrst"[Number.parseInt(d, 16)])
   const copy = `(${formatOf(name) ?? "x"}, copy ${mark})`
-  return /\bby\b/iu.test(book.authors) ? `${book.authors} - ${book.title} ${copy}` : `${book.title} by ${book.authors} ${copy}`
+  const author = book.authors.replace(/(?<![\p{L}\p{N}\p{M}\p{Pc}])by(?: |(?![\p{L}\p{N}\p{M}\p{Pc}]))/giu, (by) => `${by.trimEnd()}_`)
+  return `${book.title} by ${author} ${copy}`
 }
 
 const queuedFor = async (bookId) => ((await bookshelf("/queue", { query: { pageSize: 200 } }))?.records ?? []).filter((r) => r.bookId === bookId)
