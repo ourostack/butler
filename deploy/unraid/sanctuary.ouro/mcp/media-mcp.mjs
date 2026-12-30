@@ -2002,10 +2002,6 @@ async function requestOfThatYear(a, exact, results) {
 // `passed` gets the first few requests it could have been, when the library has something closer.
 const OTHER_YEAR = 5
 async function resolveTarget(a, titled, matches, library, passed = []) {
-  if (a.tmdb_id) {
-    const r = await findExistingRequest(a.tmdb_id, a.kind, false, SHORTER_SEARCH_MS).catch((e) => { if (!a.request_id && !a.title) throw e })
-    if (r?.hasRequest) return r
-  }
   if (a.request_id) {
     const id = Number(String(a.request_id).replace(/^jellyseerr:/, ""))
     if (Number.isFinite(id)) {
@@ -2013,6 +2009,10 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       try { return await seerr(`/request/${id}`, { timeoutMs: SHORTER_SEARCH_MS }) } catch (e) {
         if (e.code !== "jellyseerr_http_404") { if (!a.title && !a.tmdb_id) throw e }
       }
+    }
+    if (a.tmdb_id) {
+      const r = await findExistingRequest(a.tmdb_id, a.kind, false, SHORTER_SEARCH_MS).catch((e) => { if (!a.request_id && !a.title) throw e })
+      if (r?.hasRequest) return r
     }
   }
   if (a.title) {

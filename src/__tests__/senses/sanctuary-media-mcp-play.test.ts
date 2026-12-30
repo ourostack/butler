@@ -72,6 +72,22 @@ describe("media MCP: playing what is on the shelf", () => {
 
   const play = (a: Record<string, unknown>) => mod.mediaPlayOrResolve(a)
 
+  it("uses a found request id before a shared or different TMDB number", async () => {
+    shows = [show(1, "Paper Lantern", 3)]
+    films = [{ ...film(1, "Glass Orchard", true), tmdbId: 1001 }, film(2, "Tin Compass", true)]
+    requests = [
+      { id: 9, type: "tv", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } },
+      { id: 7, type: "movie", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } },
+      { id: 8, type: "movie", status: 2, media: { tmdbId: 3002, externalServiceId: 2 } },
+    ]
+    for (const tmdb_id of [1001, 3002]) {
+      const by = { request_id: "jellyseerr:9", tmdb_id }
+      expect(await mod.mediaRequestStatus(by)).toMatchObject({ found: true, request: { id: "jellyseerr:9", kind: "series", title: "Paper Lantern" } })
+      expect(await play(by)).toMatchObject({ playable: true, kind: "series", title: "Paper Lantern" })
+    }
+    expect(await mod.mediaRequestStatus({ request_id: "jellyseerr:404", tmdb_id: 3002 })).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
+  })
+
   describe("a partial film title beside a shorter show (#324)", () => {
     beforeEach(() => {
       shows = [show(1, "Kite", 2)]
