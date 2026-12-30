@@ -2130,9 +2130,9 @@ describe("media MCP: playing what is on the shelf", () => {
 
         // Once a season, a kind or a copy is named, only two words of a name in capitals make it another show's.
         it.each(["copper lane: start season 1", "copper lane: mum wants season 1", "copper lane: resume s01e02", "copper lane: unwatched episodes", "copper lane: Just season 1", "copper lane: ideally in 4k", "Copper Lane - 4K for Mum", "Copper Lane - Netflix please",
-          "Copper Lane - The 2019 BBC show", "Copper Lane - Continue season 1", "Copper Lane - Random episode", "Copper Lane - Italian dub with English subs"])("asks about the show in %s", (query) => finds(query, "Copper Lane"))
-        it.each(["Elk-for mum", "elk-like shows", "elk-mum wants season 1", "Elk-on netflix", "Elk-bbc drama"])("asks about the show in %s", (query) => finds(query, "Elk"))
-        it.each([["Tomorrow: Red Moon", "Tomorrow"], ["Good Time - Red Moon", "Good Time"], ["Copper Lane: Italian Moon", "Copper Lane"]])("takes %s for a spin-off", findsNothing)
+          "Copper Lane - The 2019 BBC show", "Copper Lane - Continue season 1", "Copper Lane - Random episode", "Copper Lane - Italian dub with English subs", "Copper Lane - Grandma Jean wants season 1", "Copper Lane - Continue Watching Season 1"])("asks about the show in %s", (query) => finds(query, "Copper Lane"))
+        it.each(["Elk-for mum", "elk-like shows", "elk-mum wants season 1", "Elk-on netflix", "Elk-bbc drama", "Elk-dad's favourite show"])("asks about the show in %s", (query) => finds(query, "Elk"))
+        it.each([["Tomorrow: Red Moon", "Tomorrow"], ["Good Time - Red Moon", "Good Time"], ["Copper Lane: Italian Moon", "Copper Lane"], ["Copper Lane: Everything", "Copper Lane"]])("takes %s for a spin-off", findsNothing)
 
         it.each([["please watch Copper Lane", "Copper Lane", "Watch Copper Lane"], ["can we watch copper lane 4k", "Copper Lane", "Watch Copper Lane"], ["let's watch Copper Lane season 1", "Copper Lane", "Watch Copper Lane"], ["can you play dirty", "Dirty", "Play Dirty"]])("takes the request off %s", async (query, title, other) => {
           shows = [show(1, title, 2), show(2, other, 2)]; seerrNeedsWords = true
