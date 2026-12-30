@@ -3298,6 +3298,48 @@ describe("media MCP — media_fill_missing", () => {
         expect(out.blocklisted_matches).toMatchObject([{ blocklist_ids: [77], turned_down: true }])
         expect((await fill()).next_step).not.toContain("fetches it again")
         expect(() => choices()).toThrow()
+        // Still in the client, so naming it resumes it there.
+        const named = await fill({ retry_blocklisted: "yes, that very one", retry_ids: [77] })
+        expect(named.actions.map((x: any) => x.action)).toContain("retrying_failed_torrent")
+        expect(named.next_step).not.toContain("No copy listed now")
+      })
+      it("isn't turned down again by a fill's own grab after somebody had picked it again", async () => {
+        const other = "The Kite Show S02E01 Another Name 1080p"
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id !== first }))
+        history.push(event("grabbed", first, HASH), event("downloadFailed", first, HASH), { ...event("grabbed", first, HASH), date: "2026-08-10T00:00:00Z" })
+        audited({ action: "turned_down", download_ids: [HASH] })
+        releases = { "seasonNumber=2": [rel("g-other", other, 9, { seasonNumber: 2, episodeNumbers: [1], mappedEpisodeInfo: [{ id: first }] })] }
+        downloadIds = { "g-other": HASH }
+        expect((await fill()).actions.map((x: any) => x.action)).toEqual(["repeated_failed_torrent"])
+        const out = await fill({ retry_blocklisted: "yes" })
+        expect(out.actions.map((x: any) => x.action)).toContain("grabbed")
+      })
+      it("is known under another name once history shows it is the same torrent", async () => {
+        const other = "The Kite Show S02E02 Another Name 1080p"
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id !== second }))
+        history.push(event("grabbed", first, HASH), event("grabbed", second, HASH))
+        imported([first], HASH)
+        history.push({ ...event("grabbed", second, HASH, other), date: "2026-08-05T00:00:00Z" })
+        releases = { "seasonNumber=2": [rel("g-other", other, 9, { seasonNumber: 2, episodeNumbers: [2], mappedEpisodeInfo: [{ id: second }] })] }
+        const out = await fill()
+        expect(grabs()).toEqual([])
+        expect(out.copies_without_them).toMatchObject([{ title: other, episodes: ["S02E02"] }])
+      })
+      it("isn't offered as another copy while the same torrent is queued under another name", async () => {
+        const [one, two] = ["The Kite Show S02E01 1080p ONE", "The Kite Show S02E01 720p TWO"]
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id !== first }))
+        history.push(event("grabbed", first, HASH, one), event("downloadFailed", first, HASH, one), { ...event("grabbed", first, HASH, two), date: "2026-08-05T00:00:00Z" })
+        queue = [packRow(9, first, { downloadId: HASH, title: two, status: "warning", errorMessage: "The download is stalled with no connections", added: "2026-08-05T00:00:00Z" })]
+        blocklist = [{ id: 1, seriesId: 191, sourceTitle: one }]
+        releases = { "seasonNumber=2": [rel("g-one", one, 9, { seasonNumber: 2, episodeNumbers: [1], infoHash: HASH, mappedEpisodeInfo: [{ id: first }], rejections: [{ reason: "Release is blocklisted" }] })] }
+        for (const over of [{}, { retry_blocklisted: "yes" }]) expect((await fill(over)).blocklisted_matches).toBeUndefined()
+        expect(grabs()).toEqual([])
+      })
+      it("is the only copy just for the episodes nothing else was fetched for", async () => {
+        releases["seasonNumber=2"] = [listing(), rel("g-fresh", "The Kite Show S02E01 1080p FRESH", 9, { seasonNumber: 2, episodeNumbers: [1], mappedEpisodeInfo: [{ id: first }] })]
+        const out = await fill()
+        expect(grabs().map((c) => c.body.guid)).toEqual(["g-fresh"])
+        expect(out.blocklisted_matches[0].episodes).toEqual(["S02E02", "S02E03", "S02E04", "S02E05"])
       })
       it("isn't called the only copy once a yes fetched another one", async () => {
         const [a, b] = ["The Kite Show S02E01 1080p ONE", "The Kite Show S02E01 720p TWO"]
@@ -3351,6 +3393,10 @@ describe("media MCP — media_fill_missing", () => {
         expect(() => choices()).toThrow()
         expect(grabs()).toEqual([])
         expect(out.errors.map((e: any) => e.step)).toContain("read import history")
+        audited({ action: "turned_down", download_ids: [HASH] })
+        const refused = await fill()
+        expect(refused.blocklisted_matches[0]).toMatchObject({ turned_down: true })
+        expect(refused.next_step).not.toContain("takes it off and grabs it")
       })
     })
     it("leaves no choice for a copy nobody seeds", async () => {
