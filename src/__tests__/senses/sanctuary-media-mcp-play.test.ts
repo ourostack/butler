@@ -1976,7 +1976,7 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title }] })
     })
 
-    it.each([["Ekl season 1", "Elk", "Kel"], ["Ekl season 1", "Elk: Red Moon", "Elk: Blue Sun"], ["Mistyy season 1", "Misty", "Mistry"]])("a search for %s gives no one show's season when it may be %s or %s", async (query, ...titles) => {
+    it.each([["Ekl season 1", "Elk", "Kel"], ["watch Ekl season 1", "Elk", "Kel"], ["Ekl season 1", "Elk: Red Moon", "Elk: Blue Sun"], ["Mistyy season 1", "Misty", "Mistry"]])("a search for %s gives no one show's season when it may be %s or %s", async (query, ...titles) => {
       shows = titles.map((title, i) => show(i + 1, title, 2))
       const answer = await mod.mediaSearch({ query })
       expect(answer.episode_asked).toBe("Whether the episode they named is on the shelf isn't known yet.")
@@ -2075,6 +2075,11 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
         expect(await status(title)).toMatchObject({ found: false, library_matches: [] })
         expect(changed).toEqual([])
+      })
+
+      it("does not use a different extra word as a slip when counting a season (#363)", async () => {
+        shows = [show(1, "Misty", 2)]; seerrNeedsWords = true
+        expect((await mod.mediaSearch({ query: "Misty x season 1" })).episode_asked).toBe("This is about Misty as a whole. It doesn't say whether the episode they named is on the shelf.")
       })
 
       it.each([["Misty Christmas special", "Misty"], ["Mistyy Christmas special", "Misty"], ["episodio pilota di Misty", "Misty"], ["Kite Christmas special", "Kite"], ["Ktie Christmas special", "Kite"], ["Elk Christmas special", "Elk"], ["Ekl Christmas special", "Elk"], ["the Ekl Christmas special", "Elk"], ["Christmas special of Elk", "Elk"], ["Misty Christmas special 2024", "Misty"], ["Misty (2024) Christmas special", "Misty"], ["show me the Misty Christmas special", "Misty"],
