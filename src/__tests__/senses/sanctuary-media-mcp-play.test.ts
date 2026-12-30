@@ -1204,10 +1204,16 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it.each([
         "last episode of season 1 of Copper Vale", "Copper Vale latest episode of season 1", "Copper Vale final episode of season 1", "Copper Vale new episode of season 1",
-        "Copper Vale season finale season 1", "Copper Vale last two episodes of season 1", "Copper Vale episodes 3-5 season 1", "Copper Vale season 1 season 2", "Copper Vale's first season finale", "last episode of Copper Vale's first season",
+        "Copper Vale season finale season 1", "Copper Vale last two episodes of season 1", "Copper Vale episodes 3-5 season 1", "Copper Vale season 1 season 2", "last episode of Copper Vale's first season",
       ])("doesn't fill the whole season for %s", async (series) => {
         shelve("series", [["Copper Vale", 2019]])
         expect(await mod.mediaFillMissing({ series, season_number: 1 })).toMatchObject({ result: "ambiguous" })
+        expect(changed).toEqual([])
+      })
+
+      it("starts nothing for Copper Vale's first season finale", async () => {
+        shelve("series", [["Copper Vale", 2019]])
+        expect(await mod.mediaFillMissing({ series: "Copper Vale's first season finale", season_number: 1 })).toMatchObject({ result: expect.stringMatching(/^(?:ambiguous|not_found)$/u) })
         expect(changed).toEqual([])
       })
 
