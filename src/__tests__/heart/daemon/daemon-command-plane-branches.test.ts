@@ -4600,7 +4600,7 @@ describe("daemon command plane branches", () => {
       bundlesRoot,
       habitName: "rsvp-wedding",
       trigger: "launchd",
-      occurrenceId: "launchd:first-run:0 10 * * *",
+      occurrenceId: `launchd:fixed-daily:${new Date(2026, 6, 9, 10).toISOString()}:cadence:0 10 * * *`,
     }))
     expect(policyDeps.evaluatePolicy).not.toHaveBeenCalled()
     expect(fs.existsSync(ledgerPath)).toBe(false)
