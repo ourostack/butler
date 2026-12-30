@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { appendReplayNotice, isAnyReplayWindowOpen, isReplayIdentity, isReplayWindowOpen } from "@ouro.bot/cli/a2a/replay-harness"
 import { defaultNotifyOwner, type NotifyOwner } from "@ouro.bot/cli/heart/awaiting/a2a-await-delivery"
 import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
-import { alreadyTold, choiceSinceSweep, clip, readLastDigestAt, readLedger, recallSweep, runHouseSweep, safe, sameUtcDay, writeLedger, type HouseSweepDeps } from "./house-sweep"
+import { alreadyTold, choiceSinceSweep, clip, ownerLine, readLastDigestAt, readLedger, recallSweep, runHouseSweep, safe, sameUtcDay, writeLedger, type HouseSweepDeps } from "./house-sweep"
 import { SELF_FRIEND_ID } from "@ouro.bot/cli/repertoire/relationship-authorization"
 import type { ToolContext, ToolDefinition } from "@ouro.bot/cli/repertoire/tools-base"
 
@@ -51,7 +51,7 @@ export function digestLines(summaries: string[]): { lines: string[]; shownSummar
   const counts = new Map<string, number>()
   for (const summary of summaries) counts.set(summary, (counts.get(summary) ?? 0) + 1)
   const groups = [...counts].slice(0, DIGEST_MAX_LINES)
-  const lines = groups.map(([summary, count]) => `- ${summary}${count > 1 ? ` (x${count})` : ""}`)
+  const lines = groups.map(([summary, count]) => `- ${count > 1 ? summary.replace(/\n|$/u, (end) => ` (x${count})${end}`) : summary}`)
   const hidden = summaries.length - groups.reduce((sum, [, count]) => sum + count, 0)
   if (hidden > 0) lines.push(`and ${hidden} more (ask me for the full list)`)
   return { lines, shownSummaries: new Set(groups.map(([summary]) => summary)) }
@@ -67,7 +67,7 @@ export const houseSweepToolDefinition: ToolDefinition = {
     type: "function",
     function: {
       name: "house_sweep",
-      description: "The daily house-care sweep in one read-only call. It checks stalled or failed downloads, monitored-but-missing episodes and movies, and failed imports in Sonarr and Radarr; disk, array capacity and parity; container state against the steward policy; delegation, escalation and standing-permission grants that expire or no longer work; and whether a newer version of you is out (`butler`: the version running, the newest, what the missing releases change and where the update steps are). It returns `house`, the whole picture in household words (what is under way, what waits on the owner, what you are coming back to, what is off on purpose, what is working well, and anything else), which is the answer when someone asks how the house is doing. For the daily digest it also returns the queue state, the findings (each says whether a tool may fix it and which), the ids that are new since the owner was last told (fresh), and whether a digest is due. It changes nothing in the house. Run it when the owner asks about the house or for a sweep, and on the daily house-care await.",
+      description: "The daily house-care sweep in one read-only call. It checks stalled or failed downloads, monitored-but-missing episodes and movies, and failed imports in Sonarr and Radarr; disk, array capacity and parity; container state against the steward policy; delegation, escalation and standing-permission grants that expire or no longer work; and whether a newer version of you is out (`butler`: the version running, the newest, what the missing releases change and where the update steps are). It returns `house`, the whole picture in household words (what is under way, what waits on the owner, what you are coming back to, what is off on purpose, what is working well, and anything else), which is the answer when someone asks how the house is doing. For the daily digest it also returns the queue state, the findings (each says whether a tool may fix it and which), the ids that need the owner and are new since he was last told (fresh), and whether a digest is due. It changes nothing in the house. Run it when the owner asks about the house or for a sweep, and on the daily house-care await.",
       parameters: { type: "object", properties: {}, additionalProperties: false },
     },
   },
@@ -91,7 +91,7 @@ export const houseDigestToolDefinition: ToolDefinition = {
     type: "function",
     function: {
       name: "house_digest_send",
-      description: "Send the owner ONE short house-care digest, only when the latest house_sweep left findings that need their choice. Give finding_ids from that sweep. The digest body is the findings' own summaries, word for word. lead_in is an optional single line of at most 140 characters placed above them; it never says what could not be found, because a finding says that. It is refused when no valid finding id is given, when a finding was already told unchanged within 7 days, and when a digest already went out today. Delivery goes through the owner-notice path; for a replay request it goes to the replay sink, not to the owner.",
+      description: "Send the owner ONE short house-care digest, only when the latest house_sweep left findings that need their choice. Give finding_ids from that sweep. The digest body is the findings' own summaries, word for word, each with its own why: what you looked at and what only the owner can give. A finding without a why is left out, because the owner has nothing to decide there. lead_in is an optional single line of at most 140 characters placed above them; it never says what could not be found, because a finding says that. It is refused when no valid finding id is given, when a finding was already told unchanged within 7 days, and when a digest already went out today. Delivery goes through the owner-notice path; for a replay request it goes to the replay sink, not to the owner.",
       parameters: {
         type: "object",
         properties: {
@@ -118,7 +118,9 @@ export const houseDigestToolDefinition: ToolDefinition = {
     const known = new Map(last.map((finding) => [finding.id, finding]))
     const unknown = ids.filter((id) => !known.has(id))
     if (unknown.length > 0) return JSON.stringify({ sent: false, error: `unknown finding ids: ${unknown.join(", ")}. Run house_sweep first and use its ids.`, code: "unknown-finding" })
-    const chosen = ids.map((id) => known.get(id)!)
+    const chosen = ids.map((id) => known.get(id)!).filter((finding) => finding.why)
+    const leftOut = ids.filter((id) => !known.get(id)!.why)
+    if (chosen.length === 0) return JSON.stringify({ sent: false, error: `nothing to send: ${leftOut.join(", ")} has nothing for the owner to decide. Keep trying its fix on later sweeps.`, code: "nothing-to-decide" })
     const rawLead = (args as unknown as { lead_in?: unknown }).lead_in
     const leadIn = typeof rawLead === "string" ? rawLead.trim() : ""
     if (leadIn.length > LEAD_IN_MAX_CHARS || safe(leadIn) !== leadIn || LEAD_IN_FORBIDDEN.test(leadIn)) return JSON.stringify({ sent: false, error: `lead_in must be one plain line of at most ${LEAD_IN_MAX_CHARS} characters, with no links, addresses, mentions or hidden characters` })
@@ -129,18 +131,19 @@ export const houseDigestToolDefinition: ToolDefinition = {
     const agentName = ctx.agentName ?? "sanctuary"
     // A peer's digest says whose it is; the body is only ever the stored finding summaries.
     const peer = ctx.relationshipAuthorization?.profileId === "sanctuary-agent-peer" ? `From ${clip(safe(ctx.context?.friend?.name ?? friendId ?? "a peer"), PEER_NAME_MAX) || "a peer"}:\n` : ""
-    const clipped = chosen.map((finding) => clip(safe(finding.summary), 220))
+    const clipped = chosen.map((finding) => ownerLine({ summary: clip(safe(finding.summary), 220), why: finding.why }))
     const rendered = digestLines(clipped)
     // Only the findings whose lines are in the digest count as told; the ones behind "and N more" stay fresh for the next digest.
     const shown = chosen.filter((_, i) => rendered.shownSummaries.has(clipped[i]!))
+    const left = leftOut.length > 0 ? { left_out: leftOut } : {}
     const body = `${peer}${leadIn ? `${leadIn}\n` : ""}${rendered.lines.join("\n")}`
 
     if (replay) {
       // A replay identity's digest never reaches the owner: it goes to the sink while the window is open, and is refused when it is not.
       if (!friendId || !isReplayWindowOpen(agentRoot, friendId, now)) return JSON.stringify({ sent: false, error: "this is a replay request and no replay window is open for it, so nothing was sent to the owner" })
       appendReplayNotice(agentRoot, { noticeId: `house-sweep:replay:${now}:${digest}`, text: body, friendId }, now)
-      emitNervesEvent({ component: "repertoire", event: "repertoire.house_digest_sent", message: "house digest written to the replay sink", meta: { findings: ids.length, destination: "replay-sink" } })
-      return JSON.stringify({ sent: true, destination: "replay sink", findings: ids.length })
+      emitNervesEvent({ component: "repertoire", event: "repertoire.house_digest_sent", message: "house digest written to the replay sink", meta: { findings: chosen.length, destination: "replay-sink" } })
+      return JSON.stringify({ sent: true, destination: "replay sink", findings: chosen.length, ...left })
     }
 
     // Enforced here, not only in the sweep: the ledger is reloaded at send time.
@@ -167,8 +170,8 @@ export const houseDigestToolDefinition: ToolDefinition = {
       writeLedger(agentRoot, ledger, priorStamp)
       return JSON.stringify({ sent: false, error: `the owner notice could not be sent: ${error instanceof Error ? error.message : String(error)}. Nothing was recorded as told, so the next sweep will try again.`, code: "notice-failed" })
     }
-    emitNervesEvent({ component: "repertoire", event: "repertoire.house_digest_sent", message: "house digest sent to the owner", meta: { findings: ids.length, destination: "owner", kind } })
-    return JSON.stringify({ sent: true, destination: "owner", findings: ids.length })
+    emitNervesEvent({ component: "repertoire", event: "repertoire.house_digest_sent", message: "house digest sent to the owner", meta: { findings: chosen.length, destination: "owner", kind } })
+    return JSON.stringify({ sent: true, destination: "owner", findings: chosen.length, ...left })
   },
   ax: {
     id: "tool:house_digest_send", group: "turn-sanctuary", effect: "write",
@@ -177,6 +180,7 @@ export const houseDigestToolDefinition: ToolDefinition = {
       { code: "no-sweep-yet", means: "No house_sweep has run in this process, so there are no findings to send.", fix: "Call house_sweep, then send its fresh finding ids." },
       { code: "choice-waiting", means: "A fix ran after the last sweep and left a choice for the owner that the sweep doesn't show yet.", fix: "Call house_sweep again, then send its fresh finding ids, the choice: one included." },
       { code: "unknown-finding", means: "A finding id isn't in the latest sweep.", fix: "Copy the ids exactly from the latest house_sweep result." },
+      { code: "nothing-to-decide", means: "None of the findings named has a why, so there is nothing for the owner to decide.", fix: "Send nothing about them; later sweeps try their fixes again." },
       { code: "already-told", means: "The owner already heard about a finding, and it hasn't changed since.", fix: "Drop those ids and send the rest, or nothing if none are left." },
       { code: "digest-sent-today", means: "Today's scheduled digest already went out.", fix: "Send nothing more today; the next daily sweep picks it up." },
       { code: "notice-failed", means: "The owner notice couldn't be sent, and nothing was recorded as told.", fix: "Leave it: the next sweep finds the same findings fresh and tries again." },
