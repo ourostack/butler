@@ -1451,10 +1451,25 @@ export async function mediaRequest(a) {
   if (a.tmdb_id) {
     const named = (found) => found?.media.title && !namesOther(a.title, found.media.title, found.type === "tv" ? "series" : "movie", found.media.year, found.media)
     // A film and a show can have the same TMDB number, and "Season 2" is about the show.
-    const ofAShow = a.title && onlyEpisode(a.title) && unspaced(a.title) !== unspaced(existing?.media.title)
-    if (!a.kind && a.title && (ofAShow || !named(existing))) {
-      const show = await findExistingRequest(tmdbId, "series", true).catch((e) => { if (!existing || ofAShow) throw e })
-      if (named(show)) [existing, kind] = [show, "series"]
+    const nameless = !a.title?.trim()
+    const ofAShow = nameless ? Boolean(a.season_number) : onlyEpisode(a.title) && unspaced(a.title) !== unspaced(existing?.media.title)
+    if (!a.kind && (nameless || ofAShow || !named(existing))) {
+      const film = existing?.media.title ? existing : null
+      const show = await findExistingRequest(tmdbId, "series", true).catch((e) => { if (!film || nameless || ofAShow) throw e })
+      if (nameless && !ofAShow && film && show?.media.title) {
+        // Nothing says which of the two it is, unless the year is only one's.
+        const fits = [film, show].filter((x) => !otherYear(a, x.media))
+        if (fits.length !== 1) {
+          const [f, s] = [film, show].map(({ media }) => `"${media.title}"${media.year ? ` (${media.year})` : ""}`)
+          return { resolved: false, reason: "which_title", tmdb_id: tmdbId, human_action_required: false,
+            candidates: [film, show].map((x) => ({ title: x.media.title, year: x.media.year, kind: x === show ? "series" : "movie", tmdb_id: tmdbId })),
+            note: `Nothing was requested. This id is the film ${f} and also the show ${s}. Call again with the kind of the one they mean, and ask them if you don't know.` }
+        }
+        if (fits[0] === show) [existing, kind] = [show, "series"]
+      } else if (ofAShow && film && !show?.media.title) {
+        return { resolved: false, reason: "which_title", title: film.media.title, year: film.media.year, kind, tmdb_id: tmdbId, human_action_required: true,
+          human_action_reason: `Nothing was requested. The id is for the film "${film.media.title}", and a season or episode was given with it. Ask which they mean.` }
+      } else if (show?.media.title && (!film || named(show))) [existing, kind] = [show, "series"]
     }
     const title = existing?.media?.title
     if (!title) return { resolved: false, reason: "title_unavailable", kind, tmdb_id: tmdbId, human_action_required: true,

@@ -1510,6 +1510,47 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       await asks({ kind: "movie", title: "Tin Compass Volume 2" }, 'The id is for "Tin Compass: Vol. 1", and the title given with it was "Tin Compass Volume 2".')
     })
 
+    it("doesn't take a show's id for a film when nothing says which it is", async () => {
+      const base = (globalThis as any).fetch
+      const details: any = {
+        "/movie/47": { title: "Pewter Gate", releaseDate: "1975-01-01" },
+        "/tv/47": { name: "Copper Lane", firstAirDate: "2008-01-01" },
+        "/tv/48": { name: "Tin Harbour", firstAirDate: "2017-01-01" },
+        "/movie/49": { title: "Brass Heron", releaseDate: "2015-01-01" },
+      }
+      let showStatus = 500 // what Jellyseerr says for a number TMDB doesn't have
+      const posts: any[] = []
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        const page = url.replace("http://seerr/api/v1", "")
+        if (/^\/(?:movie|tv)\/4[789]$/u.test(page)) return details[page] && !(page.startsWith("/tv") && showStatus === 503) ? json(details[page]) : { ok: false, status: page.startsWith("/tv") ? showStatus : 500, text: async () => "Unable to retrieve" }
+        if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+          posts.push(JSON.parse(init.body))
+          return json({ id: 13, status: 2, media: {} })
+        }
+        return base(url, init)
+      })
+
+      const both = [{ title: "Pewter Gate", year: 1975, kind: "movie", tmdb_id: 47 }, { title: "Copper Lane", year: 2008, kind: "series", tmdb_id: 47 }]
+      for (const a of [{}, { title: "" }, { title: "  " }, { year: 1950 }]) expect(await mod.mediaRequest({ tmdb_id: 47, ...a })).toMatchObject({ resolved: false, reason: "which_title", candidates: both })
+      expect(await mod.mediaRequest({ tmdb_id: 48, title: "Copper Lane" })).toMatchObject({ resolved: false, reason: "which_title", title: "Tin Harbour", kind: "series" })
+      expect(await mod.mediaRequest({ tmdb_id: 49, season_number: 2 })).toMatchObject({ resolved: false, reason: "which_title", title: "Brass Heron" })
+      expect(await mod.mediaRequest({ tmdb_id: 49, title: "Season 2" })).toMatchObject({ resolved: false, reason: "which_title", title: "Brass Heron" })
+      showStatus = 503
+      await expect(mod.mediaRequest({ tmdb_id: 47 })).rejects.toThrow()
+      showStatus = 500
+      expect(posts).toEqual([])
+
+      const show = { resolved: true, title: "Copper Lane", kind: "series" }, film = { resolved: true, title: "Pewter Gate", kind: "movie" }
+      expect(await mod.mediaRequest({ tmdb_id: 47, season_number: 2 })).toMatchObject({ ...show, seasons_requested: [2] })
+      expect(await mod.mediaRequest({ tmdb_id: 47, year: 2008 })).toMatchObject(show)
+      expect(await mod.mediaRequest({ tmdb_id: 47, year: 1975 })).toMatchObject(film)
+      expect(await mod.mediaRequest({ tmdb_id: 47, kind: "movie" })).toMatchObject(film)
+      expect(await mod.mediaRequest({ tmdb_id: 47, kind: "series" })).toMatchObject(show)
+      expect(await mod.mediaRequest({ tmdb_id: 48 })).toMatchObject({ resolved: true, title: "Tin Harbour", kind: "series" })
+      expect(await mod.mediaRequest({ tmdb_id: 49 })).toMatchObject({ resolved: true, title: "Brass Heron", kind: "movie" })
+      expect(posts.map((p) => `${p.mediaType}/${p.mediaId}`)).toEqual(["tv/47", "tv/47", "movie/47", "movie/47", "tv/47", "tv/48", "movie/49"])
+    })
+
     it("media_search reports lookup candidates when nothing is in the library", async () => {
       lookups.series = [{ title: "Zebra Show", tvdbId: 3 }]
       const base = (globalThis as any).fetch
