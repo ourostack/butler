@@ -2010,10 +2010,10 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
         if (e.code !== "jellyseerr_http_404") { if (!a.title && !a.tmdb_id) throw e }
       }
     }
-    if (a.tmdb_id) {
-      const r = await findExistingRequest(a.tmdb_id, a.kind, false, SHORTER_SEARCH_MS).catch((e) => { if (!a.request_id && !a.title) throw e })
-      if (r?.hasRequest) return r
-    }
+  }
+  if (a.tmdb_id) {
+    const r = await findExistingRequest(a.tmdb_id, a.kind, false, SHORTER_SEARCH_MS).catch((e) => { if (!a.request_id && !a.title) throw e })
+    if (r?.hasRequest) return r
   }
   if (a.title) {
     const { results, added, guesses, missed, unlooked } = await searchRequests(a.title, a.kind)
@@ -2259,9 +2259,13 @@ export const mediaRequestStatus = (a, how = {}) => noticing(() => requestStatus(
 }))
 async function requestStatus(a, { language = true, readOnce = once(() => readLibrary(a.kind)), titled = once(async () => findLibraryCandidates(a.title, a.kind, await readOnce())), requestedOnly = false } = {}) {
   const again = requestedOnly ? null : await byIdWithEpisode(a, (b) => mediaRequestStatus(b, { language, readOnce }), readOnce)
-  if (again?.film) return { found: false, reason: "which_title", library_matches: [again.film], note: filmNotShow(again.film),
-    ...(outages.getStore().first ? { notes: [`requests_unavailable: Jellyseerr couldn't be asked (${outages.getStore().first.message}); request status is unknown.`] } : {}),
-    diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false } }
+  if (again?.film) {
+    const { first, failed } = outages.getStore()
+    const silent = first && (failed.has("request") || (!heardAbout(again.film) && !isRequest(a.request_id, again.film.id)))
+    return { found: false, reason: "which_title", library_matches: [again.film], note: filmNotShow(again.film),
+      ...(silent ? { notes: [`requests_unavailable: Jellyseerr couldn't be asked (${first.message}); request status is unknown.`] } : {}),
+      diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false } }
+  }
   if (again?.gone) return mediaRequestStatus({ ...a, request_id: undefined }, { language, readOnce })
   if (again) return again.episode ? statusWithEpisode(again.found, again.episode) : again.found
   const library = once(() => readOnce().catch((e) => withNotes([], [`library_unavailable: ${e.message}`])))

@@ -85,6 +85,7 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await mod.mediaRequestStatus(by)).toMatchObject({ found: true, request: { id: "jellyseerr:9", kind: "series", title: "Paper Lantern" } })
       expect(await play(by)).toMatchObject({ playable: true, kind: "series", title: "Paper Lantern" })
     }
+    expect(await mod.mediaRequestStatus({ tmdb_id: 3002 })).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
     expect(await mod.mediaRequestStatus({ request_id: "jellyseerr:404", tmdb_id: 3002 })).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
   })
 
@@ -3333,6 +3334,27 @@ describe("media MCP: playing what is on the shelf", () => {
         for (const outage of outages) for (const [kind, title, tmdb_id] of titles) for (const by of [{}, { title }, { kind }]) {
           refuses = outage
           expect(JSON.stringify(await mod.mediaRequestStatus({ tmdb_id, ...by })), `${title} ${JSON.stringify(by)}`).toMatch(silence)
+        }
+      })
+
+      it.each(["jellyfin", "arr"])("reports only failures about the film named with an episode (%s)", async (where) => {
+        shelve(where)
+        const by = { tmdb_id: 3001, title: "Glass Orchard S01E02" }
+        for (const requested of [false, true]) {
+          requests = requested ? [{ id: 7, type: "movie", status: 2, title: "Glass Orchard", media: { tmdbId: 3001, externalServiceId: 1 } }] : []
+          const paths: string[] = []
+          refuses = (path) => { paths.push(path); return false }
+          const found = await mod.mediaRequestStatus(by)
+          expect(paths).toContain("/tv/3001")
+          expect(paths).toContain("/movie/3001")
+          expect(found).toMatchObject({ reason: "which_title", library_matches: [{ kind: "movie", title: "Glass Orchard" }] })
+          expect(JSON.stringify(found)).not.toMatch(silence)
+
+          for (refusal of [500, 503]) {
+            refuses = (path) => path === "/movie/3001"
+            expect(JSON.stringify(await mod.mediaRequestStatus(by))).toMatch(silence)
+          }
+          refusal = 500
         }
       })
 
