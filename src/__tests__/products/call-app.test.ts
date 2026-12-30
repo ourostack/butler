@@ -168,7 +168,7 @@ describe("calling a connected app", () => {
         if (values.filter_action === "update") {
           const text = query.get("filter_text"), sent = (field: string) => query.get(field) ?? "None"
           const filter = text && { [`filter${query.get("index") ?? 0}`]: [sent("cat"), query.get("pp") ?? "", sent("script"), sent("filter_type"), text, sent("priority"), query.get("enabled") ?? "0"] }
-          config[section].push({ ...kept.find((entry) => entry.name === keyword)!, cat: values.cat, priority: values.priority, ...filter })
+          config[section].push({ ...(kept.find((entry) => entry.name === keyword) ?? { name: keyword }), cat: values.cat, priority: values.priority, ...filter })
           return send({ config: {} })
         }
         for (const list of ["sort_type", "sort_cats", "uri", "newzbin"]) if (list in values) values[list] = query.getAll(list)
@@ -225,6 +225,8 @@ describe("calling a connected app", () => {
         ...["", "&index=", "&index=filter1", "&index=1.0", "&index=-1", "&index=3"].flatMap((index) => ["update", "delete"].map((action) => [`section=rss&keyword=Feed&filter_action=${action}${index}&priority=low&filter_text=c`, '"Feed" has filter0, filter1. A new one takes index=2'])),
         ["section=rss&keyword=Feed&filter_action=update&index=2&priority=low", "needs a filter_text"],
         ["section=rss&keyword=Feed&filter_action=delete&index=2&filter_text=c", "Say which filter"],
+        ["section=rss&keyword=Feed&filter_action=add&index=1&filter_text=c", "A new one takes index=2"],
+        ...["index=filter0&filter_text=c", "index=1&filter_text=c", "filter_text=c", "index=0"].map((sent) => [`section=rss&keyword=New&create=1&uri=https://a.example/r&filter_action=update&${sent}`, "A new feed has one filter"]),
         ["section=sorters&keyword=New&create=1&sort_type=films", "only numbers"],
         ["section=misc&keyword=bandwidth_perc", "&value=<new>"],
       ]) {
@@ -239,7 +241,7 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=categories&keyword=TV&priority=1")).answer).toEqual({ name: "tv", before: { priority: "default, which comes to normal (0)" }, now: { priority: "high (1)" }, note: expect.stringContaining("high (1)") })
       expect((await sab("mode=set_config&section=categories&keyword=tv&dir=Shows")).answer).toEqual({ name: "tv", before: { dir: "" }, now: { dir: "Shows" } })
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=delete&index=1")).answer).toEqual({ name: "Feed", before: { filter1: ["b"] }, now: { filter1: null } })
-      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=c&cat=films&priority=")).answer).toEqual({ name: "Feed", before: { filter1: null }, now: { filter1: ["films", "", "None", "None", "c", "default, which comes to normal (0) or high (1), depending on the download", "0"] } })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=c&cat=films&priority=")).answer).toEqual({ name: "Feed", before: { filter1: null }, now: { filter1: ["films", "", "", "A", "c", "default, which comes to normal (0) or high (1), depending on the download", "1"] } })
       expect((config.rss as Fields[])[0]).toMatchObject({ cat: "tv", priority: -100 })
       expect((await sab("mode=set_config&section=misc&keyword=cleanup_list&value=nfo,%20sfv")).answer.note).toBeUndefined()
       expect((await sab("mode=set_config&section=rss&keyword=Feed&uri=https://a.example/r&uri=https://b.example/r")).answer.now).toEqual({ uri: ["https://a.example/r", "https://b.example/r"] })
@@ -330,6 +332,11 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=0&priority=default")).ok).toBe(true)
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=Other")).ok).toBe(true)
       expect((config.rss as Fields[])[0]).toEqual({ name: "Feed", cat: "tv", pp: "", script: "", priority: -100, filter0: ["slow", "", "", "A", "A Show", "-100", "1"], filter1: ["", "", "", "A", "Other", "-100", "1"] })
+
+      await sab("mode=set_config&section=rss&keyword=Feed&filter_action=add&index=2&filter_text=Third")
+      expect((config.rss as Fields[])[0]).toMatchObject({ filter1: ["", "", "", "A", "Other", "-100", "1"], filter2: ["", "", "", "A", "Third", "-100", "1"] })
+      await sab("mode=set_config&section=rss&keyword=New&create=1&uri=https://a.example/r&filter_action=update&index=0&filter_text=A Show")
+      expect((config.rss as Fields[])[1]).toMatchObject({ name: "New", filter0: ["", "", "", "A", "A Show", "-100", "1"] })
 
       await feed("tv", -100, on("slow"))
       expect((await sab("mode=set_config&section=rss&keyword=Feed&priority=0")).answer).toMatchObject({ before: { priority: "default, which comes to low (-1)" }, now: { priority: "normal (0)" } })

@@ -35,6 +35,8 @@ const FILTER = "A filter's priority is its own: send &keyword=NAME&filter_action
 const noteFor = (section: string) => section === "rss" ? `${PRIORITY} ${FILTER}` : PRIORITY
 /** A filter's fields, in the order of its list. */
 const FILTER_FIELDS = ["cat", "pp", "script", "filter_type", "filter_text", "priority", "enabled"]
+/** What a filter starts with: no category or priority of its own, accepting, and on. */
+const NEW_FILTER = ["", "", "", "A", "*", "-100", "1"]
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
@@ -194,14 +196,15 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
 
   const action = asked.get("filter_action")
-  if (found && section === "rss" && action !== null) {
-    const filters = Object.keys(found).filter((field) => /^filter\d+$/u.test(field)), index = asked.get("index")
-    // Without a number SABnzbd changes the first filter, and with a wrong one it can change the feed before it refuses.
-    if (!filters.includes(`filter${index}`) && !(action !== "delete" && index === String(filters.length) && asked.get("filter_text"))) return refuse(`Say which filter with &index=<its number>. "${name}" has ${filters.join(", ") || "none"}. A new one takes index=${filters.length} and needs a filter_text.`)
+  if (section === "rss" && action !== null) {
+    const filters = Object.keys(found ?? { filter0: NEW_FILTER }).filter((field) => /^filter\d+$/u.test(field)), index = asked.get("index"), text = asked.get("filter_text")
+    // Without a number SABnzbd changes the first filter, and with a wrong one it can change or make the feed before it refuses. Its add replaces the filter that has the number.
+    const right = filters.includes(`filter${index}`) ? action !== "add" && (found || text) : found && action !== "delete" && index === String(filters.length) && text
+    if (!right) return refuse(found ? `Say which filter with &index=<its number>. "${name}" has ${filters.join(", ") || "none"}. A new one takes index=${filters.length} and needs a filter_text.` : "A new feed has one filter, which accepts everything. Give it yours with filter_action=update&index=0&filter_text=<text>.")
+    // SABnzbd empties each field of a filter that isn't sent, and ignores a change without its text, so the rest is sent as it was.
+    const kept = (found?.[`filter${index}`] ?? NEW_FILTER) as unknown[]
+    if (action !== "delete") FILTER_FIELDS.forEach((field, at) => { if (!asked.has(field)) asked.set(field, field === "priority" ? numbered(String(kept[at])) : String(kept[at])) })
   }
-  // SABnzbd empties each field of a filter that isn't sent, and ignores a change without its text, so the rest is sent as it was.
-  const filter = action !== null && action !== "delete" && found?.[`filter${asked.get("index")}`]
-  if (Array.isArray(filter)) FILTER_FIELDS.forEach((field, at) => { if (!asked.has(field)) asked.set(field, field === "priority" ? numbered(String(filter[at])) : String(filter[at])) })
 
   const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
   // A feed also takes the fields of its filters, which it doesn't list.
