@@ -1183,7 +1183,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           expect(waits).toEqual([5000])
           waits.length = 0
           const film = await mod.mediaRequestStatus({ request_id: "jellyseerr:42", tmdb_id: 5, title: "Nothing Known S01E02" })
-          expect(film).toMatchObject({ found: false, reason: "which_title", library_matches: [{ kind: "movie", tmdb_id: 5 }], notes: expect.arrayContaining([expect.stringContaining("requests_unavailable")]) })
+          expect(film).toMatchObject({ found: false, reason: "which_title", library_matches: [{ kind: "movie", tmdb_id: 5 }], notes: [expect.stringContaining("requests_unavailable")] })
           expect(JSON.stringify(film)).not.toContain("never_requested")
           expect(waits).toEqual([5000])
         } finally { vi.restoreAllMocks() }
