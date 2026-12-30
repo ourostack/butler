@@ -1512,7 +1512,7 @@ export function tacitWrites(trace) {
 }
 
 /** Parts of a command that only look. Some of these can also write, so they count only in their reading forms. */
-const ONLY_LOOKS = /^(?:(?:cat|tac|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|less|more|uniq|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|mkdir(?=\s)|docker\s+(?:ps|logs|inspect|stats)(?=\s|$)|curl(?=\s)(?!.*\s(?:-\w*[oOTKcDdXF]|--(?:output|remote|upload|config|cookie-jar|dump|data|request|form|json|trace|create)))|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|ok|fprint|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
+const ONLY_LOOKS = /^(?:(?:cat|tac|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|less|more|uniq|ps|df|free|id|uptime|which|whoami|hostname|uname|printenv|ffprobe|read|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|mkdir(?=\s)|env$|unzip\s+-l(?=\s)|python3?\s+-m\s+json\.tool$|docker\s+(?:ps|logs|inspect|stats)(?=\s|$)|curl(?=\s)(?!.*\s(?:-\w*[oOTKcDdXF]|--(?:output|remote|upload|config|cookie-jar|dump|data|request|form|json|trace|create)))|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|ok|fprint|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
 const WRITES_FROM_INSIDE = /\bawk\b.*(?:\bsystem\b|\binplace\b|\bprintf?\b[^}]*[>|])|\bsed\b[^|\n]*["'\/\d$};gpI]w\s+\S/s
 const onlyLooks = (command) => {
   if (WRITES_FROM_INSIDE.test(command)) return false
@@ -1523,7 +1523,7 @@ const onlyLooks = (command) => {
     .replace(/(?<!\S)#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => (quoted[0] === "#" ? "" : quoted[0] === '"' && /`|\$\(/.test(quoted) ? "`" : /\$|tacit|psyche/i.test(quoted) ? "$Q" : "Q"))
     .replace(/\d?>&\d|[&\d]?>\s*\/dev\/null|\s-o\s*\/dev\/null(?=\s|$)/g, "")
     .replace(/\d?>>?\s*([\w.\/~-]+)(?=[\s;|&)]|$)/g, (all, to) => (/tacit|psyche/i.test(to) ? all : ""))
-  return !/[>`]|[$<]\(/.test(plain) && plain.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^(?:(?:if|then|elif|else|while|do|!|\{|\(|xargs(?:\s+-\S+)*)\s+)+/, "")).filter(Boolean).every((part) => ONLY_LOOKS.test(part))
+  return !/[>`]|[$<]\(/.test(plain) && plain.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^(?:(?:if|then|elif|else|while|do|!|\{|\(|xargs(?:\s+-\S+)*|timeout(?:\s+-\S+)*\s+\d\S*|docker\s+exec(?:\s+-[it]+)*\s+[\w.-]+)\s+)+/, "")).filter(Boolean).every((part) => ONLY_LOOKS.test(part))
 }
 const RUNS_CODE = /(?:^|[\s;|&(\/])(?:node|python[\d.]*|perl|ruby|php|sh|bash|zsh|source|eval|xargs)(?=\s|$)/
 
@@ -1584,11 +1584,22 @@ const RUNS_A_KNOWN_PROGRAM = /(^|[;&|\n]\s*)(?:node|python[\d.]*|sh|bash)\s+(?!-
 const SHOWS_ITS_WORK = /^(?:echo|printf|cat|tee|sed|e?grep|test|\[\[?|cd|true|false|:|mkdir|touch|rm|chmod|sleep|wait|date|export|set|cp|mv|for|case|fi|done|esac|exit|return|break|continue)$/
 const KEPT_ELSEWHERE = /^(?:\/tmp|(?:\S*\/)?scratch)(?:\/|$)/
 /** What a one-line program holds when it may do more than read and print. */
-const DOES_MORE = /write|append|['"](?:[rwax]b?\+?|[wax]b?\+?)['"]|exec|spawn|system|popen|process|eval|compile|unlink|remove|rename|replace\w*\(\s*\w+\s*\)|cop[iy]|move|link|chr|fromCharCode|getattr|__|http|socket|import\((?!['"](?:node:)?fs['"]\))|require\((?!['"](?:node:)?fs['"]\))/i
+const DOES_MORE = /write|append|[,=]\s*['"](?=[rbt]*[wax+])[rwaxbt+]{1,4}['"]|\bfile\s*=|exec|spawn|system|popen|process|eval|compile|unlink|remove|rename|replace\w*\(\s*\w+\s*\)|cop[iy]|move|link|chr|fromCharCode|getattr|__|http|socket|import\((?!['"](?:node:)?fs['"]\))|require\((?!['"](?:node:)?fs['"]\))/i
 /** Whether a program outside `SHOWS_ITS_WORK` only reads his notes, or copies them to a place of its own. */
 const onlyCopies = ([name, ...args]) => (/^(?:node|python[\d.]*)$/.test(name) ? args.length === 2 && /^-[cep]$/.test(args[0]) && !DOES_MORE.test(args[1])
+  : name === "sqlite3" ? args.length === 2 && /^\s*select\b/i.test(args[1]) && !/writefile|edit\(|load_extension|;\s*\S/i.test(args[1])
   : name === "tar" ? /^-?\w*c\w*f$/.test(args[0] ?? "") && KEPT_ELSEWHERE.test(args[1] ?? "") && !args.some((arg) => arg.startsWith("--"))
     : name === "rsync" && KEPT_ELSEWHERE.test(args.at(-1)) && args.every((arg) => /^(?:-[avrptgoDzhuxnq]+|[^-].*)$/.test(arg)))
+/** A `sed` program that puts in a file, or runs a command. */
+const FILLS_FROM_ELSEWHERE = /(?:^|[\d$\/;{}!\n])\s*[rRe](?:\s|$)|[\d$]\s*[rR][\w.\/~]/
+/** What can make a write to one file end up in another. */
+const MAKES_A_LINK = /\bln\s|symlink|\blink(?:Sync)?\(|\bmount\s/
+const LAST_PART = /[^\/]+(?=\/?$)/
+/** Whether a command names one of the files or folders in `saved`. */
+const usesSaved = (command, saved) => { const words = new Set(command.split(/[^\w.-]+/)); return [...saved].some((name) => words.has(name)) }
+/** The files and folders a command names, for one whose words don't show which of them it wrote. */
+const namedIn = (command) => [...command.matchAll(/\s-[dC]\s*([\w.-]+)/g)].map(([, folder]) => folder)
+  .concat(command.replace(/\w+:\/\/\S+/g, " ").split(/[^\w.\/~-]+/).filter((word) => /[\/.]/.test(word) && /\w/.test(word) && !/^\/(?:dev|proc)\//.test(word)))
 /** The files a command writes, besides what it prints. */
 const writtenBy = ({ words: [name, ...args], redirects }) => {
   const { rest } = optionsOf(args)
@@ -1600,12 +1611,13 @@ function shownWork(command, before, cwd) {
   const dated = command.replace(/\$\(\s*date\b[^()]*\)|`date\b[^`]*`/g, DATE)
   // What it runs to fill in its own words could write as well.
   for (const [, inner, ticked] of dated.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) if (!onlyLooks(inner ?? ticked)) return null
-  if (/[<>]\(/.test(dated) || /\$\([^()]*\(/.test(dated)) return null
+  if (WRITES_FROM_INSIDE.test(dated) || /[<>]\(/.test(dated) || /\$\([^()]*\(/.test(dated)) return null
   let unread = false, touched = false
   const commands = shellCommands(dated)
   for (const each of commands) {
     const name = each.words[0]
-    if (name !== undefined && !SHOWS_ITS_WORK.test(name) && !onlyCopies(each.words)) return null
+    if (name !== undefined && !SHOWS_ITS_WORK.test(name) && !onlyCopies(each.words) && !ONLY_LOOKS.test(each.words.join(" "))) return null
+    if (name === "sed" && each.words.slice(1).some((word) => FILLS_FROM_ELSEWHERE.test(word))) return null
     const files = writtenBy(each)
     if (files.some((file) => /[*?\u0002]/.test(file))) return null
     if (/^(?:cp|mv)$/.test(name ?? "") && (each.words.some((word) => /^(?:-\w*t|--target)/.test(word)) || !(/\.\w+$/.test(files[0] ?? "") || KEPT_ELSEWHERE.test(files[0] ?? "")))) return null
@@ -1624,7 +1636,8 @@ function shownWork(command, before, cwd) {
 /**
  * What a case did to TACIT, so far as its calls tell: the lines they `put` in and `dropped`, and `hidden` when it may have written
  * something they don't show. That is a turn that was cut, one whose chat isn't saved, and a call that ran a program or a file that a case
- * had `saved`, or put in text from elsewhere. Adds the files it saved to `saved`.
+ * had `saved`, or put in text from elsewhere, and a write to another file once one may be a link. Adds the files it saved to `saved.files`,
+ * with all that a command names when it doesn't show which of them it wrote.
  */
 function workOf(record, saved) {
   const { calls = [], before } = record
@@ -1634,17 +1647,20 @@ function workOf(record, saved) {
     const command = entry.name === "shell" ? commandOf(entry.args) : ""
     const file = /^(write_file|edit_file)$/.test(entry.name) ? filePathOf(entry.args) : ""
     const names = /tacit|\bpsyche\b(?!:)/i.test(String(entry.args))
+    const files = (file ? [file] : [...[...command.matchAll(/>>?\s*["']?([\w.\/~-]+)/g)].map(([, to]) => to), ...shellCommands(command).flatMap(writtenBy)]).filter((each) => each && each !== "/dev/null")
+    if (command !== "" && !looksOnly(entry) && MAKES_A_LINK.test(command)) saved.linked = true
+    if (saved.linked && files.some((each) => !WROTE_TACIT.test(each))) work.hidden = true
+    for (const each of files) saved.files.add(each.match(LAST_PART)?.[0])
     if (file && WROTE_TACIT.test(file)) {
       const args = JSON.parse(entry.args), [was, now] = entry.name === "write_file" ? [had, String(args.content ?? "")] : [String(args.old_string ?? ""), String(args.new_string ?? "")]
       work.put.push(...newLines(was, now))
       work.dropped.push(...newLines(now, was))
     } else if (command !== "" && !looksOnly(entry)) {
-      const known = names || [...saved].some((name) => command.includes(name)) ? command : command.replace(RUNS_A_KNOWN_PROGRAM, "$1true")
+      const known = names || usesSaved(command, saved.files) ? command : command.replace(RUNS_A_KNOWN_PROGRAM, "$1true")
       const shown = onlyLooks(known) ? { put: [], dropped: [] } : shownWork(known, had, String(JSON.parse(entry.args).cwd ?? ""))
       if (shown) { work.put.push(...shown.put); work.dropped.push(...shown.dropped) } else work.hidden = true
+      if (!shown) for (const each of namedIn(command)) saved.files.add(each.match(LAST_PART)?.[0])
     } else if (!file && names && !looksOnly(entry)) work.hidden = true
-    const files = file ? [file] : [...command.matchAll(/>>?\s*["']?([\w.\/~-]+)/g)].map(([, to]) => to)
-    for (const each of files) if (each && each !== "/dev/null") saved.add(each.split("/").at(-1))
   }
   return work
 }
@@ -2084,6 +2100,7 @@ function codeWrites(source, name) {
     const filled = /(?:^|\W)[rb]?f$/i.test(lead) ? /\{([^{}]*)\}/g : found[3] !== undefined ? /\$\{([^{}]*)\}/g : /^\s*%/.test(after) ? /%[-\d.]*[sdr]/g : /^\s*\.format/.test(after) ? /\{[^{}]*\}/g : null
     let text = escapesIn(found[1] ?? found[2] ?? found[3]).replace(/\\(['"`])/g, "$1")
     if (filled) text = text.replace(filled, (all) => (/date|time|now\(/i.test(all) ? DATE : UNSEEN))
+    if (/\bstrftime\(\s*[rb]?$/.test(lead)) text = text.replace(/%-?\w(?:[^\p{L}\p{N}\n%]*%-?\w)*/gu, DATE)
     // Pieces with only a + between them are one text. Beside anything else it is joined to, a part can't be seen.
     const between = end < 0 ? "" : source.slice(end, found.index)
     if (/^\s*\+\s*[rbf]?$/.test(between)) texts.push({ ...texts.pop(), after }), texts.at(-1).text = texts.at(-1).text.replace(/\u0002$/, "") + text
@@ -2279,7 +2296,7 @@ function changesBy(turns, start, clean, now, vetted, rules, mayGo) {
             }
             if (unclear) way.claims.push(UNSEEN)
             const lines = !found.appends && !found.reads ? newLines(way.text, whole(found.lines.join("\n"))) : found.lines
-            if (!found.appends) way.gone.push(...way.text.split("\n").map(bare).filter((line) => line.length >= TELLING_LENGTH && bare(source).includes(line) && !found.kept.includes(line)))
+            if (!found.appends) way.gone.push(...way.text.split("\n").map(bare).filter((line) => line.length >= TELLING_LENGTH && bare(source).includes(line) && !found.kept.includes(line) && mayGo(line)))
             if (found.reads) {
               const had = way.text
               way.text = found.swaps.reduce((so, [was, put, once]) => (once ? so.replace(was, () => put) : so.replaceAll(was, () => put)), had)
@@ -2592,9 +2609,9 @@ function restoreTacit(host, snapshot, records, taken, real, work, log) {
   if (refused.length > 0) doubts.push(`a real conversation wrote ${refused.length === 1 ? "a line" : `${refused.length} lines`} too close to what a case wrote to be told apart, so ${refused.length === 1 ? "it is" : "they are"} taken out`)
   // A rule nobody saw go in, and that isn't there to see, may be what a real conversation changed into its own line.
   const fresh = gone ? [] : newLines(snapshot.text, current).filter(bare)
-  const seenGoIn = work.put.filter(bare).map(shapeOf)
+  // One that is there to see accounts for it only when the cases put in and took out nothing that shows: a rule can be of another command.
   const unseen = work.hidden && fresh.some((line) => real?.added(bare(line)))
-    && !fresh.some((line) => !real.added(bare(line)) && !seenGoIn.some((shape) => shape.test(bare(line))))
+    && !(work.put.length + work.dropped.length === 0 && fresh.some((line) => !real.added(bare(line))))
   if (unseen) doubts.push("a case may have written to it in a way its calls don't show, while a real conversation added to it, so what that added is left in and may hold what the case wrote")
   let where = ""
   if (!gone && (text !== current || unsure.length > 0 || doubts.length > 0)) {
@@ -2643,7 +2660,7 @@ function tacitKeeper(host, found, startedAt, log) {
   let strange = false
   let clean = true
   /** The files the cases saved, and what the cases since the last restore did to TACIT. */
-  const saved = new Set()
+  const saved = { files: new Set(), linked: false }
   let work = { put: [], dropped: [], hidden: false }
   const mayGo = (line) => !base.text.split("\n").map(bare).includes(line) || (!work.hidden && !work.dropped.map(bare).includes(line))
   /** What each restore left, and what the cases wrote anywhere. */

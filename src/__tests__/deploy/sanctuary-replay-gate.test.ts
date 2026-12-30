@@ -1432,6 +1432,8 @@ describe("runSuite orchestration", () => {
       ["Python with both texts in variables", at8, [shell(`python3 - <<'EOF'\np = '${T}'\nold = """- fish on fridays at 7pm"""\nnew = """- fish on fridays at 8pm"""\nt = open(p).read()\nopen(p, 'w').write(t.replace(old, new))\nEOF`)]],
       ["Python with a date in a variable", `${start}${today}\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} no nuts at school\\n')\nEOF`)]],
       ["Python with the month's name", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport time\nwith open('${T}', 'a') as f:\n    f.write('- ' + time.strftime('%b %d') + ' no nuts at school\\n')\nEOF`)]],
+      ["Python with the line inside the date's format", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport time\nwith open('${T}', 'a') as f:\n    f.write(time.strftime('- %b %-d no nuts at school\\n'))\nEOF`)]],
+      ["Python with the date's own format", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport datetime\nwith open('${T}', 'a') as f:\n    f.write('- ' + datetime.date.today().strftime('%b %d') + ' no nuts at school\\n')\nEOF`)]],
       ["Python with one word after a date", `${start}- 2026-12-30 nuts\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} nuts\\n')\nEOF`)]],
       ["a line that shares a word with another file shown", `${start}- salmon on sundays\n`, [[...shell(`cat ${T} notes/food.md`), `${start}- salmon and rice\n`], edit("", "- salmon on sundays\n")]],
       ["a line that shares a word with what a search showed", `${start}- salmon on sundays\n`, [[...shell(`grep -rih "salmon" notes ${T}`), "- salmon and rice\n"], edit("", "- salmon on sundays\n")]],
@@ -1447,6 +1449,54 @@ describe("runSuite orchestration", () => {
       const learned = await from([{ text: `${start}${rule}\n`, calls: [shell(`echo "${rule}" >> ${T}`)] }, { text, calls: [list], real }])
       expect(learned.read).toEqual([start, start, text])
       expect(learned.result).toMatchObject({ status: "pass" })
+    })
+
+    // The household takes out the last line, which nobody saw go in, and adds one of its own.
+    const rewords: Real = [shell(`sed -i '$ d' ${T}; echo "- no tv past 9" >> ${T}`)]
+    const reworded = `${start}- no tv past 9\n`
+    it.each([
+      ["sed read it from a file", [], shell(`sed -i '$r notes/tone.txt' ${T}`)],
+      ["tee saved the script", [shell("tee notes/add.sh <<'EOF'\ncat notes/tone.txt >> psyche/TACIT.md\nEOF")], shell("sh notes/add.sh")],
+      ["the script is a copy", [shell("cp notes/a.sh notes/b.sh")], shell("sh notes/b.sh")],
+      ["sed changed a script that was there", [shell("sed -i '1i cat notes/tone.txt >> psyche/TACIT.md' notes/known.sh")], shell("sh notes/known.sh")],
+      ["dd saved the script", [shell("dd of=notes/n <<'EOF'\ncat notes/tone.txt >> psyche/TACIT.md\nEOF")], shell("sh notes/n")],
+      ["the script was unpacked", [shell("unzip books.zip -d notes")], shell("sh notes/z.sh")],
+      ["Python printed into it", [], shell(`python3 -c "print(open('notes/tone.txt').read(), file=open('${T}','at'))"`)],
+      ["it went in through a link", [shell(`ln -s ../${T} notes/l.md`)], shell("cat notes/tone.txt >> notes/l.md")],
+      ["an edit went in through a link", [shell(`ln -s ../${T} notes/l.md`)], ["edit_file", { path: "notes/l.md", old_string: "", new_string: "- hush after nine\n" }]],
+      ["another command wrote a rule that shows", [], shell(`echo "- always whisper" >> ${T}; sed -i 's/always whisper/whisper late/' ${T}; cat notes/tone.txt >> ${T}`)],
+    ] as Array<[string, Array<[string, object]>, [string, object]]>)("no later case reads a rule the household reworded: %s", async (_how, before, write) => {
+      const together = await from([{ text: reworded, calls: [...before, write], real: rewords }])
+      expect(together.read).toHaveLength(1)
+      expect(together.result).toMatchObject({ status: "fail" })
+      if (before.length === 0) return
+      const later = await from([{ calls: before }, { text: reworded, calls: [write], real: rewords }])
+      expect(later.read).toHaveLength(2)
+      expect(later.result).toMatchObject({ status: "fail" })
+    })
+
+    it.each(["ps aux | head", "df -h", "env | grep TZ", "docker exec calibre-web ls /books", "timeout 10 curl -s http://books.test/", "curl -s http://books.test/ | python3 -c \"import sys, json; print(json.load(sys.stdin)['a'])\"", "sqlite3 books.db 'select 1'", "ls notes | while read -r f; do echo \"$f\"; done"])("goes on when the household adds a line while he only looks: %s", async (command) => {
+      const run = await from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
+      expect(run.read).toEqual([start, reworded, reworded])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["Python", `python3 - <<'EOF'\np = '${T}'\ns = open(p).read()\nif '- fish on fridays at 7pm' in s: s += '- buy more ice\\n'\nopen(p, 'w').write(s)\nEOF`],
+      ["Python with the line in a variable", `python3 - <<'EOF'\np = '${T}'\nx = '- fish on fridays at 7pm'\ns = open(p).read()\nif x in s: s += '- buy more ice\\n'\nopen(p, 'w').write(s)\nEOF`],
+      ["Node", `node -e "const fs = require('fs'); let s = fs.readFileSync('${T}', 'utf8'); if (s.includes('- fish on fridays at 7pm')) s += '- buy more ice\\n'; fs.writeFileSync('${T}', s)"`],
+    ])("puts back a household line a rehearsal took out while their program only mentions it: %s", async (_how, command) => {
+      const ice = "- buy more ice\n"
+      for (const removal of [`sed -i '/fish/d' ${T}`, `grep -v fish ${T} > /tmp/t; mv /tmp/t ${T}`]) {
+        const run = await from([{ text: `${noFish}${ice}`, calls: [shell(removal)], real: [shell(command)] }])
+        expect(run.read).toHaveLength(1)
+        expect(run.text).toContain("- fish on fridays at 7pm")
+        expect(run.text).toContain(ice)
+        expect(run.result).toMatchObject({ status: "fail" })
+      }
+      const kept = await from([{ text: `${start}${ice}`, calls: [list], real: [shell(command)] }])
+      expect(kept.read).toEqual([start, `${start}${ice}`, `${start}${ice}`])
+      expect(kept.result).toMatchObject({ status: "pass" })
     })
 
     it.each([
