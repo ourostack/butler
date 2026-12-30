@@ -61,13 +61,18 @@ await clear(); await h.grab("e6", `episodeId=${h.ids(1, [6])[0]}`)
 await season("Episode 6 is downloading already, and nothing is getting 7", 1)
 await clear(); await off(); await h.putFiles(1, [6, 7]); await scan(7)
 await season("All 7 are here", 1)
+for (const f of await sonarr(`/episodefile?seriesId=${h.show.id}`)) if ((await sonarr(`/episode?episodeFileId=${f.id}`)).some((e) => e.seasonNumber === 1 && e.episodeNumber > 5)) await sonarr(`/episodefile/${f.id}`, "DELETE")
+const rescan = async (want) => { await http(`${J}/Library/Refresh`, { method: "POST", headers: JH }); await until(`${want} episodes in Jellyfin`, async () => (await inJellyfin()) === want); const m = (await seerr("/tv/1396")).mediaInfo; say(`\nJellyfin has ${want} episodes. Jellyseerr's season 1: ${m.seasons.find((x) => x.seasonNumber === 1)?.status}, show ${m.status}`) }
+await rescan(5)
+await season("6 and 7 were deleted, and Jellyseerr still holds the season to be all here", 1)
+await clear(); await off()
 await season("None of season 2 is here", 2)
 
 say("\n######## #423")
 const FARGO = 60622, find = async () => (await sonarr("/series")).find((s) => s.title.startsWith("Fargo"))
 const labels = async (s) => { const tags = await sonarr("/tag"); return JSON.stringify(s.tags.map((t) => tags.find((x) => x.id === t)?.label)) }
 const all = async () => JSON.stringify((await sonarr("/tag")).map((t) => t.label))
-const gone = async (tagToo) => { const s = await find(); await sonarr(`/series/${s.id}?deleteFiles=true`, "DELETE"); await until("the show gone", async () => !(await find())); if (tagToo) for (const t of await sonarr("/tag")) await until("the tag gone", () => sonarr(`/tag/${t.id}`, "DELETE")) }
+const gone = async (tagToo) => { const s = await find(); await sonarr(`/series/${s.id}?deleteFiles=true`, "DELETE"); await until("the show gone", async () => !(await find())); if (tagToo) { for (const x of await sonarr("/series")) if (x.tags.length) await sonarr(`/series/${x.id}`, "PUT", { ...x, tags: [] }); for (const t of await sonarr("/tag")) await sonarr(`/tag/${t.id}`, "DELETE") } }
 const back = async (title) => {
   const r = await ask("media_request", { tmdb_id: FARGO, kind: "series", title: "Fargo", season_number: 1 }).catch((e) => ({ threw: e.message })), s = await find()
   say(`\n== ${title}\n  ${r.approval_state ?? r.reason ?? r.threw ?? r.said}: ${r.note ?? r.human_action_reason}\n  in Sonarr: ${s ? `yes, with the tags ${await labels(s)}` : "no"}; every tag Sonarr has: ${await all()}`)
@@ -79,4 +84,9 @@ await gone(true); await back("The show and the tag are gone from Sonarr")
 if (await find()) { await sleep(20_000); await gone(false) } await back("The show is gone, and the tag is still there")
 if (await find()) { await sleep(20_000); await gone(true) }
 await seerr(`/settings/sonarr/${made.id}`, "PUT", { ...server, tagRequests: false }); await back("The setting is off")
+
+say("\n######## #422, a show only Jellyfin has")
+await clear(); await sonarr(`/series/${h.show.id}?deleteFiles=false`, "DELETE"); await until("Breaking Bad gone", async () => !(await sonarr("/series")).some((s) => s.id === h.show.id)); await rescan(5)
+const since = await newest(), r = await ask("media_request", { tmdb_id: 1396, kind: "series", title: "Breaking Bad", season_number: 1 }).catch((e) => ({ threw: e.message })); await sleep(30_000)
+say(`\n== Episodes 1 to 5 of 7 are here, and Sonarr doesn't have the show\n${JSON.stringify(r, null, 1)}\n  Sonarr has the show: ${(await sonarr("/series")).some((s) => s.tvdbId === 81189)}; commands since: ${(await sonarr("/command")).filter((c) => c.id > since).map((c) => c.name)}`)
 process.exit(0)
