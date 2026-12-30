@@ -93,9 +93,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   // Of a setting's field sent twice, SABnzbd takes the last, so that is the one to check. It takes the first value, and every item of a list.
   if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   const section = asked.get("section")
-  // A server's priority is a plain number. A download's is sent as value2.
+  // A server's priority is a plain number. A download's is sent as value2. Sent twice, the last one counts.
   const urgency = mode === "queue" && asked.get("name") === "priority" ? "value2" : "priority"
-  if (section !== "servers" && asked.has(urgency)) asked.set(urgency, numbered(asked.get(urgency)!))
+  if (section !== "servers" && asked.has(urgency)) asked.set(urgency, numbered(asked.getAll(urgency).at(-1)!))
   if ((mode === "config" && asked.get("name") === "set_apikey") || (mode === "set_config" && asked.getAll("section").includes("misc") && asked.getAll("keyword").includes("api_key"))) return no("Nothing was changed. That is the key you reach SABnzbd with, so a new one would lock you out. They can change it on SABnzbd's own page, and then the saved one here has to be changed too.")
   if (!section || !["get_config", "set_config", "del_config"].includes(mode)) {
     const answer = await ask(asked)

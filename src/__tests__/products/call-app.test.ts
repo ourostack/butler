@@ -256,10 +256,15 @@ describe("calling a connected app", () => {
       await sab("mode=set_config&section=rss&keyword=Films&filter_action=update&index=1&filter_text=c&priority=high (1)")
       expect(changes().at(-2)!.get("priority")).toBe("1")
       expect((config.rss as Fields[]).find((entry) => entry.name === "Films")!.priority).toBe(-1)
-      await sab("mode=queue&name=priority&value=job&value2=low (-1)")
-      expect(new URL(seen.at(-1)!.url, "http://sab").searchParams.get("value2")).toBe("-1")
-      await sab("mode=queue&name=rename&value=job&value2=low")
-      expect(new URL(seen.at(-1)!.url, "http://sab").searchParams.get("value2")).toBe("low")
+      for (const [question, field, number] of [
+        ["mode=queue&name=priority&value=job&value2=low (-1)", "value2", "-1"],
+        ["mode=queue&name=priority&value=job&value2=-1&value2=high (1)", "value2", "1"],
+        ["mode=addurl&name=https://a.example/n&priority=0&priority=high", "priority", "1"],
+        ["mode=queue&name=rename&value=job&value2=low", "value2", "low"],
+      ]) {
+        await sab(question)
+        expect(new URL(seen.at(-1)!.url, "http://sab").searchParams.getAll(field).at(-1)).toBe(number)
+      }
     })
 
     it("takes a question however it's written", async () => {
