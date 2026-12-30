@@ -2116,11 +2116,30 @@ describe("media MCP: playing what is on the shelf", () => {
           "Copper Lane - Complete in Italian", "Copper Lane - Italian 4k", "Copper Lane: English with subtitles", "Copper Lane: everything in 4k", "Copper Lane - The whole thing in 4k", "Copper Lane-Italian", "Copper Lane - Dubbed", "Copper Lane - English Audio",
           "Copper Lane - The Original", "Copper Lane - Uncut 4k", "Copper Lane - Anniversary Edition", "Copper Lane - the Christmas special", "Copper Lane - with the garden", "copper lane - my wife wants it", "tonight - copper lane 4k"])("takes %s for the show, not a spin-off", (query) => finds(query, "Copper Lane"))
 
-        it.each(["copper lane-red moon", "copper lane - red moon", "copper lane - red moon 4k", "copper lane - red moon s01e01", "Copper Lane - Red Moon first season", "Copper Lane - Red Moon seasons 1 and 2", "Copper Lane - Red Moon pilot", "Copper Lane - Red Moon Christmas special",
-          "Copper Lane - Red Moon tv show", "Copper Lane - Red Moon S01E01 1080p WEB-DL", "Copper Lane -Red Moon", "Copper Lane- Red Moon", "Copper Lane:Red Moon", "watch copper lane - red moon in Italian"])("takes %s for a spin-off, here or not", async (query) => {
+        it.each(["copper lane: red moon", "copper lane: red moon season 1", "Copper Lane - Red Moon first season", "Copper Lane - Red Moon seasons 1 and 2", "Copper Lane - Red Moon pilot", "Copper Lane - Red Moon Christmas special",
+          "Copper Lane - Red Moon tv show", "Copper Lane - Red Moon S01E01 1080p WEB-DL", "Copper Lane -Red Moon", "Copper Lane- Red Moon", "Copper Lane:Red Moon", "watch copper lane - Red Moon in Italian"])("takes %s for a spin-off, here or not", async (query) => {
           await findsNothing(query, "Copper Lane")
           shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane: Red Moon", 2)]
           expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title: "Copper Lane: Red Moon" })])
+        })
+
+        // Asking about a show that's here costs less than hiding it, so in small letters only a colon makes a name of what follows.
+        it.each(["tonight", "tonight please", "asap", "living room", "on netflix", "no subtitles", "italian subs", "ideally in 4k", "police drama", "the bbc drama", "both seasons", "part 2", "christmas", "dad's favourite", "reunion", "red moon", "Tonight please", "Living room please", "French subtitles", "Both seasons"]
+          .map((after) => `Copper Lane - ${after}`).concat("Copper Lane-thanks", "copper lane \u2014 thanks!", "Copper Lane-style shows", "quick one - copper lane tonight", "for mum - copper lane tonight", "Hey - Watch Copper Lane 4k"))("asks about the show in %s", (query) => finds(query, "Copper Lane"))
+        it.each(["no way home", "the way back", "made for love", "still here", "it begins", "home"])("takes copper lane: %s for a spin-off", (after) => findsNothing(`copper lane: ${after}`, "Copper Lane"))
+
+        it.each([["please watch Copper Lane", "Copper Lane", "Watch Copper Lane"], ["can we watch copper lane 4k", "Copper Lane", "Watch Copper Lane"], ["let's watch Copper Lane season 1", "Copper Lane", "Watch Copper Lane"], ["can you play dirty", "Dirty", "Play Dirty"]])("takes the request off %s", async (query, title, other) => {
+          shows = [show(1, title, 2), show(2, other, 2)]; seerrNeedsWords = true
+          expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title })])
+          alsoFound = [known(other)]
+          await finds(query, title)
+        })
+        it.each(["first and second season of Ekl", "first and second season of Elk in 4k", "the first and second episode of Ekl season 1", "Ekl season 1 2", "watch Ekl season 1 - 2"])("doesn't answer about one season or episode in %s", async (query) => {
+          expect(await finds(query, "Elk")).toMatch(/as a whole/u)
+        })
+        it.each(["Copper Lane 4k remux Dolby Vision", "Copper Lane 4k WEB-DL Dolby Vision", "Copper Lane 4k remux in Italian"])("knows the longer title in %s", async (query) => {
+          alsoFound = [known("Copper Lane")]
+          await findsNothing(query, "Copper")
         })
 
         it.each([["class reunion", "Glass"], ["Class Reunion 4k", "Glass"], ["Madea's Family Reunion", "Madea"], ["Bob's Burgers Christmas special of 2019", "Bob"], ["last week's special of 2019", "Weak"], ["Elm on Blu-ray", "Elk"], ["my Dune HDR", "June"], ["watch spider-man season 1", "Spider"]])("doesn't take %s for %s", findsNothing)
