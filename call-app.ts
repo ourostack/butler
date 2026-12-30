@@ -29,8 +29,8 @@ const LISTS = ["sort_type", "sort_cats"]
 const SHARED = ["cat", "pp", "script", "priority"]
 const PRIORITIES = new Map([["-100", "default"], ["-2", "paused"], ["-1", "low"], ["0", "normal"], ["1", "high"], ["2", "force"]])
 const meant = (number: string) => `${PRIORITIES.get(number)} (${number})`
-/** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. */
-const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send the word or the number.`
+/** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. Without the last sentence he set 0 when they asked for default. */
+const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send the word or the number. To put one back to default, send priority=default: normal is a priority of its own, so it is not the same, even where default comes to normal.`
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
@@ -61,8 +61,10 @@ function readable(value: unknown, section: string, categories: Entry[]): unknown
     const name = String(filter[0]).trim().toLowerCase()
     return isOwn(entry.priority) || ["", "*", "default"].includes(name) ? ofFeed : category(name) ? [ofCategory(name)] : ofAny
   }
-  // Only these two types add downloads; the others keep them out.
-  const adding = Object.entries(entry).flatMap(([field, inner]) => isFilter(field, inner) && ["A", "S"].includes(String(inner[3])) && String(inner[6]) !== "0" ? [inner] : [])
+  // Only these two types add downloads; the others keep them out. The first that fits a download decides, so none after one that accepts everything counts.
+  const accepting = Object.entries(entry).flatMap(([field, inner]) => isFilter(field, inner) && ["A", "S"].includes(String(inner[3])) && String(inner[6]) !== "0" ? [inner] : [])
+  const all = accepting.findIndex((filter) => filter[3] === "A" && /^(?:\**|re:\s*(?:\.\*)?)$/iu.test(String(filter[4]).trim()))
+  const adding = all < 0 ? accepting : accepting.slice(0, all + 1)
   const ofDownloads = adding.length ? adding.flatMap((filter) => isOwn(filter[5]) ? [filter[5]] : ofFilter(filter)) : ofFeed
   const worded = (priority: unknown, inherited: unknown[]) => {
     if (!PRIORITIES.has(String(priority))) return priority
@@ -72,14 +74,14 @@ function readable(value: unknown, section: string, categories: Entry[]): unknown
   }
   return withoutSecrets(Object.fromEntries(Object.entries(entry).map(([field, inner]) => [field,
     field === "priority" ? worded(inner, section === "rss" ? ofDownloads : [ofCategory(entry.name)])
-      : isFilter(field, inner) ? inner.map((item, at) => at === 5 ? worded(item, ofFilter(inner)) : item)
+      : isFilter(field, inner) ? inner.map((item, at) => at === 5 ? worded(["", "None"].includes(String(item)) ? "-100" : item, ofFilter(inner)) : item)
         : inner])))
 }
 
-/** The number SABnzbd takes for a priority, however he writes it: "-1", "low", "low (-1)", or default with what it comes to. */
+/** The number SABnzbd takes for a priority, however he writes it: "-1", "low", "low (-1)", default with what it comes to, or the None it saves for a filter without one. */
 const numbered = (priority: string): string => {
   const plain = priority.trim().toLowerCase()
-  return /^default\b/u.test(plain) ? "-100" : [...PRIORITIES.keys()].find((number) => [number, PRIORITIES.get(number), meant(number)].includes(plain)) ?? priority
+  return /^(?:default\b|none$)/u.test(plain) ? "-100" : [...PRIORITIES.keys()].find((number) => [number, PRIORITIES.get(number), meant(number)].includes(plain)) ?? priority
 }
 
 /** What a change did, as SABnzbd reads now: each field asked for, and any other that changed with it. */

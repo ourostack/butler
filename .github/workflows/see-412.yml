@@ -11,38 +11,32 @@ jobs:
       max-parallel: 10
       matrix:
         include:
-          - { q: A, v: "fix", take: 1 }
-          - { q: A, v: "fix", take: 2 }
-          - { q: A, v: "fix", take: 3 }
-          - { q: A, v: "fix", take: 4 }
-          - { q: A, v: "fix", take: 5 }
-          - { q: A, v: "fix", take: 6 }
-          - { q: B, v: "fix", take: 1 }
-          - { q: B, v: "fix", take: 2 }
-          - { q: B, v: "fix", take: 3 }
-          - { q: B, v: "fix", take: 4 }
-          - { q: C, v: "fix", take: 1 }
-          - { q: C, v: "fix", take: 2 }
-          - { q: C, v: "fix", take: 3 }
-          - { q: C, v: "fix", take: 4 }
-          - { q: C, v: "fix", take: 5 }
-          - { q: D, v: "fix", take: 1 }
-          - { q: D, v: "fix", take: 2 }
-          - { q: D, v: "fix", take: 3 }
-          - { q: D, v: "fix", take: 4 }
-          - { q: D, v: "fix", take: 5 }
+          - { q: U, v: "fix", take: 1 }
+          - { q: U, v: "fix", take: 2 }
+          - { q: U, v: "fix", take: 3 }
+          - { q: U, v: "fix", take: 4 }
+          - { q: U, v: "fix", take: 5 }
+          - { q: U, v: "fix", take: 6 }
+          - { q: U, v: "224", take: 1 }
+          - { q: U, v: "224", take: 2 }
+          - { q: U, v: "224", take: 3 }
+          - { q: V, v: "fix", take: 1 }
+          - { q: V, v: "fix", take: 2 }
+          - { q: V, v: "fix", take: 3 }
           - { q: E, v: "fix", take: 1 }
           - { q: E, v: "fix", take: 2 }
           - { q: L, v: "fix", take: 1 }
           - { q: L, v: "fix", take: 2 }
-          - { q: U, v: "fix", take: 1 }
-          - { q: U, v: "fix", take: 2 }
-          - { q: V, v: "fix", take: 1 }
-          - { q: V, v: "fix", take: 2 }
-          - { q: E, v: "224", take: 1 }
-          - { q: E, v: "224", take: 2 }
-          - { q: V, v: "224", take: 1 }
-          - { q: V, v: "224", take: 2 }
+          - { q: A, v: "fix", take: 1 }
+          - { q: A, v: "fix", take: 2 }
+          - { q: A, v: "fix", take: 3 }
+          - { q: B, v: "fix", take: 1 }
+          - { q: B, v: "fix", take: 2 }
+          - { q: C, v: "fix", take: 1 }
+          - { q: C, v: "fix", take: 2 }
+          - { q: D, v: "fix", take: 1 }
+          - { q: D, v: "fix", take: 2 }
+          - { q: D, v: "fix", take: 3 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -58,7 +52,7 @@ jobs:
             printf 'FROM ghcr.io/ourostack/butler:0.2.0-alpha.224\nUSER root\nRUN test -f /opt/ouro/dist/products/call-app.js && test -f /opt/ouro/dist/products/butler-apps.js\nCOPY --chmod=0644 call-app.js butler-apps.js /opt/ouro/dist/products/\n' > /tmp/b/Dockerfile
             docker build -q -t $I /tmp/b
           fi
-          docker run --rm --entrypoint sh $I -c 'grep -c "compare by what default comes to" /opt/ouro/dist/products/call-app.js; grep -c "which are not feeds" /opt/ouro/dist/products/butler-apps.js' || true
+          docker run --rm --entrypoint sh $I -c 'grep -c "send priority=default" /opt/ouro/dist/products/call-app.js; grep -c "which are not feeds" /opt/ouro/dist/products/butler-apps.js' || true
           { docker image inspect --format 'digest: {{.Id}} {{.RepoDigests}}' $I; docker run --rm --entrypoint sh $I -c 'grep -m1 "\"version\"" /opt/ouro/package.json'; } | tee /srv/see/out/which-copy.txt
           see383/up.sh sonarr radarr sab unmanic
           node see383/unmanic.mjs
