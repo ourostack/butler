@@ -1515,6 +1515,23 @@ describe("media MCP: playing what is on the shelf", () => {
         expect((await play({ title: "Spiderman" })).candidates.map((c: any) => c.title).sort()).toEqual(films.map((f) => f.title).sort())
       })
 
+      it.each(["2019-2021", "2019\u20132021", "2019 - 2021", "2019\u2013", "(2019-2021)"])("Paper Lantern %s is the show and the years it ran", async (years) => {
+        const title = `Paper Lantern ${years}`
+        films = []; requests = [{ ...asked(1, "Paper Lantern", "tv"), releaseDate: "2019-01-01" }]
+        shows = [show(1, "Paper Lantern", 2, { year: 2019 })]
+        expect(await play({ title })).toMatchObject({ playable: true, title: "Paper Lantern" })
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true })
+        expect(await mod.mediaDiagnoseAndFix({ title, action: "report_only" })).toMatchObject({ result: "reported" })
+        shows = [show(1, "Paper Lantern", 0, { year: 2019 })]
+        expect((await play({ title })).candidates).toBeUndefined()
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: true })
+      })
+
+      it("lists a show without a TMDB number once beside another also called that", async () => {
+        shows = [{ ...show(1, "Spider-Man: Bay", 2, called("Spiderman")), tmdbId: 0 }, show(2, "Spider-Man: Dew", 2, called("Spiderman"))]; films = []; requests = [asked(1, "Spider-Man: Bay", "tv")]
+        expect((await play({ title: "Spiderman" })).candidates.map((c: any) => c.title).sort()).toEqual(["Spider-Man: Bay", "Spider-Man: Dew"])
+      })
+
       it("lists a show without a TMDB number once", async () => {
         shows = [{ ...show(1, "Slatecove", 2), tmdbId: 0 }]; films = []; requests = [asked(9, "Slate Cove Pilot")]
         const plays = await play({ title: "Slate Cove" }), status = await mod.mediaRequestStatus({ title: "Slate Cove" })

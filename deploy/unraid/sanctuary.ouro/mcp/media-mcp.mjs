@@ -1801,7 +1801,10 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     }
     // Its search goes by names we can't see, and by single words: "Mos Harbour" finds Harbour 2049. So a hit whose own names
     // don't fit is only offered when the libraries have something closer, and is said to differ when they have nothing closer.
-    const readings = [a.title, ...allShorter(a.title).map((x) => x.title)]
+    // "Paper Lantern 2019-2021" is Paper Lantern and the years it ran.
+    const ran = YEARS_RUN_AFTER.test(a.title) ? yearReadings(a.title, a.kind).readings : []
+    const shorter = [...ran, ...allShorter(a.title).filter((x) => !ran.some((y) => y.title === x.title))]
+    const readings = [a.title, ...shorter.map((x) => x.title)]
     const fits = (r) => {
       const names = [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)
       return !names.length || names.some((n) => readings.some((t) => matchKind(t, n) || unspaced(t) === unspaced(n) || inWholeWords(t, n)))
@@ -1843,7 +1846,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     // How well a title has the words they gave: by its whole name, by whole words of it, or by parts of words. All they said
     // counts before the same without its year or episode, and that year has to fit.
     const NAMED = 3, ALL_OF_IT = 4
-    const howWell = (names, it) => Math.max(0, ...[{ title: a.title }, ...allShorter(a.title)].flatMap((x, i) => names.map((n) => {
+    const howWell = (names, it) => Math.max(0, ...[{ title: a.title }, ...shorter].flatMap((x, i) => names.map((n) => {
       if ((x.episode && it.kind !== "series") || (x.year && it.year && !yearFits(it, x.year))) return 0
       const closer = i === 0 ? ALL_OF_IT : x.year && it.year === x.year ? 0.5 : 0
       if (normalizeTitle(bareTitle(n)) === normalizeTitle(x.title) || (unspaced(n) && unspaced(n) === unspaced(x.title))) return NAMED + closer
@@ -1867,7 +1870,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     // Its search finds a title by its other names and doesn't show them, so a hit whose own names don't fit can be the very title or
     // another one. It's the one when Radarr or Sonarr lists what they said as another name of that title, and of no other here.
     // What they said is also read without a quality or a release's tags, and then a title's own name still comes before another's other name.
-    const said = [{ title: a.title }, ...allShorter(a.title).filter((x) => !x.unsure)]
+    const said = [{ title: a.title }, ...shorter.filter((x) => !x.unsure)]
     const saidAs = (names, it) => names.some((n) => said.some((x) => (!x.episode || it.kind === "series") && (!x.year || yearFits(it, x.year)) && sameName(x.title, n, true)))
     const alsoCalled = async () => (await library()).filter((c) => (!a.kind || c.kind === a.kind) && c.otherTitles && saidAs(c.otherTitles, c))
     // What is here under the whole name they said, however it's spaced: Spider-Man, for "Spiderman". A longer title is never taken for it.
@@ -1925,7 +1928,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
         const i = found?.hasRequest ? passed.findIndex((p) => passed.here.includes(p) && same(pick, p)) : -1
         const [wasHere] = i >= 0 ? passed.splice(i, 1) : []
         passed.here = passed.here.filter((p) => p !== wasHere)
-        if (found?.hasRequest && !passed.some((p) => p.kind === kind && p.tmdb_id === pick.id)) {
+        if (found?.hasRequest && !passed.some((p) => (p.kind === kind && p.tmdb_id === pick.id) || (tracked.service_id && sameTitle(p, { kind, ...tracked })))) {
           passed.push({ ...tracked, kind, title: pick.title ?? pick.name ?? null, tmdb_id: pick.id, ...(unsure && releasedIn(pick) ? { year: releasedIn(pick) } : {}), match: unsure ?? "request" })
           if (unlike) passed.unlike.push(passed.at(-1))
         }
@@ -3003,6 +3006,7 @@ function howNamed(said, title) {
 const YEAR_RUN = "((?:19|20)\\d\\d)(?:\\s*[-\u2013\u2014]\\s*(?:(?:19|20)\\d\\d)?)?"
 const YEARS_IN_BRACKETS = new RegExp(`^(.+?)\\s*[([{\uFF08\uFF3B\uFF5B]\\s*(?:from\\s+)?${YEAR_RUN}(?:\\s+(film|movie))?\\s*[)\\]}\uFF09\uFF3D\uFF5D]$`, "iu")
 const YEARS_AFTER = new RegExp(`^(.+?)(?:\\s+|\\s*/\\s*)${YEAR_RUN}$`, "iu")
+const YEARS_RUN_AFTER = /(?:19|20)\d\d\s*[-\u2013\u2014]\s*(?:(?:19|20)\d\d)?\s*[)\]]*[\s?!.]*$/u
 const YEAR_FIRST = /^(?:the\s+)?((?:19|20)\d\d)\s+(.+)$/iu
 const ONLY_A_KIND = /^(?:the\s+)?(?:films?|movies?|(?:tv\s+)?(?:shows?|series))$/iu // "1923 film" is about 1923, not a title called Film
 
