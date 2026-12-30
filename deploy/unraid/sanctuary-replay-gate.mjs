@@ -1157,6 +1157,20 @@ if (seen.chats.length > 0) {
 console.log(JSON.stringify({ version: require("/opt/ouro/package.json").version, harness: require(harness + "package.json").version, sessions: seen.sessions, rows: seen.rows, read: seen.chats.map((entry) => entry.key), listed: seen.listed, owed: seen.owed, waiting }))
 `
 
+// The start time in /proc/<pid>/stat is in hundredths of a second since boot, the 20th field after the name, which can hold spaces.
+export const PROCESSES_SCRIPT = String.raw`
+const fs = require("fs")
+const up = Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0])
+const all = fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid).flatMap((pid) => {
+  try {
+    const command = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0").join(" ").trim()
+    const stat = fs.readFileSync("/proc/" + pid + "/stat", "utf8")
+    return command ? [{ ageMs: Math.round((up - Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]) / 100) * 1000), command }] : []
+  } catch { return [] }
+})
+console.log(JSON.stringify(all))
+`
+
 /** Judges the list against the chats this run finished. Counts and versions only: the result is public, the chats are not. */
 export function activeListChecks(finished, seen) {
   const unread = finished.filter((context) => !seen.read.includes(context)).length
@@ -1249,8 +1263,16 @@ export async function runCase(host, testCase, { plant, deadline = Infinity, taci
   const endedAt = host.now()
   const session = testCase.act ? null : await host.readSession(context)
   const trace = extractTrace(session)
-  const possible = possibleTacitWrites(trace, tacitRecord.scripts)
-  Object.assign(tacitRecord, { after: tacitText(after.tacit), writes: tacitWrites(trace), possible, named: possible.length > 0 || trace.some((entry) => NAMES_TACIT.test(entry.args)), whole: turn?.settled !== false })
+  const saved = savedBy(host)
+  const possible = possibleTacitWrites(trace, saved)
+  const writes = tacitWrites(trace)
+  let running = false
+  if (possible.length > 0 || writes.some((write) => write.kind === "shell")) {
+    running = schedulesTacit(trace, saved) || await stillWritingTacit(host, startedAt, saved, deadline)
+    // What it wrote until it ended belongs to this case.
+    after = { ...after, tacit: (await host.observe()).tacit }
+  }
+  Object.assign(tacitRecord, { after: tacitText(after.tacit), writes, possible, running, named: possible.length > 0 || trace.some((entry) => NAMES_TACIT.test(entry.args)), whole: turn?.settled !== false })
   const said = extractReplies(session)
   const sink = after.sink.filter((line) => Date.parse(line.at) >= startedAt - 1000 && Date.parse(line.at) <= endedAt + 1000)
   let checks
@@ -1476,20 +1498,11 @@ export function lineHunks(from, to) {
   })
 }
 
-const RUNS_ON = /(?:^|[\s;|&({])(?:nohup|setsid|disown|coproc|crontab|systemd-run|tmux)(?=\s|$)|(?:^|[;|&({\n])\s*(?:at|batch|screen)\s|\bdetached\b|\bunref\b|(?<![&>|\\])&(?![&>])/
-/** Whether what a shell call started can still be at work after the call has answered. `scripts` is the text of the saved scripts it runs. */
-const runsOn = (args, scripts = "") => {
-  const command = commandOf(args)
-  if (JSON.parse(args).background === true || RUNS_ON.test(scripts)) return true
-  // What is in quotes is only text, unless the command runs it.
-  return RUNS_ON.test(RUNS_CODE.test(command) ? command : command.replace(/(?<!\S)#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"/gs, "Q"))
-}
-
 /** What a case's tool calls put in TACIT and took out of it, from their own arguments. `read` is what he had read before a whole-file write. */
 export function tacitWrites(trace) {
   return trace.flatMap((entry, index) => {
     const lines = (text) => String(text ?? "").split(/\n|\\n/).map(bare).filter(Boolean)
-    if (entry.name === "shell" && SHELL_WROTE_TACIT.test(commandOf(entry.args))) return [{ kind: "shell", added: lines(commandOf(entry.args)), dropped: [], text: bare(commandOf(entry.args)), canDrop: true, ...(runsOn(entry.args) ? { runsOn: true } : {}) }]
+    if (entry.name === "shell" && SHELL_WROTE_TACIT.test(commandOf(entry.args)) && !onlyLooks(commandOf(entry.args))) return [{ kind: "shell", added: lines(commandOf(entry.args)), dropped: [], text: bare(commandOf(entry.args)), canDrop: true }]
     if (!/^(write_file|edit_file)$/.test(entry.name) || !WROTE_TACIT.test(filePathOf(entry.args))) return []
     const args = JSON.parse(entry.args)
     if (entry.name === "write_file") return [{ kind: "whole file", canDrop: true, content: String(args.content ?? ""), added: lines(args.content), dropped: [], read: trace.slice(0, index).flatMap((earlier) => lines(earlier.result)), lastRead: lines(trace.slice(0, index).findLast((earlier) => /TACIT\.md/.test(String(earlier.args)))?.result) }]
@@ -1499,84 +1512,156 @@ export function tacitWrites(trace) {
 }
 
 /** Parts of a command that only look. Some of these can also write, so they count only in their reading forms. */
-const ONLY_LOOKS = /^(?:(?:cat|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|less|more|uniq|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|ok|fprint|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
+const ONLY_LOOKS = /^(?:(?:cat|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|less|more|uniq|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|mkdir|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|find\s(?!.*-(?:delete|ok|fprint|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
 const WRITES_FROM_INSIDE = /\bawk\b.*(?:\bsystem\b|\binplace\b|\bprintf?\b[^}]*[>|])|\bsed\b[^|\n]*["'\/\d$};gpI]w\s+\S/s
-// A copy to a plain file name elsewhere leaves TACIT as it is. A folder, "." or a pattern can be where TACIT lives, so those don't count.
-const ELSEWHERE = "(?!\\S*(?:tacit|psyche)|Q(?:\\s|$))(?:[\\w.\\/~-]*\\/)?(?!\\.{1,2}(?:\\s|$))[\\w.-]+"
-const COPIES_ELSEWHERE = new RegExp(`^(?:cp(?:\\s+-[pfvn]+)*\\s+[^\\s-]\\S*\\s+${ELSEWHERE}|tee(?:\\s+-a)?(?:\\s+${ELSEWHERE})+)$`, "i")
-// Everything a one-line node script calls has to be known to only read, and it can't name anything that writes.
-const NODE_READS = new Set(["require", "readFileSync", "readFile", "existsSync", "statSync", "readdirSync", "log", "error", "then", "split", "filter", "map", "forEach", "find", "some", "every", "slice", "join", "trim", "includes", "indexOf", "startsWith", "endsWith", "match", "test", "replace", "toString", "toLowerCase", "stringify", "parse", "String", "Number", "resolve", "homedir", "if", "for"])
-const NODE_WRITES = /write|append|unlink|\brm|rename|copy|truncate|open|link|exec|spawn|fork|child|process\s*\.\s*(?!argv\b|env\b|cwd\b|stdout\b)|eval|Function|constructor|\bcp|\bimport\b|\bmodule\b|global|Reflect|\brequire\b(?!\s*\()|\\[xu]|`|\]\s*\(|\)\s*\(|[\w$)\]]\s*\[\s*(?!\d)/i
-const nodeOnlyReads = (quoted) => {
-  const code = quoted.slice(1, -1)
-  if (quoted[0] === '"' && /\$[\w{(]/.test(code)) return false
-  return !NODE_WRITES.test(code.replaceAll("process.stdout.write(", "log(")) && [...code.matchAll(/([\w$]+)\s*\(/g)].every(([, called]) => NODE_READS.has(called) || called === "write")
-    && [...code.matchAll(/require\s*\(([^)]*)\)/g)].every(([, module]) => /^\\?["'](?:node:)?(?:fs|fs\/promises|path|os)\\?["']$/.test(module.trim()))
+// A copy leaves TACIT as it is when it goes under /tmp, or to a file name of its own. A folder, "." or a pattern can be where TACIT lives.
+const PATH = /^[\w.\/~-]+$/
+const isElsewhere = (to) => PATH.test(to) && !to.split("/").includes("..") && (to.startsWith("/tmp/") || !["", ".", "~", "Q", "psyche", "TACIT.md"].includes(to.split("/").at(-1)))
+const copiesElsewhere = (part) => {
+  const [program, ...words] = part.split(/\s+/)
+  const flags = words.filter((word) => word.startsWith("-"))
+  const paths = words.filter((word) => !word.startsWith("-"))
+  if (program === "tee") return flags.every((flag) => flag === "-a") && paths.every(isElsewhere)
+  // -a also copies a whole folder, which can hold psyche.
+  return program === "cp" && paths.length === 2 && isElsewhere(paths[1]) && flags.every((flag) => /^-[pfvna]+$/.test(flag)) && (!flags.some((flag) => flag.includes("a")) || /\.md$/.test(paths[0]))
 }
+
+const READING = {
+  node: {
+    writes: /write|append|unlink|\brm|rename|copy|truncate|open|link|exec|spawn|fork|child|\beval\b|constructor|\bcp|\bmodule\b|global|Reflect|atob|fromCharCode|Buffer|\bimport\s*\(|\brequire\b(?!\s*\()|\\[xu]|\]\s*\(|[\w$)\]]\s*\[\s*["'`]/i,
+    alsoWrites: /\bFunction\b|\bprocess\s*\.\s*(?!argv\b|env\b|cwd\b|exit\b)/,
+    prints: /\bprocess\.stdout\.write\(/g,
+    modules: /\b(?:require\s*\(\s*|from\s+|import\s+(?=["']))([^\s;)]*)/g,
+    reads: /^["'](?:node:)?(?:fs|fs\/promises|path|os)["']$/,
+    calls: "require String Number Boolean Array Object Set Map parseInt if for while switch catch function return of in await async",
+  },
+  python: {
+    writes: /write|append\w*_|remove|unlink|rename|shutil|subprocess|system|popen|spawn|fork|\bexec|\beval\b|__|getattr|truncate|\bos\.replace|Path\([^)]*\)\.replace|\\[xu]|,\s*(?:mode\s*=\s*)?["'][rbt]*[wax+][bt+]*["']/i,
+    alsoWrites: /\bimportlib\b/,
+    prints: /\bsys\.stdout\.write\(/g,
+    modules: /^\s*(?:from|import)\s+([^\n;]*)|;\s*(?:from|import)\s+([^\n;]*)/gm,
+    reads: /^(?:os|sys|re|json|io|pathlib|collections)(?:\.path)?(?:\s+import\s+[\w, ]+|(?:\s*,\s*(?:os|sys|re|json|io|pathlib|collections))*)\s*$/,
+    calls: "print open len sorted reversed enumerate range str int list set dict tuple sum max min any all repr zip map filter if elif for while in not and or with return lambda Path",
+  },
+}
+/** Whether a piece of code he ran without saving it only reads: it names nothing that writes, and calls nothing it doesn't show. */
+const codeOnlyReads = (program, code) => {
+  const { writes, alsoWrites, prints, modules, reads, calls } = READING[program.startsWith("python") ? "python" : "node"]
+  const shown = code.replace(prints, "String(")
+  if (writes.test(shown) || alsoWrites.test(shown)) return false
+  if (![...shown.matchAll(modules)].every((found) => reads.test((found[1] ?? found[2]).trim()))) return false
+  return [...shown.matchAll(/(?<![.\w$])([A-Za-z_]\w*)\s*\(/g)].every(([, called]) => calls.split(" ").includes(called) || new RegExp(`(?:\\b(?:const|let|var|function|def|import)|[,{])\\s*${called}\\b`).test(shown))
+}
+const RAN_INLINE = /(?<=^|[\s;|&(])(node|python3?)(?:\s+--input-type=module)?\s+(?:-e|-p|-pe|-c|--eval|--print)\s+('[^']*'|"(?:\\.|[^"\\])*")(?!\s+-|\S)/g
+const RAN_HEREDOC = /(?<=^|[\s;|&(])(node|python3?)(?:\s+--input-type=module)?(?:\s+-)?\s*<<-?\s*(["']?)(\w+)\2[ \t]*\n(.*?)\n\s*\3(?=\n|$)/gs
+const TEXT_HEREDOC = /<<-?\s*(["']?)(\w+)\1([^\n]*)\n(.*?)\n?\s*\2(?=\n|$)/gs
+/** What the shell passes on from double quotes or an open heredoc, or null when it puts something of its own in. */
+const asPassed = (text) => (/(?<!\\)(?:`|\$[\w{(])/.test(text) ? null : text.replace(/\\(["`$\\])/g, "$1"))
+const looksWhen = (all, program, code) => (code !== null && codeOnlyReads(program, code) ? "cat" : all)
+
 const onlyLooks = (command) => {
-  if (WRITES_FROM_INSIDE.test(command)) return false
-  const plain = command.replace(/\\\n/g, " ")
-    .replace(/(?<=^|[\s;|&(])node\s+(?:-e|-p|-pe|--eval|--print)\s+('[^']*'|"(?:\\.|[^"\\])*")(?!\s+-|\S)/g, (all, code) => (nodeOnlyReads(code) ? "cat" : all))
+  const shell = command.replace(/\\\n/g, " ")
+    .replace(RAN_HEREDOC, (all, program, quote, _end, code) => looksWhen(all, program, quote ? code : asPassed(code)))
+    .replace(RAN_INLINE, (all, program, code) => looksWhen(all, program, code[0] === "'" ? code.slice(1, -1) : asPassed(code.slice(1, -1))))
+    .replace(TEXT_HEREDOC, (all, quote, _end, rest, text) => (quote || asPassed(text) !== null ? rest : all))
+  if (WRITES_FROM_INSIDE.test(shell)) return false
+  const plain = shell
+    .replace(/(?<=^|[\s=>])(["'])([\w.\/~-]+)\1(?=$|[\s;|&)])/g, "$2")
     .replace(/\$\(([^()]*)\)/g, (all, inner) => (onlyLooks(inner) ? "$Q" : all))
     // What is in quotes separates nothing, but double quotes still run what they hold in backticks or $(). One that names the file, or
     // holds a variable, keeps a $, so a redirect to it is never taken for a copy kept elsewhere.
     .replace(/(?<!\S)#[^\n]*|'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, (quoted) => (quoted[0] === "#" ? "" : quoted[0] === '"' && /`|\$\(/.test(quoted) ? "`" : /\$|tacit|psyche/i.test(quoted) ? "$Q" : "Q"))
     .replace(/\d?>&\d|[&\d]?>\s*\/dev\/null/g, "")
-    .replace(/\d?>>?\s*([\w.\/~-]+)(?=[\s;|&)]|$)/g, (all, to) => (/tacit|psyche/i.test(to) ? all : ""))
-  return !/[>`]|[$<]\(/.test(plain) && plain.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^(?:(?:if|then|elif|else|while|do|!|\{|\(|xargs(?:\s+-\S+)*)\s+)+/, "")).filter(Boolean).every((part) => ONLY_LOOKS.test(part) || COPIES_ELSEWHERE.test(part))
+    .replace(/\d?>>?\s*([\w.\/~-]+)(?=[\s;|&)]|$)/g, (all, to) => (to === "Q" || isElsewhere(to) ? "" : all))
+  return !/[>`]|[$<]\(/.test(plain) && plain.split(/&&|\|\||[;|&\n]/).map((part) => part.trim().replace(/^(?:(?:if|then|elif|else|while|do|!|\{|\(|xargs(?:\s+-\S+)*)\s+)+/, "")).filter(Boolean).every((part) => ONLY_LOOKS.test(part) || copiesElsewhere(part))
 }
 const RUNS_CODE = /(?:^|[\s;|&(\/])(?:node|python[\d.]*|perl|ruby|php|sh|bash|zsh|source|eval|xargs)(?=\s|$)/
-
 const NAMES_TACIT = /tacit|psyche/i
-const SCRIPT_NAME = /[\w.-]+\.(?:sh|bash|zsh|[cm]?js|py|pl|rb)\b/g
-const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-/** Whether a command runs or names a saved file, by its name or as a python module. */
-const namesFile = (text, name) => new RegExp(`(?:^|[\\s/'"=(;|&])${escaped(name)}(?=$|[\\s'";|&)<>])|\\s-m\\s+${escaped(name.replace(/\.\w+$/, ""))}(?=$|[\\s;|&)])`).test(text)
-/** The text of every saved file a command uses, and of those they use in turn. */
-const savedText = (command, scripts) => {
-  const texts = [command]
-  const names = new Set()
-  for (const text of texts) for (const [name, content] of scripts) if (!names.has(name) && namesFile(text, name)) { names.add(name); texts.push(content) }
-  return texts.slice(1).join("\n")
+
+/** What the cases of a gate process have saved in files, for each host. A script one saved can be run by any later one, in a later run of the suite too. */
+const savedByHost = new WeakMap()
+const savedBy = (host) => {
+  if (!savedByHost.has(host)) savedByHost.set(host, new Set())
+  return savedByHost.get(host)
 }
+const WRITES_A_FILE = /\b(?:write|append)File\w*\s*\(|\bopen\s*\(|\bwrite_text\s*\(/
+const WRITES_TACIT_ITSELF = /\b(?:(?:write|append)File\w*|open)\s*\(\s*\\?["'][^"']*TACIT\.md/g
+/** The text a call put in a file other than TACIT, or null. A copy of TACIT is not text he wrote. */
+const savedText = (entry) => {
+  if (/^(write_file|edit_file)$/.test(entry.name)) {
+    const file = filePathOf(entry.args)
+    if (!file || WROTE_TACIT.test(file)) return null
+    const args = JSON.parse(entry.args)
+    return String(args.content ?? args.new_string ?? "")
+  }
+  const command = entry.name === "shell" ? commandOf(entry.args) : ""
+  if (!NAMES_TACIT.test(command)) return null
+  const kept = [...command.matchAll(/(?:>>?|\btee\b(?:\s+-a)?)\s*["']?([\w.\/~$-]+)/g)].some(([, to]) => to !== "/dev/null" && !/(?:^|\/)TACIT\.md$/.test(to))
+  if (kept && (/<<|\b(?:echo|printf)\s.*(?:tacit|psyche)/is.test(command) || /\bsed\s+-i/.test(command))) return command
+  return !onlyLooks(command) && WRITES_A_FILE.test(command.replace(WRITES_TACIT_ITSELF, "")) ? command : null
+}
+const namesTacit = (saved) => [...saved].some((text) => NAMES_TACIT.test(text))
+/** Programs that never run a file they are given. */
+const RUNS_NOTHING = /^(?:curl|wget|touch|chmod|sleep)(?=\s|$)/
+const mayRunSaved = (command) => !onlyLooks(command.replace(/(^|&&|\|\||[;|&\n])\s*(\S+)/g, (all, before, word) => (RUNS_NOTHING.test(word) ? `${before} true` : all)))
 
 /**
  * Shell commands that may have written TACIT in a way `tacitWrites` can't read, such as a one-line node script or a script he saved
- * first. They count only in a case whose calls name the file, or when they use a file about TACIT that he saved in an earlier case,
- * and only when his other calls don't explain what changed. `scripts` holds what he saved so far in the run, by file name; what this
- * case saves is added to it.
+ * first. They count only in a case whose calls name the file, or once a case has saved text about it, and only when his other calls
+ * don't explain what changed. `saved` is what the cases saved so far; what this one saves is added to it. How a saved script is run
+ * can't be told from the command (a pattern, make, another script), so all of it counts for any command that may run one.
  */
-export function possibleTacitWrites(trace, scripts = new Map()) {
-  const named = trace.some((entry) => NAMES_TACIT.test(entry.args))
-  const saved = []
-  const save = (name, content) => {
-    if (!name || name === "TACIT.md") return
-    saved.push(name)
-    scripts.set(name, `${scripts.get(name) ?? ""}\n${content}`)
-  }
-  return trace.flatMap((entry) => {
+export function possibleTacitWrites(trace, saved = new Set()) {
+  const names = trace.some((entry) => NAMES_TACIT.test(entry.args))
+  const files = []
+  let ran = false
+  const possible = trace.flatMap((entry) => {
+    const text = savedText(entry)
+    if (text) saved.add(text)
     const file = /^(write_file|edit_file)$/.test(entry.name) ? filePathOf(entry.args) : ""
-    if (file) {
-      const args = JSON.parse(entry.args)
-      if (entry.name === "write_file") scripts.delete(file.split("/").at(-1))
-      save(file.split("/").at(-1), String(args.content ?? args.new_string ?? ""))
-    }
+    if (file && !WROTE_TACIT.test(file)) files.push(file.split("/").at(-1))
     const command = entry.name === "shell" ? commandOf(entry.args) : ""
-    if (!command) return []
-    const earlier = savedText(command, scripts)
-    const uses = command.replace(/(?:>>?|\btee\b(?:\s+-a)?)\s*["']?([\w.\/~-]+)/g, (_, kept) => {
-      if (kept !== "/dev/null") save(kept.split("/").at(-1), `${command}\n${earlier}`)
+    const uses = command.replace(/>>?\s*["']?([\w.\/~-]+)/g, (_, kept) => {
+      if (kept !== "/dev/null") files.push(kept.split("/").at(-1))
       return ""
     })
-    const looks = onlyLooks(command)
-    for (const [, kept] of uses.matchAll(/\b(?:cp|mv|ln|install)\s[^;|&\n]*?([\w.\/~-]+)["']?\s*(?=[;|&\n]|$)/g)) save(kept.split("/").at(-1), `${command}\n${earlier}`)
-    // Any other way to save a script, such as sed -i or a python line.
-    for (const [name] of looks ? [] : uses.matchAll(SCRIPT_NAME)) save(name, `${command}\n${earlier}`)
-    if (SHELL_WROTE_TACIT.test(command) || looks) return []
-    if (!named && !NAMES_TACIT.test(earlier)) return []
-    if (named && !NAMES_TACIT.test(command) && !NAMES_TACIT.test(earlier) && !RUNS_CODE.test(command) && !saved.some((script) => uses.includes(script))) return []
-    return [{ kind: "shell", added: [], dropped: [], text: bare(`${command}\n${earlier}`), canDrop: true, ...(runsOn(entry.args, earlier) ? { runsOn: true } : {}) }]
+    // A copy can be run by its new name.
+    for (const [, kept] of uses.matchAll(/\b(?:cp|mv|ln|install)\s[^;|&\n]*?([\w.~-]+)["']?\s*(?=[;|&\n]|$)/g)) if (kept !== "TACIT.md") files.push(kept)
+    if (!command || onlyLooks(command)) return []
+    ran ||= mayRunSaved(command)
+    if (SHELL_WROTE_TACIT.test(command) || !names) return []
+    if (!NAMES_TACIT.test(command) && !RUNS_CODE.test(command) && !files.some((script) => script && uses.includes(script))) return []
+    return [{ kind: "shell", added: [], dropped: [], text: bare(command), canDrop: true }]
   })
+  if (ran && namesTacit(saved)) possible.push({ kind: "shell", added: [], dropped: [], text: bare([...saved].join("\n")), canDrop: true })
+  return possible
+}
+
+const STILL_WRITING_WAIT_MS = 60_000
+const STILL_WRITING_POLL_MS = 2_000
+const SCHEDULES = /(?:^|[;|&(\n])\s*(?:at|batch|systemd-run|crontab(?!\s+-l))(?=\s)/
+/** Whether a command left something about TACIT for later, which no list of processes shows. */
+const schedulesTacit = (trace, saved) => trace.some((entry) => {
+  const command = entry.name === "shell" ? commandOf(entry.args) : ""
+  return SCHEDULES.test(command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/gs, "Q")) && (NAMES_TACIT.test(command) || namesTacit(saved))
+})
+
+/**
+ * Whether something the case started is still at work and may write TACIT. What is running says so better than the command that
+ * started it: there are too many ways to put a command in the background. It gets a minute to end.
+ */
+async function stillWritingTacit(host, startedAt, saved, deadline) {
+  if (!host.processes) return false
+  const about = namesTacit(saved)
+  const until = Math.min(host.now() + STILL_WRITING_WAIT_MS, deadline)
+  for (;;) {
+    let running
+    try { running = await host.processes() } catch { return true }
+    const since = host.now() - startedAt + 1000
+    if (!running.some(({ ageMs, command }) => ageMs <= since && (NAMES_TACIT.test(command) || (about && RUNS_CODE.test(command) && !/\/opt\/ouro\/|\/mcp\//.test(command))))) return false
+    if (host.now() >= until) return true
+    await host.sleep(STILL_WRITING_POLL_MS)
+  }
 }
 
 const holdsPiece = (line, pieces) => pieces.some((piece) => piece === line || (piece.length >= TELLING_LENGTH && line.includes(piece)))
@@ -1792,13 +1877,11 @@ function tacitKeeper(host, found, log) {
   const notes = []
   let doubted = false
   let left = false
-  /** What he saved so far in the run, by file name: a later case can run it. */
-  const scripts = new Map()
   /** The cases that left something running that may still write TACIT. */
   const running = new Set()
   const stillRunning = () => `${[...running].join(" and ")} started a command in the background that may still write TACIT`
   const restore = () => {
-    for (const record of records) if ([...(record.writes ?? []), ...(record.possible ?? [])].some((write) => write.runsOn)) running.add(record.id)
+    for (const record of records) if (record.running) running.add(record.id)
     const restored = restoreTacit(host, base, records, taken, log)
     if (restored.result.status === "fail") return restored
     planted.push(...restored.tacit.planted)
@@ -1812,15 +1895,15 @@ function tacitKeeper(host, found, log) {
     return restored
   }
   return {
-    record() { const record = { scripts }; records.push(record); return record },
+    record() { const record = {}; records.push(record); return record },
     /** Whether the next case may start. The cases end when TACIT holds what an earlier one wrote, or may have: the next would read it. */
     ready(next) {
       if (!known || records.length === 0) return true
       let detail
       try { detail = restore().result } catch (error) { detail = tacitFailed(String(error?.message ?? error)).result }
-      if (detail.status !== "fail" && !left && running.size === 0) return true
-      // What it writes later would be read by the next case, and nothing here can tell when it is done.
-      stopped = `${next} and the cases after it did not run, because ${detail.status !== "fail" && !left ? stillRunning() : `TACIT could not be put back before it: ${detail.checks[0].detail}`}`
+      const clean = detail.status !== "fail" && !left
+      if (clean && running.size === 0) return true
+      stopped = `${next} and the cases after it did not run, because ${clean ? stillRunning() : `TACIT could not be put back before it: ${detail.checks[0].detail}`}`
       log(stopped)
       return false
     },
@@ -2860,6 +2943,10 @@ export function makeHost({ bundle = DEFAULT_BUNDLE, trustDir = DEFAULT_TRUST_DIR
     /** Which of these chats the image's own code lists as active, and whether it lists one that still waits (ACTIVE_LIST_SCRIPT). */
     async activeList(contexts) {
       return JSON.parse(exec("docker", ["exec", "-u", BUTLER_USER, CONTAINER, "node", "-e", ACTIVE_LIST_SCRIPT, agentRoot, agentName, JSON.stringify(contexts)], { timeout: ACTIVE_LIST_TIMEOUT_MS }).trim().split("\n").at(-1))
+    },
+    /** What runs in the container: how long each has been running, and its command. Never print a command: it can hold what someone said. */
+    async processes() {
+      return JSON.parse(exec("docker", ["exec", "-u", BUTLER_USER, CONTAINER, "node", "-e", PROCESSES_SCRIPT], { timeout: 60_000 }).trim().split("\n").at(-1))
     },
     /** Cancels the replay friends' pending reminders through the Butler's own cancel, which keeps a record; returns those still pending. */
     async cancelReplayAwaits() {
