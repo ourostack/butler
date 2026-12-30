@@ -343,7 +343,7 @@ describe("runHouseSweep queue findings", () => {
     })
     it("says how often the copy was fetched, and never cuts off the question", async () => {
       record({ fetched: 2 })
-      expect((await found())!.summary).toBe("The Kite Show S02E03: the only right copy was fetched twice before and never got onto the shelf, The.Kite.Show.S02E03.1080p-MADEUP (6 seeders). Want me to try it again?")
+      expect((await found())!.summary).toBe("The Kite Show S02E03: the only right copy was fetched twice before and isn't on the shelf, The.Kite.Show.S02E03.1080p-MADEUP (6 seeders). Want me to try it again?")
       record({ fetched: 1 })
       expect((await found())!.summary).toContain("was fetched once before")
       record({ fetched: 13, seeders: 12345, episode_ids: [40, 41] })
@@ -502,18 +502,35 @@ describe("runHouseSweep queue findings", () => {
   })
   it("says nothing of a missing extra, and leaves extras out of a show's count", async () => {
     const row = (id: number, seasonNumber: number) => ({ id, seriesId: 1, seasonNumber, series: { title: "The Kite Show" }, airDateUtc: iso(-9 * DAY), monitored: true })
-    const history = [{ id: 7, date: iso(-DAY), seriesId: 1, episodeId: 2, sourceTitle: "An extra" }]
-    const extras = await sweep({}, { sonarr: { history, missing: { records: [row(2, 0), row(3, 0)] } } })
+    const extras = await sweep({}, { sonarr: { missing: { records: [row(2, 0), row(3, 0)] } } })
     expect(extras.findings).toEqual([])
     expect(extras.digest_draft).toBe("")
     const one = await sweep({}, { sonarr: { missing: { records: [row(2, 0), row(3, 0), row(4, 1)] } } })
     expect(one.findings.map((f) => f.summary)).toEqual(["The Kite Show: 1 monitored episode missing, the oldest aired 9 days ago"])
   })
-  it("looks for another copy of a stuck extra among the extras", async () => {
-    const stuck = (seasonNumber: number) => ({ id: 1, seriesId: 1, episodeId: 2, seasonNumber, series: { title: "The Kite Show" }, title: "Extra", size: 10, sizeleft: 5, status: "warning", errorMessage: "stalled with no connections" })
-    const fixOf = async (seasonNumber: number) => (await sweep({}, { sonarr: { queue: [stuck(seasonNumber)] } })).findings[0]!.fix
-    expect(await fixOf(0)).toMatchObject({ tool: "media_fill_missing", args: { service_id: 1, season_number: 0 } })
-    expect((await fixOf(1))!.args).toEqual({ service_id: 1 })
+  it("says nothing of an extra whose download failed, even one Sonarr no longer lists as missing", async () => {
+    const failed = (id: number, seasonNumber: number) => ({ id, date: iso(-DAY), seriesId: 1, episodeId: id, sourceTitle: `Copy ${id}`, episode: { seasonNumber } })
+    const answer = fakeFetch({ sonarr: { history: [failed(7, 0), failed(8, 1)] } })
+    const urls: string[] = []
+    const report = await sweep({ fetch: (async (url: string) => { urls.push(url); return answer(url) }) as unknown as typeof fetch })
+    expect(report.findings.map((f) => f.id)).toEqual(["downloads:sonarr:failed:8"])
+    // Sonarr names the season of a failed download only when it is asked to.
+    expect(urls.filter((url) => url.includes("includeEpisode=true"))).toHaveLength(1)
+  })
+  it("never lets a stuck extra start a search for other extras or hide the show's missing episodes", async () => {
+    const stuck = (id: number, seasonNumber: number) => ({ id, seriesId: 1, episodeId: id, downloadId: "AB", seasonNumber, series: { title: "The Kite Show" }, title: "Pack", size: 10, sizeleft: 5, status: "warning", errorMessage: "stalled with no connections" })
+    const missing = { records: [{ id: 4, seriesId: 1, seasonNumber: 1, series: { title: "The Kite Show" }, airDateUtc: iso(-9 * DAY), monitored: true }] }
+    const fixes = async (queue: unknown[], since: number) => {
+      fs.mkdirSync(path.dirname(progressPath(root)), { recursive: true })
+      fs.writeFileSync(progressPath(root), JSON.stringify({ items: { "sonarr:1": { sizeleft: 5, since: iso(since) } } }))
+      return Object.fromEntries((await sweep({}, { sonarr: { queue, missing } })).findings.map((f) => [f.id, f.fix!.args]))
+    }
+    const extra = [stuck(1, 0)]
+    const pack = [stuck(1, 0), stuck(2, 1)]
+    expect(await fixes(extra, -DAY)).toEqual({ "downloads:sonarr:1": { service_id: 1 }, "missing:sonarr:1": { service_id: 1 } })
+    expect(await fixes(extra, -8 * DAY)).toEqual({ "downloads:sonarr:1": { kind: "series", service_id: 1, queue_ids: [1], research: false }, "missing:sonarr:1": { service_id: 1 } })
+    expect(await fixes(pack, -DAY)).toEqual({ "downloads:sonarr:1": { service_id: 1 } })
+    expect(await fixes(pack, -8 * DAY)).toEqual({ "downloads:sonarr:1": { kind: "series", service_id: 1, queue_ids: [1] } })
   })
   it("reports unreadable and credential-less sources without throwing", async () => {
     fs.writeFileSync(path.join(root, "mcp", "media-credentials.json"), JSON.stringify({ sonarr: { url: "http://sonarr", apiKey: "s" } }))

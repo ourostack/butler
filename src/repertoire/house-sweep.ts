@@ -297,7 +297,8 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const queueId = num(item.id)
     if (queueId === null) continue
     const subjectId = subjectOf(service, item)
-    if (subjectId !== null) inFlight.add(subjectId)
+    // An extra on its way says nothing about the show's missing episodes.
+    if (subjectId !== null && item.seasonNumber !== EXTRAS_SEASON) inFlight.add(subjectId)
     const key = `${service}:${queueId}`
     const left = num(item.sizeleft) ?? 0
     const previous = dict(progress[key])
@@ -334,9 +335,11 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       continue
     }
     const id = `downloads:${service}:${firstId}`
+    // Sonarr's new search is for the whole show, so after a stuck extra it would fetch other extras.
+    const extra = rows.every((row) => row.seasonNumber === EXTRAS_SEASON)
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
-    const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
-      : { tool: "media_fill_missing", args: { service_id: subjectId, ...(rows.every((row) => row.seasonNumber === EXTRAS_SEASON) ? { season_number: EXTRAS_SEASON } : {}) }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
+    const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId], ...(extra ? { research: false } : {}) }, note: `blocklists the dead release and ${extra ? "doesn't search again" : "searches again"}; never pass go_ahead${LOOK_AGAIN}` }
+      : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
       summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
@@ -353,7 +356,6 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
 
   // Monitored but missing, and not already on its way. A missing extra is nothing to tell the owner, and media_fill_missing
   // doesn't look for extras either.
-  const extras = new Set(service === "sonarr" ? records(missingPayload).filter((row) => row.seasonNumber === EXTRAS_SEASON).map((row) => num(row.id)) : [])
   const cutoff = nowMs - MISSING_GRACE_DAYS * DAY_MS
   const missingBySubject = new Map<number, { name: string; count: number; oldest: number }>()
   for (const row of records(missingPayload)) {
@@ -384,7 +386,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (eventId === null || !Number.isFinite(when) || nowMs - when > FAILED_HISTORY_DAYS * DAY_MS) continue
     const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
     if (subjectId !== null && inFlight.has(subjectId)) continue
-    if (testDownloads.has(lower(event.downloadId))) continue
+    if (testDownloads.has(lower(event.downloadId)) || dict(event.episode).seasonNumber === EXTRAS_SEASON) continue
     // Another grab came after this one's own, so it was replaced: a stalled download is failed just after its replacement
     // is grabbed, so the failure's own time would not show that. While the replacement sat in the queue the failure was
     // only hidden, and it came back as news once the queue emptied. How the later grab went is what counts, and it has its
@@ -393,7 +395,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     // The same download can be grabbed again after it failed, so its own grab is the last one before the failure; none in
     // the history read here means it is older than all of it.
     const ownGrab = lower(event.downloadId) ? Math.max(0, ...(grabTimes.get(`${lower(event.downloadId)}:${itemId}`) ?? []).filter((at) => at <= when)) : when
-    if (itemId !== null && ((lastGrab.get(itemId) ?? 0) > ownGrab || extras.has(itemId))) continue
+    if (itemId !== null && (lastGrab.get(itemId) ?? 0) > ownGrab) continue
     // The owner's choice for this episode says more than "a download failed", and that line's fix has already run.
     if (service === "sonarr" && itemId !== null && chosenEpisodes.has(itemId)) continue
     // A film is searched for once, and only while Radarr still wants it: a search would fetch another copy of one already here.
@@ -451,7 +453,7 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
       const ruledOut = Math.max(...blocklist.filter((row) => row === entry || list(row.episodeIds).some((one) => wanted.some((episode) => episode.id === one))).map((row) => num(row.id) ?? 0))
       const name = clip(text(dict(wanted[0]!.series).title) || "A show", 50)
       const times = choice.fetched === 1 ? "once" : choice.fetched === 2 ? "twice" : `${choice.fetched} times`
-      const line = (copy: string): string => `${name} S${pad(wanted[0]!.seasonNumber)}E${pad(wanted[0]!.episodeNumber)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}: the only right copy ${choice.fetched > 0 ? `was fetched ${times} before and never got onto the shelf` : "is one that was ruled out before"}, ${copy} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`
+      const line = (copy: string): string => `${name} S${pad(wanted[0]!.seasonNumber)}E${pad(wanted[0]!.episodeNumber)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}: the only right copy ${choice.fetched > 0 ? `was fetched ${times} before and isn't on the shelf` : "is one that was ruled out before"}, ${copy} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`
       findings.push({
         id, area: "missing", severity: "warn", next: "owner",
         // The copy's name gives way first, so the question at the end is never cut off.
@@ -799,7 +801,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
         arrGet(service, creds, sonarr ? "/queue?pageSize=1000&includeSeries=true&includeUnknownSeriesItems=true" : "/queue?pageSize=1000&includeMovie=true&includeUnknownMovieItems=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
-        arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
+        arrGet(service, creds, `/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending${sonarr ? "&includeEpisode=true" : ""}`, fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
       ])
       const tests = testDownloadIds(grabsPayload)

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -2533,16 +2533,57 @@ describe("media MCP — media_fill_missing", () => {
         episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id === fourth }))
         expect((await fill()).summary).toContain("didn't bring S02E05, so it isn't tried for it again.")
       })
-      it("isn't asked about again for a file that was rejected, but is fetched when somebody asks", async () => {
+      const audited = (line: Record<string, unknown>) => appendFileSync(process.env.SANCTUARY_MEDIA_AUDIT!, `${JSON.stringify({ at: "2026-08-02T00:00:00Z", ...line })}\n`)
+      it("is a question, not turned down, when the file it brought was lost", async () => {
         grabbedOnce(HASH)
         imported([first], HASH)
+        audited({ action: "reject_file", result: "not_rejected", files: [{ grab: { download_id: HASH } }] })
+        const out = await fill()
+        expect(choices()[191]).toMatchObject([{ fetched: 1, episode_ids: [first] }])
+        expect(out.blocklisted_matches[0].turned_down).toBeUndefined()
+      })
+      it("stays possible for episodes it was never fetched for, or that had another file when it came", async () => {
+        history.push(event("grabbed", first, HASH), event("downloadFolderImported", first, HASH))
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id === first }))
+        const out = await fill()
+        expect(out.copies_without_them).toBeUndefined()
+        expect(choices()[191]).toMatchObject([{ fetched: 0, episode_ids: [second, third, fourth, fifth] }])
+        history = []
+        imported([second], "an earlier copy")
+        grabbedOnce(HASH)
+        imported([first], HASH)
+        expect((await fill()).copies_without_them[0].episodes).toEqual(["S02E03", "S02E04", "S02E05"])
+        expect(choices()[191]).toMatchObject([{ fetched: 1, episode_ids: [second] }])
+      })
+      it("is the only one a yes fetches when another copy was turned down", async () => {
+        const refused = "The Kite Show [Season 2] (2020) [WEB DL 720p]"
+        listing().seeders = 6
+        releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-refused", title: refused, seeders: 255 })
+        blocklist.push({ id: 79, seriesId: 191, sourceTitle: refused })
+        grabbedOnce(HASH)
+        grabbedOnce("b".repeat(40), refused)
+        audited({ action: "turned_down", download_ids: ["b".repeat(40)] })
+        const out = await fill()
+        expect(choices()[191]).toMatchObject([{ blocklist_ids: [77] }])
+        expect(out.next_step).toContain("retry_ids")
+        await fill({ retry_blocklisted: "yes, try it again" })
+        expect(grabs().map((c) => c.body.guid)).toEqual(["g-2020"])
+        expect(blocklist.map((b) => b.id)).toEqual([78, 79])
+      })
+      it("isn't asked about again for a file that was rejected, but is fetched when somebody names it", async () => {
+        grabbedOnce(HASH)
+        imported([first], HASH)
+        audited({ action: "reject_file", files: [{ grab: null }, { grab: { download_id: HASH } }] })
         releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-2020-b" })
         const out = await fill()
         expect(() => choices()).toThrow()
         expect(out.blocklisted_matches).toEqual([{ title: name, seeders: 255, episodes: ["S02E01"], blocklist_ids: [77], fetched_before: 1, turned_down: true }])
         expect(out.summary).toContain("(255 seeders, turned down before) for S02E01")
         expect(out.copies_without_them).toHaveLength(1)
-        await fill({ retry_blocklisted: "yes, that one after all" })
+        await fill({ retry_blocklisted: "yes, that one after all", retry_ids: [5] })
+        expect((await fill({ retry_blocklisted: "yes, get them" })).next_step).toContain("retry_ids")
+        expect(grabs()).toEqual([])
+        await fill({ retry_blocklisted: "yes, that one after all", retry_ids: [77] })
         expect(grabs().map((c) => c.body.episodeIds)).toEqual([[first]])
       })
       it("is still a question when it never got onto the shelf, with how often it was fetched", async () => {
@@ -2579,6 +2620,10 @@ describe("media MCP — media_fill_missing", () => {
         const out = await fill()
         expect(() => choices()).toThrow()
         expect(out.blocklisted_matches[0]).toMatchObject({ turned_down: true })
+        // Somebody asked for it after all and it died again, so it is a question like any other.
+        history.push({ ...event("grabbed", first, HASH), date: "2099-01-01T00:00:00Z" })
+        await mod.mediaFillMissing({ series: "kite show" }, { nowMs: Date.parse("2099-02-01T00:00:00Z") })
+        expect(choices()[191]).toMatchObject([{ blocklist_ids: [77], fetched: 2 }])
       })
       it("isn't asked about, or fetched, while its history can't be read", async () => {
         grabbedOnce(HASH)

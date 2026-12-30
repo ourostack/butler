@@ -4793,10 +4793,12 @@ async function seriesHistory(seriesId, eventType) {
   return (Array.isArray(list) ? list : []).filter((h) => (h.eventType ?? "grabbed") === eventType)
 }
 
-// What came of a blocklisted copy the times it was fetched: how often that was, the episodes it brought, and whether it was
-// turned down. A torrent is known by its hash when the listing carries one, since two can share a name; otherwise by name.
+// What came of a blocklisted copy the times it was fetched for these episodes: how often that was, how many it brought, which
+// it turned out to lack, and whether it stands turned down. A torrent is known by its hash when the listing carries one,
+// since two can share a name; otherwise by name.
 const upper = (id) => String(id ?? "").toUpperCase()
-function pastOf(raw, grabs, imports, turnedDown) {
+const eventTime = (h) => Date.parse(h.date ?? "") || 0
+function pastOf(raw, ids, grabs, imports, turnedDown) {
   const hash = upper(raw.infoHash)
   const same = (h) => (hash && /^[0-9A-F]{40}$/.test(upper(h.downloadId)) ? upper(h.downloadId) === hash : normalizeTitle(h.sourceTitle) === normalizeTitle(raw.title))
   const mine = grabs.filter((h) => h.downloadId && same(h))
@@ -4804,7 +4806,17 @@ function pastOf(raw, grabs, imports, turnedDown) {
   // A pack leaves one row for each episode, so the episode with the most rows says how often it was fetched.
   const times = new Map()
   for (const h of mine) times.set(h.episodeId, (times.get(h.episodeId) ?? 0) + 1)
-  return { fetched: Math.max(0, ...times.values()), brought: new Set(imports.filter((h) => downloads.has(upper(h.downloadId))).map((h) => h.episodeId)), turnedDown: [...downloads].some((id) => turnedDown.has(id)) }
+  const own = imports.filter((h) => downloads.has(upper(h.downloadId)))
+  const brought = new Set(own.map((h) => h.episodeId))
+  const lastImport = Math.max(0, ...own.map(eventTime))
+  // It lacks an episode it was fetched for when others were imported from it and that one wasn't. An episode that already had
+  // another file by then says nothing: Sonarr leaves out a file no better than the one it has.
+  const lacks = ids.filter((id) => brought.size && times.has(id) && !brought.has(id) && !imports.some((h) => h.episodeId === id && eventTime(h) <= lastImport))
+  return {
+    fetched: Math.max(0, ...ids.filter((id) => !lacks.includes(id)).map((id) => times.get(id) ?? 0)), brought: brought.size, lacks,
+    // Fetching it again means somebody asked for it after all, so only a refusal later than its last grab counts.
+    turnedDown: Math.max(0, ...[...downloads].map((id) => turnedDown.get(id) ?? 0)) > Math.max(0, ...mine.map(eventTime)),
+  }
 }
 
 async function runningImportFor(downloadId) {
@@ -5029,30 +5041,30 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // release joins the candidates and its blocklist entry is lifted only once it is actually being
   // grabbed (an unseeded one then waits for peers and is kept); without, it is reported.
   const covers = (id) => [...candidates.values()].some((c) => c.ids.includes(id))
-  // A copy that was imported before without an episode doesn't hold it, so it is neither offered nor fetched for that one.
+  // A copy that was fetched for an episode before and doesn't hold it is neither offered nor fetched for that one.
   const without = []
   const imports = blockedMatches.size ? await attempt("read import history", () => seriesHistory(seriesId, "downloadFolderImported")) : []
   const turnedDown = turnedDownDownloads()
   for (const [guid, b] of blockedMatches) {
     if (!imports) continue
-    b.past = pastOf(b.raw, history, imports, turnedDown)
-    if (!b.past.brought.size) continue
-    const lacks = b.ids.filter((id) => !b.past.brought.has(id))
-    if (lacks.length && !without.some((x) => normalizeTitle(x.title) === normalizeTitle(b.raw.title))) without.push({ title: b.raw.title ?? null, brought: b.past.brought.size, ids: lacks })
-    b.ids = b.ids.filter((id) => b.past.brought.has(id))
-    // What it did bring is gone again because the file was rejected.
-    b.past.turnedDown = true
+    b.past = pastOf(b.raw, b.ids, history, imports, turnedDown)
+    const { brought, lacks } = b.past
+    if (lacks.length && !without.some((x) => normalizeTitle(x.title) === normalizeTitle(b.raw.title))) without.push({ title: b.raw.title ?? null, brought, ids: lacks })
+    b.ids = b.ids.filter((id) => !lacks.includes(id))
     if (!b.ids.length) blockedMatches.delete(guid)
   }
   const blockedOnly = [...blockedMatches.values()].filter((b) => b.ids.some((id) => !covers(id)))
   const ownerRetry = typeof a.retry_blocklisted === "string" ? a.retry_blocklisted.trim() : ""
+  // A yes to one copy is no yes to another that was turned down: that one is taken back only when it is named by its ids.
+  const named = new Set(Array.isArray(a.retry_ids) ? a.retry_ids.map(Number) : [])
+  const mayTakeBack = (b, ids) => (named.size ? ids.some((id) => named.has(id)) : !b.past.turnedDown)
   const blockedLeft = new Map()
   if (blockedOnly.length) {
     const entries = (await attempt("read blocklist", () => itemBlocklist("series", seriesId))) ?? []
     for (const b of blockedOnly) {
       const ids = entries.filter((x) => normalizeTitle(x.sourceTitle) === normalizeTitle(b.raw.title)).map((x) => x.id)
       blockedLeft.set(b.raw.guid, { b, blocklist_ids: ids })
-      if (ownerRetry && ids.length && b.past) {
+      if (ownerRetry && ids.length && b.past && mayTakeBack(b, ids)) {
         cacheRelease(`series:${b.raw.guid}`, { ...releaseRow("series", b.raw), ...(b.over ? { over_size_limit: true } : {}), service_id: seriesId, season_number: null, quality_raw: b.raw.quality ?? null, languages_raw: b.raw.languages ?? null })
         candidates.set(b.raw.guid, { ...b, blocklistIds: ids })
       }
@@ -5201,8 +5213,9 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const blockedHint = !blockedReport.length ? ""
     : ownerRetry ? " The owner's retry could not take the blocklisted release back (see errors and blocklisted_matches)."
     : " The only matching release is on the blocklist; media_fill_missing with retry_blocklisted set to the asker's own words takes it off and grabs it."
+  const turnedDownHint = blockedReport.some((x) => x.turned_down) ? " A copy marked turned_down is taken back only when the asker means that very copy: pass its blocklist_ids as retry_ids as well." : ""
   // The answer comes before the lists: a long series lists hundreds of unmonitored episodes.
-  return { summary, next_step: nextStep + blockedHint, ...base, goal_met: false, in_flight: inFlight, not_found: notFound, actions,
+  return { summary, next_step: nextStep + blockedHint + turnedDownHint, ...base, goal_met: false, in_flight: inFlight, not_found: notFound, actions,
            ...(deferred.size ? { deferred: need.filter((e) => deferred.has(e.id)).map(code) } : {}), ...(unsearched.length ? { unsearched: unsearched.map(code) } : {}),
            searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(cannotHold.length ? { copies_without_them: cannotHold } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
            ...(errors.length ? { errors } : {}), ...(incomplete ? { incomplete: true } : {}), held: passHeld }
@@ -5259,7 +5272,15 @@ const auditLines = () => {
 // Sonarr's record of a download removed on somebody's word, or cleared as a fake, looks like that of one that died, so it is
 // noted here: the daily sweep never asks whether to try such a copy again.
 const noteTurnedDown = (a, tool, rows, entry = {}) => auditChange(a, tool, { action: "turned_down", download_ids: rows.map((r) => r.downloadId).filter(Boolean), ...entry })
-const turnedDownDownloads = () => new Set(auditLines().filter((l) => l?.action === "turned_down").flatMap((l) => l.download_ids ?? []).map(upper))
+// When each download was last turned down: removed or cleared as above, or its file rejected off the shelf.
+function turnedDownDownloads() {
+  const when = new Map()
+  for (const l of auditLines()) {
+    const ids = l?.action === "turned_down" ? l.download_ids : l?.action === "reject_file" && l.result !== "not_rejected" ? l.files?.map((f) => f.grab?.download_id) : []
+    for (const id of ids ?? []) if (id) when.set(upper(id), Math.max(when.get(upper(id)) ?? 0, Date.parse(l.at) || 0))
+  }
+  return when
+}
 const titlesUsing = async (kind, profileId) => (await arrFor(kind)(kind === "series" ? "/series" : "/movie")).filter((t) => t.qualityProfileId === profileId).length
 const OWNER_WORDS_REQUIRED = { result: "owner_words_required", message: "Pass owner_words with the owner's own words asking for this change (a verbatim quote), or leave dry_run true. Nothing was changed." }
 
@@ -6681,7 +6702,8 @@ const TOOL_LIST = [
       series: { type: "string", description: "Series title as the owner said it." },
       service_id: { type: "number", description: "Sonarr series id, when known." },
       season_number: { type: "number", description: "Limit to one season. Omit for the whole series without its extras, which are season 0." },
-      retry_blocklisted: { type: "string", description: "The asker's words asking for the episodes whose only matching release is on the blocklist (reported in blocklisted_matches). Takes those releases off the blocklist and grabs them." },
+      retry_blocklisted: { type: "string", description: "The asker's words asking for the episodes whose only matching release is on the blocklist (reported in blocklisted_matches). Takes those releases off the blocklist and grabs them, except one marked turned_down." },
+      retry_ids: { type: "array", items: { type: "number" }, description: "With retry_blocklisted, when the asker means one copy: its blocklist_ids from blocklisted_matches. Only that copy is taken back. A copy marked turned_down needs this." },
     } },
   },
   {
