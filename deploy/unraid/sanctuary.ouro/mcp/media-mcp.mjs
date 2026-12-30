@@ -2349,9 +2349,12 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     let { ids, unsure } = await idsOfThatName(a, readOnce, byRequest.late)
     const by = (given) => mediaRequestStatus({ ...a, request_id: undefined, tmdb_id: undefined, ...given }, { language, readOnce, titled, requestedOnly })
     let found = await by(ids)
-    if (unsure) {
-      const one = found.found ? found.request : found.reason === "only_in_jellyfin" ? found.library_matches[0] : null
-      if (one && !(await hasOwnRequest(one, byRequest.late))) {
+    const one = found.found ? found.request : found.reason === "only_in_jellyfin" ? found.library_matches[0] : null
+    const own = Boolean(one) && (Boolean(one.id) || await hasOwnRequest(one, byRequest.late))
+    // Jellyseerr's silence about the request given kept the title's own request out of the answer.
+    if (own && !one.id) found = await by({ ...ids, kind: one.kind, tmdb_id: one.tmdb_id })
+    else if (unsure) {
+      if (one && !own) {
         const { kind, title, tmdb_id } = one
         found = { found: false, reason: "which_title", library_matches: found.library_matches ?? [{ kind, title, tmdb_id, match: "exact" }], note: askIfThatOne(one, found.file?.on_shelf || !found.found),
           ...(found.notes ? { notes: found.notes } : {}), diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: "Ask whether that is the one they mean.", human_action_required: false } }
