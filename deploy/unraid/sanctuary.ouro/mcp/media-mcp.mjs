@@ -3386,7 +3386,8 @@ function withoutLabel(said) {
   return word && (year || word === inside) ? { title: year ? `${name} (${year})` : name, year, kind: isKind(word, "movie") ? "movie" : "series" } : null
 }
 
-const namesAnEpisode = (title) => [title, ...allShorter(title).map((x) => x.cut ?? "")].some((words) => typeof episodeIn(words)?.episode === "number" || EPISODE_WORD.test(words))
+const SEASON_WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:season|series)\\.?\\s*${NUMBER}|s\\d{1,2}|${ORDINAL}\\s+(?:season|series))(?![\\p{L}\\p{N}])`, "giu")
+const namesAnEpisode = (title) => [title, ...allShorter(title).map((x) => x.cut ?? "")].some((words) => typeof episodeIn(words)?.episode === "number" || EPISODE_WORD.test(words.replace(SEASON_WORDS, " ")))
 
 /** What the words name once a label or a season comes off them, settled as those words alone would be: "Copper Vale (2019 series)", "Copper Vale (2019) season 1".
  *  The words with it on can be a title too, "Open Season 2", and then that one is offered. */
