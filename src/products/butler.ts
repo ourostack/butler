@@ -1,5 +1,5 @@
 import { notInstalledMessage } from "./butler-not-installed"
-import { appsFile, savedKeys, withApps } from "./butler-apps"
+import { appsFile, callAppToolDefinition, savedKeys, withApps } from "./butler-apps"
 import { withSharedFolders } from "./butler-shared-folders"
 import { butlerPackageRoot, butlerPackageVersion } from "./butler-package"
 import { FIXED_USENET_SYSTEM_FAILSAFE } from "../senses/sanctuary-sab"
@@ -200,8 +200,8 @@ const isShell = (definition: ToolDefinition): boolean => definition.tool.functio
 export function selectButlerTools(input: ProductToolSelectionInput): readonly ToolDefinition[] {
   const itsReach = (shell: ToolDefinition) => withApps(withSharedFolders(shell), appsFile(getAgentRoot(input.context.agentName)))
   // The Butler's own scheduled turns (the daily house-care await) carry no relationship, so they cannot take the owner profile's menu.
-  if (!input.relationshipScoped) return [...(input.channel === "inner" ? houseCareToolDefinitions : []), ...input.core.filter(isShell).map(itsReach)]
-  const menu = relationshipMenu(input, input.context.relationshipAuthorization?.profileId).map((definition) => isShell(definition) ? itsReach(definition) : definition)
+  if (!input.relationshipScoped) return [...(input.channel === "inner" ? houseCareToolDefinitions : []), ...input.core.filter(isShell).flatMap(itsReach)]
+  const menu = relationshipMenu(input, input.context.relationshipAuthorization?.profileId).flatMap((definition) => isShell(definition) ? itsReach(definition) : [definition])
   // Offered only when this turn carries the owner's current, verified request; selectRootHostTool says so.
   const hostTool = input.channel === "telegram" ? selectRootHostTool(input.context, input.providerCapabilities) : undefined
   return hostTool ? [...menu, hostTool] : menu
@@ -245,7 +245,7 @@ export const product: OuroProduct = {
   turnContext: async ({ agentName }) => (await sanctuaryRuntime()).createSanctuaryToolContext(agentName),
   // J3: the house's tools are the Butler's own, and remote and relationship turns get only the menu it gives that relationship.
   tools: {
-    definitions: [rootHostToolDefinition, ...unraidToolDefinitions, stewardPolicyToolDefinition, ...houseCareToolDefinitions],
+    definitions: [rootHostToolDefinition, ...unraidToolDefinitions, stewardPolicyToolDefinition, ...houseCareToolDefinitions, callAppToolDefinition],
     relationshipScoped: true,
     select: selectButlerTools,
     hiddenValues: ({ agentRoot }) => savedKeys(agentRoot),
