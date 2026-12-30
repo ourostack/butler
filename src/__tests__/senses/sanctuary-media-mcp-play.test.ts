@@ -109,7 +109,16 @@ describe("media MCP: playing what is on the shelf", () => {
       })
     })
     const cases = (["works", "fails", "empty"] as const).flatMap((s) => [3002, 1004, 1001].map((n) => [s, n] as const))
-    const fix = (by: object) => mod.mediaDiagnoseAndFix({ ...by, action: "rescan" })
+    // After a change it waits twelve seconds before it looks again.
+    const fix = async (by: object) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      try {
+        let done = false
+        const fixing = mod.mediaDiagnoseAndFix({ ...by, action: "rescan" }).finally(() => { done = true })
+        while (!done) { await vi.advanceTimersByTimeAsync(1000); await new Promise((r) => setImmediate(r)) }
+        return await fixing
+      } finally { vi.useRealTimers() }
+    }
 
     it.each(cases)("says it couldn't be looked up, and never goes by the number before the title (search %s, number %s)", async (how, tmdb_id) => {
       request = 503; search = how
@@ -3460,7 +3469,8 @@ describe("media MCP: playing what is on the shelf", () => {
         for (const requested of ["/tv/5001", "/movie/5001"]) for (const code of [503, 500]) {
           both("/tv/5001", code, requested)
           // A refusal is what it gives for a film's number too, so with no show named there is nothing to tell it by.
-          for (const title of ["Copper Lane S01E02", ...(code === 503 ? ["S01E02", "latest episode"] : [])]) {
+          // A film can have "latest episode" in its name, so for one that was answered for he only asks which they mean.
+          for (const title of ["Copper Lane S01E02", ...(code === 503 ? ["S01E02", ...(requested === "/tv/5001" ? ["latest episode"] : [])] : [])]) {
             for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 5001, title }), await play({ tmdb_id: 5001, title })]) expect(JSON.stringify(answer), `${requested} ${code} ${title}`).toMatch(silence)
           }
           for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 5001, title: "Tin Compass S01E02" }), await play({ tmdb_id: 5001, title: "Tin Compass S01E02" })]) expect(JSON.stringify(answer), `${requested} ${code}`).not.toMatch(silence)
