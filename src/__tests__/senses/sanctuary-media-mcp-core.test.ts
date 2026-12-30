@@ -1623,6 +1623,64 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
       })
 
+      it("takes the title people mean when a number in the name fits several, and asks when none stands out", async () => {
+        const named = (id: number, title: string, voteCount: number, more = {}) => film(id, title, 1980, { voteCount, ...more })
+        const meant: [string, any[], number][] = [
+          ["Heron 2", [named(1, "Heron Two", 0), named(2, "Heron II", 5154)], 2],
+          ["Quay's 11", [named(1, "Quay's 11", 0), named(3, "Quay's 11", 2), named(2, "Quay's Eleven", 13307), named(4, "Quay's Eleven", 440)], 2],
+          ["Two Ferries", [named(1, "Two Ferries", 14), named(2, "2 Ferries", 1855)], 2],
+          ["911", [named(1, "911", 3), named(2, "9-1-1", 2913), named(3, "9-1-1: Far Quay", 1258)], 2],
+          ["9-1-1", [named(1, "911", 3)], 1],
+          ["Lantern 13", [named(1, "Lantern Thirteen", 90), named(2, "Lantern 13", 95)], 2], // letter for letter, and the best known
+          ["Lantern 13", [named(1, "Lantern 13", 2), named(2, "Lantern 13", 900)], 2],
+          ["Heron 451", [named(1, "Heron 4/51", 20)], 1],
+          ["Salt Engine 2", [named(1, "Dark Shock", 83, { originalTitle: "Salt Engine 2" }), named(2, "Salt Engine 2: Long Day", 15449)], 2],
+          ["Salt Engine 2", [named(1, "Dark Shock", 83, { originalTitle: "Salt Engine 2" }), named(2, "Salt Engine: Second Day", 15449)], 1],
+          ["Salt Engine 2", [named(1, "Salt Engine 2", 0), named(2, "Salt Engine 2: Long Day", 15449)], 2],
+          ["Salt Engine 2", [named(1, "Salt Engine 2", 40), named(2, "Salt Engine 2: Long Day", 15449)], 2],
+          ["Salt Engine 2", [named(1, "Salt Engine 2", 0), named(2, "Salt Engine 2: Making Of", 1)], 1],
+          ["Salt Engine 2", [named(1, "Salt Engine 2", 5), named(2, "Salt Engine 2: Making Of", 60)], 1],
+          ["Salt Engine 2", [named(1, "Salt Engine Two", 0), named(2, "Salt Engine 2: Long Day", 900)], 2],
+          ["Salt Engine 2", [named(1, "Dark Shock", 83, { originalTitle: "Salt Engine 2" }), named(2, "Salt Engine 2: Long Day", 900)], 2],
+          ["Quay", [named(1, "Quay", 5), named(2, "Quay (1992)", 40)], 1],
+          ["300", [named(1, "300", 15480), named(2, "300: Far Quay", 7301)], 1],
+          ["Horizon", [named(1, "Horizon", 12), named(2, "Horizon: A Long Tale - Chapter 1", 5000), named(3, "Horizon: A Long Tale - Chapter 2", 90)], 1], // no number was asked for
+          ["8 1/2", [named(1, "8½", 5)], 1],
+          ["8½", [named(1, "8 1/2", 5)], 1],
+          ["10 000", [named(1, "10,000", 5)], 1],
+          ["Sixty Herons", [named(1, "60 Herons", 89), named(2, "60 Herons", 2), named(3, "60 Herons", 0)], 1],
+          ["Magnificent Seven Quays", [named(1, "The Magnificent Seven Quays", 2135), named(2, "The Magnificent Seven Quays", 6723)], 2],
+          ["The Magnificent Seven Quays", [named(1, "The Magnificent Seven Quays", 2135), named(2, "The Magnificent Seven Quays", 6723)], 2],
+        ]
+        for (const [title, list, id] of meant) {
+          answers = { [title]: list }
+          await goes({ title }, id)
+        }
+        const unclear: [string, any[], number[]][] = [
+          ["101 Herons", [named(1, "101 Herons", 3819), named(2, "One Hundred and One Herons", 6899)], [2, 1]],
+          ["Fantastic 4 Quays", [named(1, "Fantastic Four Quays", 6692), named(2, "Fantastic Four Quays", 10456)], [2, 1]],
+          ["Twenty One", [named(1, "Twenty One", 0), named(2, "Twenty-One", 14)], [2, 1]], // too few votes to say
+          ["24/7", [named(1, "247", 5000)], [1]],
+          ["247", [named(1, "24-7", 5000)], [1]],
+          ["7/7", [named(1, "77", 5000)], [1]],
+          ["Salt Engine 2", [named(1, "Dark Shock", 200, { originalTitle: "Salt Engine 2" }), named(2, "Salt Engine 2: Long Day", 1900)], [2, 1]],
+          ["The Fantastic Four", [named(1, "Fantastic Four", 6692), named(2, "Fantastic Four", 10456), named(3, "The Fantastic Four: Long Day", 3000), named(4, "The Fantastic Four", 240)], [2, 1, 4, 3]],
+        ]
+        for (const [title, list, ids] of unclear) {
+          answers = { [title]: list }
+          await asks({ title }, ids)
+        }
+        // A show named with its season can be another show's whole name, and which one is unclear too.
+        answers = { "Tin Compass Season 2": [show(1, "Tin Compass Season Two", 1980, { voteCount: 200 }), show(2, "Tin Compass Season 2", 1980, { voteCount: 50 })], "Tin Compass": [show(3, "Tin Compass", 1980, { voteCount: 900 })] }
+        await asks({ title: "Tin Compass Season 2", season_number: 2 }, [1, 3, 2])
+        // Jellyseerr can refuse the longer words, and the shorter name still fits two shows.
+        answers = { "Tin Compass 7 season 1": 400, "Tin Compass 7": [show(1, "Tin Compass Seven", 1980, { voteCount: 200 }), show(2, "Tin Compass Seven", 1990, { voteCount: 150 })] }
+        await asks({ title: "Tin Compass 7 season 1", season_number: 1 }, [1, 2])
+        // A year settles it.
+        answers = { "Heron 2": [film(1, "Heron Two", 1985, { voteCount: 0 }), film(2, "Heron II", 1979, { voteCount: 5154 })] }
+        await goes({ title: "Heron 2", year: 1985 }, 1)
+      })
+
       it("asks when the year can be part of a longer name that wasn't found", async () => {
         const winter = film(23, "Winter", 1984)
         answers = { Winter: [winter], Born: [film(24, "Born", 1984)] }
