@@ -3229,6 +3229,7 @@ export async function clearFakeReleases(kind, rows) {
     try {
       await arrFor(kind)(`/queue/${r.id}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: false } })
       cleared.push({ title: r.title ?? null, reason })
+      noteTurnedDown({ kind, caller: "fake release check" }, "media_queue", [r])
     } catch (error) {
       stuck.add(key)
       failed.push({ queue_id: r.id ?? null, title: r.title ?? null, reason, error: String(error?.message ?? error).slice(0, 200) })
@@ -3514,9 +3515,10 @@ export async function mediaBlocklistStalled(a) {
       else failed.push({ queue_id: row.id, error: e.message })
     }
   }
+  const noted = goAhead && removed.length ? noteTurnedDown(a, "media_blocklist_stalled", targets.filter((r) => removed.includes(r.id)), { go_ahead: goAhead }) : {}
   const early = a.research === false ? null : await notOutYet(a.kind, serviceId)
   const command = a.research === false || early ? null : await runSearch(a.kind, serviceId)
-  return { result: failed.length ? "partly_removed" : "removed", removed, ...(failed.length ? { failed } : {}), ...(kept.length ? { kept } : {}), ...(goAhead ? { removed_on_go_ahead: goAhead } : {}), command, ...(early ? { not_out_yet: early } : {}),
+  return { ...noted, result: failed.length ? "partly_removed" : "removed", removed, ...(failed.length ? { failed } : {}), ...(kept.length ? { kept } : {}), ...(goAhead ? { removed_on_go_ahead: goAhead } : {}), command, ...(early ? { not_out_yet: early } : {}),
            summary: `Removed and blocklisted ${removed.length} download${removed.length === 1 ? "" : "s"}; monitoring is unchanged. ${command ? "A new search started: check media_queue in a few minutes for the new grab, or none if no release is left." : early ? `No new search was started. ${early.message}` : "No new search was started (research false)."}`,
            queue: queueReport(await itemQueue(a.kind, serviceId), a.kind) }
 }
@@ -4625,7 +4627,7 @@ function observeProgress(downloadId, row, nowMs) {
 const importDone = (row) => (row.sizeleft ?? 0) === 0 || row.status === "completed"
 const importNeeded = (row) => importDone(row) && ["importPending", "importBlocked", "importFailed"].includes(row.trackedDownloadState)
 
-// The owner's open choices per series: { "<seriesId>": [{ at, blocklist_ids, seeders, episode_ids }] }, best seeded first.
+// The owner's open choices per series: { "<seriesId>": [{ at, blocklist_ids, seeders, fetched, episode_ids }] }, best seeded first.
 // A pass replaces what it looked at and leaves other seasons' choices alone.
 // Ids and counts only. house_sweep reads each title back from Sonarr, so nothing written here reaches the owner as text.
 const choicesPath = () => join(dirname(progressPath()), "blocklisted-choices.json")
@@ -4647,9 +4649,23 @@ function saveChoices(seriesId, choices, scope, nowMs) {
   }
 }
 
-async function seriesGrabHistory(seriesId) {
-  const list = await sonarr("/history/series", { query: { seriesId, eventType: "grabbed" } })
-  return Array.isArray(list) ? list : []
+async function seriesHistory(seriesId, eventType) {
+  const list = await sonarr("/history/series", { query: { seriesId, eventType } })
+  return (Array.isArray(list) ? list : []).filter((h) => (h.eventType ?? "grabbed") === eventType)
+}
+
+// What came of a blocklisted copy the times it was fetched: how often that was, the episodes it brought, and whether it was
+// turned down. A torrent is known by its hash when the listing carries one, since two can share a name; otherwise by name.
+const upper = (id) => String(id ?? "").toUpperCase()
+function pastOf(raw, grabs, imports, turnedDown) {
+  const hash = upper(raw.infoHash)
+  const same = (h) => (hash && /^[0-9A-F]{40}$/.test(upper(h.downloadId)) ? upper(h.downloadId) === hash : normalizeTitle(h.sourceTitle) === normalizeTitle(raw.title))
+  const mine = grabs.filter((h) => h.downloadId && same(h))
+  const downloads = new Set(mine.map((h) => upper(h.downloadId)))
+  // A pack leaves one row for each episode, so the episode with the most rows says how often it was fetched.
+  const times = new Map()
+  for (const h of mine) times.set(h.episodeId, (times.get(h.episodeId) ?? 0) + 1)
+  return { fetched: Math.max(0, ...times.values()), brought: new Set(imports.filter((h) => downloads.has(upper(h.downloadId))).map((h) => h.episodeId)), turnedDown: [...downloads].some((id) => turnedDown.has(id)) }
 }
 
 async function runningImportFor(downloadId) {
@@ -4751,20 +4767,25 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const wanted = missing.filter((e) => e.monitored)
   const have = scope.filter((e) => e.hasFile)
   const code = (e) => ({ episode_id: e.id, code: sxe(e), title: e.title ?? null, air_date: e.airDate ?? null })
+  // Season 0 holds extras: interviews, shorts, behind the scenes. They are looked for only when somebody asks for them.
+  const extras = season === null ? episodes.filter((e) => e.seasonNumber === 0 && e.monitored && !e.hasFile && aired(e)).length : 0
   const base = { series_id: seriesId, series: seriesTitle, season_number: season, checked_at: new Date(nowMs).toISOString(),
                  on_shelf: { count: have.length, of: scope.filter(aired).length },
-                 ...(missing.length > wanted.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}) }
+                 ...(missing.length > wanted.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}),
+                 ...(extras ? { extras_missing: extras } : {}) }
   if (!wanted.length) {
     saveChoices(seriesId, [], scope, nowMs)
     return { ...base, goal_met: true, in_flight: [], not_found: [], actions: [],
-             summary: `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
-             next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them." : "Goal met: nothing is left to get." }
+             summary: extras ? `No regular episode that is monitored is missing: ${have.length} of ${base.on_shelf.of} aired are on the shelf. ${extras === 1 ? "One extra is" : `${extras} extras are`} missing.`
+               : `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
+             next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them."
+               : extras ? "Goal met: only extras are left, and they stay monitored. If somebody wants them, season_number 0 looks for them." : "Goal met: nothing is left to get." }
   }
 
   const actions = []
   const byId = new Map(wanted.map((e) => [e.id, e]))
   const queue = await itemQueue("series", seriesId)
-  const history = await seriesGrabHistory(seriesId)
+  const history = await seriesHistory(seriesId, "grabbed")
   const grabsBefore = new Set(history.map((h) => h.id))
   const grabbedFor = new Map()
   for (const h of history) {
@@ -4869,6 +4890,21 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // release joins the candidates and its blocklist entry is lifted only once it is actually being
   // grabbed (an unseeded one then waits for peers and is kept); without, it is reported.
   const covers = (id) => [...candidates.values()].some((c) => c.ids.includes(id))
+  // A copy that was imported before without an episode doesn't hold it, so it is neither offered nor fetched for that one.
+  const without = []
+  const imports = blockedMatches.size ? await attempt("read import history", () => seriesHistory(seriesId, "downloadFolderImported")) : []
+  const turnedDown = turnedDownDownloads()
+  for (const [guid, b] of blockedMatches) {
+    if (!imports) continue
+    b.past = pastOf(b.raw, history, imports, turnedDown)
+    if (!b.past.brought.size) continue
+    const lacks = b.ids.filter((id) => !b.past.brought.has(id))
+    if (lacks.length && !without.some((x) => normalizeTitle(x.title) === normalizeTitle(b.raw.title))) without.push({ title: b.raw.title ?? null, brought: b.past.brought.size, ids: lacks })
+    b.ids = b.ids.filter((id) => b.past.brought.has(id))
+    // What it did bring is gone again because the file was rejected.
+    b.past.turnedDown = true
+    if (!b.ids.length) blockedMatches.delete(guid)
+  }
   const blockedOnly = [...blockedMatches.values()].filter((b) => b.ids.some((id) => !covers(id)))
   const ownerRetry = typeof a.retry_blocklisted === "string" ? a.retry_blocklisted.trim() : ""
   const blockedLeft = new Map()
@@ -4877,7 +4913,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     for (const b of blockedOnly) {
       const ids = entries.filter((x) => normalizeTitle(x.sourceTitle) === normalizeTitle(b.raw.title)).map((x) => x.id)
       blockedLeft.set(b.raw.guid, { b, blocklist_ids: ids })
-      if (ownerRetry && ids.length) {
+      if (ownerRetry && ids.length && b.past) {
         cacheRelease(`series:${b.raw.guid}`, { ...releaseRow("series", b.raw), ...(b.over ? { over_size_limit: true } : {}), service_id: seriesId, season_number: null, quality_raw: b.raw.quality ?? null, languages_raw: b.raw.languages ?? null })
         candidates.set(b.raw.guid, { ...b, blocklistIds: ids })
       }
@@ -4977,19 +5013,22 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const blockedReport = []
   for (const { b, blocklist_ids } of blockedLeft.values()) {
     if (blockedReport.some((x) => normalizeTitle(x.title) === normalizeTitle(b.raw.title))) continue
-    blockedReport.push({ title: b.raw.title ?? null, seeders: b.raw.seeders ?? null, ...(b.over ? { over_size_limit: `${sizeGb(b.raw.size)} GB` } : {}), episodes: b.ids.map((id) => sxe(byId.get(id))), blocklist_ids })
+    blockedReport.push({ title: b.raw.title ?? null, seeders: b.raw.seeders ?? null, ...(b.over ? { over_size_limit: `${sizeGb(b.raw.size)} GB` } : {}), episodes: b.ids.map((id) => sxe(byId.get(id))), blocklist_ids,
+                         ...(b.past?.fetched ? { fetched_before: b.past.fetched } : {}), ...(b.past?.turnedDown ? { turned_down: true } : {}) })
   }
   // Seeded copies he may take only with the owner's yes. The next house_sweep reads them and puts each in the digest.
   const openIds = new Set(open.map((e) => e.id))
-  const choices = [...blockedLeft.values()].filter(({ b, blocklist_ids }) => (b.raw.seeders ?? 0) > 0 && blocklist_ids.length && b.ids.some((id) => openIds.has(id)))
+  // One that was turned down waits until somebody asks for it, and one whose history can't be read waits for the next look.
+  const choices = [...blockedLeft.values()].filter(({ b, blocklist_ids }) => (b.raw.seeders ?? 0) > 0 && b.past && !b.past.turnedDown && blocklist_ids.length && b.ids.some((id) => openIds.has(id)))
     .sort((x, y) => y.b.raw.seeders - x.b.raw.seeders)
-    .map(({ b, blocklist_ids }) => ({ blocklist_ids, seeders: b.raw.seeders, episode_ids: b.ids.filter((id) => openIds.has(id)) }))
+    .map(({ b, blocklist_ids }) => ({ blocklist_ids, seeders: b.raw.seeders, fetched: b.past.fetched, episode_ids: b.ids.filter((id) => openIds.has(id)) }))
   saveChoices(seriesId, choices, scope, nowMs)
   const blockedCodes = new Set(blockedReport.flatMap((x) => x.episodes))
   // Episodes with no copy left but ones over the size limit, smallest first.
   const tooBig = oversized.map(({ raw, ids }) => ({ title: raw.title ?? null, size_gb: sizeGb(raw.size), seeders: raw.seeders ?? null,
     episodes: notFound.filter((e) => ids.includes(e.episode_id) && !blockedCodes.has(e.code)).map((e) => e.code) }))
     .filter((x) => x.episodes.length).sort((x, y) => x.size_gb - y.size_gb)
+  const cannotHold = without.map(({ title, brought, ids }) => ({ title, episodes_it_brought: brought, episodes: notFound.filter((e) => ids.includes(e.episode_id)).map((e) => e.code) })).filter((x) => x.episodes.length)
   const tooBigCodes = [...new Set(tooBig.flatMap((x) => x.episodes))]
   const nowhere = notFound.filter((e) => !blockedCodes.has(e.code) && !tooBigCodes.includes(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0
@@ -5004,7 +5043,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     timing.length ? `${timing.length} download(s) look stalled and a seeded copy exists (${timing.map((s) => `${s.title} at ${s.percent}%`).join("; ")}); the 30-minute measure has started.` : "",
     nowhere.length ? `No usable release found for ${nowhere.map((e) => e.code).join(", ")}.` : "",
     tooBig.length ? `Every copy that would do for ${tooBigCodes.join(", ")} is over the size limit; the smallest is ${tooBig[0].title} at ${tooBig[0].size_gb} GB. Taking one anyway is the asker's choice: media_release_search, then media_release_grab.` : "",
-    blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders${x.over_size_limit ? `, ${x.over_size_limit}, over the size limit` : ""}) for ${x.episodes.join(", ")}`).join("; ")}.${choices.length ? " Whether to try a seeded one again is the owner's choice; house_sweep now lists it as a finding." : ""}` : "",
+    blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders${x.over_size_limit ? `, ${x.over_size_limit}, over the size limit` : ""}${x.turned_down ? ", turned down before" : ""}) for ${x.episodes.join(", ")}`).join("; ")}.${choices.length ? " Whether to try a seeded one again is the owner's choice; house_sweep now lists it as a finding." : ""}` : "",
+    ...cannotHold.map((x) => `${x.title} was fetched before and didn't bring ${x.episodes.join(", ")}, so it isn't tried for ${x.episodes.length === 1 ? "it" : "them"} again.`),
     deferred.size || unsearched.length ? `${deferred.size + unsearched.length} episode(s) not handled yet in this pass.` : "",
     errors.length ? `${errors.length} step(s) failed: ${errors.map((x) => x.step).join("; ")}.` : "",
   ].filter(Boolean).join(" ")
@@ -5025,7 +5065,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // The answer comes before the lists: a long series lists hundreds of unmonitored episodes.
   return { summary, next_step: nextStep + blockedHint, ...base, goal_met: false, in_flight: inFlight, not_found: notFound, actions,
            ...(deferred.size ? { deferred: need.filter((e) => deferred.has(e.id)).map(code) } : {}), ...(unsearched.length ? { unsearched: unsearched.map(code) } : {}),
-           searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
+           searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(cannotHold.length ? { copies_without_them: cannotHold } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
            ...(errors.length ? { errors } : {}), ...(incomplete ? { incomplete: true } : {}), held: passHeld }
 }
 
@@ -5072,6 +5112,15 @@ function auditChange(a, tool, entry) {
     return note
   } catch (e) { return { ...note, audit_error: `${e.code ?? e.message}` } }
 }
+const auditLines = () => {
+  let text = ""
+  try { text = readFileSync(auditPath(), "utf8") } catch { /* no record */ }
+  return text.split("\n").flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } })
+}
+// Sonarr's record of a download removed on somebody's word, or cleared as a fake, looks like that of one that died, so it is
+// noted here: the daily sweep never asks whether to try such a copy again.
+const noteTurnedDown = (a, tool, rows, entry = {}) => auditChange(a, tool, { action: "turned_down", download_ids: rows.map((r) => r.downloadId).filter(Boolean), ...entry })
+const turnedDownDownloads = () => new Set(auditLines().filter((l) => l?.action === "turned_down").flatMap((l) => l.download_ids ?? []).map(upper))
 const titlesUsing = async (kind, profileId) => (await arrFor(kind)(kind === "series" ? "/series" : "/movie")).filter((t) => t.qualityProfileId === profileId).length
 const OWNER_WORDS_REQUIRED = { result: "owner_words_required", message: "Pass owner_words with the owner's own words asking for this change (a verbatim quote), or leave dry_run true. Nothing was changed." }
 
@@ -5133,9 +5182,7 @@ async function readSizeLimit(kind, resolution) {
 }
 
 function limitAudit(kind) {
-  let text = ""
-  try { text = readFileSync(process.env.SANCTUARY_MEDIA_AUDIT ?? BUNDLE_PATHS.qualityAudit, "utf8") } catch { /* no record */ }
-  return text.split("\n").flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } }).filter((l) => l.action === "set_size_limit" && l.kind === kind)
+  return auditLines().filter((l) => l.action === "set_size_limit" && l.kind === kind)
 }
 
 // Through 0.2.0-alpha.64 a limit also lowered Sonarr's sizes per minute, which turned down normal copies of short episodes.
@@ -6494,7 +6541,7 @@ const TOOL_LIST = [
     inputSchema: { type: "object", properties: {
       series: { type: "string", description: "Series title as the owner said it." },
       service_id: { type: "number", description: "Sonarr series id, when known." },
-      season_number: { type: "number", description: "Limit to one season. Omit for the whole series (specials excluded)." },
+      season_number: { type: "number", description: "Limit to one season. Omit for the whole series without its extras, which are season 0." },
       retry_blocklisted: { type: "string", description: "The asker's words asking for the episodes whose only matching release is on the blocklist (reported in blocklisted_matches). Takes those releases off the blocklist and grabs them." },
     } },
   },
