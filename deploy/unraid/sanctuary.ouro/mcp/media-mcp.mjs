@@ -5038,23 +5038,19 @@ function torrentFileHash(file) {
   }
   return null
 }
-// Prowlarr counts each link it opens as a grab, and the household can limit those for an indexer. Looking must leave enough for the fetching.
-async function maySpendGrab(indexerId, grabsToCome, timeoutMs) {
-  const fields = (await prowlarr(`/indexer/${indexerId}`, { timeoutMs }))?.fields ?? []
-  const setting = (name) => fields.find((f) => f.name === `baseSettings.${name}`)?.value
-  const limit = Number(setting("grabLimit") ?? 0)
-  if (!limit) return true
-  const since = Date.now() - (Number(setting("limitsUnit")) === 1 ? 1 : 24) * 3_600_000
-  const rows = await prowlarr("/history/since", { query: { date: new Date(since).toISOString(), eventType: "releaseGrabbed" }, timeoutMs })
-  return limit - rows.filter((h) => h.indexerId === indexerId).length > grabsToCome
+// Prowlarr counts each link it opens as a grab, so none is opened on an indexer whose grabs the household limits, or may limit.
+async function hasNoGrabLimit(indexerId, timeoutMs) {
+  const fields = (await prowlarr(`/indexer/${indexerId}`, { timeoutMs }))?.fields
+  return Array.isArray(fields) && !Number(fields.find((f) => f.name === "baseSettings.grabLimit")?.value ?? 0)
 }
-async function linkHash(link, timeoutMs, grabsToCome) {
+async function linkHash(link, msLeft, unlimited) {
   if (/^magnet:/iu.test(link)) return magnetHash(link)
   const asked = new URL(link)
   const indexerId = Number(/\/(\d+)\/download$/u.exec(asked.pathname)?.[1])
   if (!PROWLARR.url || !indexerId || !asked.searchParams.has("link")) return null
-  if (!(await maySpendGrab(indexerId, grabsToCome, timeoutMs).catch(() => true))) return null
-  const res = await fetch(`${new URL(PROWLARR.url).origin}${asked.pathname}${asked.search}`, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) })
+  if (!unlimited.has(indexerId)) unlimited.set(indexerId, await hasNoGrabLimit(indexerId, msLeft()).catch(() => false))
+  if (!unlimited.get(indexerId) || msLeft() < LINK_MIN_MS) return null
+  const res = await fetch(`${new URL(PROWLARR.url).origin}${asked.pathname}${asked.search}`, { redirect: "manual", signal: AbortSignal.timeout(msLeft()) })
   if (res.status >= 300 && res.status < 400) {
     await res.body?.cancel()
     return magnetHash(res.headers.get("location") ?? "")
@@ -5069,12 +5065,15 @@ async function linkHash(link, timeoutMs, grabsToCome) {
   }
   return torrentFileHash(Buffer.concat(parts))
 }
-async function listedTorrent(raw, timeoutMs, grabsToCome) {
+// `unlimited` keeps what each indexer's settings said, for the whole call. `forMs` is for everything asked here together.
+async function listedTorrent(raw, forMs, unlimited) {
   if (raw.infoHash || raw.protocol === "usenet") return upper(raw.infoHash) || null
+  const until = Date.now() + forMs
+  const msLeft = () => Math.max(0, until - Date.now())
   for (const link of [raw.magnetUrl, raw.downloadUrl]) {
-    if (!link || torrentHashes.get(raw.guid)) continue
+    if (!link || torrentHashes.get(raw.guid) || msLeft() < LINK_MIN_MS) continue
     // A link that can't be read leaves the torrent unknown until it is fetched. The link holds a key, so it isn't logged.
-    const hash = await linkHash(link, timeoutMs, grabsToCome).catch(() => null)
+    const hash = await linkHash(link, msLeft, unlimited).catch(() => null)
     if (hash) torrentHashes.set(raw.guid, hash)
   }
   return torrentHashes.get(raw.guid) ?? null
@@ -5108,9 +5107,9 @@ function saveRepeat(seriesId, downloadId, grab, nowMs) {
   }
 }
 
-// What a fill has to remember about turned-down torrents: { "<seriesId>": { grabs: [{ guid, after, at }], seen: { "<DOWNLOAD ID>": { at, ids, freed } } } }.
+// What a fill has to remember about turned-down torrents: { "<seriesId>": { grabs: [{ guid, after, at, named }], seen: { "<DOWNLOAD ID>": { at, ids, freed } } } }.
 // `grabs` are its own fetches, noted before Sonarr is asked, so none is taken for somebody's choice even when its torrent is only learned
-// later. `seen` has the blocklist entries a refusal stood under: a torrent can have several names, and taking one off is enough to free it.
+// later. `named` has the blocklist entries somebody named in that call: a torrent of theirs was their choice. `seen` has the blocklist entries a refusal stood under: a torrent can have several names, and taking one off is enough to free it.
 const refusalsPath = () => join(dirname(progressPath()), "turned-down-torrents.json")
 function readRefusals(seriesId) {
   let mine
@@ -5179,6 +5178,9 @@ const fillRunning = new Set()
 const lastSearched = new Map()
 const FILL_ACTION_GRACE_MS = 45_000
 const LINK_TIMEOUT_MS = 15_000
+const LINK_MIN_MS = 1_000
+// How long a fetch is taken to need until one has been timed.
+const FETCH_GUESS_MS = 20_000
 
 export async function mediaFillMissing(a, opts = {}) {
   const found = await resolveLibraryItem({ kind: "series", service_id: a.service_id, title: a.series }, { checkCatalog: true, titleArg: "series" })
@@ -5195,12 +5197,13 @@ export async function mediaFillMissing(a, opts = {}) {
     const held = []
     const repeated = []
     const queuedRepeats = new Set()
+    const unlimited = new Map()
     let out
     let passes = 0
     while (passes < FILL_MAX_PASSES) {
       const leftMs = budgetMs - (Date.now() - startedAt)
       if (passes > 0 && leftMs < FILL_MIN_PASS_MS) break
-      out = await fillPass(a, seriesId, found.item.title, { ...opts, deadlineMs: leftMs, held, repeated, queuedRepeats })
+      out = await fillPass(a, seriesId, found.item.title, { ...opts, deadlineMs: leftMs, held, repeated, queuedRepeats, unlimited, lastPass: passes + 1 >= FILL_MAX_PASSES })
       passes += 1
       actions.push(...out.actions)
       held.push(...(out.held ?? []))
@@ -5215,7 +5218,7 @@ export async function mediaFillMissing(a, opts = {}) {
   }
 }
 
-async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadlineMs, held = [], repeated = [], queuedRepeats = new Set() }) {
+async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadlineMs, held = [], repeated = [], queuedRepeats = new Set(), unlimited = new Map(), lastPass = false }) {
   const startedAt = Date.now()
   const remainingMs = () => deadlineMs - (Date.now() - startedAt)
   const timeLeft = () => remainingMs() > 0
@@ -5271,7 +5274,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const repeats = readRepeats()[seriesId] ?? {}
   const refusals = readRefusals(seriesId)
   const notedGrabs = new Set(refusals.grabs.flatMap((n) => {
-    const rows = history.filter((h) => h.data?.guid === n.guid && h.id > n.after && Math.abs(eventTime(h) - n.at) <= OWN_GRAB_MS)
+    const rows = history.filter((h) => h.data?.guid === n.guid && h.id > n.after && Math.abs(eventTime(h) - n.at) <= OWN_GRAB_MS
+      && !n.named?.some((id) => refusals.seen[upper(h.downloadId)]?.ids.includes(id)))
     const first = Math.min(...rows.map(eventTime))
     return rows.filter((h) => eventTime(h) - first <= ONE_GRAB_MS).map((h) => h.id)
   }))
@@ -5648,10 +5652,21 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const canLookUp = refusing.some((id) => /^[0-9A-F]{40}$/u.test(id))
   const passedOver = new Set()
   const askedFor = (c) => Boolean(c.blocklistIds) && named.size > 0
+  // Looking takes only the time that no fetch still to come needs, in this pass or, when it can't make them all, in the next.
+  const searchMs = Date.now() - startedAt
+  let slowestFetch = 0
+  const spareMs = (rank) => {
+    const others = ranked.slice(rank).filter((o) => o.ids.some((id) => remaining.has(id)))
+    const all = Math.min(others.length, new Set(others.flatMap((o) => o.ids.filter((id) => remaining.has(id)))).size)
+    const now = Math.min(all, FILL_MAX_GRABS - attempts), each = slowestFetch || FETCH_GUESS_MS
+    const left = remainingMs() + FILL_ACTION_GRACE_MS
+    const here = left - (now - 1) * each
+    const later = lastPass || all === now ? 0 : Math.min(remainingMs() - FILL_MIN_PASS_MS - now * each, left - searchMs - (all - 1) * each)
+    return (later > 0 ? Math.min(here, later) : here) - LINK_MIN_MS
+  }
   const isTurnedDownListing = async (rank, c) => {
     if (!canLookUp || c.raw.infoHash || askedFor(c)) return false
-    const toCome = ranked.slice(rank).filter((o) => o.raw.indexerId === c.raw.indexerId && o.ids.some((id) => remaining.has(id))).length
-    return isTurnedDown(await listedTorrent(c.raw, Math.max(1_000, Math.min(LINK_TIMEOUT_MS, remainingMs() + FILL_ACTION_GRACE_MS)), Math.min(toCome, remaining.size)))
+    return isTurnedDown(await listedTorrent(c.raw, Math.min(LINK_TIMEOUT_MS, spareMs(rank)), unlimited))
   }
   const forgetGrab = (c) => { if (refusing.length) saveRefusals(seriesId, (mine) => { mine.grabs = mine.grabs.filter((n) => n.guid !== c.raw.guid) }) }
   let attempts = 0
@@ -5670,9 +5685,10 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       continue
     }
     if (full || !mayAct()) { ids.forEach((id) => deferred.add(id)); cutShort ||= !mayAct(); continue }
-    if (refusing.length && !askedFor(c)) saveRefusals(seriesId, (mine) => { mine.grabs.push({ guid: c.raw.guid, after: Math.max(0, ...grabsBefore), at: Date.now() }) })
+    if (refusing.length && !askedFor(c)) saveRefusals(seriesId, (mine) => { mine.grabs.push({ guid: c.raw.guid, after: Math.max(0, ...grabsBefore), at: Date.now(), ...(ownerRetry && named.size ? { named: [...named] } : {}) }) })
     const body = { guid: c.raw.guid, indexerId: c.raw.indexerId, seriesId, episodeIds: ids, shouldOverride: true, quality: c.raw.quality, languages: Array.isArray(c.raw.languages) ? c.raw.languages : [] }
     const post = async () => (await sonarr("/release", { method: "POST", body })) ?? {}
+    const askedAt = Date.now()
     let res
     if (c.blocklistIds) {
       // Grab first; lift the entry after it succeeds, or before one retry if Sonarr refused it as blocklisted.
@@ -5687,17 +5703,21 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     if (!res) {
       // Sonarr said no, so there is no fetch of ours to remember. A silent Sonarr may still have done it.
       if (/_http_\d+$/u.test(errors.at(-1)?.error ?? "")) forgetGrab(c)
+      slowestFetch = Math.max(slowestFetch, Date.now() - askedAt)
       continue
     }
     attempts += 1
     const { id: downloadId, grab } = await grabId(c.raw.guid)
+    slowestFetch = Math.max(slowestFetch, Date.now() - askedAt)
     const key = String(downloadId ?? "").toUpperCase()
-    const down = isTurnedDown(key) && !askedFor(c) && !askedNow(key)
+    // Somebody can name a turned-down copy that no listing could be told to be, so only the fetch shows it's theirs.
+    const asked = isTurnedDown(key) && (askedFor(c) || askedNow(key))
+    const down = isTurnedDown(key) && !asked
     if (key && !down) forgetGrab(c)
     const again = failedAgain.get(key)
     const previousFailure = failedFor(downloadId, ids) || c.failedBefore
     // A listing can turn out to be the failed torrent only once grabbed. With the owner's words that is the retry, for the episodes no fresh copy is left for.
-    const retryIds = down ? [] : !(previousFailure || again) || !fresh(c) ? ids
+    const retryIds = down ? [] : asked || !(previousFailure || again) || !fresh(c) ? ids
       : ownerRetry && !refused(downloadId) ? ids.filter((id) => !ranked.slice(rank + 1).some((o) => fresh(o) && o.ids.includes(id))) : []
     const queued = queuedFor(downloadId) ?? (previousFailure || retryIds.length || down ? undefined : again)
     if (queued) {
@@ -5719,13 +5739,14 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       continue
     }
     ids = retryIds
+    if (asked && !c.blocklistIds) await liftFor({ raw: c.raw, blocklistIds: blocklistIdsOf(key, blocklistNow ?? []).filter((id) => named.has(id)) })
     if (again) {
       resume(key, again, ids)
       rejected.delete(c.raw.guid)
       ids.forEach((id) => remaining.delete(id))
       continue
     }
-    if (previousFailure || !fresh(c)) retried(key || torrentOf.get(c.raw.guid))
+    if (asked || previousFailure || !fresh(c)) retried(key || torrentOf.get(c.raw.guid))
     else if (downloadId) saveRepeat(seriesId, downloadId, null, nowMs)
     grabs += 1
     rejected.delete(c.raw.guid)

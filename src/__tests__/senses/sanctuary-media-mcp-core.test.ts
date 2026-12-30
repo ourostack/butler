@@ -2748,7 +2748,6 @@ describe("media MCP — media_fill_missing", () => {
       if (url.startsWith("http://sonarr/api/v3/command")) return json({ id: 42, name: body.name, status: "queued" })
       if (url.startsWith("http://prowlarr/api/v1/search")) return json(prowlarrRows)
       if (url === "http://prowlarr/api/v1/indexer/5") return json({ id: 5, fields: [{ name: "baseSettings.grabLimit", ...(grabLimit === null ? {} : { value: grabLimit }) }, { name: "baseSettings.limitsUnit", value: 0 }] })
-      if (url.startsWith("http://prowlarr/api/v1/history/since?")) return json(calls.filter((c) => c.url.includes("/5/download?") || (c.method === "POST" && c.body?.guid)).map(() => ({ indexerId: 5, eventType: "releaseGrabbed" })))
       if (torrentLink && url.startsWith("http://prowlarr/5/download?")) return torrentLink(url)
       if (url.endsWith("/api/v3/customformat")) return json([])
       throw new Error(`unexpected ${method} ${url}`)
@@ -3124,21 +3123,59 @@ describe("media MCP — media_fill_missing", () => {
         expect(imports()).toHaveLength(free ? 1 : 0)
       })
 
-      it("leaves the household's last allowed grabs for fetching, and looks when there are enough", async () => {
+      it("spends none of the household's allowed grabs on looking", async () => {
         torrentLink = () => new Response(file("d4:name5:othere"))
-        downloadIds.first = "HASH-C"
-        grabLimit = 1
-        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-        expect(grabbed()).toEqual(["first"])
-        expect(opened()).toEqual([])
-        calls = []
-        history = history.slice(0, 2)
-        torrentLink = () => new Response(file())
-        listed({ guid: "again" })
         grabLimit = 4
+        episodes = [1, 2, 3].map((n) => ({ ...episodes[0], id: 14471 + n, episodeNumber: n, title: s2Titles[n - 1] }))
+        releases["seasonNumber=2"] = [1, 2, 3].map((n) => rel(`e${n}`, `The Kite Show S02E0${n} 1080p`, 5, { seasonNumber: 2, episodeNumbers: [n], mappedEpisodeInfo: [{ id: 14471 + n }], downloadUrl: LINK }))
+        for (const n of [1, 2, 3]) {
+          episodes.forEach((e) => { e.monitored = e.episodeNumber === n })
+          await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        }
+        expect(grabbed()).toEqual(["e1", "e2", "e3"])
+        expect(opened()).toEqual([])
+      })
+
+      it.each(["a link that can't be read", "a limit on grabs", "a history that is silent after the fetch"])("gets the copy that somebody named, though its listing couldn't be told to be it: %s", async (how) => {
+        episodes[0].title = "Lantern Parade"
+        releases["seasonNumber=2"]!.pop()
+        torrentLink = () => new Response(file())
         await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-        expect(opened()).toHaveLength(1)
-        expect(grabbed()).toEqual(["second"])
+        expect(grabbed()).toEqual([])
+        vi.resetModules()
+        mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+        Object.assign(mod.GRAB_LOOK, { forMs: 0 })
+        if (how.includes("limit")) grabLimit = 9
+        else torrentLink = () => new Response("no", { status: 500 })
+        if (how.includes("silent")) fail = (method, url) => method === "GET" && url.includes("/history/series") && grabbed().length > 0
+        const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: Date.now() })
+        fail = null
+        expect(grabbed()).toEqual(["first"])
+        expect(out.actions).toContainEqual(expect.objectContaining({ action: "grabbed" }))
+        expect(out.actions).not.toContainEqual(expect.objectContaining({ action: "repeated_failed_torrent" }))
+        finished({ downloadId: OLD })
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+        expect(imports()).toHaveLength(1)
+        expect(deletes()).toEqual([])
+      })
+
+      it.each([["slow links", 100], ["slow settings too", 20_000]])("fetches as much in one call as it would without looking: %s", async (_how, settingsMs) => {
+        episodes = [1, 2, 3, 4, 5].map((n) => ({ ...episodes[0], id: 14471 + n, episodeNumber: n, title: s2Titles[n - 1] }))
+        releases["seasonNumber=2"] = [1, 2, 3, 4, 5].map((n) => rel(`e${n}`, `The Kite Show S02E0${n} 1080p`, 5, { seasonNumber: 2, episodeNumbers: [n], mappedEpisodeInfo: [{ id: 14471 + n }], downloadUrl: LINK }))
+        torrentLink = () => new Response("no", { status: 500 })
+        vi.useFakeTimers({ toFake: ["Date"] })
+        try {
+          const limits = new WeakMap<AbortSignal, number>(), timeout = AbortSignal.timeout.bind(AbortSignal), answers = globalThis.fetch
+          vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const signal = timeout(60_000); limits.set(signal, ms); return signal })
+          vi.stubGlobal("fetch", (url: string, init: any = {}) => {
+            const takes = url.includes("/5/download?") ? 16_000 : url.endsWith("/indexer/5") ? settingsMs : url.includes("/release") ? (init.method === "POST" ? 18_000 : 35_000) : 0
+            const limit = limits.get(init.signal) ?? Infinity
+            vi.setSystemTime(Date.now() + Math.min(takes, limit))
+            return takes > limit ? Promise.reject(new DOMException("too late", "TimeoutError")) : answers(url, init)
+          })
+          await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        } finally { vi.useRealTimers(); vi.restoreAllMocks() }
+        expect(grabbed()).toEqual(["e1", "e2", "e3", "e4", "e5"])
       })
 
       it("opens no link of a tracker's own, and none at all when nothing was turned down", async () => {
