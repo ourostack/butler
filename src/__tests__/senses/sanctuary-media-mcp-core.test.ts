@@ -2678,6 +2678,7 @@ describe("media MCP — media_fill_missing", () => {
   const s2 = ["S02E01", "S02E02", "S02E03", "S02E04", "S02E05"]
 
   describe("a torrent that failed before", () => {
+    afterEach(() => { delete process.env.SANCTUARY_MEDIA_AUDIT })
     beforeEach(() => {
       episodes = episodes.filter((e) => e.id === 14472)
       history = [
@@ -2703,6 +2704,44 @@ describe("media MCP — media_fill_missing", () => {
       expect(out.summary).toContain("No files found")
       expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "HASH-B" })])
       expect(posts().some((c) => c.method === "DELETE")).toBe(false)
+    })
+
+    const rejectOldCopy = () => {
+      process.env.SANCTUARY_MEDIA_AUDIT = join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "audit.jsonl")
+      mkdirSync(dirname(process.env.SANCTUARY_MEDIA_AUDIT), { recursive: true })
+      writeFileSync(process.env.SANCTUARY_MEDIA_AUDIT!, JSON.stringify({
+        at: "2026-07-01T00:00:00Z", action: "reject_file", kind: "series",
+        files: [{ grab: { download_id: "HASH-A" } }],
+      }) + "\n")
+      blocklist = [{ id: 77, seriesId: 191, sourceTitle: "The Kite Show S02E01 Old" }]
+    }
+
+    it.fails("names a rejected torrent fetched under another name", async () => {
+      rejectOldCopy()
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(out.summary).toContain("turned down")
+      expect(out.summary).toContain("The Kite Show S02E01 Old")
+    })
+
+    it.fails("does not import a rejected repeat when it finishes", async () => {
+      rejectOldCopy()
+      episodes[0].title = "Lantern Parade"
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", status: "completed", trackedDownloadState: "importBlocked", sizeleft: 0 })]
+      manual = [{ path: "/dl/Lantern.Parade.mkv", name: "Lantern Parade", quality: q, languages: langs }]
+      calls = []
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(posts().some((c) => c.body?.name === "ManualImport")).toBe(false)
+    })
+
+    it("imports a repeat that only failed if it finishes", async () => {
+      episodes[0].title = "Lantern Parade"
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", status: "completed", trackedDownloadState: "importBlocked", sizeleft: 0 })]
+      manual = [{ path: "/dl/Lantern.Parade.mkv", name: "Lantern Parade", quality: q, languages: langs }]
+      calls = []
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(out.actions).toContainEqual(expect.objectContaining({ action: "imported_by_title", download_id: "hash-a" }))
     })
 
     it("skips a known failed infoHash before grabbing", async () => {
