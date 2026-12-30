@@ -365,7 +365,9 @@ describe("calling a connected app", () => {
       expect((await sab("mode=get_config&section=misc")).answer).toEqual({ bandwidth_perc: 100, api_key: "[hidden]", email_pwd: "[hidden]", cleanup_list: ["nfo"], proxy: "socks5://[hidden]@proxy.example:1080" })
       expect((await sab("mode=get_config&section=misc&keyword=bandwidth_perc")).answer).toEqual({ bandwidth_perc: 100 })
       expect((await sab("mode=get_config&section=servers&keyword=Spare%20News")).answer).toMatchObject({ name: "spare.example" })
-      for (const change of ["servers&keyword=Spare%20News&enable=0", "rss&keyword=Feed&filter_action=update&index=0", "categories&keyword=tv&value=low", "misc&keyword=bandwidth_perc&value=50"]) expect(await sab(`mode=get_config&section=${change}`)).toMatchObject({ ok: false, text: expect.stringMatching(/^Nothing was changed: .*mode=set_config/u) })
+      const changed = ["section=servers&keyword=Spare%20News&enable=0", "section=rss&keyword=Feed&keyword=priority&value=low", "section=categories&keyword=new&priority=low&create=1", "section=rss&keyword=Feed&index=0&filter_text=Other", "section=rss&filter_action=update&index=0&priority=low", "keyword=Feed&priority=low", "section=misc&keyword=bandwidth_perc&value=50"]
+      for (const change of changed) expect(await sab(`mode=get_config&${change}`)).toMatchObject({ ok: false, text: expect.stringMatching(/^Nothing was changed: .*mode=set_config/u) })
+      expect(changes()).toEqual([])
       expect((await sab("mode=get_config&section=servers&keyword=Other")).text).toMatch(/^There is no "Other"/u)
       expect((await sab("mode=get_config&section=indexers")).answer).toEqual([])
       for (const section of ["categories", "rss"]) expect((await callApp(file, "sabnzbd", `/api?mode=get_config&section=${section}`)).text).toMatch(/"priority": "default, which comes to normal \(0\)"[^]*normal \(0\), high \(1\)/u)

@@ -131,9 +131,12 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   // Only the question is taken from the path: SABnzbd answers /api/ with a redirect that drops it. It reads no JSON, so a body's fields join the question.
   const asked = new URLSearchParams(path.replace(/^[^?]*\?|^\/(?:api\b\/?)?/u, ""))
   for (const [field, value] of Object.entries(parsed(body) ?? {})) asked.set(field, String(value))
+  const mode = String(asked.get("mode"))
+  // Answered as a read, he sent the same change five times, and then looked for another way in.
+  const extra = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "name", "output", "apikey"].includes(field))
+  if (mode === "get_config" && extra.length) return no(`Nothing was changed: mode=get_config only reads, and takes no ${extra.join(", ")}. To change something, send the same with mode=set_config.`)
   const create = asked.get("create") === "1"
   asked.delete("create")
-  const mode = String(asked.get("mode"))
   // He mixes the two ways to change a setting: keyword=<entry>&keyword=<field>&value=<new>. An entry has no field called value, so it can only mean this.
   const [entry, field, ...more] = asked.getAll("keyword")
   if (mode === "set_config" && NAMED.includes(String(asked.getAll("section").at(-1))) && field && !more.length && asked.has("value")) {
@@ -171,12 +174,10 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
   if (mode === "set_config" && [...asked.values()].some((value) => STAND_IN.test(value) || /^\*{2,}$/u.test(value))) return refuse("[hidden] and stars stand for a saved key or password, so they can't be sent as a value. Leave that field out and it stays as it is.")
 
-  // Answered as a read, he sent the same change five times, and then looked for another way in.
-  const onlyReads = no("Nothing was changed: mode=get_config only reads. To change it, send the same with mode=set_config.")
   if (!named) {
     const before = config[section] as Entry
     if (!(keyword in before)) return refuse(`"${section}" has no setting "${keyword}". It has ${Object.keys(before).join(", ")}.`)
-    if (mode === "get_config") return asked.has("value") ? onlyReads : shows({ [keyword]: before[keyword] })
+    if (mode === "get_config") return shows({ [keyword]: before[keyword] })
     if (mode === "del_config" || !asked.has("value")) return refuse("A setting can't be removed, only changed: mode=set_config with &value=<new>.")
     const answer = await ask(asked)
     return answer.ok ? changed(keyword, before, { ...before, ...(answer.body?.config as Record<string, Entry> | undefined)?.[section] }, new Map([[keyword, String(asked.get("value"))]]), section, { before: [], now: [] }) : answer
@@ -191,7 +192,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     const names = entries.map((entry) => `${entry.name}${entry.displayname && entry.displayname !== entry.name ? ` (shown as "${entry.displayname}")` : ""}`)
     return refuse(`There is no "${keyword}" in ${section}. It has: ${names.join(", ") || "nothing"}.${mode === "set_config" ? " Only if they asked for a new one, add &create=1." : ""}`)
   }
-  if (mode === "get_config") return [...asked.keys()].some((field) => ["filter_action", "value"].includes(field) || (field !== "name" && field in found!)) ? onlyReads : shows(found)
+  if (mode === "get_config") return shows(found)
   const name = String(found?.name ?? wanted)
   asked.delete("name")
   asked.set("keyword", name)
