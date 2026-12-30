@@ -3315,13 +3315,16 @@ const isKind = (word, kind) => (/^(?:film|movie)$/iu.test(word) ? "movie" : "ser
 const ALPHABET = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"], REGIONS = new Intl.DisplayNames(["en"], { type: "region", fallback: "none" })
 const COUNTRY_CODES = new Set(["USA", "UK", "UAE", ...ALPHABET.flatMap((x) => ALPHABET.map((y) => x + y)).filter((code) => REGIONS.of(code))])
 const COUNTRIES = new Set([...[...COUNTRY_CODES].filter((code) => code.length === 2).map((code) => REGIONS.of(code) ?? ""),
-  "America", "United States of America", "Britain", "Great Britain", "England", "Scotland", "Wales", "Northern Ireland", "Korea", "Holland", "The Netherlands", "Turkey", "Czech Republic", "Hong Kong", "Ivory Coast", "Burma"].map(normalizeTitle).filter(Boolean))
+  "America", "United States of America", "Britain", "Great Britain", "England", "Scotland", "Wales", "Northern Ireland", "Korea", "Holland", "The Netherlands", "Turkey", "Czech Republic", "Hong Kong", "Macau", "Macao", "Ivory Coast", "Burma", "Myanmar", "Palestine", "Vatican",
+  "Congo", "DR Congo", "Democratic Republic of the Congo", "Republic of the Congo", "Republic of Ireland", "Macedonia", "East Timor", "Swaziland", "Soviet Union", "USSR", "Yugoslavia", "Czechoslovakia", "East Germany", "West Germany"].map(normalizeTitle).filter(Boolean))
 const NO_COUNTRY = new Set(["VI", "TV"]) // a sixth part, and television
 const COUNTRY_IN_BRACKETS = /^(.*\S)\s*[([{]\s*([^()[\]{}]+?)\s*[)\]}]\s*$/u, COUNTRY_LAST = /^(.*(?:[)\]}]|(?<!\d)(?:19|20)\d\d))\s+(\p{L}[\p{L}\s.'\u2019&-]*)$/u
+const untagged = (title) => String(title ?? "").replace(/\s*[([{](?:tmdb|tvdb|imdb)(?:id)?[-=:\s][^)\]}]*[)\]}]/giu, "").trim()
+const undotted = (words) => words?.replace(/\./gu, "") // "U.K."
 function undressed(title) {
-  let text = String(title ?? "").replace(/\s*[([{](?:tmdb|tvdb|imdb)(?:id)?[-=:\s][^)\]}]*[)\]}]/giu, "").trim()
+  let text = untagged(title)
   for (;;) {
-    const [, before, inside] = COUNTRY_IN_BRACKETS.exec(text) ?? [], [, name, last] = COUNTRY_LAST.exec(text) ?? []
+    const [, before, brackets] = COUNTRY_IN_BRACKETS.exec(text) ?? [], [, name, end] = COUNTRY_LAST.exec(text) ?? [], [inside, last] = [undotted(brackets), undotted(end)]
     if (inside && (/^(?:[A-Z]{2,3}|us|uk|au|nz|ca)$/u.test(inside) || COUNTRIES.has(normalizeTitle(inside)))) text = before
     else if (last && ((COUNTRY_CODES.has(last) && !NO_COUNTRY.has(last)) || COUNTRIES.has(normalizeTitle(last)))) text = name
     else return text
@@ -3356,7 +3359,8 @@ async function namedElsewhere(kind, wanted, here, library, waitMs) {
   if (!SEERR.url || !SEERR.apiKey) return { others: [] }
   const answers = await Promise.all(wanted.map(async ({ title, year }) => {
     const { results, unlooked } = await searchRequests(title, kind, waitMs).catch((e) => ({ results: [], unlooked: e }))
-    return { unlooked, found: results.filter((r) => r.mediaType === (kind === "series" ? "tv" : "movie") && r.id && namesOf(r).some((n) => n === normalizeTitle(title) || (unspaced(n) && unspaced(n) === unspaced(title))) && (!year || releasedIn(r) === year)) }
+    return { unlooked, found: results.filter((r) => r.mediaType === (kind === "series" ? "tv" : "movie") && r.id
+      && [...namesOf(r), ...[r.title, r.name, r.originalTitle, r.originalName].filter(Boolean).map((n) => normalizeTitle(undressed(n)))].some((n) => n === normalizeTitle(title) || (unspaced(n) && unspaced(n) === unspaced(title))) && (!year || releasedIn(r) === year)) }
   }))
   const others = answers.flatMap((x) => x.found).filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i)
     .map((r) => ({ r, tracked: library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId)) }))
@@ -3387,7 +3391,13 @@ function withoutLabel(said) {
 }
 
 const SEASON_WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:season|series)\\.?\\s*${NUMBER}|s\\d{1,2}|${ORDINAL}\\s+(?:season|series))(?![\\p{L}\\p{N}])`, "giu")
-const namesAnEpisode = (title) => [title, ...allShorter(title).map((x) => x.cut ?? "")].some((words) => typeof episodeIn(words)?.episode === "number" || EPISODE_WORD.test(words.replace(SEASON_WORDS, " ")))
+/** Whether the words are that show and that season with nothing else: "the last episode of season 1 of Copper Vale" and "Copper Vale season finale season 1" ask for less than the season. */
+function onlyThatSeason(said, season, show) {
+  const seasons = said.match(SEASON_WORDS) ?? []
+  if (seasons.length !== 1 || episodeIn(seasons[0])?.season !== season) return false
+  const left = said.replace(SEASON_WORDS, " ").trim().replace(/^of\s+/iu, ""), name = withoutLabel(left)?.title ?? left
+  return [name, ...yearReadings(name, "series").readings.map((x) => x.title)].some((title) => [show, shelvedYear(show)?.title].some((n) => n && howNamed(title, n) >= NAMED_SO))
+}
 
 /** What the words name once a label or a season comes off them, settled as those words alone would be: "Copper Vale (2019 series)", "Copper Vale (2019) season 1".
  *  The words with it on can be a title too, "Open Season 2", and then that one is offered. */
@@ -3429,7 +3439,7 @@ async function withoutMore(a, library, how) {
     if (others.length) return askWhich(found, others)
     if (!found.item || (a.kind === "series" && !checkCatalog)) return found
     // The season in the words is the one that is asked for anyway, so nothing is lost by leaving it off the name.
-    if (a.kind === "series" && !unlooked && Number.isInteger(a.season_number) && seasonIn(a.title) === a.season_number && !namesAnEpisode(a.title)) return found
+    if (a.kind === "series" && !unlooked && Number.isInteger(a.season_number) && onlyThatSeason(a.title, a.season_number, found.item.title)) return found
     const unsure = unlooked ? ` Jellyseerr couldn't say whether "${a.title}" is a title of its own (${unlooked.message}).` : ""
     return isMore(found, a.kind === "series" ? `This works on the whole show${titleArg === "series" ? " unless season_number is given" : ", not one season or episode"}. If that is what they want, ${thenUse}.${unsure}` : `Ask which they mean, then ${thenUse}.${unsure}`)
   }
@@ -3496,10 +3506,15 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
           if (choices.length) return { result: "ambiguous", candidates: choices,
             message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}${checkCatalog ? ", or use media_request if it is not in the library" : ""}.` }
         }
+      } else if (whole.length > 1 && !whole.some((c) => normalizeTitle(untagged(c.title)) === normalizeTitle(a.title))) {
+        // Two countries' own, and which was not said.
+        return { result: "ambiguous", candidates: whole.map(({ overview, ...c }) => ranked.find((x) => x.service_id === c.service_id) ?? { ...c, match: "spacing" }).slice(0, 10), message: which }
       } else if (whole.length === 1 && isIt(whole[0])) {
         const [it] = whole, asSaid = (t) => spaced(saidPlainly(t)).toLowerCase()
         // Said without its country or brackets, it can still be the title of that name and year, here or not.
-        const { others, unlooked } = asSaid(it.title) !== asSaid(a.title) && !readings.some((x) => x.year === it.year) ? await otherwiseNamed(a, readings, it.service_id, library, checkCatalog) : { others: [] }
+        // A country left unsaid leaves room for the title that has no country, whatever year this one is from.
+        const unsaid = normalizeTitle(untagged(it.title)) !== normalizeTitle(a.title), wanted = unsaid && !onlyWhen ? [{ title: a.title }, ...readings] : readings
+        const { others, unlooked } = unsaid || (asSaid(it.title) !== asSaid(a.title) && !readings.some((x) => x.year === it.year)) ? await otherwiseNamed(a, wanted, it.service_id, library, checkCatalog) : { others: [] }
         const { overview, ...c } = it, first = ranked.find((x) => x.service_id === it.service_id) ?? { ...c, match: "spacing" }
         if (others.length) return { result: "ambiguous", candidates: [first, ...others].slice(0, 10), message: which }
         if (unlooked) return { result: "ambiguous", candidates: [first],
