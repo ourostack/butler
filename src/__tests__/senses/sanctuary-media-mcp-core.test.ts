@@ -2604,7 +2604,7 @@ describe("media MCP — media_fill_missing", () => {
         expect(choices()[191]).toMatchObject([{ fetched: 0, episode_ids: all }])
         listing().infoHash = HASH
         await fill()
-        expect(choices()).toEqual({})
+        expect(choices()[191]).toMatchObject([{ fetched: 1, episode_ids: [first, second, third] }])
         // Usenet downloads have no hash, so the name says which one it is.
         history = []
         grabbedOnce("SABnzbd_nzo_1")
@@ -3088,7 +3088,7 @@ describe("media MCP — media_fill_missing", () => {
 
   it("closes every schema and refuses invented parameters by name", () => {
     for (const t of mod.TOOLS) expect(t.inputSchema.additionalProperties).toBe(false)
-    expect(mod.unknownArguments("media_fill_missing", { series: "x", dry_run: true })).toMatchObject({ error: "unknown_parameter", unknown: ["dry_run"], allowed: ["series", "service_id", "season_number", "retry_blocklisted"] })
+    expect(mod.unknownArguments("media_fill_missing", { series: "x", dry_run: true })).toMatchObject({ error: "unknown_parameter", unknown: ["dry_run"], allowed: ["series", "service_id", "season_number", "retry_blocklisted", "retry_ids"] })
     expect(mod.unknownArguments("media_fill_missing", { series: "x" })).toBeNull()
     expect(mod.unknownArguments("media_chain_health", { x: 1 }).message).toContain("no parameters")
     expect(mod.TOOLS.find((t: any) => t.name === "media_fill_missing")._meta).toEqual({ "ouro.bot/timeoutMs": 240_000 })
