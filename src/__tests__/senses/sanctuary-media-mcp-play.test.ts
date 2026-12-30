@@ -3263,6 +3263,8 @@ describe("media MCP: playing what is on the shelf", () => {
       it.each([
         ["Jellyfin", () => { onJellyfin = [theShow, theFilm] }],
         ["Sonarr and Radarr", () => { shows = [show(1, "Paper Lantern", 0)]; films = [{ ...film(1, "Glass Orchard", false), tmdbId: 1001 }] }],
+        ["Sonarr or Jellyfin", () => { shows = [show(1, "Paper Lantern", 2)]; onJellyfin = [theFilm] }], // #385
+        ["Radarr or Jellyfin", () => { films = [{ ...film(1, "Glass Orchard", false), tmdbId: 1001 }]; onJellyfin = [theShow] }],
       ])("asks which when %s has both and nothing settles it", async (_, shelve) => {
         shelve()
         for (const by of [{}, { title: "Kite" }, { title: "latest episode of Paper Lantern" }]) {
@@ -3278,12 +3280,11 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
-      it("offers the show in Jellyfin beside Radarr's film when they named an episode", async () => {
-        films = [{ ...film(1, "Glass Orchard", false), tmdbId: 1001 }]
-        onJellyfin = [theShow]
-        const found = await about({ title: "latest episode of Paper Lantern" })
-        expect(found).toMatchObject({ reason: "which_title" })
-        expect(titlesOf(found)).toEqual(["Glass Orchard", "Paper Lantern"])
+      it("a repair changes nothing while it isn't settled which is meant", async () => {
+        shows = [show(1, "Paper Lantern", 0)]
+        onJellyfin = [inJellyfin("f1", "Movie", "Paper Lantern", 1001)]
+        for (down of [[], ["radarr"]]) expect(await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, title: "Paper Lantern" }), down.join()).toMatchObject({ result: "which_title" })
+        expect(changed).toEqual([])
       })
 
       it.each([
@@ -3320,6 +3321,8 @@ describe("media MCP: playing what is on the shelf", () => {
         shows = [show(1, "Paper Lantern", 0)]
         down = ["radarr"]
         expect(await about({})).toMatchObject({ reason: "which_title", library_matches: [{ title: "Paper Lantern" }], note: expect.stringContaining('kind "series"') })
+        down = ["radarr", "jellyfin"]
+        expect((await about({})).notes).toEqual([expect.stringContaining("library_unavailable"), expect.stringContaining("jellyfin_unavailable")])
         for (const by of [{ kind: "series" }, { title: "Paper Lantern" }]) expect(await about(by), JSON.stringify(by)).toMatchObject({ found: true, request: { title: "Paper Lantern" } })
       })
     })

@@ -2187,16 +2187,21 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     const other = request && (a.tmdb_id ? request.media?.tmdbId !== a.tmdb_id : tracked.length && !tracked.some((c) => c.kind === (request.type === "tv" ? "series" : "movie")
       && ((c.tmdb_id && c.tmdb_id === request.media?.tmdbId) || c.service_id === request.media?.externalServiceId)))
     if (other) { request = null; noticeSilence() }
-    if (!request) await answeredAbout(tracked)
+    // The number's other kind may be only in Jellyfin.
+    const unseen = [], [alone] = tracked, others = !request && a.tmdb_id && !a.kind && tracked.length === 1
+      ? await libraryMatches({ tmdb_id: a.tmdb_id, kind: alone.kind === "series" ? "movie" : "series" }, { library, titled, notes: unseen }) : []
+    const numbered = [...tracked, ...others]
+    if (!request) await answeredAbout(numbered)
     if (tracked.length) unread = false // the library has a title of exactly that name
     // With one of the two libraries silent, there may be a second title of this name.
     // The number settles it together with a kind, or with a title that fits only one.
-    const fitting = a.tmdb_id && a.title ? tracked.filter((c) => !namesOther(a.title, c.title, c.kind, c.year)) : []
-    const sure = tracked.length === 1 && ((a.tmdb_id && a.kind) || !notes.some((n) => !n.startsWith("requests_unavailable"))) ? tracked[0] : fitting.length === 1 ? fitting[0] : null
-    if (!request && sure) request = { ...asRequest(sure), unknown: Boolean(silent) }
-    if (!request && a.tmdb_id && tracked.length) {
-      const [one, other] = tracked
-      return whichOfNumber(tracked, other ? bothOfNumber(tracked, a.title || a.names_episode) : aloneOfNumber(one), `Pick the one they mean from library_matches; ${other ? "both are" : "it's"} in the library.`)
+    const fitting = a.tmdb_id && a.title ? numbered.filter((c) => !namesOther(a.title, c.title, c.kind, c.year)) : []
+    const sure = numbered.length === 1 && ((a.tmdb_id && a.kind) || !notes.some((n) => !n.startsWith("requests_unavailable"))) ? tracked[0] : fitting.length === 1 ? fitting[0] : null
+    if (!request && sure?.service_id) request = { ...asRequest(sure), unknown: Boolean(silent) }
+    if (!request && !sure && a.tmdb_id && tracked.length) {
+      const [one, other] = numbered
+      notes.push(...unseen)
+      return whichOfNumber(numbered, other ? bothOfNumber(numbered, a.title || a.names_episode) : aloneOfNumber(one), `Pick the one they mean from library_matches; ${other ? "both are" : "it's"} in the library.`)
     }
   }
   let near = null, nearEpisode = null, onlyInJellyfin = null
