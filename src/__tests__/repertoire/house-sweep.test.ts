@@ -759,7 +759,7 @@ describe("runHouseSweep reporting ledger", () => {
         history: { records: [{ id: 70, seriesId: 7, episodeId: 71, sourceTitle: "Show.7.S01E01", date: iso(-DAY) }] },
       },
     })
-    expect(report.findings.map((f) => f.id)).toEqual(expect.arrayContaining(["missing:sonarr:1", "missing:sonarr:2", "missing:sonarr:3", "missing:sonarr:4", "missing:sonarr:5", "downloads:sonarr:failed:70"]))
+    expect(report.findings.map((f) => f.id).sort()).toEqual(["downloads:sonarr:failed:70", "imports:sonarr:12", "missing:sonarr:5", "missing:sonarr:6"])
     expect([...report.fresh].sort()).toEqual(["imports:sonarr:12", "missing:sonarr:6"])
     expect(report.digest_draft).toContain("Which to keep is your choice.")
     expect(report.digest_draft).toContain("Only you know whether you still want them.")
