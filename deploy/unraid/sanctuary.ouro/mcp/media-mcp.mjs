@@ -1477,11 +1477,41 @@ const respelled = (t) => inDigits(normalizeTitle(t.toLowerCase().replace(/(\d),(
   .split(" ").map((w, n) => (n && !/^[ix]$/u.test(w) && TO_39.indexOf(w) > 0 ? String(TO_39.indexOf(w)) : w)).join(" ") // an "I" can be a word, and an "X" a letter
   .replace(/\b(19|20) (?=\d\d\b)/gu, "$1").replace(/(\d) (?=\d)/gu, "$1.") // "Nineteen Eighty-Four" is 1984, and "Two One" isn't 21
   .replace(/\bvolume\b/gu, "vol").replace(/ /gu, "")
+// "24/7" is two numbers and "247" is one, but "9-1-1" is said digit by digit, as "911" is. "8½" is "8 1/2", and "10 000" is "10,000".
+const numbersIn = (t) => t.replace(/(\d)(?=[\u00bc-\u00be\u2150-\u215e])/gu, "$1 ").normalize("NFKD").replace(/(\d)[,\s](?=\d{3}(?!\d))/gu, "$1")
+  .replace(/(?<!\d)\d(?:\D+\d(?!\d)){2,}/gu, (run) => run.replace(/\D+/gu, "")).match(/\d+/gu)?.join(" ")
 /** How surely a title found has the name asked for: 0 is letter for letter, and null is another name. */
 function nameFit(asked, title) {
   if (literally(asked) === literally(title)) return 0
+  if (/^\d+$/u.test(unspaced(asked)) && /^\d+$/u.test(unspaced(title)) && numbersIn(asked) !== numbersIn(title)) return null // with a word beside them, as in "Fahrenheit 911", the word settles it
   if (sameName(asked, title, true)) return 1
   return !inAnotherScript(asked + title) && respelled(asked) && respelled(asked) === respelled(title) ? 2 : null
+}
+
+// "Rocky 2" is written like Rocky II and like Rocky Two, a home video. Votes say which one people mean, when one has at least 30 of them and ten times as many
+// as the next. "Terminator 2" is short for "Terminator 2: Judgment Day", which counts too when it is better known. Beside a title with the very name asked for,
+// it needs at least 1,000 votes and ten times as many, so a "making of" doesn't. All three are guesses (Claude, 2026-12-30, #361), from a survey of 100 names: the title meant had 37 votes (20/20) to 24,572, and 22 times the next or more when its number was spelled another way,
+// "Twenty One" and "Fifty Fifty" were nobody's best guess at 14 and 18, and "300: Rise of an Empire" has half the votes of 300.
+const KNOWN_VOTES = 30, FAR_AHEAD = 10, LONGER_NAME_VOTES = 1000
+/** Which of the titles found is meant by a name with a number in it. `fit` is how surely each has the name, and `top` those that have it most surely. */
+function meantByNumber(results, fit, top) {
+  const votes = (x) => x.r.voteCount ?? 0, byVotes = (list) => list.sort((x, y) => votes(y) - votes(x) || x.fit - y.fit)
+  // `name` is the one that fits: a film can have it as its original name only.
+  const all = results.map((r) => ({ r, fit: fit(r) })).filter((x) => x.fit !== null).map((x) => ({ ...x, name: (x.fit < 3 ? null : x.r.originalTitle ?? x.r.originalName) ?? x.r.title ?? x.r.name }))
+    .map((x) => ({ ...x, name: x.name.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "") })) // "Quay (1992)" has no number in its name
+  const own = all.some((x) => x.fit < 3) ? all.filter((x) => x.fit < 3) : all
+  const exact = own.some((x) => x.fit === 0), known = Math.max(...own.map(votes))
+  const longer = byVotes(results.map((r) => ({ r, fit: 3, name: (r.title ?? r.name ?? "").split(/:\s/u)[0] }))
+    .filter((x) => votes(x) >= (exact ? LONGER_NAME_VOTES : KNOWN_VOTES) && x.name !== (x.r.title ?? x.r.name) && !own.some((o) => o.fit < 3 && o.r === x.r)
+      && (fit({ ...x.r, title: x.name, name: x.name, originalTitle: undefined, originalName: undefined }) ?? 3) < 3))
+  const better = longer.filter((x) => (exact ? votes(x) >= FAR_AHEAD * known : votes(x) > known))
+  const pool = byVotes([...own.filter((x) => !better.some((o) => o.r === x.r)), ...better])
+  if (pool.length < 2 || !pool.some((x) => /\d/u.test(respelled(x.name)))) return { pick: top[0] }
+  const [lead, next] = pool
+  // Nothing has the name more surely than the best known, and it writes the number as they did, so the number isn't what is unclear.
+  const asWritten = lead.fit < 2 && pool.every((x) => x.fit >= lead.fit)
+  if (asWritten || (votes(lead) >= KNOWN_VOTES && votes(lead) >= FAR_AHEAD * votes(next))) return { pick: lead.r }
+  return { pick: null, close: [...new Set([...pool, ...longer].map((x) => x.r))] }
 }
 
 /**
@@ -1544,7 +1574,10 @@ async function titleToRequest(a, kind) {
 
   const alsoOfYear = years.filter((r) => whole(r) === null)
   if (wholes.length && alsoOfYear.length) return { pick: null, found: [...wholes, ...alsoOfYear], maybe: [...wholes, ...alsoOfYear], why: `"${a.title}" can be more than one of these.` }
-  if (wholes.length || years.length) return { pick: wholes[0] ?? years[0] }
+  if (wholes.length || years.length) {
+    const { pick, close } = meantByNumber([...found.values()], wholes.length ? whole : byYear, wholes.length ? wholes : years)
+    return pick ? { pick } : { pick, several: true, found: close, maybe: close, why: `"${a.title}" can be more than one of these.` }
+  }
   const all = [...found.values()], readings = [...dated, ...spoken]
   const likely = all.filter((r) => readings.some((x) => reads(x, r) !== null))
   if (readings.some((x) => x.episode)) likely.sort((x, y) => (kindOf(y) === "series") - (kindOf(x) === "series")) // only a show has seasons
@@ -1765,11 +1798,11 @@ export async function mediaRequest(asked) {
     const names = ofSeason && only === "series" ? withoutItsSeason(a) : ofAll ? [a.title.replace(ALL_SEASONS, "")] : []
     // A show can also be called "Tin Compass Season 2", so the words as given are looked up too.
     const [asGiven, ...named] = await Promise.all([titleToRequest(a, only).catch((e) => ({ failed: e })), ...names.map((title) => titleToRequest({ ...a, title }, ofAll ? "series" : only))])
-    if (asGiven.failed && (!named.some((x) => x.pick) || asGiven.failed.unlooked)) throw asGiven.failed
+    if (asGiven.failed && (!named.some((x) => x.pick || x.several) || asGiven.failed.unlooked)) throw asGiven.failed
     // The longest name comes first. It has to be asked about when a shorter one is, or may be, another show.
-    const readings = [asGiven, ...named], first = readings.findIndex((x) => x.pick), sure = readings[first]?.pick
-    const others = sure ? readings.slice(first + 1).flatMap((x) => (x.pick ? [x.pick] : x.maybe)).filter((r, i, all) => r.id !== sure.id && all.findIndex((o) => o.id === r.id) === i) : []
-    const { pick, found, why } = others.length ? { pick: null, found: [sure, ...others], why: `"${a.title}" can be more than one of these.` }
+    const readings = [asGiven, ...named], first = readings.findIndex((x) => x.pick || x.several), its = readings[first]?.pick ? [readings[first].pick] : readings[first]?.found ?? []
+    const others = its.length ? readings.slice(first + 1).flatMap((x) => (x.pick ? [x.pick] : x.maybe)).filter((r, i, all) => !its.some((o) => o.id === r.id) && all.findIndex((o) => o.id === r.id) === i) : []
+    const { pick, found, why } = others.length ? { pick: null, found: [its[0], ...others, ...its.slice(1)], why: `"${a.title}" can be more than one of these.` }
       : readings[first] ?? named.findLast((x) => x.maybe.length) ?? named.findLast((x) => x.found.length) ?? asGiven
     if (!pick && found.length) {
       return { resolved: false, reason: "which_title", searched: { title: a.title, year: a.year ?? null, kind: among },
