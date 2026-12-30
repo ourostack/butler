@@ -1340,6 +1340,11 @@ describe("media MCP: playing what is on the shelf", () => {
         shelf(1, "My Girl", 1991); catalogue(77, "Girl", 2018); catalogue(78, "The Girl", 2012)
         expect(await play({ title: "my girl movie" })).toMatchObject({ playable: true, title: "My Girl" })
       })
+      it.each([["My Girl", "Girl Movie"], ["Girl Movie", "My Girl"]])("asks when %s and %s are equally complete readings", async (onShelf, elsewhere) => {
+        shelf(1, onShelf, 1991); catalogue(77, elsewhere, 2000)
+        expect(await play({ title: "my girl movie" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "my girl movie" })).toMatchObject({ found: false })
+      })
       it("keeps a short name when a subsequent search fails", async () => {
         shelf(1, "Copper Lane", 2001); failAfter = 1
         expect(await play({ title: "Copper" })).toMatchObject({ playable: true, title: "Copper Lane" })
@@ -1394,7 +1399,7 @@ describe("media MCP: playing what is on the shelf", () => {
           const u = new URL(url), query = u.searchParams.get("query")
           if (u.host !== "seerr" || !u.pathname.endsWith("/search")) return real(url, init)
           // A strict search preserves a title's own article and punctuation.
-          const results = alsoFound.filter((r) => r.title.toLowerCase() === query?.toLowerCase())
+          const results = alsoFound.filter((r) => r.title.toLowerCase().includes(query?.toLowerCase() ?? ""))
           const longer = requests.map((r) => ({ id: r.media.tmdbId, mediaType: r.type, title: r.title, mediaInfo: { status: 3 } }))
           return json({ results: [...longer, ...results, ...(query === "the 2015" ? [{ id: 99, mediaType: "person", name: "2015" }] : [])] })
         })
