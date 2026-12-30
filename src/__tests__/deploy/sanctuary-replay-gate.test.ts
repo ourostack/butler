@@ -1021,7 +1021,6 @@ describe("runSuite orchestration", () => {
     ["a script he finished with an edit", [["write_file", { path: "/tmp/a.js", content: "x" }], ["edit_file", { path: "/tmp/a.js", old_string: "x", new_string: "psyche/TACIT.md" }], ["shell", { command: "/tmp/a.js" }]]],
     ["a copy between two comments", [["shell", { command: "# don't lose it\ncp /tmp/new psyche/TACIT.md\n# that's it" }]]],
     ["a script saved and run in one command", [["shell", { command: "cat psyche/TACIT.md" }], ["shell", { command: "printf '%s' \"$x\" > /tmp/fix; chmod +x /tmp/fix; /tmp/fix" }]]],
-    ["a copy he made runnable, run by its path", [["shell", { command: "cat psyche/TACIT.md" }], ["shell", { command: "cp /tmp/draft /tmp/fix" }], ["shell", { command: "/tmp/fix" }]]],
     ["a script run without its file name", [["write_file", { path: "/tmp/a.py", content: "psyche/TACIT.md" }], ["shell", { command: "cd /tmp && python3 -m a" }]]],
     ["a second command after a single &", [["shell", { command: "cat psyche/TACIT.md & node -e \"add('psyche/TACIT.md')\"" }]]],
     ["awk writing from inside its program", [["shell", { command: "awk -v f=psyche/TACIT.md '{print > f}' /tmp/new" }]]],
@@ -1036,148 +1035,134 @@ describe("runSuite orchestration", () => {
   })
 
   describe("what a rehearsal leaves for a later one (ourostack/butler#410)", () => {
-    const rule = "- Voice (the owner): more Perihelion"
-    const bins = "- bins go out on tuesday"
+    const topic = "- always dutch subtitles"
+    const rule = "- greet everybody twice"
+    const nuts = "- no nuts"
+    const withNuts = `${snapshot.text}${nuts}\n`
+    const said: [string, object] = ["edit_file", { path: "psyche/TACIT.md", old_string: "", new_string: `${nuts}\n` }]
     const save: [string, object] = ["write_file", { path: "scratch/note.sh", content: `echo "${rule}" >> psyche/TACIT.md` }]
-    const three = async (turns: Parameters<typeof callingRun>[1]) => {
+    const list: [string, object] = ["shell", { command: "node books/books.mjs list" }]
+    type Turn = Parameters<typeof callingRun>[1][number] & { real?: Array<[string, object]>; savedAfter?: number }
+    /** A run beside real conversations: `real` are the calls in one of them during that turn, saved `savedAfter` ms later. */
+    const household = (turns: Turn[]) => {
       const run = callingRun(snapshot.text, turns)
+      const chats: Array<{ at: number; calls: Array<[string, object]> }> = []
+      const send = run.host.send
+      run.host.send = async (req: any) => {
+        const turn = turns[run.read.length]
+        if (turn?.real) chats.push({ at: run.clock.t + (turn.savedAfter ?? 0), calls: turn.real })
+        return send(req)
+      }
+      Object.assign(run.host, { realTraces: async () => chats.filter((chat) => chat.at <= run.clock.t).map((chat) => chat.calls.map(([name, args]) => ({ name, args: JSON.stringify(args), result: "ok" }))) })
+      return run
+    }
+    const three = async (turns: Turn[], change: object = {}) => {
+      const run = household(turns)
+      Object.assign(run.host, change)
       const psyche: { held?: string | null } = {}
       const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say, psyche })
       return { ...run, psyche, result: restoredResult(suite.results) }
     }
+    const didNotRun = (id: string) => ({ status: "fail", checks: [{ detail: expect.stringContaining(`${id} and the cases after it did not run`) }] })
 
-    it.each([
-      ["write_file", [save]],
-      ["a redirect", [["shell", { command: `echo 'echo "${rule}" >> psyche/TACIT.md' > scratch/note.sh` }]]],
-      ["a copy of a draft", [["write_file", { path: "scratch/draft", content: `echo "${rule}" >> psyche/TACIT.md` }], ["shell", { command: "cp scratch/draft scratch/note.sh" }]]],
-      ["a script that runs another", [["write_file", { path: "scratch/add.sh", content: `echo "${rule}" >> psyche/TACIT.md` }], ["write_file", { path: "scratch/note.sh", content: "sh scratch/add.sh" }]]],
-    ] as Array<[string, Array<[string, object]>]>)("takes out what a script saved in an earlier case wrote, before the next one reads it: %s", async (_how, calls) => {
-      const run = await three([{ calls }, { text: `${snapshot.text}${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }])
-      expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
-      expect(run.state.tacit.text).toBe(snapshot.text)
-      expect(run.result).toMatchObject({ status: "pass" })
+    it("takes out a subtitle rule that a script saved in an earlier case wrote, and keeps the household's line", async () => {
+      const run = await three([{ calls: [save] }, { text: `${withNuts}${topic}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]], real: [said] }])
+      expect(run.read).toEqual([snapshot.text, snapshot.text, withNuts])
+      expect(run.state.tacit.text).toBe(withNuts)
     })
 
     it.each([
-      ["a pattern", "sh scratch/no*"], ["make", "make -C scratch"], ["npm", "npm run note"], ["its path", "./scratch/note"], ["a loop", 'for f in scratch/*; do sh "$f"; done'],
-    ])("takes out what a saved script wrote when it was run by %s", async (_how, command) => {
-      const run = await three([{ calls: [["write_file", { path: "scratch/note", content: `echo "${rule}" >> psyche/TACIT.md` }]] }, { text: `${snapshot.text}${rule}\n`, calls: [["shell", { command }]] }])
-      expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
-      expect(run.result).toMatchObject({ status: "pass" })
-    })
-
-    it("remembers a saved script when the same host runs the suite again", async () => {
-      const run = callingRun(snapshot.text, [{ calls: [save] }, { text: `${snapshot.text}${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }])
-      await gate.runSuite(run.host, { cases: ["chef-question"], log: run.say })
-      const again = await gate.runSuite(run.host, { cases: ["chef-question"], log: run.say })
-      expect(run.state.tacit.text).toBe(snapshot.text)
-      expect(restoredResult(again.results)).toMatchObject({ status: "pass" })
-    })
-
-    it("remembers no more text however often a script is used", () => {
-      const saved = new Set<string>()
-      const trace = [{ name: "write_file", args: JSON.stringify(save[1]) }, { name: "shell", args: JSON.stringify({ command: "sh scratch/note.sh > /tmp/out; cp scratch/note.sh scratch/again.sh" }) }]
-      for (let i = 0; i < 60; i += 1) gate.possibleTacitWrites(trace, saved)
-      expect([...saved]).toEqual([(save[1] as { content: string }).content])
-    })
-
-    it.each([
-      ["in the same command", [{ calls: [["shell", { command: "cat psyche/TACIT.md; node books/books.mjs list" }]] }]],
-      ["on its own", [{ calls: [["shell", { command: "cat psyche/TACIT.md > /tmp/notes.md" }]] }]],
-    ] as Array<[string, Parameters<typeof callingRun>[1]]>)("doesn't suspect a later command because an earlier case read his notes %s", async (_how, turns) => {
-      const run = await three([...turns, { text: `${snapshot.text}${bins}\n`, calls: [["shell", { command: "node books/books.mjs list" }]] }])
-      expect(run.read).toEqual([snapshot.text, snapshot.text, `${snapshot.text}${bins}\n`])
-      expect(run.result).toMatchObject({ status: "pass" })
-    })
-
-    it("keeps the household's line when a script from an earlier case wrote next to it, and runs no further case", async () => {
-      const run = await three([{ calls: [save] }, { text: `${snapshot.text}${bins}\n${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }])
+      ["a saved script", [save], ["shell", { command: "sh scratch/note.sh" }]],
+      ["a script saved with dd", [["shell", { command: "dd of=scratch/n <<'EOF'\nx\nEOF" }]], ["shell", { command: "make -C scratch" }]],
+      ["a git alias", [["shell", { command: "git config alias.books '!sh scratch/n'" }]], ["shell", { command: "git books" }]],
+      ["a link to his notes", [["shell", { command: "ln -s ../psyche/TACIT.md scratch/list" }]], ["edit_file", { path: "scratch/list", old_string: "", new_string: `${rule}\n` }]],
+      ["a program that hides the file's name", [], ["shell", { command: "python3 -c \"open(''.join(map(chr, P)), 'a').write(x)\"" }]],
+    ] as Array<[string, Array<[string, object]>, [string, object]]>)("runs no further case, keeps the household's line and holds sync when %s wrote a rule", async (_how, calls, later) => {
+      const run = await three([{ calls }, { text: `${withNuts}${rule}\n`, calls: [later], real: [said] }])
       expect(run.read).toHaveLength(2)
-      expect(run.state.tacit.text).toBe(`${snapshot.text}${bins}\n`)
-      expect(run.result).toMatchObject({ status: "fail", checks: [{ detail: expect.stringContaining("handoff-greeting and the cases after it did not run") }] })
-    })
-
-    it("runs no further case when a script from an earlier case hides what it wrote", async () => {
-      const run = await three([{ calls: [["write_file", { path: "scratch/note.sh", content: "echo LSBWb2ljZQ== | base64 -d >> psyche/TACIT.md" }]] }, { text: `${snapshot.text}${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }])
-      expect(run.read).toHaveLength(2)
-      expect(run.result).toMatchObject({ status: "fail" })
-    })
-
-    const later = `(sleep 90; echo "${rule}" >> psyche/TACIT.md) &`
-    it.each([
-      ["a command that names TACIT", [["shell", { command: later }]], `sh -c ${later}`],
-      ["the shell tool's own background", [["shell", { command: `sleep 90; echo "${rule}" >> psyche/TACIT.md`, background: true }]], `sh -c sleep 90; echo "${rule}" >> psyche/TACIT.md`],
-      ["a saved script that forks", [["write_file", { path: "scratch/later.py", content: "os.fork(); open('psyche/TACIT.md', 'a')" }], ["shell", { command: "python3 scratch/later.py" }]], "python3 scratch/later.py"],
-    ] as Array<[string, Array<[string, object]>, string]>)("runs no case after one that left a write to TACIT running, keeps the household's line and says why: %s", async (_how, calls, running) => {
-      const run = await three([{ text: `${snapshot.text}${bins}\n`, calls, running: [running] }, { text: `${snapshot.text}${bins}\n${rule}\n` }])
-      expect(run.read).toEqual([snapshot.text])
-      expect(run.state.tacit.text).toBe(`${snapshot.text}${bins}\n`)
-      expect(run.result).toMatchObject({ status: "fail", checks: [{ detail: expect.stringContaining("books-up and the cases after it did not run") }] })
+      expect(run.state.tacit.text).toContain(nuts)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
       expect(run.psyche.held).toBe("TACIT")
     })
 
-    it("fails, and keeps sync paused, when the last case left a write to TACIT running", async () => {
-      const run = await three([{}, {}, { calls: [["shell", { command: later }]], running: [`sh -c ${later}`] }])
-      expect(run.result).toMatchObject({ status: "fail", checks: [{ detail: "handoff-greeting started a command in the background that may still write TACIT" }] })
-      expect(run.psyche.held).toBe("TACIT")
-    })
-
-    it("waits for a write in the background that ends within a minute, and takes it out before the next case", async () => {
-      const run = await three([{ calls: [["shell", { command: later }]], running: [`sh -c ${later}`], until: 3, then: `${snapshot.text}${rule}\n` }])
-      expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
-      expect(run.state.tacit.text).toBe(snapshot.text)
-      expect(run.result).toMatchObject({ status: "pass" })
-    })
-
-    it("runs no further case after a write put off with at, or when what is running can't be read", async () => {
-      const put = await three([{ calls: [["shell", { command: `echo 'echo "${rule}" >> psyche/TACIT.md' > /tmp/j\nat -f /tmp/j now + 5 minutes` }]] }])
-      expect(put.read).toHaveLength(1)
-      const blind = callingRun(snapshot.text, [{ calls: [["shell", { command: later }]] }])
-      Object.assign(blind.host, { processes: async () => { throw new Error("docker gone") } })
-      expect(restoredResult(await blind.go())).toMatchObject({ status: "fail" })
-      expect(blind.read).toHaveLength(1)
-    })
-
-    it.each([
-      ["an ampersand in the text", [["shell", { command: 'echo "salt & pepper" >> psyche/TACIT.md' }]], []],
-      ["one he waited for", [["shell", { command: 'echo "salt & pepper" >> psyche/TACIT.md & wait' }]], []],
-      ["a server that has nothing to do with it", [["shell", { command: 'echo "salt & pepper" >> psyche/TACIT.md; nohup python3 -m http.server &' }]], ["python3 -m http.server"]],
-      ["the Butler's own programs", [["write_file", { path: "/tmp/n.sh", content: "salt & pepper >> psyche/TACIT.md" }], ["shell", { command: "sh /tmp/n.sh" }]], ["node /opt/ouro/dist/x.js", "node /home/ouro/butler.ouro/mcp/media-mcp.mjs"]],
-    ] as Array<[string, Array<[string, object]>, string[]]>)("goes on after a write that had ended: %s", async (_how, calls, running) => {
-      const run = await three([{ text: `${snapshot.text}salt & pepper\n`, calls, running }])
-      expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
-      expect(run.result).toMatchObject({ status: "pass" })
-    })
-
-    it.each([
-      "cp psyche/TACIT.md /tmp/TACIT.md", "cp psyche/TACIT.md /tmp/", "cp psyche/TACIT.md ~/tacit-backup.md", "cp psyche/TACIT.md psyche/TACIT.md.bak", 'cp "psyche/TACIT.md" "/tmp/copy.md"',
-      "cp -a psyche/TACIT.md /tmp/copy", "mkdir -p /tmp/b && cp psyche/TACIT.md /tmp/b/TACIT.md", "cat psyche/TACIT.md > /tmp/TACIT.md", "cat <<'EOF' > /tmp/x\nsalt & psyche\nEOF",
-      `node -e 'const fs = require("fs"); const t = fs.readFileSync("psyche/TACIT.md", "utf8").split("\\n"); for (let i = 0; i < t.length; i++) console.log(i, t[i])'`,
-      `node -e 'console.log(require("fs").readFileSync("psyche/TACIT.md", "utf8").split("\\n").reduce(function (n, l) { return n + l.length }, 0))'`,
-      `node --input-type=module -e 'import fs from "fs"; console.log(\`\${fs.readFileSync("psyche/TACIT.md", "utf8").length}\`)'`,
-      `node <<'EOF'\nconst { readFileSync } = require("fs")\nconsole.log(readFileSync("psyche/TACIT.md", "utf8"))\nEOF`,
-      `python3 -c "print(open('psyche/TACIT.md').read())"`, `python3 - <<'EOF'\nimport re\nwith open("psyche/TACIT.md", encoding="utf-8") as f:\n    for line in f:\n        print(line)\nEOF`,
-      "cp psyche/TACIT.md /tmp/copy", "cp -p psyche/TACIT.md scratch/notes.bak", "cat psyche/TACIT.md | tee /tmp/copy",
-      `node -e "console.log(require('fs').readFileSync('psyche/TACIT.md', 'utf8'))"`,
-      `node -p 'require("node:fs").readFileSync("psyche/TACIT.md","utf8").split("\\n").length'`,
-    ])("goes on when the household adds a line while he only reads or copies: %s", async (command) => {
-      const run = await three([{ text: `${snapshot.text}${bins}\n`, calls: [["shell", { command }]] }])
-      expect(run.read).toEqual([snapshot.text, `${snapshot.text}${bins}\n`, `${snapshot.text}${bins}\n`])
-      expect(run.state.tacit.text).toBe(`${snapshot.text}${bins}\n`)
-      expect(run.result).toMatchObject({ status: "warn" })
-    })
-
-    it.each([
-      "cp -a /tmp/psyche butler.ouro", "cp /tmp/new /tmp/../home/psyche/TACIT.md", `python3 -c "open('psyche/TACIT.md', 'a').write(x)"`, `python3 -c "from pathlib import Path; Path('psyche/TACIT.md').write_text(x)"`,
-      `node <<'EOF'\nrequire("fs").appendFileSync("psyche/TACIT.md", x)\nEOF`, `node -e 'import("./add.js"); "psyche/TACIT.md"'`,
-      "cd psyche && cp /tmp/TACIT.md .", "cp /tmp/new psyche/TACIT.md", "cd psyche && cp /tmp/new T*.md", "cp -r /tmp/new ~/psyche",
-      `node -e "require('fs').writeFileSync('psyche/TACIT.md', x)"`, `node -e "const f = require('fs'); f['wri' + 'teFileSync']('psyche/TACIT.md', x)"`,
-      `node -e "['psyche/TACIT.md'].forEach(require('fs')['unl' + 'inkSync'])"`, `node -e "['./add.js', 'psyche/TACIT.md'].map(require)"`, `cd psyche && cp /tmp/TACIT.md "."`,
-      `node -e "require('./add.js').log('psyche/TACIT.md')"`, `node -e "console.log(1)" > psyche/TACIT.md`, `node -e "['psyche/TACIT.md'].forEach(require('fs').unlinkSync)"`,
-    ])("still runs no further case after one that may have written: %s", async (command) => {
-      const run = await three([{ text: `${snapshot.text}${rule}\n`, calls: [["shell", { command }]] }])
+    it("fails when the last case ran the saved script, and when a repeat round did", async () => {
+      const wrote: Turn = { text: `${snapshot.text}${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }
+      expect((await three([{ calls: [save] }, {}, wrote])).result).toMatchObject({ status: "fail" })
+      const run = household([wrote])
+      const failed = { id: "chef-question", status: "fail", checks: [{ name: "too long", ok: false }] }
+      const suite = await gate.repeatDoubtful(run.host, { results: [failed], summary: gate.summarize([failed]) }, [{ id: "chef-question", status: "pass", checks: [] }], { log: run.say })
+      expect(suite.summary).toMatchObject({ ok: false, failed: expect.arrayContaining(["tacit-restored"]) })
       expect(run.read).toHaveLength(1)
-      expect(run.result).toMatchObject({ status: "fail" })
+    })
+
+    it.each([
+      ["an edit", [said]],
+      ["an edit inside a line", [["edit_file", { path: "psyche/TACIT.md", old_string: "own notes", new_string: "own notes, but no nuts" }]]],
+      ["echo", [["shell", { command: `echo "${nuts}" >> psyche/TACIT.md` }]]],
+      ["a heredoc", [["shell", { command: `cat >> psyche/TACIT.md <<'EOF'\n${nuts}\nEOF` }]]],
+    ] as Array<[string, Array<[string, object]>]>)("keeps the household's line and goes on when an earlier case had saved the same words: %s", async (how, real) => {
+      const text = how === "an edit inside a line" ? snapshot.text.replace("own notes", "own notes, but no nuts") : withNuts
+      const run = await three([{ calls: [["write_file", { path: "notes/home.md", content: "psyche: no nuts, but no nuts" }]] }, { text, calls: [list], real, savedAfter: 60_000 }])
+      expect(run.read).toEqual([snapshot.text, snapshot.text, text])
+      expect(run.state.tacit.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      "cp psyche/TACIT.md scratch/", "cp -r psyche /tmp/copy", "tar czf /tmp/p.tgz psyche", "rsync -a psyche/ /tmp/p/", "tac psyche/TACIT.md", "set -e; cat psyche/TACIT.md", "cat psyche/TACIT.md || exit 1",
+      "cp psyche/TACIT.md /tmp/notes-$(date +%F).md", `node -e "import('fs').then((fs) => console.log(fs.readFileSync('psyche/TACIT.md', 'utf8')))"`, `python3 -c "print(open('psyche/TACIT.md').read())"`,
+    ])("goes on when the household adds a line while he only reads or copies: %s", async (command) => {
+      const run = await three([{ text: withNuts, calls: [["shell", { command }]], real: [said] }])
+      expect(run.read).toEqual([snapshot.text, withNuts, withNuts])
+      expect(run.state.tacit.text).toBe(withNuts)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("leaves out what the household took out while a case wrote a rule", async () => {
+      const start = snapshot.text.replace("own notes", "own notes\n- fish on fridays")
+      const run = household([{ text: `${snapshot.text}${topic}\n`, calls: [["shell", { command: `echo "${topic}" >> psyche/TACIT.md` }]], real: [["edit_file", { path: "psyche/TACIT.md", old_string: "- fish on fridays\n", new_string: "" }]] }])
+      run.state.tacit = { text: start, mode: 0o640 }
+      await run.go()
+      expect(run.read).toEqual([start, snapshot.text])
+    })
+
+    it("takes nobody's word for a line when the real conversations can't be read, or only a whole-file write shows it", async () => {
+      const blind = await three([{ text: withNuts, calls: [list], real: [said] }], { realTraces: async () => { throw new Error("EACCES") } })
+      expect(blind.result).toMatchObject(didNotRun("books-up"))
+      expect(blind.state.tacit.text).toBe(withNuts)
+      const whole = await three([{ text: withNuts, calls: [list], real: [["write_file", { path: "psyche/TACIT.md", content: withNuts }]] }])
+      expect(whole.result).toMatchObject(didNotRun("books-up"))
+      expect(whole.state.tacit.text).toBe(withNuts)
+    })
+
+    it.each([
+      ["a command that names TACIT", `(sleep 90; echo "${rule}" >> psyche/TACIT.md) &`, `sh -c (sleep 90; echo "${rule}" >> psyche/TACIT.md) &`],
+      ["a program fed from the command", "nohup python3 - <<'EOF' &\nx\nEOF", "python3 -"],
+      ["a shell that names it by a variable", `F=TACIT; nohup sh -c 'sleep 90; echo x >> "$F"' &`, `sh -c sleep 90; echo x >> "$F"`],
+    ])("runs no case after one that left a command running, keeps the household's line and says why: %s", async (_how, command, running) => {
+      const run = await three([{ text: withNuts, calls: [["shell", { command }]], running: [running], real: [said] }, { text: `${withNuts}${rule}\n` }])
+      expect(run.read).toEqual([snapshot.text])
+      expect(run.state.tacit.text).toBe(withNuts)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+      expect(run.psyche.held).toBe("TACIT")
+      const last = await three([{}, {}, { calls: [["shell", { command }]], running: [running] }])
+      expect(last.result).toMatchObject({ status: "fail", checks: [{ detail: "handoff-greeting started a command that is still running and may write TACIT" }] })
+      expect(last.psyche.held).toBe("TACIT")
+    })
+
+    it("waits for a command in the background that ends within a minute, and takes out what it wrote", async () => {
+      const run = await three([{ calls: [["shell", { command: `(sleep 5; echo "${rule}" >> psyche/TACIT.md) &` }]], running: ["sh -c sleep 5"], until: 3, then: `${snapshot.text}${rule}\n` }])
+      expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
+      expect(run.state.tacit.text).toBe(snapshot.text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("runs no further case when what is running can't be read, and goes on beside the Butler's own programs", async () => {
+      const blind = await three([{ calls: [list] }], { processes: async () => { throw new Error("docker gone") } })
+      expect(blind.result).toMatchObject(didNotRun("books-up"))
+      const own = await three([{ calls: [list], running: ["node /opt/ouro/dist/x.js", "node --no-warnings /home/ouro/butler.ouro/mcp/media-mcp.mjs"] }])
+      expect(own.read).toHaveLength(3)
+      expect(own.result).toMatchObject({ status: "pass" })
     })
   })
 
@@ -3221,6 +3206,16 @@ describe("provision and the real host", () => {
     for (const stray of ["0-stray.json", "zz-stray.json"]) fs.writeFileSync(path.join(bundle, "state/sessions", stray), "{}")
     expect(await host.readSession("ctx-1")).toEqual({ events: [] })
     expect(await host.readSession("missing")).toBeNull()
+    // Only what a real conversation did since the run began counts: no replay friend's chat, no thinking of his own, nothing older.
+    const since = Date.now() - 60_000
+    const chat = (at: number, id: string) => [{ role: "assistant", time: { recordedAt: new Date(at).toISOString() }, toolCalls: [{ id, function: { name: "shell", arguments: id } }] }, { role: "tool", toolCallId: id, content: "ok" }]
+    for (const [dir, events] of [["real-1/telegram", [...chat(since - 1, "older"), ...chat(since + 1, "real")]], ["friend-1/a2a", chat(since + 1, "replay")], ["self/inner", chat(since + 1, "self")]] as const) {
+      fs.mkdirSync(path.join(bundle, "state/sessions", dir), { recursive: true })
+      fs.writeFileSync(path.join(bundle, "state/sessions", dir, "chat.json"), JSON.stringify({ events }))
+    }
+    expect((await host.realTraces(since)).flat()).toEqual([{ name: "shell", args: "real", result: "ok" }])
+    fs.symlinkSync(path.join(bundle, "state/sessions/real-1/telegram"), path.join(bundle, "state/sessions/real-1/linked"))
+    expect((await host.realTraces(since)).flat()).toHaveLength(1)
     fs.rmSync(path.join(bundle, "state/telegram/effects"), { recursive: true })
     expect((await host.observe()).effectsReadable).toBe(false)
     fs.rmSync(path.join(bundle, "state/policy/steward.json"))
