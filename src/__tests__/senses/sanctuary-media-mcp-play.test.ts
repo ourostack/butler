@@ -1350,10 +1350,19 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await play({ title: "Copper" })).toMatchObject({ playable: true, title: "Copper Lane" })
         expect(queries).toEqual(["Copper"])
       })
+      it("searches again on the next call when the catalogue changes", async () => {
+        shelf(1, "Copper Lane", 2001)
+        expect(await play({ title: "Copper" })).toMatchObject({ playable: true, title: "Copper Lane" })
+        catalogue(77, "Copper", 2000)
+        expect(await play({ title: "Copper" })).toMatchObject({ playable: false, reason: "which_title" })
+      })
       it.each([["that Scary Movie", 5], ["Toy Story movie 1995", 6], ["American Tail 1986", 2]])("%s uses bounded searches without invented articles", async (title, max) => {
         shelf(1, "Scary Movie 2", 2001); shelf(2, "Toy Story 2", 1999); shelf(3, "An American Tail: Fievel Goes West", 1991)
+        if (title.startsWith("that")) { shelf(4, "Scary", 1998); catalogue(77, "Scary Movie", 2000) }
+        if (title.startsWith("Toy")) catalogue(78, "Toy Story", 1995)
+        if (title.startsWith("American")) catalogue(79, "An American Tail", 1986)
         await play({ title })
-        expect(queries.length).toBeLessThanOrEqual(max)
+        expect(queries.length, JSON.stringify(queries)).toBeLessThanOrEqual(max)
         expect(queries.every((q) => !/^(?:a|an|the) /iu.test(q) || title.toLowerCase().startsWith(q.toLowerCase()))).toBe(true)
       })
       it.each([

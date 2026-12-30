@@ -1968,9 +1968,17 @@ const sameTitleReading = (t, name) => {
   return a && b && otherTitleLetters(t) === otherTitleLetters(name) && (a === b || a.replace(/\s+/gu, "") === b.replace(/\s+/gu, ""))
 }
 const namedTitle = (asked, name) => titleReadings(asked).some((t) => sameTitleReading(t, name))
+const titleSearches = new AsyncLocalStorage()
+const withTitleSearches = (work) => titleSearches.getStore() ? work() : titleSearches.run(new Map(), work)
 
 // Jellyseerr finds nothing once a year is in the words, so the title is looked up without it too. `guesses` are what only comes close.
-async function searchRequests(title, kind, waitMs) {
+function searchRequests(title, kind, waitMs) {
+  const cache = titleSearches.getStore(), key = JSON.stringify([title, kind, waitMs])
+  if (!cache) return searchRequestsOnce(title, kind, waitMs)
+  if (!cache.has(key)) cache.set(key, searchRequestsOnce(title, kind, waitMs))
+  return cache.get(key)
+}
+async function searchRequestsOnce(title, kind, waitMs) {
   const ask = async (query, timeoutMs = waitMs) => (await seerr("/search", { query: { query, page: 1 }, timeoutMs }))?.results ?? []
   const dated = datedNames(title).filter((x) => !/[([{][^)\]}]*$/u.test(x.title))
   const results = await ask(title, SHORTER_SEARCH_MS).catch((e) => { if (e.code !== "jellyseerr_http_400" || !dated.length) throw e; return [] })
@@ -2302,9 +2310,9 @@ async function crossLibraryNumber(a, request, { library, titled, language, readO
 }
 
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
-export const mediaRequestStatus = (a, how = {}) => noticing(() => requestStatus(a, how).catch((e) => {
+export const mediaRequestStatus = (a, how = {}) => withTitleSearches(() => noticing(() => requestStatus(a, how).catch((e) => {
   throw Object.assign(e, { request_unread: outages.getStore().failed.has("request") }) // which question failed, for playing
-}))
+})))
 async function requestStatus(a, { language = true, readOnce = once(() => readLibrary(a.kind)), titled = once(async () => findLibraryCandidates(a.title, a.kind, await readOnce())), requestedOnly = false } = {}) {
   const again = requestedOnly ? null : await byIdWithEpisode(a, (b) => mediaRequestStatus(b, { language, readOnce }), readOnce)
   if (again?.film) return { found: false, reason: "which_title", library_matches: [again.film], note: filmNotShow(again.film),
@@ -3045,7 +3053,8 @@ function howItStarts(source, original) {
 // only Jellyfin knows. So the libraries are asked first, and Jellyseerr only when they don't have that very title: its
 // search also knows a title's other names, and a request says why something hasn't come.
 // `unread` says that the request id given couldn't be looked up, for the second try without it.
-export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
+export const mediaPlayOrResolve = (a, how = {}) => withTitleSearches(() => playOrResolve(a, how))
+async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
   const again = await byIdWithEpisode(a, (b) => mediaPlayOrResolve(b, { readOnce }), readOnce, { whichOther: true })
   if (again?.film) return { ...whichTitle([{ ...again.film, match: "other_kind" }], again.film.notes ?? []), note: filmNotShow(again.film) }
   if (again?.either) return { ...whichTitle(again.either, again.notes, true), note: `The id is for "${again.either[0].title}", and the title given with it was "${a.title}". Ask which they mean, then call again with the same title, the kind, and the tmdb_id of that one, or its jellyfin_id when it has no tmdb_id.` }
