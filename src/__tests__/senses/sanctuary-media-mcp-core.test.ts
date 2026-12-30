@@ -3175,7 +3175,7 @@ describe("media MCP — media_fill_missing", () => {
         expect(out.blocklisted_matches).toEqual([{ title: name, seeders: 255, episodes: ["S02E01"], blocklist_ids: [77], fetched_before: 1, turned_down: true }])
         expect(out.summary).toContain("(255 seeders, turned down before) for S02E01")
         expect(out.copies_without_them).toHaveLength(1)
-        await fill({ retry_blocklisted: "yes, that one after all", retry_ids: [5] })
+        expect((await fill({ retry_blocklisted: "yes, that one after all", retry_ids: [5] })).next_step).toContain("No copy listed now has the id 5")
         expect((await fill({ retry_blocklisted: "yes, get them" })).next_step).toContain("retry_ids")
         expect(grabs()).toEqual([])
         await fill({ retry_blocklisted: "yes, that one after all", retry_ids: [77] })
@@ -3239,6 +3239,75 @@ describe("media MCP — media_fill_missing", () => {
         await fill({ retry_blocklisted: "yes, the second one", retry_ids: [2] })
         expect(grabs().map((c) => c.body.guid)).toEqual(["g-2"])
         expect(blocklist.map((b) => b.id)).toEqual([3])
+      })
+      describe.each([
+        ["blocklisted", { rejections: [{ reason: "Release is blocklisted" }] }, false],
+        ["listed again after it failed", { rejections: [], infoHash: HASH }, true],
+        ["not blocklisted at all", { rejections: [] }, false],
+      ])("%s", (_how, over, failedToo) => {
+        beforeEach(() => {
+          releases = { "seasonNumber=2": [{ ...listing(), ...over }] }
+          grabbedOnce(HASH)
+          if (failedToo) for (const id of all) history.push(event("downloadFailed", id, HASH))
+        })
+        it("isn't fetched, asked for or not, for an episode it came without, and is for one it brought", async () => {
+          imported([first, second, third, fourth], HASH)
+          episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id !== fifth }))
+          const out = await fill()
+          await fill({ retry_blocklisted: "yes" })
+          expect(grabs()).toEqual([])
+          expect(out.copies_without_them).toMatchObject([{ episodes: ["S02E05"] }])
+          expect(out.next_step).not.toContain("retry_blocklisted")
+          episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile && e.id !== first }))
+          await fill({ retry_blocklisted: "yes" })
+          expect(grabs().map((c) => c.body.episodeIds)).toEqual([[first]])
+        })
+        it("is fetched after it was turned down only when it is named", async () => {
+          audited({ action: "turned_down", download_ids: [HASH] })
+          const out = await fill()
+          expect(out.summary).toContain("turned down before")
+          expect(out.next_step).not.toContain("fetches it again")
+          await fill({ retry_blocklisted: "yes, get them" })
+          expect(grabs()).toEqual([])
+          expect(() => choices()).toThrow()
+          await fill({ retry_blocklisted: "yes, that very one", retry_ids: [77] })
+          expect(grabs()).toHaveLength(1)
+        })
+      })
+      it("is no longer turned down once somebody took it off the blocklist in Sonarr", async () => {
+        releases = { "seasonNumber=2": [{ ...listing(), rejections: [] }] }
+        grabbedOnce(HASH)
+        audited({ action: "turned_down", download_ids: [HASH] })
+        blocklist = []
+        await fill()
+        expect(grabs()).toHaveLength(1)
+      })
+      it("stays turned down when a fill fetched it under another name before it could tell", async () => {
+        const other = "The Kite Show S02E01 Another Name 1080p"
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id !== first }))
+        history.push(event("grabbed", first, HASH), event("downloadFailed", first, HASH))
+        audited({ action: "turned_down", download_ids: [HASH] })
+        releases = { "seasonNumber=2": [rel("g-other", other, 9, { seasonNumber: 2, episodeNumbers: [1], mappedEpisodeInfo: [{ id: first }] })] }
+        downloadIds = { "g-other": HASH }
+        // Even on a yes: until it was fetched nobody could say it was that one.
+        expect((await fill({ retry_blocklisted: "yes" })).actions.map((x: any) => x.action)).toEqual(["repeated_failed_torrent"])
+        queue = [packRow(9, first, { downloadId: HASH, title: other })]
+        const out = await fill({ retry_blocklisted: "yes" })
+        expect(grabs()).toHaveLength(1)
+        expect(out.actions).toEqual([])
+        expect(out.blocklisted_matches).toMatchObject([{ blocklist_ids: [77], turned_down: true }])
+        expect((await fill()).next_step).not.toContain("fetches it again")
+        expect(() => choices()).toThrow()
+      })
+      it("isn't called the only copy once a yes fetched another one", async () => {
+        const [a, b] = ["The Kite Show S02E01 1080p ONE", "The Kite Show S02E01 720p TWO"]
+        episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || e.id !== first }))
+        releases = { "seasonNumber=2": [a!, b!].map((title, n) => rel(`g-${n}`, title, 9 - n, { seasonNumber: 2, episodeNumbers: [1], mappedEpisodeInfo: [{ id: first }], rejections: [{ reason: "Release is blocklisted" }] })) }
+        blocklist = [a, b].map((sourceTitle, n) => ({ id: n + 1, seriesId: 191, sourceTitle }))
+        const out = await fill({ retry_blocklisted: "yes" })
+        expect(grabs().map((c) => c.body.guid)).toEqual(["g-0"])
+        expect(out.blocklisted_matches).toBeUndefined()
+        expect(out.next_step).not.toContain("could not take")
       })
       it("is told apart from another torrent of the same name by its hash", async () => {
         grabbedOnce(HASH)
