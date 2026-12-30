@@ -31,6 +31,10 @@ const PRIORITIES = new Map([["-100", "default"], ["-2", "paused"], ["-1", "low"]
 const meant = (number: string) => `${PRIORITIES.get(number)} (${number})`
 /** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. Without the last sentence he set 0 when they asked for default. */
 const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send &keyword=NAME&priority=low, or another of these words. To put one back to default, send &keyword=NAME&priority=default: normal is a priority of its own, so it is not the same, even where default comes to normal.`
+const FILTER = "A filter's priority is its own: send &keyword=NAME&filter_action=update&index=0&priority=low, where 0 is for filter0, and 1 for filter1. The feed's stays as it is."
+const noteFor = (section: string) => section === "rss" ? `${PRIORITY} ${FILTER}` : PRIORITY
+/** A filter's fields, in the order of its list. */
+const FILTER_FIELDS = ["cat", "pp", "script", "filter_type", "filter_text", "priority", "enabled"]
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
@@ -101,7 +105,7 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
   const notes = [
     fields.every((field) => !differs(field) && !SECRET.test(field)) && "Nothing is different from before.",
     other.length && `SABnzbd didn't take what was sent for ${other.join(", ")} as it is: see now.`,
-    fields.includes("priority") && section !== "servers" && PRIORITY,
+    fields.includes("priority") && section !== "servers" && noteFor(section),
     differs("quota") && "The quota changed, so SABnzbd counts its use from now on. Tell them.",
   ].filter(Boolean)
   return { ok: true, text: json({ name, before: pick(before, categories.before), now: pick(now, categories.now), ...(notes.length && { note: notes.join(" ") }) }) }
@@ -129,7 +133,8 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const [entry, field, ...more] = asked.getAll("keyword")
   if (mode === "set_config" && NAMED.includes(String(asked.getAll("section").at(-1))) && field && !more.length && asked.has("value")) {
     asked.set("keyword", entry)
-    asked.set(field, asked.getAll("value").at(-1)!)
+    asked.delete(field)
+    for (const value of asked.getAll("value")) asked.append(field, value)
     asked.delete("value")
   }
   // Of a setting's field sent twice, SABnzbd takes the last, so that is the one to check. It takes the first value, and every item of a list.
@@ -145,7 +150,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     if (!answer.body?.config || mode !== "get_config") return answer
     const all = answer.body.config as Entry
     const shown = Object.fromEntries(Object.entries(all).map(([name, value]) => [name, readable(value, name, categoriesOf(all))]))
-    return { ...answer, text: json({ note: PRIORITY, ...(withoutSecrets({ ...answer.body, config: shown }) as Entry) }) }
+    return { ...answer, text: json({ note: noteFor("rss"), ...(withoutSecrets({ ...answer.body, config: shown }) as Entry) }) }
   }
 
   const settings = () => ask(new URLSearchParams({ mode: "get_config" }))
@@ -155,7 +160,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const named = NAMED.includes(section), keyword = asked.get("keyword") ?? (named ? asked.get("name") : null)
   const refuse = (why: string) => no(mode === "get_config" ? why : `Nothing was changed. ${why}`)
   if (!named && !(section in config)) return refuse(`SABnzbd has no section "${section}". It has ${[...new Set([...NAMED, ...Object.keys(config)])].join(", ")}.`)
-  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(readable(value, section, categoriesOf(config)))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}` })
+  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(readable(value, section, categoriesOf(config)))}${["categories", "rss"].includes(section) ? `\n${noteFor(section)}` : ""}` })
   if (!keyword) return mode === "get_config" ? shows(config[section] ?? []) : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
@@ -188,14 +193,18 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     return answer.ok ? { ok: true, text: json({ removed: readable(found, section, categoriesOf(config)) }) } : answer
   }
 
+  // SABnzbd empties each field of a filter that isn't sent, and ignores a change without its text, so the rest is sent as it was.
+  const filter = asked.get("filter_action") === "update" && found?.[`filter${Number(asked.get("index"))}`]
+  if (Array.isArray(filter)) FILTER_FIELDS.forEach((field, at) => { if (!asked.has(field)) asked.set(field, field === "priority" ? numbered(String(filter[at])) : String(filter[at])) })
+
   const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
   // A feed also takes the fields of its filters, which it doesn't list.
   const strange = found && section !== "rss" ? fields.filter((field) => !(field in found)) : []
   if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${found ? ` It has ${Object.keys(found).join(", ")}.` : ""}`)
   // A filter may have no priority of its own.
   const priority = asked.get("priority") ?? "0"
-  if (["categories", "rss"].includes(section) && !PRIORITIES.has(priority) && !(priority === "" && asked.has("filter_action"))) return refuse(PRIORITY)
-  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Change one with filter_action=update&index=<its number> and its fields, such as filter_text, all of them, and remove one with filter_action=delete&index=<its number>.")
+  if (["categories", "rss"].includes(section) && !PRIORITIES.has(priority) && !(priority === "" && asked.has("filter_action"))) return refuse(noteFor(section))
+  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse(`Sent like that, a filter replaces all the feed's others. Change one with filter_action=update&index=<its number> and the fields that change, of ${FILTER_FIELDS.join(", ")}, and remove one with filter_action=delete&index=<its number>.`)
   // SABnzbd saves "0,1" as one item, and then can't read any of its settings.
   for (const field of LISTS) {
     const items = asked.getAll(field).flatMap((value) => value.split(",")).map((item) => item.trim())

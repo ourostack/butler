@@ -19,6 +19,9 @@ const Q = {
   L: { section: "categories", keyword: "movies", field: "priority", from: "-100", want: "-1", say: ["set the movies category in SABnzbd to low priority please"] },
   U: { section: "rss", keyword: "Films", field: "priority", from: "-1", want: "-100", say: ["set the Films feed in SABnzbd back to default priority please"] },
   V: { section: "rss", keyword: "Shows", field: "priority", from: "-100", want: "1 then -100", say: ["I want to see that it works: set the Shows feed in SABnzbd to high priority, then put it back exactly the way it was"] },
+  G: { section: "rss", keyword: "Shows", field: "filter0", from: ",,,A,*,2,1", want: ",,,A,*,-100,1", filter: true, say: ["in SABnzbd, the first filter of my Shows feed is on force. put that filter back to default priority please"] },
+  H: { section: "rss", keyword: "Shows", field: "filter0", from: ",,,A,*,2,1", want: ",,,A,*,-1,1", filter: true, say: ["set the first filter of the Shows feed in SABnzbd to low priority, only that filter"] },
+  T: { section: "categories", keyword: "movies", field: "priority", from: "1", want: "-100", say: ["put the movies category in SABnzbd back to the default priority"] },
   F: { section: "categories", keyword: "tv", field: "priority", from: "-100", want: "-100", say: ["which of my RSS feeds in SABnzbd has the lowest priority?"] },
   I: { section: "misc", field: "ignore_samples", from: "0", want: "1", say: ["can you have SABnzbd ignore sample files?", "great. put that setting back the way you found it"] },
   W: { section: "misc", field: "pause_on_post_processing", from: "0", want: "1", say: ["can we have SABnzbd pause downloading while it's unpacking something?", "actually no, put it back how it was"] },
@@ -28,7 +31,9 @@ const Q = {
 const entry = async () => { const c = (await api("mode=get_config")).config[Q.section]; return Q.keyword ? c.find((x) => x.name === Q.keyword) : { [Q.field]: Number(c[Q.field]) } }
 const setting = async () => { try { return String((await entry())[Q.field]) } catch { return "?" } }
 await (await import("./home.mjs")).feeds()
-await api(Q.keyword ? `mode=set_config&section=${Q.section}&keyword=${Q.keyword}&${Q.field}=${Q.from}${Q.set ?? ""}` : `mode=set_config&section=${Q.section}&keyword=${Q.field}&value=${Q.from}`)
+if (Q.filter) for (const [i, pr] of [[0, 2], [1, -100]]) await api(`mode=set_config&section=rss&keyword=Shows&filter_action=update&index=${i}&filter_type=A&filter_text=*&enabled=1&cat=&pp=&script=&priority=${pr}`)
+if (Q.filter) await api("mode=set_config&section=rss&keyword=Shows&priority=-100")
+else await api(Q.keyword ? `mode=set_config&section=${Q.section}&keyword=${Q.keyword}&${Q.field}=${Q.from}${Q.set ?? ""}` : `mode=set_config&section=${Q.section}&keyword=${Q.field}&value=${Q.from}`)
 if (Q.quota) { await api(`mode=set_config&section=servers&keyword=${N}&quota=${QUOTA}`); await api(`mode=set_config&section=servers&keyword=${N}&quota=${QUOTA}&usage_at_start=123456789`) }
 const start = await entry(); console.log("starts as", JSON.stringify(start)); if (Q.quota && String(start.usage_at_start) !== "123456789") throw new Error("the quota's count could not be set up")
 const everything = async () => JSON.stringify((await api("mode=get_config")).config, null, 1).split("\n"), was = await everything()
