@@ -15,6 +15,8 @@ jobs:
       - run: bash see229/up.sh 224 sonarr qbit
       - if: matrix.fix == 'changed'
         run: sudo cp deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /srv/see/bundle/mcp/media-mcp.mjs
+      # A grab counts as on its way for 15 minutes; both versions wait 5 seconds here.
+      - run: sudo sed -i 's/^const FILL_RECENT_GRAB_MS = .*/const FILL_RECENT_GRAB_MS = 5000/' /srv/see/bundle/mcp/media-mcp.mjs && grep -c 'FILL_RECENT_GRAB_MS = 5000' /srv/see/bundle/mcp/media-mcp.mjs
       - timeout-minutes: 35
         run: |
           set -o pipefail
