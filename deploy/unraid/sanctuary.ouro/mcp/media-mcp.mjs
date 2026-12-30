@@ -1527,27 +1527,35 @@ async function titleToRequest(a, kind) {
   if (!wholes.length && (unlooked && !apart ? unlooked : !years.length && failed)) throw Object.assign(unlooked ?? failed, { unlooked: Boolean(unlooked) })
 
   const alsoOfYear = years.filter((r) => whole(r) === null)
-  if (wholes.length && alsoOfYear.length) return { pick: null, found: [...wholes, ...alsoOfYear], maybe: true, why: `"${a.title}" can be more than one of these.` }
+  if (wholes.length && alsoOfYear.length) return { pick: null, found: [...wholes, ...alsoOfYear], maybe: [...wholes, ...alsoOfYear], why: `"${a.title}" can be more than one of these.` }
   if (wholes.length || years.length) return { pick: wholes[0] ?? years[0] }
   const all = [...found.values()], readings = [...dated, ...spoken]
   const likely = all.filter((r) => readings.some((x) => reads(x, r) !== null))
   if (readings.some((x) => x.episode)) likely.sort((x, y) => (kindOf(y) === "series") - (kindOf(x) === "series")) // only a show has seasons
   const named = all.filter((r) => [title, ...readings.map((x) => x.title)].some((t) => called(t, r) !== null))
-  return { pick: null, found: [...new Set([...likely, ...named, ...all])], maybe: likely.length > 0,
+  return { pick: null, found: [...new Set([...likely, ...named, ...all])], maybe: likely,
     why: likely.length ? `It isn't certain that "${a.title}" is one of these.` : `Nothing found is called "${a.title}"${a.year ? ` and from ${a.year}` : ""}.` }
 }
 
 const SEASON_FIRST = new RegExp(`^(?:the\\s+)?${LOOSE}${BETWEEN}+(?:of\\s+)?(?=\\S)`, "iu")
-/** "Tin Compass season 2" without its season, when season_number says it too. "Extreme 4x4" can be a name. */
+const EPISODE_WORDS = "(?:episode|ep\\.?|e)\\s*\\d+"
+const EPISODE_FIRST = new RegExp(`^${EPISODE_WORDS}[\\s,]+(?:of\\s+)?(?=\\S)`, "iu"), EPISODE_LAST = new RegExp(`(?<=\\S)[\\s,]+${EPISODE_WORDS}$`, "iu")
+/** The names "Tin Compass season 2 episode 3" can be for, when season_number says the season too: first without the season, then without the episode. */
 function withoutItsSeason({ title, season_number }) {
-  const says = (cut) => episodeIn(cut)?.season === season_number && !/^\W*\d+x\d+\W*$/iu.test(cut)
-  const words = spaced(title), start = words.replace(EPISODE_AFTER, "") // "The Second Season season 2"
-  if (start !== words && says(words.slice(start.length))) return start
-  const name = words.replace(SEASON_FIRST, "") // "Season 2 of Space 1999": the name is all that follows, but for an episode
-  if (name !== words && says(words.slice(0, words.length - name.length))) return name.replace(/^(?:episode|ep\.?|e)\s*\d+\s+(?:of\s+)?(?=\S)|(?<=\S)[\s,]+(?:episode|ep\.?|e)\s*\d+$/iu, "")
-  const read = allShorter(title).filter((x) => x.episode && says(x.cut))
-  const x = read.find((r) => r.year === null) ?? read[0]
-  return x ? (x.year && !yearSetApart(x.title) ? `${x.title} (${x.year})` : x.title) : null
+  const says = (cut) => episodeIn(cut)?.season === season_number && !/^\W*\d+x\d+\W*$/iu.test(cut) // "Extreme 4x4" can be a name
+  const nameIn = (words) => {
+    const start = words.replace(EPISODE_AFTER, "") // "The Second Season season 2"
+    if (start !== words && says(words.slice(start.length))) return start
+    const name = words.replace(SEASON_FIRST, "") // "Season 2 of Space 1999": the name is all that follows
+    return name !== words && says(words.slice(0, words.length - name.length)) ? name : null
+  }
+  const words = spaced(title)
+  let name = nameIn(words) ?? nameIn(words.replace(EPISODE_FIRST, ""))
+  if (!name) {
+    const read = allShorter(title).filter((x) => x.episode && says(x.cut)), x = read.find((r) => r.year === null) ?? read[0]
+    if (x) name = x.year && !yearSetApart(x.title) ? `${x.title} (${x.year})` : x.title
+  }
+  return name ? [...new Set([name, name.replace(EPISODE_FIRST, "").replace(EPISODE_LAST, "")])] : []
 }
 
 export async function mediaRequest(asked) {
@@ -1570,13 +1578,15 @@ export async function mediaRequest(asked) {
   if (!tmdbId) {
     if (!a.title) throw new ServiceError("bad_arguments", "media_request needs tmdb_id, or title (year optional).")
     const only = a.kind ?? (ofSeason ? "series" : undefined), among = only ?? "any"
-    const name = ofSeason && only === "series" ? withoutItsSeason(a) : null
+    const names = ofSeason && only === "series" ? withoutItsSeason(a) : []
     // A show can also be called "Tin Compass Season 2", so the words as given are looked up too.
-    const [named, asGiven] = await Promise.all([name && titleToRequest({ ...a, title: name }, only), titleToRequest(a, only).catch((e) => ({ failed: e }))])
-    if (asGiven.failed && (!named?.pick || asGiven.failed.unlooked)) throw asGiven.failed
-    const others = asGiven.pick ? (named?.pick ? [named.pick] : named?.maybe ? named.found : []).filter((r) => r.id !== asGiven.pick.id) : []
-    const { pick, found, why } = others.length ? { pick: null, found: [asGiven.pick, ...others], why: `"${a.title}" can be more than one of these.` }
-      : asGiven.pick || !named?.found?.length && !named?.pick ? asGiven : named
+    const [asGiven, ...named] = await Promise.all([titleToRequest(a, only).catch((e) => ({ failed: e })), ...names.map((title) => titleToRequest({ ...a, title }, only))])
+    if (asGiven.failed && (!named.some((x) => x.pick) || asGiven.failed.unlooked)) throw asGiven.failed
+    // The longest name comes first. It has to be asked about when a shorter one is, or may be, another show.
+    const readings = [asGiven, ...named], first = readings.findIndex((x) => x.pick), sure = readings[first]?.pick
+    const others = sure ? readings.slice(first + 1).flatMap((x) => (x.pick ? [x.pick] : x.maybe)).filter((r, i, all) => r.id !== sure.id && all.findIndex((o) => o.id === r.id) === i) : []
+    const { pick, found, why } = others.length ? { pick: null, found: [sure, ...others], why: `"${a.title}" can be more than one of these.` }
+      : readings[first] ?? named.findLast((x) => x.maybe.length) ?? named.findLast((x) => x.found.length) ?? asGiven
     if (!pick && found.length) {
       return { resolved: false, reason: "which_title", searched: { title: a.title, year: a.year ?? null, kind: among },
                candidates: found.slice(0, 5).map((r) => ({ title: r.title ?? r.name, year: releasedIn(r) || null, kind: kindOf(r), tmdb_id: r.id })),

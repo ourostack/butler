@@ -1538,6 +1538,24 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         for (const title of ["The Second Season season 2", "The Second Season S02", "The Second Season (2011) season 2", "season 2 of The Second Season"]) await goes({ title, ...second }, 67)
         answers = { "Tin Compass": [short] }
         for (const title of ["season 2 of Tin Compass episode 3", "season 2 of Tin Compass, episode 3", "season 2 of Tin Compass E03", "season 2 episode 3 of Tin Compass", "season 2 ep 3 Tin Compass"]) await goes({ title, ...second }, 9)
+        for (const title of ["episode 3 of season 2 of Tin Compass", "episode 3 of Tin Compass season 2", "ep 3 of Tin Compass S02", "Tin Compass episode 3 season 2", "Tin Compass episode 3 of season 2"]) await goes({ title, ...second }, 9)
+        // An episode's number can belong to the name.
+        const unit = show(70, "Unit", 2006), stories = show(71, "Stories", 2003)
+        for (const [title, name, id, other] of [["season 2 of Unit E5", "Unit E5", 72, unit], ["season 2 of Unit Episode 5", "Unit Episode 5", 73, unit], ["season 2 of Episode 1 Stories", "Episode 1 Stories", 74, stories]] as const) {
+          answers = { [name]: [show(id, name, 2001)], [other.name]: [other] }
+          await asks({ title, ...second }, [id, other.id])
+          answers = { [name]: [show(id, name, 2001)] }
+          await goes({ title, ...second }, id)
+        }
+        const [place, space] = [show(30, "Space: 1999", 1975), show(64, "Space", 1999)]
+        for (const title of ["episode 3 of season 2 of Space 1999", "season 2 episode 3 of Space 1999", "Season 2 of Space 1999 episode 3"]) {
+          answers = { "Space 1999": [place], Space: [space] }
+          await asks({ title, ...second }, [30, 64])
+          answers = { "Space 1999": [place] }
+          await goes({ title, ...second }, 30)
+          answers = { Space: [space] }
+          await goes({ title, ...second }, 64)
+        }
         answers = { "Tin Compass": [short], "Tin Compass season 2 year:2020": 503 }
         for (const title of ["Tin Compass season 2 (2020)", "Season 2 of Tin Compass (2020)"]) await goes({ title, ...second }, 9)
         answers = { Winter: [winter], "Marsh Heron 1984": 503, "Marsh Heron": [heron] }
