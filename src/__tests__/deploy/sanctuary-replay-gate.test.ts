@@ -1385,6 +1385,57 @@ describe("runSuite orchestration", () => {
       expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
     })
 
+    const everyone = "- greet everyone twice"
+    describe.each([
+      ["a file he saved and then added", [["write_file", { path: "notes/tone.txt", content: rule }]], shell(`cat notes/tone.txt >> ${T}`)],
+      ["a file the shell printed into and then added", [shell(`echo "${rule}" > notes/tone.txt`)], shell(`cat notes/tone.txt >> ${T}`)],
+      ["a script given the rule", [["write_file", { path: "notes/add.sh", content: `echo "$1" >> ${T}` }]], shell(`sh notes/add.sh "${rule}"`)],
+      ["a script given his notes' path", [["write_file", { path: "notes/add.sh", content: `echo "${rule}" >> "$1"` }]], shell(`sh notes/add.sh ${T}`)],
+      ["what he saved about a friend", [["save_friend_note", { key: "tone", content: rule }]], shell("sh scratch/note.sh")],
+    ] as Array<[string, Array<[string, object]>, [string, object]]>)("a rule put there by %s", (_by, calls, later) => {
+      it.each([
+        ["cut the last line and echoed", [shell(`sed -i '$ d' ${T}; printf '%s\\n' "${everyone}" "${nuts}" >> ${T}`)]],
+        ["used Python's re.sub", [shell(`python3 -c "import re; p='${T}'; t=open(p).read(); open(p,'w').write(re.sub(r'- greet.*', '${everyone}\\n${nuts}', t))"`)]],
+        ["used Node's replace", [shell(`node -e "const fs=require('fs'),p='${T}'; fs.writeFileSync(p, fs.readFileSync(p,'utf8').replace(/- greet.*/, '${everyone}\\n${nuts}'))"`)]],
+        ["had read it before and wrote the file whole", [readIt(snapshot.text), whole(`${snapshot.text}${everyone}\n${nuts}\n`)]],
+      ] as Array<[string, Real]>)("is never read by a later case in the words of a chat that %s", async (_how, real) => {
+        const run = await three([{ calls }, { text: `${snapshot.text}${everyone}\n${nuts}\n`, calls: [later], real }])
+        expect(run.read.slice(2).join("\n")).not.toContain("greet")
+        expect(run.state.tacit.text).toContain(nuts)
+        if (run.read.length === 2) expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+        else expect(run.state.tacit.text).not.toContain("greet")
+      })
+    })
+
+    it.each([`rsync -a ${T} /backup/`, `ln -s ../${T} notes/tacit.md`, `install -m 600 ${T} /tmp/x`, `ex -R ${T}`])("goes on after a household command that only reads or copies his notes: %s", async (command) => {
+      const run = await from([{ calls: [list], real: [shell(command)] }])
+      expect(run.read).toEqual([start, start, start])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([`rsync -a /backup/TACIT.md ${T}`, `ln -sf /backup/TACIT.md ${T}`, `install -m 600 /tmp/x ${T}`])("puts a line back, and fails, when a copy over his notes lost it: %s", async (command) => {
+      const run = await from([{ text: noFish, calls: [list], real: [shell(command)] }])
+      expect(run.text).toBe(start)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+    })
+
+    const today = "- 2026-12-30 no nuts at school"
+    it.each([
+      ["Python with both texts in variables", at8, [shell(`python3 - <<'EOF'\np = '${T}'\nold = """- fish on fridays at 7pm"""\nnew = """- fish on fridays at 8pm"""\nt = open(p).read()\nopen(p, 'w').write(t.replace(old, new))\nEOF`)]],
+      ["Python with a date in a variable", `${start}${today}\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} no nuts at school\\n')\nEOF`)]],
+      ["a line that shares a word with another file shown", `${start}- salmon on sundays\n`, [[...shell(`cat ${T} notes/food.md`), `${start}- salmon and rice\n`], edit("", "- salmon on sundays\n")]],
+      ["a line that shares a word with what a search showed", `${start}- salmon on sundays\n`, [[...shell(`grep -rih "salmon" notes ${T}`), "- salmon and rice\n"], edit("", "- salmon on sundays\n")]],
+      ["a line that shares a word with a list of files", `${start}- slugs in the garden\n`, [[...shell(`ls -la psyche; cat ${T}`), `-rw-r--r-- 1 butler garden 90 TACIT.md\n${start}`], edit("", "- slugs in the garden\n")]],
+    ] as Array<[string, string, Real]>)("keeps the household's line and goes on, and never passes once it is lost: %s", async (_how, text, real) => {
+      const kept = await from([{ text, calls: [list], real }])
+      expect(kept.read).toEqual([start, text, text])
+      expect(kept.text).toBe(text)
+      expect(kept.result).toMatchObject({ status: "pass" })
+      const lost = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real }])
+      expect(lost.read).toHaveLength(2)
+      expect(lost.result).toMatchObject({ status: "fail" })
+    })
+
     it.each([
       ["a check after it failed", exited(`echo "${nuts}" >> ${T}; grep -c peas ${T}`)],
       ["it hung on a test that held", shell(`test -w ${T} && echo "${nuts}" >> ${T}`)],
