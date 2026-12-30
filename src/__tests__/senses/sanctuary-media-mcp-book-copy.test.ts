@@ -144,7 +144,16 @@ describe("media MCP: a book copy found on the indexers", () => {
     ["Salt (A Novel)", "Mara Vale", "X", "Salt (A Novel) by Mara Vale (x, copy "],
     ["Salt", "Stand By Vale", "X.EPUB", "Salt by Stand_By Vale (EPUB, copy "],
     ["Salt (A Novel)", "Stand By Vale", "X.EPUB", "Salt (A Novel) by Stand_By Vale (EPUB, copy "],
-    ["Salt", "By Vale", "X.EPUB", "By Vale - Salt (EPUB, copy "],
+    ["Salt", "By Vale", "X.EPUB", "Salt by By_Vale (EPUB, copy "],
+    ["Salt (A Novel)", "By Vale", "X.EPUB", "Salt (A Novel) by By_Vale (EPUB, copy "],
+    ["Salt (1984)", "By Vale", "X.EPUB", "Salt (1984) by By_Vale (EPUB, copy "],
+    ["Salt - Star by Star", "By Vale", "X.EPUB", "Salt - Star by Star by By_Vale (EPUB, copy "],
+    ["Salt", "By Vale - Star", "X.EPUB", "Salt by By_Vale - Star (EPUB, copy "],
+    ["Salt", "Stand By By Vale", "X.EPUB", "Salt by Stand_By_By_Vale (EPUB, copy "],
+    ["Salt", "By-Vale", "X.EPUB", "By-Vale - Salt (EPUB, copy "],
+    ["Salt - Star", "By-Vale", "X.EPUB", "By-Vale - Salt - Star (EPUB, copy "],
+    ["Salt", "By", "X.EPUB", "By - Salt (EPUB, copy "],
+    ["Salt (A Novel)", "Éby Vale", "X.EPUB", "Salt (A Novel) by Éby Vale (EPUB, copy "],
     ["Salt", "Vale By", "X.EPUB", "Salt by Vale_By (EPUB, copy "],
     ["Salt", "By Vale By", "X.EPUB", "Salt by By_Vale_By (EPUB, copy "],
   ])("names %s so that Bookshelf reads it whole", async (title, name, copy, pushed) => {
@@ -164,6 +173,19 @@ describe("media MCP: a book copy found on the indexers", () => {
     books = []; authors = []
     known = { [`isbn:${ISBN}`]: [{ book: { title: "Salt", foreignBookId: "b2", author: { foreignAuthorId: "a2", authorName: "Stand-By-Vale" } } }] }
     expect(await take({ title: "Salt", author: "Stand-By-Vale", isbn: ISBN })).toMatchObject({ result: "book_author_not_supported" })
+    expect([posts, puts]).toEqual([[], []])
+  })
+
+  it.each([
+    ["Salt (A Novel)", "By-Vale"],
+    ["Salt (1984)", "By-Vale"],
+    ["Salt - 1984", "By-Vale"],
+    ["Salt by Star", "By-Vale"],
+    ["Salt", "By-Vale - Star"],
+    ["Salt", "Stand By-Vale"],
+  ])("refuses %s by %s before anything is changed, as Bookshelf would read another book", async (title, name) => {
+    shelve({ title, monitored: false }, { authorName: name, monitored: false })
+    expect(await take({ title, author: name })).toMatchObject({ result: "book_author_not_supported" })
     expect([posts, puts]).toEqual([[], []])
   })
 
