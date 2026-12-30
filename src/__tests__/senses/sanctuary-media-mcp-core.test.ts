@@ -1921,6 +1921,36 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(out.diagnosis.likely_fix).toContain("library_matches")
     })
 
+    it.each(["series", "movie"])("asks about both kinds when %s is tracked and the other is only in Jellyfin", async (kind) => {
+      const tracked = kind === "series"
+        ? { id: 70, title: "Paper Lantern", tmdbId: 1001, statistics: { episodeFileCount: 1 } }
+        : { id: 71, title: "Glass Orchard", tmdbId: 1001, hasFile: true }
+      if (kind === "series") series.push(tracked)
+      else movies.push(tracked)
+      const other = kind === "series"
+        ? { Id: "j1", Name: "Glass Orchard", Type: "Movie", ProviderIds: { Tmdb: "1001" } }
+        : { Id: "j2", Name: "Paper Lantern", Type: "Series", ProviderIds: { Tmdb: "1001" } }
+      jellyfinItems = [other]
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        if (url.startsWith("http://seerr")) return json({ results: [] })
+        if (url.startsWith("http://jellyfin/Items")) {
+          const type = new URL(url).searchParams.get("IncludeItemTypes")
+          return json({ Items: jellyfinItems.filter((item) => item.Type === type) })
+        }
+        return base(url, init)
+      })
+      for (const title of [undefined, "Kite"]) {
+        const out = await mod.mediaRequestStatus({ tmdb_id: 1001, title })
+        expect(out).toMatchObject({ found: false, reason: "which_title", note: expect.stringMatching(/ask which/i) })
+        expect(out.library_matches.map((c: any) => [c.kind, c.title]).sort()).toEqual([["movie", "Glass Orchard"], ["series", "Paper Lantern"]])
+      }
+      expect(await mod.mediaRequestStatus({ tmdb_id: 1001, kind })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
+      expect(await mod.mediaRequestStatus({ tmdb_id: 1001, title: tracked.title })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
+      jellyfinItems = []
+      expect(await mod.mediaRequestStatus({ tmdb_id: 1001 })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
+    })
+
     it("a tracked title nobody requested has a status like any other, by its name or its id", async () => {
       const base = (globalThis as any).fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => (url.startsWith("http://seerr") ? json({ results: [] }) : base(url, init)))
