@@ -133,7 +133,8 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   for (const [field, value] of Object.entries(parsed(body) ?? {})) asked.set(field, String(value))
   const mode = String(asked.get("mode"))
   // Answered as a read, he sent the same change five times, and then looked for another way in.
-  const extra = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "name", "output", "apikey"].includes(field))
+  // An empty field changes nothing until an entry is named.
+  const extra = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "name", "output", "apikey"].includes(field) && (asked.get(field) || asked.has("keyword") || asked.has("name")))
   if (mode === "get_config" && extra.length) return no(`Nothing was changed: mode=get_config only reads, and takes no ${extra.join(", ")}. To change something, send the same with mode=set_config.`)
   const create = asked.get("create") === "1"
   asked.delete("create")
