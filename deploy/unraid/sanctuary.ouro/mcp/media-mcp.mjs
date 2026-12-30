@@ -1095,30 +1095,43 @@ function namesOther(asked, title, kind, year, media = null) {
 }
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
+// What people say around a name to pick an episode, so "first episode of Copper Lane" and "Copper Lane episode 3" leave only the name.
+const ONE_OF = new RegExp(`^(?:the\\s+)?${ORDINAL}\\s+${EPISODES}\\s+of\\s+(?=\\S)`, "iu"), NTH_EPISODE_AFTER = new RegExp(`[\\s,:-]+(?:episode|ep)\\.?\\s*${NUMBER}$`, "iu")
+const withoutEpisode = (asked) => [REQUEST_FIRST, COPY_LAST, FROM_EPISODE, EPISODE_BEFORE, SOME_OF, ONE_OF, NEWEST_BEFORE, SOME_AFTER, NEWEST_AFTER, NTH_EPISODE_AFTER]
+  .reduce((text, words) => text.replace(words, "").trim(), asked.replace(/[\s?!]+$/u, ""))
+
 /**
- * Whether another show here has a name that fits the words as well as the id's show does, or better.
- * "Copper Lane Season 2" with the id of Copper Lane can be of a show with just that name, if there is one here.
- * When what is here can't be read, only words that are unsure by themselves count as another's: "latest episode of The Ninth Season"
- * can be of a show or a season, and "Signal 1988 S01E02" of Signal 1988 or of Signal, from 1988.
+ * Whether the words give the name of another show here, though they also fit the id's.
+ * "Copper Lane Season 2 finale" with the id of Copper Lane can be of a show called Copper Lane Season 2, if there is one.
+ * "Latest episode of The Ninth Season" can be of a show or a season, and "Signal 1988 S01E02" of Signal 1988 or of Signal, from 1988:
+ * those are unclear by themselves, so they count as another's when what is here can't be read. "Last episode of Copper Lane" never does.
  */
 async function anotherShowFits(asked, { title, tmdb_id, year }, read = readLibrary) {
   if (!asked || !title || asked.length > LONGEST) return false
-  const readings = allShorter(asked), sure = readings.filter((x) => x.episode && !x.unsure), its = (name) => sure.some((x) => sameName(x.title, name))
-  const plain = title.replace(/\s*\((?:19|20)\d\d\)\s*$/u, ""), dated = `${plain} ${year}`
+  const sure = allShorter(asked).filter((x) => x.episode && !x.unsure), its = (name) => sure.some((x) => sameName(x.title, name))
+  const undated = (name) => name.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")
+  const plain = undated(title), dated = `${plain} ${year}`
   const unclear = onlyEpisode(asked)
     ? its(title) ? [] : sure.map((x) => x.title).filter((t) => !ONLY_A_NUMBER.test(t))
     : year && (its(plain) || its(title)) && unspaced(asked).includes(unspaced(dated)) && !new RegExp(`[([]\\s*${year}`, "u").test(asked) ? [dated] : []
-  const longer = [asked, asked.replace(FROM_EPISODE, "").trim(), ...readings.map((x) => x.title)]
-    .filter((n) => unspaced(n).includes(unspaced(plain)) && ![title, plain, dated].some((own) => sameName(n, own)))
-  const names = [...new Set([...unclear, ...longer])]
-  if (!names.length) return false
-  const other = (shows) => shows.some((c) => c.kind === "series" && c.tmdb_id !== tmdb_id && names.some((n) => sameName(n, c.title)))
-  try {
-    const library = await read()
-    if (other(library)) return true
-    const found = await Promise.all(names.map((n) => findLibraryCandidates(n, "series", library))) // Jellyfin's too
-    return other(found.flat()) || (unclear.length > 0 && Boolean(library.notes?.length || found.some((f) => f.notes?.length)))
-  } catch { return unclear.length > 0 }
+  const longer = (name) => unspaced(name).includes(unspaced(plain)) && ![title, plain, dated].some((own) => sameName(name, own))
+  const said = (name) => ` ${normalizeTitle(asked)} `.includes(` ${normalizeTitle(name)} `)
+  const names = (name) => unclear.some((n) => sameName(n, name)) || [name, undated(name)].some((n) => longer(n) && said(n))
+  const same = (c) => (tmdb_id && c.tmdb_id ? c.tmdb_id === tmdb_id : c.title === title)
+  const other = (shows) => shows.some((c) => c.kind === "series" && !same(c) && names(c.title))
+  const rest = withoutEpisode(asked), left = longer(rest) ? [rest] : []
+  const requested = async () => {
+    const [name] = [...left, ...unclear]
+    const results = name ? await seerr("/search", { query: { query: name, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).then((r) => r?.results ?? [], () => []) : []
+    return results.filter((r) => r.mediaType === "tv" && r.mediaInfo).flatMap((r) => [r.name, r.originalName].filter(Boolean).map((n) => ({ kind: "series", tmdb_id: r.id, title: n })))
+  }
+  const library = await read().catch(() => null)
+  if (library && other(library)) return true
+  // Only Sonarr's own list being unread leaves a longer name unsure: nothing is searched for on a show that only Jellyfin has.
+  if ((!library || library.notes?.length) && (left.length || unclear.length)) return true
+  if (!library) return false
+  const [asks, found] = await Promise.all([requested(), Promise.all([plain, ...left, ...unclear].map((n) => findLibraryCandidates(n, "series", library)))]) // Jellyfin's too
+  return other([...asks, ...found.flat()]) || (unclear.length > 0 && found.some((f) => f.notes?.length))
 }
 
 /**

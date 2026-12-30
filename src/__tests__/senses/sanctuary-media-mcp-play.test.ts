@@ -2919,7 +2919,7 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it.each([
-        ["Copper Lane Season 2", ["Copper Lane Season 2", "Copper Lane Season 2 episode 3"]],
+        ["Copper Lane Season 2", ["Copper Lane Season 2", "Copper Lane Season 2 episode 3", "S01E03 of Copper Lane Season 2", "Copper Lane Season 2 finale"]],
         ["Copper Lane The Final Season", ["Copper Lane The Final Season"]],
         ["The Last Season of Copper Lane", ["The Last Season of Copper Lane"]],
         ["The First Season of Copper Lane", ["last episode of The First Season of Copper Lane"]],
@@ -2929,6 +2929,26 @@ describe("media MCP: playing what is on the shelf", () => {
         shows.push(show(2, name, 2))
         for (const title of titles) await asks(title, 1)
         await searchesFor(2, titles)
+      })
+
+      it.each(["seerr", "jellyfin", "sonarr"])("asks about a longer name while %s cannot be read", async (service) => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane Season 2", 2)]
+        failing(service)
+        for (const title of ["Copper Lane Season 2", "Copper Lane Season 2 episode 3"]) await asks(title, 1)
+      })
+
+      it("asks about a longer name that is only requested, or has no TMDB id", async () => {
+        shows = [show(1, "Copper Lane", 2)]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => new URL(url).host === "seerr" && new URL(url).pathname.endsWith("/search")
+          ? json({ results: [{ id: 1002, mediaType: "tv", name: "Copper Lane Season 2", mediaInfo: { status: 2 } }] }) : answers(url, init))
+        await asks("Copper Lane Season 2", 1)
+        vi.stubGlobal("fetch", answers)
+        shows = [show(1, "Copper Lane", 2, { tmdbId: 0 }), show(2, "Copper Lane Season 2", 2, { tmdbId: 0 })]
+        for (const tool of ["mediaSearchNow", "mediaFillMissing"]) {
+          const answer = await mod[tool]({ title: "Copper Lane Season 2", series: "Copper Lane Season 2", kind: "series", service_id: 1 })
+          expect(answer.result, tool).toBe("ambiguous")
+        }
       })
 
       it("asks about the id of Ninth when the words name The Ninth Season", async () => {
