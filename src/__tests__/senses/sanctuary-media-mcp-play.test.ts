@@ -1033,6 +1033,119 @@ describe("media MCP: playing what is on the shelf", () => {
       }
     })
 
+    describe("words that are one title's whole name and another's name and year (#348)", () => {
+      const both = ["series", "movie"] as const
+      const outside = (kind: "series" | "movie", id: number, name: string) => ({ id, mediaType: kind === "series" ? "tv" : "movie", ...(kind === "series" ? { name } : { title: name }) })
+
+      it.each([
+        ["Road (1999-2005)", "Road 1999-2005", 2010, "Road", 1999],
+        ["Road (1999-2005)", "Road (1999-2005) (US)", 2010, "Road", 1999],
+        ["Road (1999-2005)", "Road (1999-2005) {tmdb-7}", 2010, "Road", 1999],
+        ["Road 1999-2005", "Road (1999-2005) [tmdbid-7]", 2010, "Road", 1999],
+        ["Road (2019)", "Road (2019) (US)", 2021, "Road", 2019],
+        ["Fall (from 1999)", "Fall from 1999", 2003, "Fall", 1999],
+        ["Fall from (1999)", "Fall from 1999", 2003, "Fall", 1999],
+      ] as const)("%s asks beside %s from %s and %s from %s, and goes on when the shorter is from another year", async (said, name, year, shorter, its) => {
+        for (const kind of both) {
+          shelve(kind, [[name, year], [shorter, its]])
+          await asks(kind, said, [11, 12])
+          shelve(kind, [[name, year], [shorter, 2015]])
+          await goesOn(kind, said, 11)
+          // With no year known for it, the shorter one can still be the one they mean.
+          shelve(kind, [[name, year], [shorter, 0]])
+          await asks(kind, said, [11, 12])
+        }
+      })
+
+      it.each([["Orbit 2024", "Orbit", 2024], ["The 1999 Ferry", "The Ferry", 1999], ["Fall (from 1999)", "Fall", 1999]] as const)("%s asks when that is a title outside the library", async (said, name, year) => {
+        for (const kind of both) {
+          shelve(kind, [[name, year]])
+          await goesOn(kind, said, 11)
+          const whole = said.replace(/[()]/gu, "")
+          alsoFound = [outside(kind, 4900, whole), outside(kind, 4901, `${whole} Again`)]
+          for (const answer of (await calls(kind, said)).slice(0, -1)) {
+            expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }, { title: whole, tmdb_id: 4900, not_in_library: true }] })
+          }
+          expect(changed).toEqual([])
+          // Only what is here can be downloading, and Jellyseerr can have this name for the one that is here.
+          expect(await mod.mediaQueue({ kind, title: said })).toMatchObject({ service_id: 11 })
+          alsoFound = [outside(kind, kind === "series" ? 1011 : 3011, whole)]
+          await goesOn(kind, said, 11)
+          alsoFound = []
+        }
+      })
+
+      it("offers a title here that has the whole words for its other name", async () => {
+        for (const kind of both) {
+          shelve(kind, [["Orbit", 2024], ["Silver Meadow", 2017]])
+          alsoFound = [outside(kind, kind === "series" ? 1012 : 3012, "Orbit 2024")]
+          for (const answer of (await calls(kind, "Orbit 2024")).slice(0, -1)) expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }, { service_id: 12 }] })
+          expect(changed).toEqual([])
+        }
+      })
+
+      it("asks when Jellyseerr can't say whether the words are a title of their own, and not when the year is set apart", async () => {
+        for (const kind of both) {
+          down = ["seerr"]
+          shelve(kind, [["Orbit", 2024]])
+          for (const answer of (await calls(kind, "Orbit 2024")).slice(0, -1)) expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }], message: expect.stringContaining("Jellyseerr couldn't say") })
+          expect(changed).toEqual([])
+          await goesOn(kind, "Orbit (2024)", 11)
+        }
+      })
+
+      it.each(["Orbit (2024)", "Orbit [2024]", "Orbit (2024–)"])("%s is Orbit from 2024, not a title called Orbit 2024", async (said) => {
+        for (const kind of both) {
+          shelve(kind, [["Orbit 2024", 2017], ["Orbit", 2024]])
+          await goesOn(kind, said, 12)
+          alsoFound = [outside(kind, 4900, "Orbit 2024")]
+          await goesOn(kind, said, 12)
+          alsoFound = []
+        }
+      })
+
+      it.each([
+        ["Away From 1999", "Away From", 1999, "Away", 2005], ["Away From (1999)", "Away From", 1999, "Away", 2005],
+        ["2019 Tin Harbor 2020", "2019 Tin Harbor", 2020, "Tin Harbor 2020", 2015],
+      ] as const)("%s is %s from %s, though %s from %s is here", async (said, name, year, other, its) => {
+        for (const kind of both) {
+          shelve(kind, [[name, year], [other, its]])
+          await goesOn(kind, said, 11)
+          shelve(kind, [[name, year], [other, 0]])
+          await asks(kind, said, [11, 12])
+        }
+      })
+
+      it("takes a label for the kind in brackets, and asks when it is the other kind", async () => {
+        for (const kind of both) {
+          const [mine, other] = kind === "series" ? ["series", "film"] : ["film", "TV series"]
+          shelve(kind, [["Copper Vale", 2019]])
+          for (const said of [`Copper Vale (2019 ${mine})`, `Copper Vale (${mine})`, `Copper Vale (2019-2021 ${mine})`]) await goesOn(kind, said, 11)
+          for (const said of [`Copper Vale (2015 ${mine})`, `Copper Vale (2019 ${other})`, `Copper Vale (${other})`]) await asks(kind, said, [11])
+        }
+        shelve("series", [["Copper Vale", 2019]])
+        await goesOn("series", "Copper Vale (2019 TV series)", 11)
+      })
+
+      it.each(["Copper Vale season 1", "Copper Vale (2019) season 1", "season 1 of Copper Vale", "Copper Vale season 1 (2019)"])("%s offers the show, and shows its queue", async (said) => {
+        shelve("series", [["Copper Vale", 2019], ["Silver Meadow", 2018]])
+        const [search, fill, queue] = await calls("series", said)
+        for (const answer of [search, fill]) expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }], message: expect.stringContaining("the whole show") })
+        expect(fill.message).toContain("season_number")
+        expect(queue).toMatchObject({ service_id: 11 })
+        expect(changed).toEqual([])
+        shelve("movie", [["Copper Vale", 2019]])
+        await asks("movie", said, [11])
+      })
+
+      it("asks about a season of a show from another year, or of two shows, for the queue too", async () => {
+        shelve("series", [["Copper Vale", 2019]])
+        await asks("series", "Copper Vale (2015) season 1", [11])
+        shelve("series", [["Copper Vale", 2019], ["Copper Vale", 2005]])
+        await asks("series", "Copper Vale season 1", [11, 12])
+      })
+    })
+
     it("asks when a show's name is another show's name and year", async () => {
       shows = [show(1, "Tin Hill 1999", 1, { year: 2017 }), show(3, "Tin Hill", 1, { year: 1999 })]
       for (const answer of await calls("series", "Tin Hill 1999")) {
