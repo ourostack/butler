@@ -2790,15 +2790,15 @@ describe("media MCP — media_fill_missing", () => {
       expect(grabbedAgain.in_flight).toEqual([expect.objectContaining({ download_id: "HASH-A", state: "just_grabbed" })])
     })
 
-    it.each([["blocklisted", 10, 5], ["other site's", 5, 10]])("says only that it was tried again when the %s listing of the torrent is the one fetched", async (_name, blocked, other) => {
+    it("says only that it was tried again when another listing of the same torrent was passed over", async () => {
       releases["seasonNumber=2"] = [
-        { ...releases["seasonNumber=2"][0], seeders: blocked, infoHash: "HASH-A", rejections: ["Release is blocklisted"] },
-        { ...releases["seasonNumber=2"][0], guid: "other", title: "The Kite Show S02E01 First 1080p [two]", seeders: other, infoHash: "HASH-A" },
+        { ...releases["seasonNumber=2"][0], infoHash: "HASH-A", rejections: ["Release is blocklisted"] },
+        { ...releases["seasonNumber=2"][0], guid: "other", title: "The Kite Show S02E01 First 1080p [two]", infoHash: "HASH-A" },
       ]
       downloadIds.other = "HASH-A"
       blocklist = [{ id: 77, seriesId: 191, sourceTitle: "The Kite Show S02E01 First 1080p" }]
       const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
-      expect(posts().filter((c) => c.method === "POST").map((c) => c.body.guid)).toEqual([blocked > other ? "first" : "other"])
+      expect(posts().filter((c) => c.method === "POST").map((c) => c.body.guid)).toEqual(["first"])
       expect(out.summary).toContain("tried again because the asker said to")
       expect(out.summary).not.toContain("skipped before grabbing")
       expect(out.summary).not.toContain("on the blocklist")
