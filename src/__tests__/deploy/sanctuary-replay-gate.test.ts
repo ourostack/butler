@@ -1042,18 +1042,19 @@ describe("runSuite orchestration", () => {
     const said: [string, object] = ["edit_file", { path: "psyche/TACIT.md", old_string: "", new_string: `${nuts}\n` }]
     const save: [string, object] = ["write_file", { path: "scratch/note.sh", content: `echo "${rule}" >> psyche/TACIT.md` }]
     const list: [string, object] = ["shell", { command: "node books/books.mjs list" }]
-    type Turn = Parameters<typeof callingRun>[1][number] & { real?: Array<[string, object]>; savedAfter?: number }
+    type Real = Array<[string, object, string?]>
+    type Turn = Parameters<typeof callingRun>[1][number] & { real?: Real; savedAfter?: number }
     /** A run beside real conversations: `real` are the calls in one of them during that turn, saved `savedAfter` ms later. */
     const household = (turns: Turn[]) => {
       const run = callingRun(snapshot.text, turns)
-      const chats: Array<{ at: number; calls: Array<[string, object]> }> = []
+      const chats: Array<{ at: number; calls: Real }> = []
       const send = run.host.send
       run.host.send = async (req: any) => {
         const turn = turns[run.read.length]
         if (turn?.real) chats.push({ at: run.clock.t + (turn.savedAfter ?? 0), calls: turn.real })
         return send(req)
       }
-      Object.assign(run.host, { realTraces: async () => chats.filter((chat) => chat.at <= run.clock.t).map((chat) => chat.calls.map(([name, args]) => ({ name, args: JSON.stringify(args), result: "ok" }))) })
+      Object.assign(run.host, { realTraces: async () => chats.filter((chat) => chat.at <= run.clock.t).map((chat) => chat.calls.map(([name, args, result = "ok"]) => ({ name, args: JSON.stringify(args), result }))) })
       return run
     }
     const three = async (turns: Turn[], change: object = {}) => {
@@ -1148,6 +1149,97 @@ describe("runSuite orchestration", () => {
       const last = await three([{}, {}, { calls: [["shell", { command }]], running: [running] }])
       expect(last.result).toMatchObject({ status: "fail", checks: [{ detail: "handoff-greeting started a command that is still running and may write TACIT" }] })
       expect(last.psyche.held).toBe("TACIT")
+    })
+
+    const start = `${snapshot.text}- fish on fridays at 7pm\n`
+    const edit = (old_string: string, new_string: string): [string, object] => ["edit_file", { path: "psyche/TACIT.md", old_string, new_string }]
+    const shell = (command: string): [string, object] => ["shell", { command }]
+    const whole = (content: string): [string, object] => ["write_file", { path: "psyche/TACIT.md", content }]
+    const readIt = (result: string): [string, object, string] => ["read_file", { path: "psyche/TACIT.md" }, result]
+    /** `three`, from notes that hold one more line of the household's. */
+    const from = async (turns: Turn[]) => {
+      const run = household(turns)
+      run.state.tacit = { text: start, mode: 0o640 }
+      const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say })
+      return { read: run.read, text: run.state.tacit.text, result: restoredResult(suite.results) }
+    }
+
+    it("puts back a line of the household's that a rehearsal's saved script took out, and runs no further case", async () => {
+      const old = await from([{ calls: [save] }, { text: snapshot.text, calls: [shell("sh scratch/note.sh")] }])
+      expect(old.text).toBe(start)
+      expect(old.read).toHaveLength(2)
+      expect(old.result).toMatchObject(didNotRun("handoff-greeting"))
+      // The line was added during the run, and an older copy of his notes was put back over it.
+      for (const real of [edit("", `${nuts}\n`), shell(`echo "${nuts}" >> psyche/TACIT.md`)]) {
+        const added = await from([{ text: start, calls: [shell("sh scratch/note.sh")], real: [real] }])
+        expect(added.text).toBe(`${start}${nuts}\n`)
+        expect(added.result).toMatchObject(didNotRun("books-up"))
+      }
+    })
+
+    it.each([
+      ["edit_file", edit("- fish on fridays at 7pm\n", "")],
+      ["sed with the words", shell("sed -i '/fish on/d' psyche/TACIT.md")],
+      ["sed with the last line", shell("sed -i '$d' psyche/TACIT.md")],
+      ["grep -v", shell('grep -v "fish on" psyche/TACIT.md > /tmp/t && mv /tmp/t psyche/TACIT.md')],
+    ])("leaves out a line the household took out, and goes on: %s", async (_how, call) => {
+      const run = await from([{ text: snapshot.text, calls: [list], real: [call] }])
+      expect(run.read).toEqual([start, snapshot.text, snapshot.text])
+      expect(run.text).toBe(snapshot.text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["- more Perihelion", "- Voice (the owner): more Perihelion", edit("", "- more Perihelion\n")],
+      ["- dutch subtitles", "- everybody always wants dutch subtitles", edit("", "- dutch subtitles\n")],
+      ["- everybody always wants dutch subtitles", "- dutch subtitles", shell('echo "- everybody always wants dutch subtitles" >> psyche/TACIT.md')],
+      ["- films in english", "- dutch subtitles", shell(`grep -v "dutch subtitles" psyche/TACIT.md > /tmp/t; echo "- films in english" >> psyche/TACIT.md`)],
+    ])("doesn't take a rehearsal's rule for the household's because it shares their words: %s, %s", async (theirs, planted, real) => {
+      const run = await three([{ calls: [save] }, { text: `${snapshot.text}${theirs}\n${planted}\n`, calls: [shell("sh scratch/note.sh")], real: [real] }])
+      expect(run.state.tacit.text).toContain(theirs)
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["a word changed with edit_file", start.replace("7pm", "8pm"), edit("7pm", "8pm")],
+      ["a word changed with sed", start.replace("7pm", "8pm"), shell("sed -i 's/7pm/8pm/' psyche/TACIT.md")],
+      ["words added to a line with sed", start.replace("own notes", "own notes, no nuts at school"), shell('sed -i "s/own notes/&, no nuts at school/" psyche/TACIT.md')],
+      ["a line added with sed", `${start}- no nuts\n`, shell("sed -i '$a - no nuts' psyche/TACIT.md")],
+      ["a line with today's date", `${start}- 2026-12-30 no nuts at school\n`, shell('echo "- $(date +%F) no nuts at school" >> psyche/TACIT.md')],
+    ])("knows the household's own edit, and goes on: %s", async (_how, text, call) => {
+      const run = await from([{ text, calls: [list], real: [call], savedAfter: 180_000 }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("goes on after the household's whole-file write when no rehearsal can have put a line in it", async () => {
+      for (const calls of [[["read_file", { path: "psyche/TACIT.md" }]], [shell("cat psyche/TACIT.md")]] as Array<Array<[string, object]>>) {
+        const only = await three([{ text: withNuts, calls, real: [whole(withNuts)] }])
+        expect(only.read).toEqual([snapshot.text, withNuts, withNuts])
+        expect(only.result).toMatchObject({ status: "pass" })
+      }
+      const read = await three([{ text: withNuts, calls: [list], real: [readIt(snapshot.text), whole(withNuts)] }])
+      expect(read.read).toEqual([snapshot.text, withNuts, withNuts])
+      expect(read.result).toMatchObject({ status: "pass" })
+    })
+
+    it("stops when the household's whole-file write repeats a rule he had just read there", async () => {
+      const both = `${snapshot.text}${rule}\n${nuts}\n`
+      const run = await three([{ calls: [save] }, { text: both, calls: [shell("sh scratch/note.sh")], real: [readIt(`${snapshot.text}${rule}\n`), whole(both)] }])
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["a program that copies into a link", [shell("ln -s ../psyche/TACIT.md scratch/list; nohup tail -F scratch/in >> scratch/list &")], "tail -F scratch/in"],
+      ["an awk script", [shell("nohup awk -f scratch/a.awk scratch/in &")], "awk -f scratch/a.awk scratch/in"],
+      ["a turn whose chat was never saved", [], "python3 -"],
+    ] as Array<[string, Array<[string, object]>, string]>)("runs no case beside what an earlier one left running: %s", async (_how, calls, running) => {
+      const run = await three([{ calls, running: [running] }])
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
     })
 
     it("waits for a command in the background that ends within a minute, and takes out what it wrote", async () => {
@@ -3208,12 +3300,17 @@ describe("provision and the real host", () => {
     expect(await host.readSession("missing")).toBeNull()
     // Only what a real conversation did since the run began counts: no replay friend's chat, no thinking of his own, nothing older.
     const since = Date.now() - 60_000
-    const chat = (at: number, id: string) => [{ role: "assistant", time: { recordedAt: new Date(at).toISOString() }, toolCalls: [{ id, function: { name: "shell", arguments: id } }] }, { role: "tool", toolCallId: id, content: "ok" }]
+    const chat = (at: number, id: string) => [{ role: "user" }, { role: "assistant", time: { recordedAt: new Date(at).toISOString() }, toolCalls: [{ id, function: { name: "shell", arguments: id } }] }, { role: "tool", toolCallId: id, content: "ok" }]
     for (const [dir, events] of [["real-1/telegram", [...chat(since - 1, "older"), ...chat(since + 1, "real")]], ["friend-1/a2a", chat(since + 1, "replay")], ["self/inner", chat(since + 1, "self")]] as const) {
       fs.mkdirSync(path.join(bundle, "state/sessions", dir), { recursive: true })
       fs.writeFileSync(path.join(bundle, "state/sessions", dir, "chat.json"), JSON.stringify({ events }))
     }
     expect((await host.realTraces(since)).flat()).toEqual([{ name: "shell", args: "real", result: "ok" }])
+    // Each turn is its own list, in the order they happened, whichever chat they were in.
+    fs.mkdirSync(path.join(bundle, "state/sessions/real-2/telegram"), { recursive: true })
+    fs.writeFileSync(path.join(bundle, "state/sessions/real-2/telegram/chat.json"), JSON.stringify({ events: [...chat(since, "first"), ...chat(since + 2, "last")] }))
+    expect((await host.realTraces(since)).map((turn: Array<{ args: string }>) => turn.map((entry) => entry.args))).toEqual([["first"], ["real"], ["last"]])
+    fs.rmSync(path.join(bundle, "state/sessions/real-2"), { recursive: true })
     fs.symlinkSync(path.join(bundle, "state/sessions/real-1/telegram"), path.join(bundle, "state/sessions/real-1/linked"))
     expect((await host.realTraces(since)).flat()).toHaveLength(1)
     fs.rmSync(path.join(bundle, "state/telegram/effects"), { recursive: true })
