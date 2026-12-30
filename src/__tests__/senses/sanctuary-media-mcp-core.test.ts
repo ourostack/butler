@@ -1931,24 +1931,44 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         ? { Id: "j1", Name: "Glass Orchard", Type: "Movie", ProviderIds: { Tmdb: "1001" } }
         : { Id: "j2", Name: "Paper Lantern", Type: "Series", ProviderIds: { Tmdb: "1001" } }
       jellyfinItems = [other]
+      let requested = false
       const base = (globalThis as any).fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => {
+        if (requested && url === `http://seerr/api/v1/${kind === "series" ? "tv" : "movie"}/1001`) return json({
+          ...(kind === "series" ? { name: tracked.title } : { title: tracked.title }),
+          mediaInfo: { tmdbId: 1001, externalServiceId: tracked.id, requests: [{ id: 8, status: 2 }] },
+        })
+        if (requested && url === "http://seerr/api/v1/request/8") return json({ id: 8, type: kind === "series" ? "tv" : "movie", media: { tmdbId: 1001, externalServiceId: tracked.id } })
         if (url.startsWith("http://seerr")) return json({ results: [] })
+        if (url === "http://sonarr/api/v3/series/70") return json(series.find((item) => item.id === 70))
         if (url.startsWith("http://jellyfin/Items")) {
           const type = new URL(url).searchParams.get("IncludeItemTypes")
           return json({ Items: jellyfinItems.filter((item) => item.Type === type) })
         }
         return base(url, init)
       })
-      for (const title of [undefined, "Kite"]) {
-        const out = await mod.mediaRequestStatus({ tmdb_id: 1001, title })
-        expect(out).toMatchObject({ found: false, reason: "which_title", note: expect.stringMatching(/ask which/i) })
-        expect(out.library_matches.map((c: any) => [c.kind, c.title]).sort()).toEqual([["movie", "Glass Orchard"], ["series", "Paper Lantern"]])
+      for (const hasFile of [true, false]) {
+        if (kind === "series") tracked.statistics = { episodeFileCount: Number(hasFile) }
+        else tracked.hasFile = hasFile
+        for (requested of [false, true]) for (const title of [undefined, "Kite"]) {
+          const out = await mod.mediaRequestStatus({ tmdb_id: 1001, title })
+          expect(out).toMatchObject({ found: false, reason: "which_title", note: expect.stringMatching(/ask which/i) })
+          expect(out.library_matches.map((c: any) => [c.kind, c.title]).sort()).toEqual([["movie", "Glass Orchard"], ["series", "Paper Lantern"]])
+        }
       }
+      requested = false
       expect(await mod.mediaRequestStatus({ tmdb_id: 1001, kind })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
       expect(await mod.mediaRequestStatus({ tmdb_id: 1001, title: tracked.title })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
+      expect(await mod.mediaRequestStatus({ tmdb_id: 1001, title: other.Name })).toMatchObject({ found: false, reason: "only_in_jellyfin", library_matches: [expect.objectContaining({ title: other.Name })] })
+      requested = true
+      expect(await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "jellyseerr:8" })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
+      requested = false
       jellyfinItems = []
       expect(await mod.mediaRequestStatus({ tmdb_id: 1001 })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
+      if (kind === "series") series = series.filter((item) => item.id !== 70)
+      else movies = movies.filter((item) => item.id !== 71)
+      jellyfinItems = [other]
+      expect(await mod.mediaRequestStatus({ tmdb_id: 1001 })).toMatchObject({ found: false, reason: "only_in_jellyfin", library_matches: [expect.objectContaining({ title: other.Name })] })
     })
 
     it("a tracked title nobody requested has a status like any other, by its name or its id", async () => {

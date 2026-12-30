@@ -2121,6 +2121,24 @@ function withPassed(near, passed) {
 
 const once = (fn) => { let made; return () => (made ??= fn()) }
 
+async function crossLibraryNumber(a, request, { library, titled, language, readOnce }) {
+  if (!a.tmdb_id || a.kind || (request && isRequest(a.request_id, request.id))) return null
+  const tracked = (await library()).filter((c) => c.tmdb_id === a.tmdb_id)
+  if (tracked.length !== 1) return null
+  const otherKind = tracked[0].kind === "series" ? "movie" : "series"
+  const notes = [], other = (await libraryMatches({ tmdb_id: a.tmdb_id, kind: otherKind }, { library, titled, notes })).filter((c) => c.in_jellyfin && !c.service_id)
+  if (!other.length) return null
+  const both = [tracked[0], ...other]
+  const fitting = both.filter((c) => !namesOther(a.title, c.title, c.kind, c.year))
+  if (fitting.length === 1) return mediaRequestStatus({ ...a, kind: fitting[0].kind }, { language, readOnce })
+  const silent = outages.getStore().first
+  if (silent) notes.unshift(`requests_unavailable: Jellyseerr couldn't be asked (${silent.message}); request status is unknown.`)
+  return { found: false, reason: "which_title", library_matches: both,
+    note: `This number is both ${both.map((c) => `the ${c.kind === "series" ? "show" : "film"} ${c.title}`).join(" and ")}. Ask which they mean, then call again with the tmdb_id and kind.`,
+    ...(notes.length ? { notes: [...new Set(notes)] } : {}),
+    diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: "Pick the one they mean from library_matches.", human_action_required: false } }
+}
+
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
 export const mediaRequestStatus = (a, how = {}) => noticing(() => requestStatus(a, how).catch((e) => {
   throw Object.assign(e, { request_unread: outages.getStore().failed.has("request") }) // which question failed, for playing
@@ -2141,6 +2159,8 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     failed = silent = e
     return null
   })
+  const crossLibrary = requestedOnly ? null : await crossLibraryNumber(a, request, { library, titled, language, readOnce })
+  if (crossLibrary) return crossLibrary
   const notes = []
   // Another question may have failed, but what Jellyseerr said about the very titles this answer is about settles them.
   let heard = false
