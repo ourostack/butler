@@ -797,23 +797,28 @@ const CODE = /^(?:s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u
 const A_YEAR_WORD = /^(?:19|20)\d\d$/u
 const SAME_SHOW = new Set("all both every whole entire full complete everything one original audio dub version edition cut".split(" "))
 const CHAT = new Set("hey hi hello ok okay thanks thank cheers tonight today tomorrow later asap quick".split(" "))
+// Who it's for, where it's from and the like. No spin-off is known by these: "Copper Lane - Netflix please".
+const ASKER = new Set("mum mom dad kids wife husband butler room bedroom kitchen lounge netflix bbc itv hbo disney random unwatched style".split(" "))
+const ONLY_TONGUE = new RegExp(`^${TONGUE}$`, "iu")
 /**
  * Whether the words after "Copper Lane - " are about that show: how much of it, which season, which copy. "Red Moon" and "Red Moon season 1" name another.
- * After a dash, people add anything, "tonight", "the police one", so only a name in capitals is another show's. After a colon it's a name unless it's plainly not.
+ * Calling a show that is here missing is worse than asking about it. So once a season, a kind or a copy is named, only two words of a name in capitals make it another show's:
+ * people put anything else there, "mum wants season 1", "Continue season 1". With none of those, a name is what stands after a colon, or in capitals after a dash. "Copper Lane-Red Moon" needs the two words as well.
  */
-function describes(text, { colon = false, only = false } = {}) {
-  const about = (w) => w === "uncut" || w === "thing" || SAME_SHOW.has(w) || ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || AROUND.has(w) || JOINERS.has(w) || HOLIDAY.has(w) || CHAT.has(w) || A_NUMBER.test(w)
+function describes(text, { colon = false, only = false, hyphen = false } = {}) {
+  const about = (w) => w === "uncut" || w === "thing" || SAME_SHOW.has(w) || ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || AROUND.has(w) || JOINERS.has(w) || HOLIDAY.has(w) || CHAT.has(w) || ASKER.has(w) || A_NUMBER.test(w)
   const tells = (w) => w === "uncut" || SAME_SHOW.has(w) || ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || CODE.test(w)
-  const written = text.replace(COPY_SAID, " uncut ").split(/\s+/u).filter((w) => normalizeTitle(w)), words = normalizeTitle(written.join(" ")).split(" ").filter(Boolean)
-  const own = written.filter((w) => !normalizeTitle(w).split(" ").every(about)), first = words.findIndex((w) => !about(w)), told = words.some(tells)
-  if (only) return !own.length
-  const capital = /^\P{L}*\p{Lu}/u
-  if (!own.length) return told || (!colon && !capital.test(text)) // "Copper Lane: Christmas" may be a film
-  // "Christmas special with the garden", "the one with the garden", "Anniversary Edition".
-  if (words.slice(0, first).some((w) => w === "one" || ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || CODE.test(w))) return true
-  if (own.length === 1 && /^(?:one|audio|dub|version|edition|cut)$/u.test(words.at(-1))) return true
-  if (capital.test(text)) return told && !own.every((w) => capital.test(w) || EVERYDAY.has(normalizeTitle(w))) // "Living room please"
-  return !colon || (told && own.some((w) => EVERYDAY.has(normalizeTitle(w))))
+  // "Copper Lane: Italian" is a copy. "Copper Lane: Italian Moon" isn't.
+  const written = text.replace(COPY_SAID, (said, at) => (ONLY_TONGUE.test(said) && normalizeTitle(text.slice(at + said.length)) ? " this " : " uncut ")).split(/\s+/u).filter((w) => normalizeTitle(w))
+  const words = normalizeTitle(written.join(" ")).split(" ").filter(Boolean), told = words.some(tells)
+  const isAbout = (w) => normalizeTitle(w).split(" ").every(about), first = written.findIndex((w) => !isAbout(w)), capital = /^[^\p{L}\d]*\p{Lu}/u
+  if (only) return first < 0
+  if (!told && !hyphen) return !colon && !capital.test(text) // "Copper Lane: Christmas" may be a film
+  if (first < 0) return true
+  // "Christmas special with the garden", "the one with the garden".
+  if (written.slice(0, first).some((w) => normalizeTitle(w).split(" ").some((x) => x === "one" || ABOUT_EPISODES.has(x) || ABOUT_KIND.has(x) || CODE.test(x)))) return true
+  const name = written.slice(first, first + 2)
+  return !(name.length === 2 && name.every((w) => capital.test(w) && !isAbout(w)) && name.some((w) => !EVERYDAY.has(normalizeTitle(w))))
 }
 /** The season or episode someone named, when all else around the show's name is a request, a copy or "all of it". `said` is the show as they said it. */
 function partNamed(query, said, name = said) {
@@ -853,9 +858,11 @@ function titlesWithin(query, items) {
   const wordsIn = (text) => normalizeTitle(text).split(" ").length
   const [, before, mark, after] = /^(.+?)(\s*:(?!\d)\s*|\s+[\u2013-]\s*|[\u2013-]\s+|\s*\u2014\s*)(?=[\p{L}\p{N}])(.+)$/u.exec(query) ?? []
   // "Tonight - Copper Lane 4k" has no title in front.
-  const ownName = after && !normalizeTitle(before).split(" ").every((w) => about(w) || EVERYDAY.has(w) || CHAT.has(w)) && !describes(after, { colon: mark.includes(":") }) ? wordsIn(before) : 0
+  const parent = after && !describes(after, { colon: mark.includes(":") }) ? wordsIn(before) : 0
+  const ownName = parent && !normalizeTitle(before).split(" ").every((w) => about(w) || EVERYDAY.has(w) || CHAT.has(w)) ? parent : 0
   // So is "Copper Lane-Red Moon". But "Spider-Man" and "Blu-Ray" have such a hyphen inside, so only a title that ends right at it isn't what was asked for.
-  // After one word it's part of a name in small letters too: "spider-man season 1".
+  // After one word it's part of a name in small letters too, "spider-man season 1", unless a request goes on there: "elk-for mum".
+  const asksFirst = (text) => { const w = normalizeTitle(text).split(" ")[0]; return about(w) || /^(?:on|with|by|reunion|start|continue|finish|resume|rewatch)$/u.test(w) || EVERYDAY.has(w) || HOLIDAY.has(w) || CHAT.has(w) || ASKER.has(w) || describes(text, { only: true }) }
   const hyphens = new Map([...query.matchAll(/(?<=[\p{L}\p{N}])[\u2013-](?=\p{L})/gu)].map((m) => [wordsIn(query.slice(0, m.index)), query.slice(m.index + 1)]))
   // One word is taken for a title only where a title stands, first or after "of": "Christmas comedies for kids" isn't about Kids. With a slip or a year, it needs talk of episodes or a kind too.
   const stands = (at) => /^(?:of|di|de|del|du|von|called|named)$/u.test(said[at - 1] ?? "") || said.slice(0, at).every((w) => w.length < 3 || about(w) || EVERYDAY.has(w))
@@ -872,7 +879,8 @@ function titlesWithin(query, items) {
         if (words.length === 1 && (!stands(at) || ((!exact || dated) && here[0] !== alone && !off.some((w) => (w === "reunion" ? exact || here[0].length === 3 || ownedBy(here[0], words[0]) : special(w) || ABOUT_KIND.has(w)))))) continue // "class reunion" isn't Glass
         if (words.length === 1 && dated && /^(?:19|20)\d\d$/u.test(said[at + 1] ?? "") && !query.includes(`(${said[at + 1]})`) && !ownedBy(here[0], words[0])) continue // and so is "Harbour 2049"
         const joined = hyphens.get(at + words.length)
-        if (joined && !describes(joined, { only: words.length === 1 })) continue
+        if (joined && !(words.length === 1 ? asksFirst(joined) : describes(joined, { hyphen: true }))) continue
+        if (parent && at === 0 && words.length === parent) continue // "Tomorrow: Red Moon" isn't the show Tomorrow
         if (ownName && (at + words.length <= ownName || (at > 0 && !(at === ownName && describes(said.slice(at + words.length).join(" "), { only: true }))))) continue
         if (/^(?:\d{1,3}|ii|iii|iv|v|vi)$/u.test(said[at + words.length] ?? "")) continue // "Tin Compass 2" is another film
         const kind = off.find((w) => ABOUT_KIND.has(w) && !/^(?:tv|television)$/u.test(w)), episode = off.some((w) => /^(?:seasons?|episodes?|eps?|pilot|finale|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w))

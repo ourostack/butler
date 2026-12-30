@@ -2116,7 +2116,7 @@ describe("media MCP: playing what is on the shelf", () => {
           "Copper Lane - Complete in Italian", "Copper Lane - Italian 4k", "Copper Lane: English with subtitles", "Copper Lane: everything in 4k", "Copper Lane - The whole thing in 4k", "Copper Lane-Italian", "Copper Lane - Dubbed", "Copper Lane - English Audio",
           "Copper Lane - The Original", "Copper Lane - Uncut 4k", "Copper Lane - Anniversary Edition", "Copper Lane - the Christmas special", "Copper Lane - with the garden", "copper lane - my wife wants it", "tonight - copper lane 4k"])("takes %s for the show, not a spin-off", (query) => finds(query, "Copper Lane"))
 
-        it.each(["copper lane: red moon", "copper lane: red moon season 1", "Copper Lane - Red Moon first season", "Copper Lane - Red Moon seasons 1 and 2", "Copper Lane - Red Moon pilot", "Copper Lane - Red Moon Christmas special",
+        it.each(["copper lane: red moon", "Copper Lane: Red Moon season 1", "Copper Lane - Red Moon first season", "Copper Lane - Red Moon seasons 1 and 2", "Copper Lane - Red Moon pilot", "Copper Lane - Red Moon Christmas special",
           "Copper Lane - Red Moon tv show", "Copper Lane - Red Moon S01E01 1080p WEB-DL", "Copper Lane -Red Moon", "Copper Lane- Red Moon", "Copper Lane:Red Moon", "watch copper lane - Red Moon in Italian"])("takes %s for a spin-off, here or not", async (query) => {
           await findsNothing(query, "Copper Lane")
           shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane: Red Moon", 2)]
@@ -2127,6 +2127,12 @@ describe("media MCP: playing what is on the shelf", () => {
         it.each(["tonight", "tonight please", "asap", "living room", "on netflix", "no subtitles", "italian subs", "ideally in 4k", "police drama", "the bbc drama", "both seasons", "part 2", "christmas", "dad's favourite", "reunion", "red moon", "Tonight please", "Living room please", "French subtitles", "Both seasons"]
           .map((after) => `Copper Lane - ${after}`).concat("Copper Lane-thanks", "copper lane \u2014 thanks!", "Copper Lane-style shows", "quick one - copper lane tonight", "for mum - copper lane tonight", "Hey - Watch Copper Lane 4k"))("asks about the show in %s", (query) => finds(query, "Copper Lane"))
         it.each(["no way home", "the way back", "made for love", "still here", "it begins", "home"])("takes copper lane: %s for a spin-off", (after) => findsNothing(`copper lane: ${after}`, "Copper Lane"))
+
+        // Once a season, a kind or a copy is named, only two words of a name in capitals make it another show's.
+        it.each(["copper lane: start season 1", "copper lane: mum wants season 1", "copper lane: resume s01e02", "copper lane: unwatched episodes", "copper lane: Just season 1", "copper lane: ideally in 4k", "Copper Lane - 4K for Mum", "Copper Lane - Netflix please",
+          "Copper Lane - The 2019 BBC show", "Copper Lane - Continue season 1", "Copper Lane - Random episode", "Copper Lane - Italian dub with English subs"])("asks about the show in %s", (query) => finds(query, "Copper Lane"))
+        it.each(["Elk-for mum", "elk-like shows", "elk-mum wants season 1", "Elk-on netflix", "Elk-bbc drama"])("asks about the show in %s", (query) => finds(query, "Elk"))
+        it.each([["Tomorrow: Red Moon", "Tomorrow"], ["Good Time - Red Moon", "Good Time"], ["Copper Lane: Italian Moon", "Copper Lane"]])("takes %s for a spin-off", findsNothing)
 
         it.each([["please watch Copper Lane", "Copper Lane", "Watch Copper Lane"], ["can we watch copper lane 4k", "Copper Lane", "Watch Copper Lane"], ["let's watch Copper Lane season 1", "Copper Lane", "Watch Copper Lane"], ["can you play dirty", "Dirty", "Play Dirty"]])("takes the request off %s", async (query, title, other) => {
           shows = [show(1, title, 2), show(2, other, 2)]; seerrNeedsWords = true
