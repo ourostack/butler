@@ -298,6 +298,8 @@ describe("calling a connected app", () => {
         [await feed("tv", -100, on("", { text: "*", enabled: "0" }), on("slow")), ["= low (-1)", "= normal (0)", "= low (-1)"]],
         // It saves None for a filter that was sent without a priority.
         [await feed("slow", -100, on("", { priority: "None" }), on("", { priority: "None", type: "R" })), ["= low (-1)", "= low (-1)", "= low (-1)"]],
+        // A number it has no word for reads as it is.
+        [await feed("tv", 7, on("")), ["7", "= normal (0)"]],
       ] as const) expect(read).toEqual(expected)
 
       for (const priority of ["None", "default, which comes to low (-1)"]) {
