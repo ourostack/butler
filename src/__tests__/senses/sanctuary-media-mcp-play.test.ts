@@ -3969,35 +3969,56 @@ describe("media MCP: playing what is on the shelf", () => {
     describe("a request that isn't the one named", () => {
       const hill = { id: 5, type: "tv", status: 2, media: { tmdbId: 1002, externalServiceId: 2, title: "Copper Hill" } }
 
-      it("an old request id never leads to changing another show", async () => {
-        requests = [hill]
-        vi.useFakeTimers()
-        const fix = async (a: Record<string, unknown>) => {
-          changed.length = 0
-          const answer = mod.mediaDiagnoseAndFix({ action: "enable_monitoring", ...a })
-          await vi.advanceTimersByTimeAsync(20_000)
-          return { answer: await answer, touched: changed.filter((c) => c.startsWith("PUT")).map((c) => c.split("/").pop()) }
+      describe("never leads to changing another show", () => {
+        const lanes = () => [[], [show(1, "Copper Lane", 2)]].map((lane) => [...lane, show(2, "Copper Hill", 1)])
+        let underway: Promise<unknown>
+        let timedOut: AbortSignal
+        const fix = (a: Record<string, unknown>) => {
+          timedOut.throwIfAborted()
+          const asked = (async () => {
+            changed.length = 0
+            const answer = mod.mediaDiagnoseAndFix({ action: "enable_monitoring", ...a })
+            await vi.advanceTimersByTimeAsync(20_000)
+            return { answer: await answer, touched: changed.filter((c) => c.startsWith("PUT")).map((c) => c.split("/").pop()) }
+          })()
+          underway = asked
+          return asked
         }
-        try {
-          for (const lane of [[], [show(1, "Copper Lane", 2)]]) {
-            shows = [...lane, show(2, "Copper Hill", 1)]
-            expect((await fix({ request_id: "jellyseerr:5" })).touched).toEqual(["2"])
-            for (const title of ["Copper Lane S01E03", "Copper Lane", "Copper Lane S01E03 The Heist", "S01E03 Copper Lane", "S01E03 of Copper Lane", "latest episode of Copper Lane", "Copper Hill 2049", "Copper Hill (US)", "Copper Hill series", "the show Copper Hill", "The Copper Hill Movie", "Copper Show", "copper hil"]) {
-              for (const by of [{ request_id: "5" }, { tmdb_id: 1002, kind: "series" }]) {
-                const { answer, touched } = await fix({ title, ...by })
-                expect(touched).toEqual([])
-                expect(answer).toMatchObject({ result: "which_title", candidates: [{ title: "Copper Hill", tmdb_id: 1002 }], message: expect.stringContaining(`The id is for "Copper Hill", and the title given with it was "${title}".`) })
-              }
-            }
-            for (const title of ["Copper Hill S01E03", "S01E03", "Copper Hill S01E03 The Heist", "S01E03 of Copper Hill", "CopperHill", "Copper Hill latest episode", "latest episode of Copper Hill", "latest episode", "Copper Hill season finale", "S01E05 Copper Hill 1080p"]) expect((await fix({ title, request_id: "5" })).touched, title).toEqual(["2"])
-            for (const more of [{}, { tmdb_id: 1001 }, { tmdb_id: 12 }]) {
-              for (const title of ["Copper Lane S01E03", "Copper Lane"]) {
-                expect((await fix({ title, request_id: "jellyseerr:404", ...more })).touched, JSON.stringify({ title, lane: lane.length, ...more })).not.toContain("2")
-              }
-            }
+        beforeEach(({ signal }) => { requests = [hill]; underway = Promise.resolve(); timedOut = signal; vi.useFakeTimers() })
+        // A test that times out goes on running. It asks nothing more, and its last ask ends here, before the next test has a clock and a Sonarr of its own.
+        afterEach(async () => { await underway.catch(() => {}); vi.useRealTimers() })
+
+        it("for the request's id alone", async () => {
+          for (shows of lanes()) expect((await fix({ request_id: "jellyseerr:5" })).touched).toEqual(["2"])
+        })
+
+        it.each(["Copper Lane S01E03", "Copper Lane", "Copper Lane S01E03 The Heist", "S01E03 Copper Lane", "S01E03 of Copper Lane", "latest episode of Copper Lane", "Copper Hill 2049", "Copper Hill (US)", "Copper Hill series", "the show Copper Hill", "The Copper Hill Movie", "Copper Show", "copper hil"])("for another title, %s", async (title) => {
+          for (shows of lanes()) for (const by of [{ request_id: "5" }, { tmdb_id: 1002, kind: "series" }]) {
+            const { answer, touched } = await fix({ title, ...by })
+            expect(touched).toEqual([])
+            expect(answer).toMatchObject({ result: "which_title", candidates: [{ title: "Copper Hill", tmdb_id: 1002 }], message: expect.stringContaining(`The id is for "Copper Hill", and the title given with it was "${title}".`) })
           }
+        })
+
+        it.each(["Copper Hill S01E03", "S01E03", "Copper Hill S01E03 The Heist", "S01E03 of Copper Hill", "CopperHill", "Copper Hill latest episode", "latest episode of Copper Hill", "latest episode", "Copper Hill season finale", "S01E05 Copper Hill 1080p"])("for its own title, %s", async (title) => {
+          for (shows of lanes()) expect((await fix({ title, request_id: "5" })).touched).toEqual(["2"])
+        })
+
+        it.each([{}, { tmdb_id: 1001 }, { tmdb_id: 12 }])("for an old request id with %j", async (more) => {
+          for (shows of lanes()) for (const title of ["Copper Lane S01E03", "Copper Lane"]) {
+            expect((await fix({ title, request_id: "jellyseerr:404", ...more })).touched, JSON.stringify({ title, shows: shows.length })).not.toContain("2")
+          }
+        })
+
+        it("for an old request id with the number of the show that was named", async () => {
+          shows = lanes()[1]
           expect((await fix({ title: "Copper Lane", request_id: "jellyseerr:404", tmdb_id: 1001 })).touched).toEqual(["1"])
-        } finally { vi.useRealTimers() }
+        })
+      })
+
+      it("an old request id still finds the show that was named", async () => {
+        requests = [hill]
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Hill", 1)]
         expect(await status("Copper Lane S01E02", { request_id: "jellyseerr:404" })).toMatchObject({ found: true, episode_asked: "S01E02 of Copper Lane is on the shelf." })
       })
 
