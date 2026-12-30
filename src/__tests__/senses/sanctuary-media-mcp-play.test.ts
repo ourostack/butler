@@ -2078,6 +2078,74 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(changed).toEqual([])
       })
 
+      describe("the same wordings with more said around them (#363)", () => {
+        const known = (title: string) => ({ id: 77, mediaType: "tv", name: title, title })
+        const finds = async (query: string, title: string) => {
+          shows = [show(1, title, 2)]; seerrNeedsWords = true
+          const answer = await mod.mediaSearch({ query })
+          expect(answer.library_matches).toEqual([expect.objectContaining({ title })])
+          expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title })] })
+          expect(changed).toEqual([])
+          return answer.episode_asked
+        }
+        const findsNothing = async (query: string, title: string) => {
+          shows = [show(1, title, 2)]; seerrNeedsWords = true
+          expect((await mod.mediaSearch({ query })).library_matches).toEqual([])
+          expect(await play({ title: query })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+        }
+
+        it.each(["please watch The Last Harbour tv show all episodes", "please watch The Last Harbour tv show all episodes in Italian", "can you please play The Last Harbour season 1 all episodes in 4k please",
+          "please can you put on The Last Harbour tv show season 1 all episodes in Italian", "The Last Harbour on Blu-ray with subtitles", "watch The Last Harbour season 1", "The Last Harbour tv show all episodes"])("knows the longer title in %s", async (query) => {
+          shows = [show(1, "Harbour", 2)]; alsoFound = [known("The Last Harbour")]
+          // As Jellyseerr does: words that aren't in a name find nothing.
+          const found = alsoFound, fetchAll = fetch
+          vi.stubGlobal("fetch", async (url: string, init: any) => {
+            const { host, pathname, searchParams } = new URL(url)
+            if (host === "seerr" && pathname.endsWith("/search")) alsoFound = found.filter((r) => r.title.toLowerCase().includes((searchParams.get("query") ?? "").toLowerCase()))
+            return fetchAll(url, init)
+          })
+          const answer = await mod.mediaSearch({ query })
+          expect(answer.library_matches).toEqual([])
+          expect(JSON.stringify(answer)).toContain("The Last Harbour\"")
+          expect(await play({ title: query })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+          shows = [show(1, "Harbour", 2), show(2, "The Last Harbour", 2)]
+          expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title: "The Last Harbour" })])
+        })
+
+        it.each(["Coper Lane - Complete season 1", "Coper Lane - The Complete Season 1", "Coper Lane: all of season 1", "Copper Lane - Italian season 1", "Copper Lane - Christmas season 1", "Copper Lane-Complete season 1", "Copper Lane - Complete 4k",
+          "Copper Lane - Complete in Italian", "Copper Lane - Italian 4k", "Copper Lane: English with subtitles", "Copper Lane: everything in 4k", "Copper Lane - The whole thing in 4k", "Copper Lane-Italian", "Copper Lane - Dubbed", "Copper Lane - English Audio",
+          "Copper Lane - The Original", "Copper Lane - Uncut 4k", "Copper Lane - Anniversary Edition", "Copper Lane - the Christmas special", "Copper Lane - with the garden", "copper lane - my wife wants it", "tonight - copper lane 4k"])("takes %s for the show, not a spin-off", (query) => finds(query, "Copper Lane"))
+
+        it.each(["copper lane-red moon", "copper lane - red moon", "copper lane - red moon 4k", "copper lane - red moon s01e01", "Copper Lane - Red Moon first season", "Copper Lane - Red Moon seasons 1 and 2", "Copper Lane - Red Moon pilot", "Copper Lane - Red Moon Christmas special",
+          "Copper Lane - Red Moon tv show", "Copper Lane - Red Moon S01E01 1080p WEB-DL", "Copper Lane -Red Moon", "Copper Lane- Red Moon", "Copper Lane:Red Moon", "watch copper lane - red moon in Italian"])("takes %s for a spin-off, here or not", async (query) => {
+          await findsNothing(query, "Copper Lane")
+          shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane: Red Moon", 2)]
+          expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title: "Copper Lane: Red Moon" })])
+        })
+
+        it.each([["class reunion", "Glass"], ["Class Reunion 4k", "Glass"], ["Madea's Family Reunion", "Madea"], ["Bob's Burgers Christmas special of 2019", "Bob"], ["last week's special of 2019", "Weak"], ["Elm on Blu-ray", "Elk"], ["my Dune HDR", "June"], ["watch spider-man season 1", "Spider"]])("doesn't take %s for %s", findsNothing)
+        it.each(["the Ekl reunion", "Elk's reunion"])("finds the show in %s", (query) => finds(query, "Elk"))
+
+        it.each(["Elk's Christmas special of 2019 in Italian", "Elk's Christmas special of 2019 4k", "let's watch Elk's Christmas special of 2019 please", "Elk's 2019 Christmas special", "Elk's New Year's Day special", "Elk's Christmas Day special",
+          "Ekl Blu ray", "Ekl on Blu-ray", "Ekl full hd", "Ekl ultra hd", "Ekl DV", "Ekl SDR", "Ekl Atmos"])("finds the show in %s", (query) => finds(query, "Elk"))
+
+        const seasons = ["season 1", "s1"].flatMap((s) => [`watch X ${s}`, `all X ${s}`, `the whole of X ${s}`, `X ${s} in Italian`, `X ${s} 4k`])
+        it.each([["Ekl", "Elk"], ["Coper Lane", "Copper Lane"]].flatMap(([said, title]) => [...seasons, "the whole first season of X", "X's first season", "all of X's first season", "watch X's season 1", "X complete season 1", "X season 1 complete", "all episodes of X season 1"].map((q) => [q.replace("X", said), title])))("counts the season in %s", async (query, title) => {
+          expect(await finds(query, title)).toBe(`Season 1 of ${title}: 2 of 3 aired episodes are on the shelf.`)
+        })
+        it("counts the season of a title with its last letter apart", async () => {
+          expect(await finds("Mist y season 1", "Misty")).toBe("Season 1 of Misty: 2 of 3 aired episodes are on the shelf.")
+        })
+        it.each(["watch Ekl S01E02", "Ekl S01E02 in Italian", "play S01E02 of Ekl"])("knows the episode in %s", async (query) => {
+          expect(await finds(query, "Elk")).toBe("S01E02 of Elk is on the shelf.")
+          shows = [show(1, "Elk", 2), show(2, "Kel", 2)]
+          expect((await mod.mediaSearch({ query })).episode_asked).toBe("Whether the episode they named is on the shelf isn't known yet.")
+        })
+        it.each(["watch Ekl season 1 last episode", "watch Ekl S01E02-03", "watch Ekl season 1 and 2"])("doesn't guess at the episode in %s", async (query) => {
+          expect(await finds(query, "Elk")).toBe("This is about Elk as a whole. It doesn't say whether the episode they named is on the shelf.")
+        })
+      })
+
       it("does not mistake the spin-off of a hyphenated show for the show (#363)", async () => {
         shows = [show(1, "Copper-Lane", 2)]; seerrNeedsWords = true
         for (const title of ["Copper-Lane - Red Moon", "Copper-Lane-Red Moon"]) expect(await play({ title })).toMatchObject({ playable: false, reason: "not_on_shelf" })
