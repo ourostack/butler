@@ -2261,7 +2261,8 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   const again = requestedOnly ? null : await byIdWithEpisode(a, (b) => mediaRequestStatus(b, { language, readOnce }), readOnce)
   if (again?.film) {
     const { first, failed } = outages.getStore()
-    const silent = first && (failed.has("request") || (!heardAbout(again.film) && !isRequest(a.request_id, again.film.id)))
+    const silent = first && (failed.has("request") || namesOther(a.title, again.film.title, "movie", again.film.year)
+      || (!heardAbout(again.film) && !isRequest(a.request_id, again.film.id)))
     return { found: false, reason: "which_title", library_matches: [again.film], note: filmNotShow(again.film),
       ...(silent ? { notes: [`requests_unavailable: Jellyseerr couldn't be asked (${first.message}); request status is unknown.`] } : {}),
       diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false } }
