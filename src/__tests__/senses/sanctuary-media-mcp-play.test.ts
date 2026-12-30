@@ -2858,8 +2858,9 @@ describe("media MCP: playing what is on the shelf", () => {
           }
         } finally { vi.useRealTimers() }
       }
-      const asks = async (title: string, id: number, using = tools) => {
-        for (const tool of using) expect((await call(tool, title, id)).result, `${tool}: ${title}`).toMatch(/which_title|ambiguous|no_such_request/u)
+      const asks = async (title: string, id: number) => {
+        changed.length = 0
+        for (const tool of tools) expect((await call(tool, title, id)).result, `${tool}: ${title}`).toMatch(/which_title|ambiguous|no_such_request/u)
         expect(changed, title).toEqual([])
       }
       const plain = ["Copper Lane S01E02", "Copper Lane last episode", "latest season of Copper Lane", "latest episode of Copper Lane", "last episode of Copper Lane", "first episode of Copper Lane"]

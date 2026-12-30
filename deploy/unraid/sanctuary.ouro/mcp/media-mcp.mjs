@@ -1102,10 +1102,11 @@ const idIsFor = (asked, title) => `This is about ${title}, which the id is for. 
  */
 async function anotherShowFits(asked, { title, tmdb_id, year }, read = readLibrary) {
   if (!asked || !title || asked.length > LONGEST) return false
-  const sure = allShorter(asked).filter((x) => x.episode && !x.unsure), its = sure.some((x) => sameName(x.title, title))
+  const sure = allShorter(asked).filter((x) => x.episode && !x.unsure), its = (name) => sure.some((x) => sameName(x.title, name))
+  const plain = title.replace(/\s*\((?:19|20)\d\d\)\s*$/u, ""), dated = `${plain} ${year}`
   const names = onlyEpisode(asked)
-    ? its ? [] : sure.map((x) => x.title).filter((t) => !ONLY_A_NUMBER.test(t))
-    : year ? sure.map((x) => x.title).filter((t) => !yearSetApart(t) && !sameName(t, title) && sameName(t, `${title.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")} ${year}`)) : []
+    ? its(title) ? [] : sure.map((x) => x.title).filter((t) => !ONLY_A_NUMBER.test(t))
+    : year && its(plain) && !sameName(dated, title) && unspaced(asked).includes(unspaced(dated)) && !new RegExp(`[([]\\s*${year}`, "u").test(asked) ? [dated] : []
   if (!names.length) return false
   try {
     const library = await read()
