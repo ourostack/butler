@@ -89,6 +89,19 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await mod.mediaRequestStatus({ request_id: "jellyseerr:404", tmdb_id: 3002 })).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
   })
 
+  it("reports a request id lookup failure even when the number has a request", async () => {
+    films = [film(2, "Tin Compass", true)]
+    requests = [{ id: 8, type: "movie", status: 2, media: { tmdbId: 3002, externalServiceId: 2 } }]
+    const answers = globalThis.fetch
+    vi.stubGlobal("fetch", (url: string, init: any) => url.includes("/request/9") ? Promise.resolve(json({}, 503)) : answers(url, init))
+    const by = { request_id: "jellyseerr:9", tmdb_id: 3002 }
+    const status = await mod.mediaRequestStatus(by)
+    expect(status.request?.id).not.toBe("jellyseerr:8")
+    for (const found of [status, await play(by)]) {
+      expect(JSON.stringify(found)).toContain("requests_unavailable")
+    }
+  })
+
   describe("a partial film title beside a shorter show (#324)", () => {
     beforeEach(() => {
       shows = [show(1, "Kite", 2)]

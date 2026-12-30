@@ -2005,9 +2005,8 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
   if (a.request_id) {
     const id = Number(String(a.request_id).replace(/^jellyseerr:/, ""))
     if (Number.isFinite(id)) {
-      // With no title to fall through to, "Jellyseerr didn't answer" must not read as "no such request".
       try { return await seerr(`/request/${id}`, { timeoutMs: SHORTER_SEARCH_MS }) } catch (e) {
-        if (e.code !== "jellyseerr_http_404") { if (!a.title && !a.tmdb_id) throw e }
+        if (e.code !== "jellyseerr_http_404") throw e
       }
     }
   }
