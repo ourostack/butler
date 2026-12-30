@@ -2424,7 +2424,7 @@ describe("media MCP — media_fill_missing", () => {
       const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, later)
       expect(posts().map((c) => c.body?.guid)).toEqual(["first"])
       expect(out.actions).toEqual([expect.objectContaining({ action: "grabbed", download_id: "HASH-A", failed_before: expect.objectContaining({ reason: "No files found" }) })])
-      expect(out.summary).toContain("fetched again because the asker said to")
+      expect(out.summary).toContain("tried again because the asker said to")
       expect(out.summary).not.toContain("skipped before grabbing")
     })
 
@@ -2488,6 +2488,86 @@ describe("media MCP — media_fill_missing", () => {
       expect(posts().find((c) => c.method === "POST")?.body.guid).toBe("first")
       expect(out.actions).toContainEqual(expect.objectContaining({ action: "grabbed", download_id: "HASH-A" }))
       expect(out.actions.some((a: any) => a.action === "repeated_failed_torrent")).toBe(false)
+    })
+
+    const addEpisode = (n: number) => { episodes.push({ id: 14471 + n, seasonNumber: 2, episodeNumber: n, title: s2Titles[n - 1], airDate: "2020-09-24", airDateUtc: "2020-09-24T07:00:00Z", hasFile: false, monitored: true }) }
+    const packOf = (guid: string, seeders: number, over = {}) => rel(guid, "The Kite Show S02 1080p", seeders, { fullSeason: true, seasonNumber: 2, mappedEpisodeInfo: episodes.map((e) => ({ id: e.id })), ...over })
+    const grabbedPosts = () => posts().filter((c) => c.method === "POST").map((c) => [c.body.guid, c.body.episodeIds])
+    const stalledRow = (over = {}) => packRow(9, 14472, { title: "The Kite Show S02E01 Stuck", downloadId: "HASH-C", added: "2026-01-01T00:00:00Z", sizeleft: 5914587502, ...over })
+
+    it.each(["queued", "not queued yet"])("still looks for a copy on the next fill while the repeated torrent is %s, after a restart too", async (state) => {
+      const second = releases["seasonNumber=2"].pop()
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      if (state === "queued") queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", added: new Date().toISOString() })]
+      releases["seasonNumber=2"].push(second)
+      calls = []
+      vi.resetModules()
+      mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+      Object.assign(mod.GRAB_LOOK, { forMs: 0 })
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(posts().map((c) => [c.method, c.body?.guid])).toEqual([["POST", "second"]])
+      if (state === "queued") expect(out.in_flight).toContainEqual(expect.objectContaining({ download_id: "hash-a", state: "failed_before" }))
+    })
+
+    it("counts the repeated torrent in the queue as in progress once the owner asks for it, without another grab", async () => {
+      releases["seasonNumber=2"].pop()
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", added: new Date().toISOString() })]
+      calls = []
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: Date.now() })
+      expect(posts()).toEqual([])
+      expect(out.actions).toEqual([expect.objectContaining({ action: "retrying_failed_torrent", failed_before: expect.objectContaining({ reason: "No files found" }) })])
+      const next = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(next.in_flight).toEqual([expect.objectContaining({ download_id: "hash-a", state: "downloading" })])
+    })
+
+    it("keeps a stalled download when the owner's retry is the only other copy", async () => {
+      releases["seasonNumber=2"].pop()
+      releases["seasonNumber=2"][0].infoHash = "HASH-A"
+      queue = [stalledRow()]
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(posts().map((c) => c.method)).toEqual(["POST"])
+      expect(out.in_flight).toContainEqual(expect.objectContaining({ download_id: "HASH-C", state: "stalled" }))
+    })
+
+    it("removes nothing when the history can't say which torrent a grab became", async () => {
+      queue = [stalledRow()]
+      fail = (method, url) => method === "GET" && url.includes("/history/series") && posts().length > 0
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(posts().filter((c) => c.method === "POST")).not.toEqual([])
+      expect(posts().filter((c) => c.method === "DELETE")).toEqual([])
+      expect(out.actions).toContainEqual(expect.objectContaining({ action: "grabbed", download_id: null, note: expect.stringContaining("couldn't be compared") }))
+    })
+
+    it("counts the owner's retry of a pack for the episodes no fresh copy is left for", async () => {
+      addEpisode(2)
+      releases["seasonNumber=2"][0] = packOf("first", 10)
+      const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(out.actions.filter((a: any) => a.action === "grabbed")).toEqual([
+        expect.objectContaining({ download_id: "HASH-A", episodes: ["S02E02"], failed_before: expect.anything() }),
+        expect.objectContaining({ download_id: "HASH-B", episodes: ["S02E01"] }),
+      ])
+      expect(out.not_found).toEqual([])
+    })
+
+    it("takes a fresh copy before a blocklisted pack on the owner's retry", async () => {
+      addEpisode(2)
+      history = []
+      releases["seasonNumber=2"][0] = packOf("first", 10, { rejections: ["Release is blocklisted"] })
+      blocklist = [{ id: 77, seriesId: 191, sourceTitle: "The Kite Show S02 1080p" }]
+      await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: now })
+      expect(grabbedPosts()).toEqual([["second", [14472]], ["first", [14473]]])
+    })
+
+    it.each(["HASH-P", undefined])("knows a queued pack also holds another episode instead of calling it new: hash %s", async (infoHash) => {
+      addEpisode(2)
+      history = [{ id: 1, eventType: "grabbed", episodeId: 14473, downloadId: "HASH-P", date: "2026-06-01T00:00:00Z", sourceTitle: "Kite Show Pack" }]
+      queue = [stalledRow(), packRow(10, 14473, { title: "Kite Show Pack", downloadId: "HASH-P", added: new Date(now).toISOString(), timeleft: "01:00:00" })]
+      releases["seasonNumber=2"] = [packOf("first", 10, { infoHash })]
+      downloadIds.first = "HASH-P"
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(out.actions.some((a: any) => a.action === "grabbed")).toBe(false)
+      expect(posts().filter((c) => c.method === "DELETE")).toEqual([])
     })
 
     it("does not mistake another episode's failure for this episode's", async () => {
