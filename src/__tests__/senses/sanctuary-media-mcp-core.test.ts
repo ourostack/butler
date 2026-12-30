@@ -1388,6 +1388,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       let autoRequested: boolean
       let queue: any[]
       let lookedUp: number[] | null
+      let settings: any[]
       let name: string
       let sent: { url: string; body: any }[]
       const of = (seasonNumber: number, files: boolean[], airDate: string | null = "2024-01-01") => files.map((hasFile, n) => ({ id: seasonNumber * 100 + n + 1, seasonNumber, episodeNumber: n + 1, hasFile, ...(airDate ? { airDate, airDateUtc: `${airDate}T00:00:00Z` } : {}) }))
@@ -1409,6 +1410,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         detailDown = sonarrDown = episodesDown = searchDown = autoRequested = false
         queue = []
         lookedUp = [0, 1, 2, 3]
+        settings = [{ id: 1, isDefault: true, is4k: false, apiKey: "k", activeProfileId: 7, activeDirectory: "/tv", enableSeasonFolders: true }]
         name = "Tin Compass"
         sent = []
         const base = (globalThis as any).fetch
@@ -1417,10 +1419,12 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           if ((init.method ?? "GET") !== "GET") sent.push({ url, body })
           if (sonarrDown && url.startsWith("http://sonarr")) throw new Error("connect ECONNREFUSED")
           if (url.startsWith("http://seerr/api/v1/search")) return json({ results: [{ id: 700, mediaType: "tv", name, firstAirDate: "2021-05-01" }] })
-          if (url === "http://seerr/api/v1/tv/700") return detailDown ? { ok: false, status: 500, text: async () => "{}" } : json({ name, firstAirDate: "2021-05-01", externalIds: { tvdbId: 7000 }, seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber })), mediaInfo: info })
+          if (url === "http://seerr/api/v1/tv/700") return detailDown ? { ok: false, status: 500, text: async () => "{}" } : json({ name, firstAirDate: "2021-05-01", externalIds: { tvdbId: 7000 }, keywords: [], seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber })), mediaInfo: info })
           if (url === "http://seerr/api/v1/settings/public") return json({ enableSpecialEpisodes: specials })
+          if (url === "http://seerr/api/v1/settings/sonarr") return json(settings)
           if (/^http:\/\/seerr\/api\/v1\/request\/\d+\/approve$/u.test(url)) return json({})
           if (url.startsWith("http://sonarr/api/v3/series/lookup?term=tvdb%3A7000")) return lookedUp ? json([{ tvdbId: 7000, seasons: lookedUp.map((seasonNumber) => ({ seasonNumber })) }]) : { ok: false, status: 503, text: async () => "" }
+          if (url === "http://sonarr/api/v3/series" && init.method === "POST") return json({ id: 71 })
           if (url === "http://seerr/api/v1/request" && autoRequested && body.is4k === false) return { ok: false, status: 409, text: async () => "Auto-request for this media and user already exists." }
           if (url === "http://seerr/api/v1/request") {
             // As Jellyseerr 2.7.3 decides: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/entity/MediaRequest.ts
@@ -1466,7 +1470,6 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         shown.seasons = shown.seasons.filter((s: any) => s.seasonNumber !== 2)
         expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: `Season 2 is already requested, and Sonarr doesn't list it yet. ${none}` })
         series.pop()
-        expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: `Season 2 is already requested, and Sonarr doesn't have the show. ${none}` })
         info.requests = [request(4, [2], 1)]
         expect(await season(2)).toMatchObject({ jellyseerr_status: "pending_approval", note: "Season 2 is already requested, and waits for approval in Jellyseerr." })
         expect(sent).toEqual([])
@@ -1484,18 +1487,29 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(sent).toEqual([])
       })
 
-      it("sends a request again when it never reached Sonarr", async () => {
+      it("restores only the requested season without changing either person's request", async () => {
         series.pop()
-        for (const [seasons, others] of [[[2], ""], [[2, 3], ", with season 3, which it is also for"]] as const) {
+        for (const status of [2, 4]) {
           sent = []
-          info.requests = [request(4, [...seasons], 4)]
-          expect(await season(2)).toMatchObject({ approval_state: "already_requested", request_id: "jellyseerr:4", note: `Season 2 is already requested, but it never reached Sonarr. The request was sent there again${others}; media_request_status will show whether a release was grabbed.` })
-          expect(sent.map((c) => c.url)).toEqual(["http://seerr/api/v1/request/4/approve"])
+          info.requests = [{ ...request(3, [2, 3], status), requestedBy: { id: 1 } }, { ...request(4, [2], status), requestedBy: { id: 2 } }]
+          expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", request_id: "jellyseerr:4", sonarr_id: 71, seasons_requested: [2] })
+          expect(toSonarr()).toEqual([["/series", expect.objectContaining({ tvdbId: 7000, qualityProfileId: 7, rootFolderPath: "/tv", monitored: true,
+            seasons: [{ seasonNumber: 0, monitored: false }, { seasonNumber: 1, monitored: false }, { seasonNumber: 2, monitored: true }, { seasonNumber: 3, monitored: false }],
+            addOptions: { ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } })]])
+          expect(sent).toHaveLength(1)
         }
-        sent = []
-        info.status = 5 // sending it again would never end
-        expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
-        expect(sent).toEqual([])
+      })
+
+      it("does not restore a show when its original Sonarr or season cannot be verified", async () => {
+        series.pop()
+        info.requests = [request(4, [2])]
+        for (const setup of [() => { settings = [] }, () => { settings[0].apiKey = "other" }, () => { lookedUp = [1, 3] }]) {
+          settings = [{ id: 1, isDefault: true, is4k: false, apiKey: "k", activeProfileId: 7, activeDirectory: "/tv" }]
+          lookedUp = [0, 1, 2, 3]
+          setup()
+          expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
+          expect(sent).toEqual([])
+        }
       })
 
       it("leaves a season alone that only Jellyfin has", async () => {

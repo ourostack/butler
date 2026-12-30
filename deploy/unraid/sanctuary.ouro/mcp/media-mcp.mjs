@@ -1439,7 +1439,7 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false, tim
       type: k === "series" ? "tv" : "movie",
       media: { ...info, tmdbId, title: detail.title ?? detail.name ?? null,
         ...(includeUnrequested ? { year: Number((detail.releaseDate ?? detail.firstAirDate ?? "").slice(0, 4)) || null,
-          originalTitle: detail.originalTitle ?? detail.originalName ?? null, seasons: detail.seasons ?? [], seasonStates: info.seasons ?? [], tvdbId: info.tvdbId ?? detail.externalIds?.tvdbId,
+          originalTitle: detail.originalTitle ?? detail.originalName ?? null, seasons: detail.seasons ?? [], seasonStates: info.seasons ?? [], tvdbId: info.tvdbId ?? detail.externalIds?.tvdbId, keywords: detail.keywords,
           // A film has only the countries that made it, and several can't tell two films apart.
           countries: detail.originCountry ?? (detail.productionCountries?.length === 1 ? [detail.productionCountries[0].iso_3166_1] : []) } : {}) },
       hasRequest: requests.length > 0,
@@ -1548,14 +1548,30 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
     return { ...answer("sent_to_sonarr", `Season ${season} is turned on in Sonarr, ${next}.`, request), seasons_requested: [season] }
   }
   if (request && show) return requested(", and Sonarr doesn't list it yet. Nothing new was requested.")
-  if (everyone) return nothing(`Jellyseerr lists the whole show as on the shelf, and ${show ? "Sonarr doesn't list this season yet" : "it isn't in Sonarr"}, so season ${season} couldn't be asked for.`)
-  if (request) {
-    // Jellyseerr sends a request when it becomes approved, so only one that failed can be sent again: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/subscriber/MediaRequestSubscriber.ts
-    if (request.status !== 4) return requested(", and Sonarr doesn't have the show. Nothing new was requested.")
-    await seerr(`/request/${request.id}/approve`, { method: "POST" })
-    const others = request.seasons.map((s) => s.seasonNumber).filter((n) => n !== season)
-    return requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}; media_request_status will show whether a release was grabbed.`)
+  if (request && !show && [2, 4].includes(request.status)) {
+    if (look.on_shelf === null) return nothing(`Whether season ${season} is on the shelf couldn't be read.`)
+    const settings = await seerr("/settings/sonarr").catch(() => null)
+    const serverId = request.serverId ?? media?.serviceId
+    const server = Array.isArray(settings) && settings.find((s) => serverId != null && serverId >= 0 ? s.id === serverId : s.isDefault && !s.is4k)
+    const match = media?.tvdbId && (await sonarr("/series/lookup", { query: { term: `tvdb:${media.tvdbId}` } }).catch(() => null))?.find((s) => s.tvdbId === media.tvdbId)
+    if (!server || !SONARR.apiKey || server.apiKey !== SONARR.apiKey || !Array.isArray(media?.keywords) || !match?.seasons?.some((s) => s.seasonNumber === season)) {
+      return nothing(`The show's Sonarr settings or season ${season} couldn't be verified. The original request was left unchanged.`)
+    }
+    const anime = media.keywords.some((k) => k.id === 210024), seriesType = anime ? server.animeSeriesType ?? "anime" : "standard"
+    const rootFolderPath = request.rootFolder || (seriesType === "anime" && server.activeAnimeDirectory) || server.activeDirectory
+    const qualityProfileId = request.profileId || (seriesType === "anime" && server.activeAnimeProfileId) || server.activeProfileId
+    if (!rootFolderPath || !qualityProfileId) return nothing("The show's Sonarr folder or quality profile couldn't be verified. The original request was left unchanged.")
+    const restored = await sonarr("/series", { method: "POST", body: { tvdbId: media.tvdbId, title, qualityProfileId,
+      languageProfileId: request.languageProfileId || (seriesType === "anime" && server.activeAnimeLanguageProfileId) || server.activeLanguageProfileId,
+      rootFolderPath, seasonFolder: server.enableSeasonFolders, seriesType, tags: request.tags ?? (seriesType === "anime" ? server.animeTags : server.tags) ?? [],
+      monitored: true, seasons: match.seasons.map((s) => ({ seasonNumber: s.seasonNumber, monitored: s.seasonNumber === season })),
+      addOptions: { ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } } })
+    if (!restored?.id) return nothing("Sonarr did not confirm that it restored the show. The original request was left unchanged.")
+    return { ...answer("sent_to_sonarr", `Season ${season} was added back to Sonarr for a search after its files are scanned. The original Jellyseerr request was left unchanged.`, request),
+      sonarr_id: restored.id, seasons_requested: [season] }
   }
+  if (everyone) return nothing(`Jellyseerr lists the whole show as on the shelf, and ${show ? "Sonarr doesn't list this season yet" : "it isn't in Sonarr"}, so season ${season} couldn't be asked for.`)
+  if (request) return requested(", and Sonarr doesn't have the show. Nothing new was requested.")
   // Without is4k, Jellyseerr compares its requests with "undefined" and files the same season twice. With it, a request it once made by itself for this user
   // blocks every other season (409). No open request covers this season when they could be read, so then it is safe to leave out.
   const post = (more) => seerr("/request", { method: "POST", body: { mediaType: "tv", mediaId: tmdb_id, seasons: [season], ...more } })
