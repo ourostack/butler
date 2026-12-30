@@ -1983,8 +1983,12 @@ async function searchRequests(title, kind, waitMs) {
   const isIt = (r) => (r.mediaType === "movie" || r.mediaType === "tv") && (!kind || kind === (r.mediaType === "tv" ? "series" : "movie"))
     && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && namedTitle(title, n))
   const barer = (t) => {
-    const readings = titleReadings(t), bare = titleIdentity(readings.at(-1) ?? "")
-    return [...new Set([...readings, ...(["the", "a", "an"].map((article) => bare && `${article} ${bare}`))])].filter((n) => n && n !== t.trim())
+    const readings = titleReadings(t)
+    const articles = readings.flatMap((name) => {
+      const bare = name.replace(/^(?:(?:the|an?)\s+)+/iu, "")
+      return bare ? ["the", "a", "an"].map((article) => `${article} ${bare}`) : []
+    })
+    return [...new Set([...readings, ...articles])].filter((n) => n && n !== t.trim())
   }
   const again = yearSetApart(title) || results.some(isIt) ? [] : [...new Set(barer(title))]
   const others = names.flatMap(barer)
@@ -3227,14 +3231,16 @@ async function libraryMatches(a, { library, titled, notes }) {
     const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
     let found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
     if (!found.some((c) => c.match === "exact")) {
-      const known = once(() => searchRequests(a.title, a.kind).then(({ results }) => results, () => []))
+      const known = once(() => searchRequests(a.title, a.kind).catch(() => null))
       for (const title of titleReadings(a.title, false).filter((t) => t !== a.title)) {
         const more = await findLibraryCandidates(title, a.kind, await library(), { askJellyfin: !silentJellyfin(notes) })
         const exact = more.filter((c) => c.match === "exact" && namedTitle(a.title, c.title))
         if (!exact.length) continue
-        const other = (await known()).some((r) => ["movie", "tv"].includes(r.mediaType) && (!a.kind || a.kind === kindOfResult(r))
+        const catalogue = await known()
+        if (!catalogue || catalogue.missed || catalogue.unlooked) continue
+        const other = catalogue.results.some((r) => ["movie", "tv"].includes(r.mediaType) && (!a.kind || a.kind === kindOfResult(r))
           && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && namedTitle(a.title, n))
-          && !exact.some((c) => c.kind === kindOfResult(r) && c.tmdb_id === r.id))
+          && !exact.some((c) => c.kind === kindOfResult(r) && (c.tmdb_id === r.id || [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && bareTitle(n) === bareTitle(c.title)))))
         if (!other) { notes.push(...(more.notes ?? [])); found = more.filter((c) => c.match !== "exact" || exact.includes(c)); break }
       }
     }

@@ -1382,6 +1382,30 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await mod.mediaRequestStatus({ title: "a Брат 2" })).toMatchObject({ found: false })
       })
 
+      it("a failed check isn't proof that an article belongs to a shelf title", async () => {
+        films = [film(20, "Copper Lane", true)]
+        requests = [longer(20, "Copper Lane", "movie", 3020)]
+        down = ["seerr"]
+        const real = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => new URL(url).host === "seerr" ? json({}, 503) : real(url, init))
+        expect(await play({ title: "A Copper Lane" })).toMatchObject({ playable: false, reason: "which_title" })
+      })
+
+      it("a same-name remake doesn't prevent an article-less shelf match", async () => {
+        films = [film(20, "Glass Orchard", true)]
+        requests = [longer(20, "Glass Orchard", "movie", 3020)]
+        alsoFound = [{ id: 97, mediaType: "movie", title: "Glass Orchard", releaseDate: "1990-03-04" }]
+        expect(await play({ title: "a Glass Orchard" })).toMatchObject({ playable: true, title: "Glass Orchard" })
+      })
+
+      it("article variants retain a title's punctuation too", async () => {
+        films = [film(20, "An American-Tail: Fievel Goes West", true)]
+        requests = [longer(20, films[0].title, "movie", 3020)]
+        alsoFound = [{ id: 97, mediaType: "movie", title: "An American-Tail" }]
+        expect(await play({ title: "the American-Tail" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "the American-Tail" })).toMatchObject({ found: false })
+      })
+
       it.each(pairs)("%s plays by its exact name when both titles are here; %s keeps its full name", async (title, longerTitle) => {
         const n = pairs.findIndex(([name]) => name === title)
         films = [films[n]]
