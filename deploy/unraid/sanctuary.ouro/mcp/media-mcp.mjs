@@ -5230,7 +5230,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
 
   for (const h of held) {
-    if (failedSinceGrab(upper(h.download_id))) continue
+    if (failedSinceGrab(historyKey({ downloadId: h.download_id, sourceTitle: h.title }))) continue
     const ids = wanted.map((e) => e.id).filter((id) => h.ids.includes(id) && !covered.has(id))
     if (!ids.length) continue
     inFlight.push({ title: h.title, download_id: h.download_id, episodes: ids.map((id) => sxe(byId.get(id))), state: "just_grabbed" })

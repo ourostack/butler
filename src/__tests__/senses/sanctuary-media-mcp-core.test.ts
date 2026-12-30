@@ -2815,14 +2815,18 @@ describe("media MCP — media_fill_missing", () => {
       expect(out.summary).not.toContain("It was not removed from the download client")
     })
 
-    it.each([true, false])("looks again in the same call for a copy that failed between its passes: %s", async (fails) => {
+    it.each([["failed", true, "DL-one"], ["failed, from a client without download ids", true, ""], ["didn't fail", false, "DL-one"]])("looks again in the same call only for a copy that failed between its passes: %s", async (_name, fails, id) => {
       history = []
-      downloadIds = {}
+      downloadIds = { one: id }
       episodes = [1, 2, 3, 4].map((n) => ({ ...episodes[0], id: 14471 + n, episodeNumber: n, title: s2Titles[n - 1] }))
       const copy = (guid: string, n: number, seeders: number) => rel(guid, `The Kite Show S02E0${n} ${guid} 1080p`, seeders, { infoHash: `DL-${guid}`, seasonNumber: 2, episodeNumbers: [n], mappedEpisodeInfo: [{ id: 14471 + n }] })
       releases["seasonNumber=2"] = [copy("one", 1, 10), copy("two", 2, 9), copy("three", 3, 8), copy("four", 4, 7), copy("one-again", 1, 5)]
       fail = (_method, url) => {
-        if (fails && url.includes("/queue") && history.length === 3) history.push({ id: 95_000, eventType: "downloadFailed", episodeId: 14472, downloadId: "dl-one", date: new Date(Date.now() + 1_000).toISOString(), sourceTitle: "The Kite Show S02E01 one 1080p" })
+        if (fails && url.includes("/queue") && history.length === 3) {
+          history[0].sourceTitle = "The Kite Show S02E01 one 1080p"
+          history.push({ ...history[0], id: 95_000, eventType: "downloadFailed", downloadId: id.toLowerCase(), date: new Date(Date.now() + 1_000).toISOString() })
+          releases["seasonNumber=2"][0].rejections = ["Release is blocklisted"]
+        }
         return false
       }
       const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
