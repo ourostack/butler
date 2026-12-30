@@ -5047,7 +5047,10 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "same_torrent_as_queued_download", download_id: queued.row.downloadId })
         continue
       }
-      if (again) again.ids = [...new Set([...again.ids, ...m.episode_ids])]
+      if (again) {
+        again.ids = [...new Set([...again.ids, ...m.episode_ids])]
+        again.guids = [...(again.guids ?? []), r.guid]
+      }
       if (again && !previousFailure) {
         rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "same_torrent_as_queued_download", download_id: again.row.downloadId })
         continue
@@ -5111,6 +5114,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const resumed = new Set()
   const resume = (key, f, ids) => {
     ids.forEach((id) => resumed.add(id))
+    f.guids?.forEach((guid) => rejected.delete(guid))
     saveRepeat(seriesId, key, null, nowMs)
     for (let i = repeated.length - 1; i >= 0; i--) if (String(repeated[i].download_id).toUpperCase() === key) repeated.splice(i, 1)
     const episodes = ids.map((id) => sxe(byId.get(id)))
@@ -5192,7 +5196,10 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const key = String(downloadId ?? "").toUpperCase()
     const again = failedAgain.get(key)
     const previousFailure = failedFor(downloadId, ids) || c.failedBefore
-    const queued = queuedFor(downloadId) ?? (previousFailure ? undefined : again)
+    // A listing can turn out to be the failed torrent only once grabbed. With the owner's words that is the retry, for the episodes no fresh copy is left for.
+    const retryIds = !(previousFailure || again) || !fresh(c) ? ids
+      : ownerRetry ? ids.filter((id) => !ranked.slice(rank + 1).some((o) => fresh(o) && o.ids.includes(id))) : []
+    const queued = queuedFor(downloadId) ?? (previousFailure || retryIds.length ? undefined : again)
     if (queued) {
       queuedRepeats.add(c.raw.guid)
       if (queued === again) saveRepeat(seriesId, key, grab, nowMs)
@@ -5201,9 +5208,6 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         episodes: ids.map((id) => sxe(byId.get(id))), note: "This is the same torrent already in the queue, not a replacement." })
       continue
     }
-    // A listing can turn out to be the failed torrent only once grabbed. With the owner's words that is the retry, for the episodes no fresh copy is left for.
-    const retryIds = !previousFailure || !fresh(c) ? ids
-      : ownerRetry ? ids.filter((id) => !ranked.slice(rank + 1).some((o) => fresh(o) && o.ids.includes(id))) : []
     if (!retryIds.length) {
       const repeat = { action: "repeated_failed_torrent", guid: c.raw.guid, title: c.raw.title ?? null, download_id: downloadId,
         episodes: ids.map((id) => sxe(byId.get(id))), last_failure: failureView(previousFailure),

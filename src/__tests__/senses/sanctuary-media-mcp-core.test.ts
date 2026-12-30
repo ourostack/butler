@@ -2516,6 +2516,7 @@ describe("media MCP — media_fill_missing", () => {
       calls = []
       const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "Please retry this copy" }, { nowMs: Date.now() })
       expect(posts()).toEqual([])
+      expect(out.summary).not.toContain("skipped before grabbing")
       expect(out.actions).toEqual([expect.objectContaining({ action: "retrying_failed_torrent", failed_before: expect.objectContaining({ reason: "No files found" }) })])
       const next = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
       expect(next.in_flight).toEqual([expect.objectContaining({ download_id: "hash-a", state: "downloading" })])
@@ -2597,10 +2598,21 @@ describe("media MCP — media_fill_missing", () => {
         fail = (method, url) => method === "GET" && url.includes("/release")
         const out = await retry()
         expect(out.actions).toEqual([])
+        expect(out.in_flight).toContainEqual(expect.objectContaining({ state: "failed_before" }))
         fail = null
         releases["seasonNumber=2"].push(second)
         await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
         expect(grabbedPosts()).toEqual([["second", [14472]]])
+      })
+
+      it.each(["HASH-A", undefined])("is resumed on the owner's retry for an episode it never failed for: hash %s", async (infoHash) => {
+        episodes = []
+        addEpisode(2)
+        releases["seasonNumber=2"] = [rel("other", "The Kite Show S02E02 1080p", 10, { infoHash, seasonNumber: 2, episodeNumbers: [2], mappedEpisodeInfo: [{ id: 14473 }] })]
+        downloadIds.other = "HASH-A"
+        const out = await retry()
+        expect(out.actions).toEqual([expect.objectContaining({ action: "retrying_failed_torrent", episodes: ["S02E02"] })])
+        expect(out.summary).not.toContain("No usable release found")
       })
 
       it("counts as in progress once somebody grabs it by hand", async () => {
