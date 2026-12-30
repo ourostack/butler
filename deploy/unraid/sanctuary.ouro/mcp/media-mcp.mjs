@@ -157,10 +157,14 @@ class ServiceError extends Error {
   constructor(code, message) { super(message); this.code = code }
 }
 
+// What is kept while one answer is worked out. It shares one storage because every promise carries each storage in use.
+const answering = new AsyncLocalStorage()
+const keptFor = (name) => ({ getStore: () => answering.getStore()?.[name], run: (value, work) => answering.run({ ...answering.getStore(), [name]: value }, work) })
+
 // The first question Jellyseerr failed to answer while one answer was worked out, however deep it was asked. An answer built
 // on that can't say a title was never requested. After one wait runs out it isn't asked again: waits one after another would
 // use up the whole call.
-const outages = new AsyncLocalStorage()
+const outages = keptFor("outages")
 const noticing = (work) => (outages.getStore() ? work() : outages.run({ first: null, late: null, byNumber: new Map(), listed: new Set(), failed: new Set() }, work))
 const seerrDown = (e) => /_unreachable$|_bad_reply$|_http_50[234]$/u.test(e.code ?? "")
 const seerr = async (path, opts = {}) => {
@@ -1968,7 +1972,7 @@ const sameTitleReading = (t, name) => {
   return a && b && otherTitleLetters(t) === otherTitleLetters(name) && (a === b || a.replace(/\s+/gu, "") === b.replace(/\s+/gu, ""))
 }
 const namedTitle = (asked, name) => titleReadings(asked).some((t) => sameTitleReading(t, name))
-const titleSearches = new AsyncLocalStorage()
+const titleSearches = keptFor("titleSearches")
 const withTitleSearches = (work) => titleSearches.getStore() ? work() : titleSearches.run(new Map(), work)
 
 // Jellyseerr finds nothing once a year is in the words, so the title is looked up without it too. `guesses` are what only comes close.
