@@ -1,0 +1,26 @@
+# Throwaway check for issue 401. Not for merging. A made-up show and made-up files.
+name: see-401
+on: { push: { branches: [probe/see-401] } }
+permissions: { contents: read }
+jobs:
+  look:
+    name: "${{ matrix.fix }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { fix: [released, changed] } }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - run: bash see229/up.sh 224 sonarr qbit
+      - if: matrix.fix == 'changed'
+        run: sudo cp deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /srv/see/bundle/mcp/media-mcp.mjs
+      - timeout-minutes: 35
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see229/ta.mjs 2>&1 | tee /srv/see/out/look.txt
+      - if: always()
+        run: for c in sonarr extra; do docker logs $c > /srv/see/out/$c.log 2>&1 || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.fix }}", path: /srv/see/out }
