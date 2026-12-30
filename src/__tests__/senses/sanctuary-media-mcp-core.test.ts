@@ -1756,6 +1756,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           if (url.startsWith("http://sonarr/api/v3/episode/monitor")) return json([])
           if (url.startsWith("http://sonarr/api/v3/episode?")) return episodesDown ? { ok: false, status: 503, text: async () => "" } : json(episodes)
           if (url.startsWith("http://sonarr/api/v3/queue?") && queue.length) return json({ records: queue, totalRecords: queue.length })
+          if (url === "http://sonarr/api/v3/command" && !body) return json([])
           if (url === "http://sonarr/api/v3/command" && searchDown) return { ok: false, status: 503, text: async () => "busy" }
           return base(url, init)
         })
@@ -1861,13 +1862,36 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
       })
 
-      /** A Sonarr that takes a show once, as the real one does, and is still reading its details for the first two looks. */
-      const sonarrThatAdds = (looks = 2) => {
+      it("finds the restored show whatever became of the latest request, by number and by title", async () => {
+        series[series.length - 1] = shown = { ...shown, id: 71 }
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => url === "http://sonarr/api/v3/series/71" ? json(shown) : base(url, init))
+        for (const status of [1, 3, 4, 5]) {
+          Object.assign(info, { externalServiceId: null, requests: [request(4, [2]), request(5, [3], status)] })
+          for (const a of [{ tmdb_id: 700, kind: "series" }, { title: "Tin Compass" }]) {
+            expect(await mod.mediaRequestStatus(a), `${status} ${JSON.stringify(a)}`).toMatchObject({ found: true, request: { id: "jellyseerr:5", sonarr_id: 71 } })
+          }
+        }
+        series.pop()
+        expect(await mod.mediaRequestStatus({ tmdb_id: 700, kind: "series" })).toMatchObject({ request: { sonarr_id: null, shelf_state: "not_on_shelf" } })
+        sonarrDown = true
+        expect(await mod.mediaRequestStatus({ tmdb_id: 700, kind: "series" })).toMatchObject({ request: { sonarr_id: null, shelf_state: "unknown_library_unreadable" } })
+      })
+
+      /** A Sonarr that takes a show once, as the real one does, and answers what it is doing with `looks` before it is done reading the show's details. */
+      const sonarrThatAdds = (looks: Array<"started" | "queued" | "down"> = ["started", "started"]) => {
         series.pop()
         info.requests = [request(3, [2]), request(4, [3])]
         const base = (globalThis as any).fetch
         let earlier: any
         vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          if (url === "http://sonarr/api/v3/command" && (init.method ?? "GET") === "GET") {
+            const status = earlier && looks.shift()
+            if (status === "down") return { ok: false, status: 503, text: async () => "busy" }
+            if (status) return json([{ name: "RefreshSeries", status, body: { seriesIds: [70] } }])
+            if (earlier) { series[series.length - 1] = shown = { ...shown, seasons: earlier }; earlier = undefined }
+            return json([])
+          }
           const answer = await base(url, init)
           const body = init.body ? JSON.parse(init.body) : undefined
           if (url === "http://sonarr/api/v3/series" && init.method === "POST") {
@@ -1878,11 +1902,6 @@ describe("media MCP — search_now and blocklist_stalled", () => {
             return json({ id: 70 })
           }
           if (url === "http://sonarr/api/v3/series/70" && init.method === "PUT") { series[series.length - 1] = shown = body; return json(shown) }
-          if (url === "http://sonarr/api/v3/command" && (init.method ?? "GET") === "GET") {
-            if (earlier && looks-- > 0) return json([{ name: "RefreshSeries", status: "started", body: { seriesIds: [70] } }])
-            if (earlier) { series[series.length - 1] = shown = { ...shown, seasons: earlier }; earlier = undefined }
-            return json([])
-          }
           return answer
         })
       }
@@ -1896,8 +1915,60 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(sent.filter((c) => c.url === "http://sonarr/api/v3/series")).toHaveLength(1)
       })
 
+      /** Season 3 was never asked for, so it goes through Jellyseerr, which turns it on in Sonarr. */
+      const onlySeason2Requested = () => {
+        info.requests = [request(4, [2])]
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+            series[series.length - 1] = shown = { ...shown, seasons: shown.seasons.map((s: any) => (JSON.parse(init.body).seasons.includes(s.seasonNumber) ? { ...s, monitored: true } : s)) }
+          }
+          return base(url, init)
+        })
+      }
+      const searched = (n: number) => toSonarr().filter(([url, body]) => url === "/command" && body.name === "SeasonSearch" && body.seasonNumber === n).length + posts().filter((p) => p.seasons.includes(n)).length
+
+      it.each([true, false])("keeps a season on that nobody had asked for, at once with the restored one: %s", async (together) => {
+        sonarrThatAdds(["started", "down", "started"])
+        onlySeason2Requested()
+        const answers = together ? await Promise.all([season(2), season(3)]) : [await season(2), await season(3)]
+        expect(answers).toMatchObject([{ approval_state: "sent_to_sonarr" }, { approval_state: "approved", seasons_requested: [3] }])
+        expect(on()).toEqual([2, 3])
+        expect(posts()).toHaveLength(1)
+        expect(sent.filter((c) => c.url === "http://sonarr/api/v3/series")).toHaveLength(1)
+      })
+
+      it.each([["started", true], ["started", false], ["queued", true], ["queued", false]] as const)("gets a season on without another ask when Sonarr takes long to read the show (%s, requested before: %s)", async (status, requested) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
+        try {
+          sonarrThatAdds(Array(90).fill(status))
+          if (!requested) onlySeason2Requested()
+          const asked = Promise.all([season(2), season(3)])
+          await vi.advanceTimersByTimeAsync(25_000)
+          expect((await asked)[1]).toMatchObject({ resolved: true, approval_state: "waiting_for_sonarr", note: expect.stringContaining("Season 3 isn't on yet") })
+          expect(on()).toEqual([2])
+          expect(searched(3)).toBe(0)
+          await vi.advanceTimersByTimeAsync(10 * 60_000)
+          expect(on()).toEqual([2, 3])
+          expect(searched(3)).toBe(1)
+        } finally { vi.useRealTimers() }
+      })
+
+      it.each([true, false])("turns a season on again when Sonarr didn't say it was still reading the show, requested before: %s", async (requested) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
+        try {
+          sonarrThatAdds(["down", "started", "down", "started"])
+          if (!requested) onlySeason2Requested()
+          await season(2)
+          expect(await season(3)).toMatchObject({ approval_state: requested ? "sent_to_sonarr" : "approved" })
+          await vi.advanceTimersByTimeAsync(60_000)
+          expect(on()).toEqual([2, 3])
+          expect(searched(3)).toBe(2)
+        } finally { vi.useRealTimers() }
+      })
+
       it("answers both people who ask for the same season at once", async () => {
-        sonarrThatAdds(0)
+        sonarrThatAdds([])
         const answers = await Promise.all([season(2), season(2)])
         expect(answers.map((a: any) => a.resolved)).toEqual([true, true])
         expect(on()).toEqual([2])
