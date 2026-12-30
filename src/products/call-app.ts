@@ -81,7 +81,11 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   const section = asked.get("section")
   if ((mode === "config" && asked.get("name") === "set_apikey") || (mode === "set_config" && asked.getAll("section").includes("misc") && asked.getAll("keyword").includes("api_key"))) return no("Nothing was changed. That is the key you reach SABnzbd with, so a new one would lock you out. They can change it on SABnzbd's own page, and then the saved one here has to be changed too.")
-  if (!section || !["get_config", "set_config", "del_config"].includes(mode)) return ask(asked)
+  if (!section || !["get_config", "set_config", "del_config"].includes(mode)) {
+    const answer = await ask(asked)
+    // All the settings at once hold the categories and feeds too. It comes first, because only the start of a long answer is shown.
+    return answer.body?.config && mode === "get_config" ? { ...answer, text: json({ note: PRIORITY, ...(withoutSecrets(answer.body) as Entry) }) } : answer
+  }
 
   const settings = () => ask(new URLSearchParams({ mode: "get_config" }))
   const read = await settings()
@@ -90,7 +94,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const named = NAMED.includes(section), keyword = asked.get("keyword") ?? (named ? asked.get("name") : null)
   const refuse = (why: string) => no(mode === "get_config" ? why : `Nothing was changed. ${why}`)
   if (!named && !(section in config)) return refuse(`SABnzbd has no section "${section}". It has ${[...new Set([...NAMED, ...Object.keys(config)])].join(", ")}.`)
-  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${section === "categories" ? `\n${PRIORITY}` : ""}` })
+  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}` })
   if (!keyword) return mode === "get_config" ? shows(config[section] ?? []) : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
@@ -179,7 +183,7 @@ export async function callApp(credentialsPath: string, app: string, path: string
     if (app !== "sabnzbd" && STAND_IN.test(within + body)) return no(`Nothing was sent. [hidden] stands for a saved key, and the app could save it in place of the real one. Leave that field out if the app keeps what isn't sent. If it needs the whole entry, make this one call from the shell, with the key read from ${credentialsPath} into a variable and never printed.`)
     if (app === "sabnzbd") return await sabnzbd(send, base, apiKey, within, body)
     if (app === "deluge") return await deluge(send, base, password, body)
-    if (method === "GET" && body) return no("Nothing was sent. GET takes no body: put the question in the path, or name another method.")
+    if (method === "GET" && body) return no("Nothing was sent. GET takes no body. If this path reads what you ask from a body, send the same call again with method POST. Otherwise put the question in the path.")
     return await answerOf(await send(base + within, {
       method: method || (body ? "POST" : "GET"),
       headers: { Accept: "application/json", [app === "jellyfin" ? "X-Emby-Token" : "X-Api-Key"]: apiKey, ...(body && { "Content-Type": "application/json" }) },
