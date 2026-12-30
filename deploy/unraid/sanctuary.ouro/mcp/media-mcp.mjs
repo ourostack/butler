@@ -684,11 +684,12 @@ function yearWritten(text) {
 
 // What people say around a title, in any order: "pilot of Copper Lane", "all episodes of Copper Lane", "Copper Lane tv show".
 // Titles have these words too, "The New Mutants" and "Scary Movie", so this comes after every other reading, and what it finds is always asked about.
-const ABOUT_EPISODES = new Set("season seasons episode episodes ep eps finale premiere pilot opener special specials".split(" "))
+const ABOUT_EPISODES = new Set("season seasons episode episodes ep eps finale premiere pilot opener special specials reunion".split(" "))
 const ABOUT_KIND = new Set("tv television show shows series miniseries film films movie movies".split(" "))
 const AROUND = new Set([..."the a an my our this that last final latest newest new next recent most penultimate all every any each some whole entire full complete rest other version old original".split(" "), ...ORDINALS])
 // A whole request, or which copy of it: "watch Copper Lane from the start", "Copper Lane in Italian".
 const REQUEST_FIRST = /^(?:(?:please|(?:can|could) (?:i|we|you)|(?:i|we) want to|let['\u2019]?s|do (?:we|you) have|put on|show me|watch|play|see|start|find)\s+)+(?=\S)/iu
+const ONE_REQUEST = /^(?:please|(?:can|could) (?:i|we|you)|(?:i|we) want to|let['\u2019]?s|do (?:we|you) have|put on|show me|watch|play|see|start|find)\s+(?=\S)/iu
 const COPY_LAST = /(?:[\s,]+(?:please|(?:in\s+)?(?:4k|uhd|hd)|dubbed|subbed|subtitled|(?:with|without)\s+(?:\p{L}+\s+)?subtitles|in\s+(?:english|italian|spanish|french|german|portuguese|japanese|korean|chinese|hindi|dutch|swedish|danish|norwegian|polish|russian|hebrew|arabic|turkish)|on\s+tv|box\s?set|(?:the\s+)?director['\u2019]?s\s+cut|extended\s+(?:cut|edition)|from\s+the\s+(?:start|beginning)))+$/iu
 const JOINERS = new Set("of from in and to called named".split(" "))
 const A_NUMBER = new RegExp(`^(?:${NUMBER}|(?:19|20)\\d\\d|${ORDINAL}|s\\d{1,2}(?:e\\d{1,3})?|e\\d{1,3}|\\d{1,2}x\\d{1,3})$`, "iu")
@@ -731,6 +732,11 @@ function spokenTitles(query) {
       add(asCopy, { likely: true })
       talkOff(asCopy)
     }
+    const oneRequest = asCopy.replace(ONE_REQUEST, "")
+    if (oneRequest !== asCopy && REQUEST_FIRST.test(oneRequest)) {
+      add(oneRequest, { likely: true })
+      talkOff(oneRequest)
+    }
     if (plainly !== words) {
       add(plainly, { likely: true })
       for (const x of allShorter(plainly)) add(x.title, x)
@@ -771,10 +777,10 @@ function withoutTalk(text) {
 // A slip in one word is allowed for, and so is a name without its subtitle.
 // Words anyone uses, which are titles too: "Her", "From", "Home". Alone they aren't taken for one, nor for a slip in another word.
 const EVERYDAY = new Set(`about after again also any anyone anything are back been best but can could did does down even ever every find for from funny get give good got had has have
-  her here him his home how into its just know less let like long look made make many more much need not now off once one only other our out over own play please put really same say see she
+  her here him his home how into its just know less let lets like long look made make many more much need not now off once one only other our out over own play please put really same say see she
   should show some someone something soon stay such sure take tell than that the their them then there these they thing think this those time too two under until use very wait want was watch
   way well were what when where which while who why will with would yes yet you your`.split(/\s+/u))
-const HOLIDAY = new Set("christmas xmas holiday halloween thanksgiving easter".split(" "))
+const HOLIDAY = new Set("christmas xmas holiday halloween thanksgiving easter new year".split(" "))
 function titlesWithin(query, items) {
   if (query.length > LONGEST || A_PATH.test(query)) return []
   const said = normalizeTitle(query).split(" ")
@@ -782,16 +788,18 @@ function titlesWithin(query, items) {
   // Three letters are too few for a changed one, since Elm isn't Elk. Two swapped are a slip, "Ekl", unless that's a word too: "sci-fi shows" aren't CSI.
   const swapped = (q, t) => q.length === 3 && !/^(?:sci|art|rat|act|cat|own|won|two|tow|era|ear|spa|sap|asp|apt|pat|opt|pot|its|sit|nay|bra|bar|arm|ram|air|leg|gel|use|sue|aim|ian|ina|may|amy)$/u.test(q) && t.length === 3 && [...q].sort().join("") === [...t].sort().join("")
   // "Elk's Christmas special" is Elk's, where only episode words follow. "Bob's Burgers special", "last week's episode" and "Tom's episode of Elk" aren't Bob's, Week's or Tom's.
-  const owners = new Set([...query.matchAll(/([\p{L}\p{N}]{3,})['\u2019]s\s+(.+)$/gu)].filter(([, , rest]) => {
+  const owners = new Set([...query.matchAll(/(?<![\p{L}\p{N}])(?=([\p{L}\p{N}]{3,})['\u2019]s\s+(.+)$)/gu)].filter(([, , rest]) => {
     const next = normalizeTitle(rest).split(" "), n = next.findIndex((w) => !AROUND.has(w) && !HOLIDAY.has(w))
-    return ABOUT_EPISODES.has(next[n]) && !["of", "from", "called", "named"].includes(next[n + 1])
+    return ABOUT_EPISODES.has(next[n]) && (!["of", "from", "called", "named"].includes(next[n + 1]) || (/^(?:of|from)$/u.test(next[n + 1]) && /^(?:19|20)\d\d$/u.test(next[n + 2] ?? "") && next.length === n + 3))
   }).map((m) => normalizeTitle(m[1])).filter((w) => !EVERYDAY.has(w) && !/^(?:let|today|tonight|yesterday|tomorrow|day|night|week|weekend|month|year)$/u.test(w)))
   const ownedBy = (q, t) => q.endsWith("s") && owners.has(q.slice(0, -1)) && (q.slice(0, -1) === t || swapped(q.slice(0, -1), t))
   // "watch Ekl 4k" is a request for one title, with nothing else in it. Only what `spokenTitles` takes off comes off here, so Jellyseerr was asked too: "my Dune" isn't June.
   const asked = normalizeTitle(query.replace(REQUEST_FIRST, "").replace(COPY_LAST, "").replace(/^the\s+(?:new|newest|latest|first|old|original|complete)\s+/iu, "")).split(" "), alone = asked.length === 1 ? asked[0] : null
   const slip = (q, t) => q.length >= 3 && (t.length >= 4 || swapped(q, t)) && !about(q) && !EVERYDAY.has(q) && !/\d/u.test(q + t) && editDistance(q, t) <= (q.length >= 8 ? 2 : 1)
   // "Copper Lane: Red Moon" and "Copper Lane - Red Moon" are titles of their own, unless what follows speaks of episodes, a kind or a copy.
-  const [, before, after] = /^(.+?)(?::\s+(?=\S)|(?:\s+[\u2013-]\s+|\s*\u2014\s*)(?=\p{Lu}))(.+)$/u.exec(query) ?? [], ownName = after && !COPY_LAST.test(` ${after}`) && !normalizeTitle(after).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:one|original|audio|dub|version|edition|cut|uncut|remastered|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
+  const [, before, after] = /^(.+?)(?::\s+(?=\S)|(?:\s*[-\u2013\u2014]\s*)(?=\p{Lu}))(.+)$/u.exec(query) ?? []
+  const suffix = after && ` ${after}`.replace(COPY_LAST, "").replace(EPISODE_AFTER, "").trim()
+  const ownName = suffix && !normalizeTitle(suffix).split(" ").some((w) => ABOUT_EPISODES.has(w) || ABOUT_KIND.has(w) || /^(?:one|original|audio|dub|version|edition|cut|uncut|remastered|s\d{1,2}(?:e\d{1,3})?|e\d{1,3}|\d{1,2}x\d{1,3})$/u.test(w)) ? normalizeTitle(before).split(" ").length : 0
   // One word is taken for a title only where a title stands, first or after "of": "Christmas comedies for kids" isn't about Kids. With a slip or a year, it needs talk of episodes or a kind too.
   const stands = (at) => /^(?:of|di|de|del|du|von|called|named)$/u.test(said[at - 1] ?? "") || said.slice(0, at).every((w) => w.length < 3 || about(w) || EVERYDAY.has(w))
   const found = []
@@ -866,7 +874,11 @@ async function spokenMatch({ title, kind }, tracked, notes, { askSeerr = true } 
   }
   if (!matches.length) return null
   // "Ekl season 1" is Elk with a slip, and still about season 1. Where it may be Kel too, no one show's season is the answer.
-  const plain = allShorter(title).find((x) => x.episode && !x.unsure && within.every((w) => w.kind === "series" && w.said === normalizeTitle(x.title)))
+  const withoutRequest = title.replace(REQUEST_FIRST, "").replace(COPY_LAST, "").replace(/^all\s+of\s+/iu, "")
+  const plain = [...allShorter(title), ...allShorter(withoutRequest)].find((x) => x.episode && !x.unsure && within.every((w) => {
+    const said = normalizeTitle(x.title)
+    return w.kind === "series" && (w.said === said || said === `${w.said} ${w.said.at(-1)}`)
+  }))
   const one = matches.every((m) => bareTitle(m.title) === bareTitle(matches[0].title))
   return { asked: { title: one ? matches[0].title : within[0].said, year: within[0].year, episode: Boolean(plain) || within.every((x) => x.episode), cut: plain?.cut ?? "episodes", unsure: true }, matches, known: [], catalogue }
 }
