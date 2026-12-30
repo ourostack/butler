@@ -2378,6 +2378,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       const posts: any[] = []
       vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
         if (url === "http://seerr/api/v1/movie/43") return status === 200 ? json(detail) : { ok: false, status, text: async () => "unavailable" }
+        if (url === "http://seerr/api/v1/tv/43") return { ok: false, status: 500, text: async () => "Unable to retrieve" }
         if (url === "http://seerr/api/v1/request" && init.method === "POST") {
           posts.push(JSON.parse(init.body))
           return json({ id: 11, status: 2, media: {} })
@@ -2434,6 +2435,49 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       }
       expect(await mod.mediaRequest({ tmdb_id: 46, kind: "movie", title: "Ветер 2" })).toMatchObject({ resolved: false, reason: "which_title" })
       expect(posts).toHaveLength(9)
+    })
+
+    it("asks which when a number alone is both a film's and a show's, and finds a show by its number", async () => {
+      const base = (globalThis as any).fetch
+      const details: any = {
+        "/movie/47": { title: "Pewter Gate", releaseDate: "1975-01-01" },
+        "/tv/47": { name: "Copper Lane", firstAirDate: "2008-01-01" },
+        "/tv/48": { name: "Tin Harbour", firstAirDate: "2017-01-01" },
+        "/movie/49": { title: "Brass Heron", releaseDate: "2015-01-01" },
+      }
+      let showStatus = 500 // what Jellyseerr says for a number TMDB doesn't have
+      const posts: any[] = []
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        const page = url.replace("http://seerr/api/v1", ""), ofShow = page.startsWith("/tv")
+        if (/^\/(?:movie|tv)\/4[789]$/u.test(page)) return details[page] && !(ofShow && showStatus === 503) ? json(details[page]) : { ok: false, status: ofShow ? showStatus : 500, text: async () => "Unable to retrieve" }
+        if (url === "http://seerr/api/v1/request" && init.method === "POST") {
+          posts.push(JSON.parse(init.body))
+          return json({ id: 13, status: 2, media: {} })
+        }
+        return base(url, init)
+      })
+
+      const candidates = [{ title: "Pewter Gate", year: 1975, kind: "movie", tmdb_id: 47 }, { title: "Copper Lane", year: 2008, kind: "series", tmdb_id: 47 }]
+      for (const a of [{}, { title: "  " }, { year: 1950 }]) {
+        expect(await mod.mediaRequest({ tmdb_id: 47, ...a })).toMatchObject({ resolved: false, reason: "which_title", candidates,
+          human_action_reason: expect.stringContaining('the film "Pewter Gate" (1975) and for the show "Copper Lane" (2008)') })
+      }
+      expect(await mod.mediaRequest({ tmdb_id: 48, title: "Copper Lane" })).toMatchObject({ resolved: false, reason: "which_title", title: "Tin Harbour", kind: "series" })
+      expect(await mod.mediaRequest({ tmdb_id: 49, season_number: 2 })).toMatchObject({ resolved: false, reason: "title_unavailable" })
+      expect(await mod.mediaRequest({ tmdb_id: 49, title: "Season 2" })).toMatchObject({ resolved: false, reason: "which_title", title: "Brass Heron" })
+      showStatus = 503
+      await expect(mod.mediaRequest({ tmdb_id: 47 })).rejects.toThrow()
+      showStatus = 500
+      expect(posts).toEqual([])
+
+      const film = { resolved: true, title: "Pewter Gate", kind: "movie" }, show = { resolved: true, title: "Copper Lane", kind: "series" }
+      expect(await mod.mediaRequest({ tmdb_id: 47, year: 1975 })).toMatchObject(film)
+      expect(await mod.mediaRequest({ tmdb_id: 47, year: 2008 })).toMatchObject(show)
+      expect(await mod.mediaRequest({ tmdb_id: 47, kind: "movie" })).toMatchObject(film)
+      expect(await mod.mediaRequest({ tmdb_id: 47, kind: "series" })).toMatchObject(show)
+      expect(await mod.mediaRequest({ tmdb_id: 48 })).toMatchObject({ resolved: true, title: "Tin Harbour", kind: "series" })
+      expect(await mod.mediaRequest({ tmdb_id: 49 })).toMatchObject({ resolved: true, title: "Brass Heron", kind: "movie" })
+      expect(posts.map((p) => `${p.mediaType}/${p.mediaId}`)).toEqual(["movie/47", "tv/47", "movie/47", "tv/47", "tv/48", "movie/49"])
     })
 
     it("asks when the year given isn't the id's, and takes a title's other right names", async () => {
