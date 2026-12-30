@@ -5159,13 +5159,16 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     return !blocklistNow || blocklistNow.truncated || !own.length || blocklistNow.some((x) => names.includes(normalizeTitle(x.sourceTitle)))
   }
   const grabsBefore = new Set(history.map((h) => h.id))
+  // A client without download ids (e.g. a blackhole) is tracked by release title instead.
+  const historyKey = (h) => (h.downloadId ? upper(h.downloadId) : h.sourceTitle ? `TITLE:${normalizeTitle(h.sourceTitle)}` : null)
   const grabbedFor = new Map()
   for (const h of history) {
-    // A client without download ids (e.g. a blackhole) is tracked by release title instead.
-    const key = h.downloadId ? String(h.downloadId).toUpperCase() : h.sourceTitle ? `TITLE:${normalizeTitle(h.sourceTitle)}` : null
+    const key = historyKey(h)
     if (!key) continue
-    if (!grabbedFor.has(key)) grabbedFor.set(key, { ids: new Set(), date: h.date, title: h.sourceTitle })
-    grabbedFor.get(key).ids.add(h.episodeId)
+    if (!grabbedFor.has(key)) grabbedFor.set(key, { ids: new Set(), at: 0, title: h.sourceTitle })
+    const g = grabbedFor.get(key)
+    g.ids.add(h.episodeId)
+    g.at = Math.max(g.at, eventTime(h))
   }
   // Sonarr re-parses a tracked download's name, so its queue rows can point at the
   // wrong episodes; the grab history keeps the mapping the grab was made with.
@@ -5185,7 +5188,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const queuedTitles = new Set(queue.map((r) => normalizeTitle(r.title)))
   for (const [key, g] of grabbedFor) {
     if (repeatedIds.has(key)) continue
-    const recent = nowMs - Date.parse(g.date) < FILL_RECENT_GRAB_MS
+    // A grab that Sonarr has since marked as failed is no longer on its way, however recent it is.
+    const recent = nowMs - g.at < FILL_RECENT_GRAB_MS && g.at > latest(failedRows.filter((h) => historyKey(h) === key))
     if (recent && !downloads.has(key) && !queuedTitles.has(normalizeTitle(g.title))) downloads.set(key, { key, row: null, ids: g.ids, title: g.title })
   }
 
@@ -5257,6 +5261,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // it again, and one that was turned down waits until somebody asks for it, however either is listed.
   const shelf = need.length ? await attempt("read import history", async () => [...await seriesHistory(seriesId, "downloadFolderImported"), ...await seriesHistory(seriesId, "episodeFileDeleted")]) : []
   const without = []
+  const torrentOf = new Map()
   const consider = (raw) => {
     for (const r of Array.isArray(raw) ? raw : []) {
       if (!r?.guid || candidates.has(r.guid) || rejected.has(r.guid)) continue
@@ -5270,6 +5275,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         matched.episode_ids = matched.episode_ids.filter((id) => !past.lacks.includes(id))
         if (!matched.episode_ids.length) { rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "fetched_before_without_it" }); continue }
       }
+      torrentOf.set(r.guid, upper(r.infoHash ?? failedGuid(r.guid, matched.episode_ids ?? [])?.downloadId))
       const asBlocked = { raw: r, ids: matched.episode_ids, basis: matched.basis, over: matched.over_size_limit, names: past?.names, past, known: Boolean(shelf) }
       if (!m.reject && past?.turnedDown) {
         blockedMatches.set(r.guid, asBlocked)
@@ -5287,10 +5293,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "same_torrent_as_queued_download", download_id: queued.row.downloadId })
         continue
       }
-      if (again) {
-        again.ids = [...new Set([...again.ids, ...m.episode_ids])]
-        again.guids = [...(again.guids ?? []), r.guid]
-      }
+      if (again) again.ids = [...new Set([...again.ids, ...m.episode_ids])]
       if (again && !previousFailure) {
         rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "same_torrent_as_queued_download", download_id: again.row.downloadId })
         continue
@@ -5356,11 +5359,16 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // A torrent that failed before is fetched again only on the owner's words, and only for episodes nothing else covers.
   // One still in the client needs no new grab: from now on it counts as a download in progress.
   const resumed = new Set()
+  // A torrent that is being tried again is not also reported as skipped or repeated, under any of its listings.
+  const retried = (key) => {
+    if (!key) return
+    for (const [guid, id] of torrentOf) if (id === key) rejected.delete(guid)
+    saveRepeat(seriesId, key, null, nowMs)
+    for (let i = repeated.length - 1; i >= 0; i--) if (upper(repeated[i].download_id) === key) repeated.splice(i, 1)
+  }
   const resume = (key, f, ids) => {
     ids.forEach((id) => resumed.add(id))
-    f.guids?.forEach((guid) => rejected.delete(guid))
-    saveRepeat(seriesId, key, null, nowMs)
-    for (let i = repeated.length - 1; i >= 0; i--) if (String(repeated[i].download_id).toUpperCase() === key) repeated.splice(i, 1)
+    retried(key)
     const episodes = ids.map((id) => sxe(byId.get(id)))
     if (!inFlight.includes(f.entry)) inFlight.push(f.entry)
     Object.assign(f.entry, { state: "retrying", episodes: [...new Set([...f.entry.episodes, ...episodes])], note: "This torrent failed before and is being tried again because the asker said to." })
@@ -5469,7 +5477,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       ids.forEach((id) => remaining.delete(id))
       continue
     }
-    if (downloadId) saveRepeat(seriesId, downloadId, null, nowMs)
+    if (previousFailure || !fresh(c)) retried(key || torrentOf.get(c.raw.guid))
+    else if (downloadId) saveRepeat(seriesId, downloadId, null, nowMs)
     grabs += 1
     rejected.delete(c.raw.guid)
     ids.forEach((id) => remaining.delete(id))
