@@ -1466,7 +1466,7 @@ const requestsOf = (media) => (media?.requests ?? []).filter((r) => !r.is4k)
 // What Jellyseerr holds a season to be, or null for "unknown" (1) and "deleted" (7), the only two it takes a request for.
 const seasonState = (media, season) => media?.seasonStates?.find((s) => s.seasonNumber === season && s.status !== 1 && s.status !== 7)?.status ?? null
 
-/** For a show asked for as a whole: the seasons somebody has asked for, those that were declined, and those nobody has asked for. */
+/** For a show asked for as a whole: the seasons somebody has asked for, those that were declined, and those no request is for. */
 function seasonsAskedFor(media) {
   const requests = requestsOf(media)
   if (!requests.length || !requests.every((r) => Array.isArray(r.seasons))) return null
@@ -1475,7 +1475,7 @@ function seasonsAskedFor(media) {
   const left = media.seasons.map((s) => s.seasonNumber).filter((n) => n > 0 && !requested.includes(n) && !declined.includes(n) && seasonState(media, n) === null)
   const seasons = (list, verb) => (list.length ? ` ${verb} season${list.length > 1 ? "s" : ""} ${listed(list.map(String))}.` : "")
   return { fields: { seasons_requested: requested, seasons_not_requested: left, ...(declined.length ? { seasons_declined: declined } : {}) }, some: left.length + declined.length > 0,
-    say: `${seasons(declined, "A request was declined for")}${seasons(left, "Nobody has asked for")}${left.length ? " If they want one, call again with its season_number." : ""}` }
+    say: `${seasons(declined, "A request was declined for")}${seasons(left, "No request is for")}${left.length ? " season_number requests one of them." : ""}` }
 }
 
 /**
@@ -1498,7 +1498,7 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
 
   const asked = requestsOf(media).filter((r) => r.seasons?.some((s) => s.seasonNumber === season))
   // A request is over once it is completed (5), as a whole or for this season: what came then may have been deleted since.
-  const request = asked.filter((r) => ![3, 5].includes(r.status) && r.seasons.find((s) => s.seasonNumber === season).status !== 5).at(-1)
+  const open = asked.filter((r) => ![3, 5].includes(r.status)), request = open.filter((r) => r.seasons.find((s) => s.seasonNumber === season).status !== 5).at(-1)
   if (look.on_shelf && look.can_search === false && (watched || !look.to_air)) return answer("already_available", `Season ${season} is already here${look.to_air ? " as far as it has aired, and the rest comes as it airs" : ""}. Nothing new was requested.`, request)
   if (watched) {
     return answer(request ? "already_requested" : "already_in_sonarr", `${request ? `Season ${season} is already requested` : `Sonarr is already set to get season ${season}, without a request for it`}. Nothing new was requested.${look.can_search ? " media_request_status says why any of it is missing." : ""}`, request)
@@ -1510,8 +1510,8 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
   // Nothing is looking for it. Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as
   // available, as it does when a new season comes out: 2.7.3 then re-saves the request forever. Turning the season on in Sonarr is all it would have done.
   const everyone = media?.status === 5, state = seasonState(media, season)
-  if (season === 0 && everyone && !request && state === null) return nothing("Jellyseerr lists the whole show as on the shelf, so it takes no request for the specials. If they still want them, media_monitor turns season 0 on in Sonarr.")
-  if (inSonarr && (request || everyone || state !== null)) {
+  if (season === 0 && everyone && !request && state === null) return nothing("Jellyseerr lists the whole show as on the shelf, so it takes no request for the specials. media_monitor turns season 0 on in Sonarr.")
+  if (inSonarr && (open.length || everyone || state !== null)) {
     await mediaMonitor({ service_id: show.id, season_numbers: [season], monitored: true, search: true }, { andShow: true })
     return { ...answer("sent_to_sonarr", `Sonarr wasn't looking for season ${season}. It was turned on there, ${look.can_search === false ? "and is fetched as it airs" : "and is being searched for now"}.`, request), seasons_requested: [season] }
   }

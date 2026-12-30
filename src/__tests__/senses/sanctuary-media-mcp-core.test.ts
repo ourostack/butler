@@ -1530,6 +1530,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         for (const season_number of [1.5, -1, "two"]) await expect(compass({ season_number })).rejects.toThrow("is a whole number")
         // Announced, and Sonarr hasn't heard of it.
         shown.seasons.pop()
+        episodes = []
+        info.status = 4
         expect(await season(3)).toMatchObject({ approval_state: "approved", note: "Submitted. Sonarr doesn't list this season yet, so nothing is being looked for." })
         info.status = 5
         sent = []
@@ -1556,8 +1558,9 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           info.requests = requests
           expect(await season(2)).toMatchObject({ approval_state: "approved", request_id: "jellyseerr:12" })
         }
-        info.requests = [request(3, [[2, 5], 3])] // its other season is still to come
-        expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
+        info.requests = [request(3, [[2, 5], 3])] // its other season is still to come, so Jellyseerr takes no request
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", request_id: null })
+        expect(posts()).toHaveLength(2)
       })
 
       it("files no second request when what was requested can't be read", async () => {
@@ -1587,10 +1590,10 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       it("says which seasons were asked for when the whole show is asked for", async () => {
         shown.statistics = { episodeFileCount: 3 }
         expect(await compass()).toMatchObject({ approval_state: "already_requested", request_id: "jellyseerr:3", seasons_requested: [1], seasons_not_requested: [2, 3],
-          note: "Some of it is on the shelf. Nobody has asked for seasons 2 and 3. If they want one, call again with its season_number." })
+          note: "Some of it is on the shelf. No request is for seasons 2 and 3. season_number requests one of them." })
         info.requests = [request(3, [1], 5), request(4, [2], 3)]
         expect(await compass()).toMatchObject({ seasons_requested: [1], seasons_not_requested: [3], seasons_declined: [2],
-          note: "Some of it is on the shelf. A request was declined for season 2. Nobody has asked for season 3. If they want one, call again with its season_number." })
+          note: "Some of it is on the shelf. A request was declined for season 2. No request is for season 3. season_number requests one of them." })
         info.requests = [request(3, [1, 2, 3])]
         expect(await compass()).toMatchObject({ seasons_not_requested: [], note: "Already on the shelf." })
         info.requests = [{ id: 3, status: 2 }]
@@ -1720,7 +1723,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       detail = { ...detail, productionCountries: [{ iso_3166_1: "US" }, { iso_3166_1: "JP" }] }
       await asks({ kind: "movie", title: "Slate Harbour (JP)" }, 'The id is for "Slate Harbour", and the title given with it was "Slate Harbour (JP)".')
 
-      detail = { name: "Quarry Row", firstAirDate: "2005-01-01", originalName: "Quarry Row", originCountry: ["US"], seasons: [{ seasonNumber: 1, airDate: "2005-01-01" }, { seasonNumber: 7, airDate: "2010-09-01" }, { seasonNumber: 10, airDate: null }] }
+      detail = { name: "Quarry Row", firstAirDate: "2005-01-01", originalName: "Quarry Row", originCountry: ["US"], seasons: [{ seasonNumber: 1, airDate: "2005-01-01" }, { seasonNumber: 2, airDate: "2006-01-01" }, { seasonNumber: 7, airDate: "2010-09-01" }, { seasonNumber: 10, airDate: null }] }
       await goes({ kind: "series", title: "Quarry Row season 7", year: 2010 }, "Quarry Row")
       await goes({ kind: "series", title: "Quarry Row", year: new Date().getFullYear(), season_number: 10 }, "Quarry Row") // not dated yet
       await goes({ kind: "series", title: "Quarry Row", year: 2010, season_number: 7 }, "Quarry Row")
