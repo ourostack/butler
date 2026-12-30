@@ -2459,9 +2459,10 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       queueRecs = await itemQueue(kind, svcId)
       history = await sonarr("/history/series", { query: { seriesId: svcId } }).catch(() => [])
       result.request.title = entity.title
+      const extras = entity.seasons?.find((s) => s.seasonNumber === 0)?.statistics
       result.file = { on_shelf: (entity.statistics?.episodeFileCount ?? 0) > 0,
-                      episodes_on_disk: entity.statistics?.episodeFileCount ?? 0,
-                      episodes_total: entity.statistics?.episodeCount ?? 0,
+                      episodes_on_disk: (entity.statistics?.episodeFileCount ?? 0) - (extras?.episodeFileCount ?? 0),
+                      episodes_total: (entity.statistics?.episodeCount ?? 0) - (extras?.episodeCount ?? 0),
                       size_bytes: entity.statistics?.sizeOnDisk ?? 0,
                       path: entity.path ?? null }
     } else if (kind === "movie" && svcId) {
@@ -2631,7 +2632,7 @@ export function diagnose({ result, chain, entity, kind }) {
 function diagnoseRest({ result, chain, entity, kind }) {
   const file = result.file ?? {}
   const onShelf = kind === "series" ? (file.episodes_on_disk ?? 0) > 0 : Boolean(file.on_shelf)
-  const complete = kind === "series" ? (file.episodes_on_disk ?? 0) >= (file.episodes_total ?? Infinity) : onShelf
+  const complete = kind === "series" ? onShelf && (file.episodes_on_disk ?? 0) >= (file.episodes_total ?? Infinity) : onShelf
 
   if (complete) {
     return { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false,
@@ -2747,6 +2748,10 @@ export async function mediaDiagnoseAndFix(a) {
 
 async function fixTitle(a, before, startedAt) {
   const unread = before.notes ? { notes: before.notes } : {} // the part of the library that didn't answer
+  if (a.action === undefined && before.request.kind === "series" && before.diagnosis?.stuck_reason === null &&
+      before.file?.episodes_on_disk > 0 && before.file.episodes_on_disk >= before.file.episodes_total) {
+    return { action: null, result: "already_on_shelf", before, after: null, human_action_required: false, human_action_reason: null }
+  }
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
   if (before.diagnosis?.stuck_reason === "acquisition_chain_down" && action !== "report_only") {

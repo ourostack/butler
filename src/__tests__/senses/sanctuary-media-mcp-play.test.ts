@@ -716,7 +716,20 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(status).toMatchObject({ file: expected, diagnosis: { summary: expect.stringContaining(summary) } })
       expect(await mod.mediaDiagnoseAndFix({ title: "paper lantern", action: "report_only" })).toMatchObject({ result: "reported", before: { file: expected, diagnosis: { summary } } })
       expect(await play({ title: "paper lantern" })).toMatchObject({ playable: true, ...expected, diagnosis: { summary: expect.stringContaining(summary) } })
+      if (regularFiles === 3) {
+        expect(await mod.mediaDiagnoseAndFix({ title: "paper lantern" })).toMatchObject({ action: null, result: "already_on_shelf", before: { diagnosis: { summary } } })
+      }
       expect(changed).toEqual([])
+    })
+
+    it("does not mistake extras alone for a complete show", async () => {
+      shows = [show(1, "Paper Lantern", 1, {
+        statistics: { episodeFileCount: 1, episodeCount: 2 },
+        seasons: [{ seasonNumber: 0, statistics: { episodeFileCount: 1, episodeCount: 2 } }],
+      })]
+      const status = await mod.mediaRequestStatus({ title: "paper lantern" })
+      expect(status.file).toMatchObject({ episodes_on_disk: 0, episodes_total: 0 })
+      expect(status.diagnosis.summary).not.toContain("complete")
     })
   })
 
