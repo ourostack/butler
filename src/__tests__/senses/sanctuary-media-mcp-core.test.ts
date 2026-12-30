@@ -1512,6 +1512,24 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
       })
 
+      it("restores the requested season without monitoring another season already on the shelf", async () => {
+        series.pop()
+        info.requests = [request(4, [2, 3])]
+        jellyfinItems = [{ Id: "j7", Name: "Tin Compass", Type: "Series", ProviderIds: { Tmdb: "700" }, Path: "/x.mkv", ParentIndexNumber: 1, IndexNumber: 1 }]
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", seasons_requested: [2] })
+        expect(toSonarr()[0][1].seasons.filter((s: any) => s.monitored)).toEqual([{ seasonNumber: 2, monitored: true }])
+        expect(sent).toHaveLength(1)
+      })
+
+      it("does not restore when Jellyfin cannot say whether the season is already on the shelf", async () => {
+        series.pop()
+        info.requests = [request(4, [2])]
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => url.startsWith("http://jellyfin") ? { ok: false, status: 503, text: async () => "" } : base(url, init))
+        expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
+        expect(sent).toEqual([])
+      })
+
       it("uses the original request's Sonarr and overrides, even if the show was marked available", async () => {
         series.pop()
         info.status = 5
