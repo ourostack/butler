@@ -700,11 +700,11 @@ function spokenTitles(query) {
   const all = query.replace(/[\s?!]+$/u, "").trim().replace(/\s+/gu, " ")
   if (!all || all.length > LONGEST) return []
   const out = [], tried = new Set([query, ...allShorter(query).map((x) => x.title)].map(normalizeTitle))
-  const add = (title, { year = null, episode = false, kind, likely = false } = {}) => {
+  const add = (title, { year = null, episode = false, kind, likely = false, counted = "" } = {}) => {
     const name = normalizeTitle(title)
     if (!name || NO_TITLE.test(name) || tried.has(name) || onlyEpisode(title)) return
     tried.add(name)
-    out.push({ title, year: year ?? yearInBrackets(title), episode, cut: episode ? "episodes" : "", unsure: true, likely, ...(kind ? { kind } : {}) })
+    out.push({ title, year: year ?? yearInBrackets(title), episode, cut: episode ? counted || "episodes" : "", unsure: true, likely, ...(kind ? { kind } : {}) })
   }
   const isPath = A_PATH.test(all)
   // A film's own folder comes before what is in it and before its collection's, and what is above the library's folder names nothing.
@@ -726,20 +726,24 @@ function spokenTitles(query) {
         for (const y of shorterTitles(x.title)) if (y.year && !y.episode) add(y.title, { ...x, year: y.year })
       }
     }
+    // Before `talkOff`, which can't tell which season it takes off: "watch Copper Lane season 1".
+    const shorter = (text) => { for (const x of allShorter(text)) add(x.title, { ...x, likely: !x.unsure, counted: x.unsure ? "" : x.cut }) }
     talkOff(words) // first, because "Watch Copper Lane pilot" can be of a show called Watch Copper Lane
     const asCopy = words.replace(COPY_LAST, "") // so "Watch Copper Lane 4k" can be too
     if (asCopy !== words) {
       add(asCopy, { likely: true })
+      shorter(asCopy)
       talkOff(asCopy)
     }
     // "please watch Watch Copper Lane" can be too, so one request comes off at a time.
     for (let left = asCopy.replace(ONE_REQUEST, ""), was = asCopy; left !== was && REQUEST_FIRST.test(left); [was, left] = [left, left.replace(ONE_REQUEST, "")]) {
       add(left, { likely: true })
+      shorter(left)
       talkOff(left)
     }
     if (plainly !== words) {
       add(plainly, { likely: true })
-      for (const x of allShorter(plainly)) add(x.title, x)
+      shorter(plainly)
       talkOff(plainly)
     }
   }
