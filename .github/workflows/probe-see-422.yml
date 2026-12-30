@@ -1,0 +1,40 @@
+name: probe-see-422
+on:
+  push:
+    branches: [probe/see-422]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  see:
+    name: Butler ${{ matrix.version }}, ${{ matrix.seerr }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [0.2.0-alpha.239, 0.2.0-alpha.240]
+        seerr: ["fallenbagel/jellyseerr:2.7.3", "ghcr.io/seerr-team/seerr:v3.0.0"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - name: Try it
+        run: |
+          set -o pipefail
+          docker pull -q "ghcr.io/ourostack/butler:$VERSION"
+          mkdir -p /tmp/clip /tmp/dl /tmp/media/shows && chmod -R 777 /tmp/clip /tmp/dl /tmp/media
+          docker run --rm -v /tmp/clip:/clip --entrypoint /usr/lib/jellyfin-ffmpeg/ffmpeg jellyfin/jellyfin:10.10.7 -loglevel error -y -f lavfi -i testsrc=size=1280x720:rate=1 -f lavfi -i anullsrc=r=22050:cl=mono -t 900 -c:v libx264 -preset ultrafast -c:a aac -b:a 16k /clip/clip.mkv
+          docker run -d --name sonarr --network host -v /tmp/clip:/clip:ro -v /tmp/dl:/downloads -v /tmp/media/shows:/tv -e SONARR__AUTH__APIKEY=0123456789abcdef0123456789abcdef lscr.io/linuxserver/sonarr:4.0.15
+          docker run -d --name jellyfin --network host -v /tmp/media:/media jellyfin/jellyfin:10.10.7
+          docker run -d --name seerr --network host -e API_KEY=probe422probe422 "${{ matrix.seerr }}"
+          docker run -d --name deluge --network host -v /tmp/dl:/downloads lscr.io/linuxserver/deluge:latest
+          sleep 20
+          node see422/see.mjs 2>&1 | tee /tmp/log.txt
+      - if: always()
+        run: |
+          { echo '```'; head -c 900000 /tmp/log.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        run: docker logs --tail 60 sonarr; docker logs --tail 80 seerr; docker logs --tail 30 jellyfin
