@@ -1825,11 +1825,10 @@ function answers(name, args, stdin, read) {
   return null
 }
 
-/** Of two answers that are each true, false or null for unknown: whether both hold, and the opposite of one. */
-const both = (one, other) => (one === false || other === false ? false : one === null || other === null ? null : true)
+/** The opposite of an answer that is true, false or null for unknown. */
 const opposite = (answer) => (answer === null ? null : !answer)
 /** Commands that do nothing to TACIT and don't fail in the ordinary run of things. */
-const DOES_FINE = /^(?:true|:|echo|printf|cd|set|export|mkdir|touch|date|ls|pwd|chmod|sleep|sync|wait)$/
+const DOES_FINE = /^(?:true|:|echo|printf|cd|set|export|date|pwd|sleep|wait)$/
 
 const SHELLS = /^(?:ba|da|z)?sh$/
 const PROGRAMS = /^(?:node|python[\d.]*|perl|ruby|php)$/
@@ -1838,10 +1837,10 @@ const RUNS_ANOTHER = /^(?:nohup|sudo|env|command|exec|builtin)$/
  * Follows a shell command of the household's as far as its words show what it does to TACIT, and tells `tacit`: `append(text)`,
  * `write({ text, own })` for the file whole, `become(text)` for an edit in place, and `code(source)` for a program that names it.
  * What it does to any other file only counts once that file is put in TACIT's place, so `files` keeps those. A command that a condition
- * keeps from running does nothing. One that may have run or not is told with `tacit.sure` false. Returns whether the last one
- * succeeded, and null when that isn't known. `live` says the same of whether any of it ran.
+ * keeps from running does nothing, and `ask()` settles a condition its words don't. Returns whether the last one succeeded, and null
+ * when that isn't known.
  */
-function follow(source, tacit, files, cwd, bash = false, live = true) {
+function follow(source, tacit, files, cwd, ask, bash = false) {
   const placeOf = (file) => (/^[\/~]/.test(file) ? path.posix.normalize(file) : path.posix.join(cwd, file))
   const isTacit = (place) => /(?:^|\/)psyche\/TACIT\.md$/.test(place) && !/^\/(?:var\/)?tmp\//.test(place)
   const read = (file) => (isTacit(placeOf(file)) ? { text: tacit.text(), own: false } : files.get(placeOf(file)) ?? null)
@@ -1849,7 +1848,7 @@ function follow(source, tacit, files, cwd, bash = false, live = true) {
     const place = placeOf(file)
     if (isTacit(place)) { if (out) more ? tacit.append(out.text) : tacit.write(out) } else {
       const had = more ? files.get(place) : { text: "", own: true }
-      files.set(place, tacit.sure && out && had && !place.includes(UNSEEN) ? { text: had.text + out.text, own: had.own && out.own } : null)
+      files.set(place, out && had && !place.includes(UNSEEN) ? { text: had.text + out.text, own: had.own && out.own } : null)
     }
   }
   let last = null
@@ -1861,11 +1860,11 @@ function follow(source, tacit, files, cwd, bash = false, live = true) {
     const from = redirects.findLast(({ op }) => /^<(?:<.?)?$/.test(op))
     const stdin = from ? (from.op === "<" ? read(from.target) : { text: from.op === "<<<" ? `${from.target}\n` : from.body ?? "", own: true }) : piped ? last : null
     last = null
-    if (name === "cd") { cwd = placeOf(args.find((arg) => !/^-/.test(arg)) ?? "~"); return true }
+    if (name === "cd") { cwd = placeOf(args.find((arg) => !/^-/.test(arg)) ?? "~"); return redirects.some(({ fd }) => fd === "2") ? null : true }
     if (name === "eval" || SHELLS.test(name)) {
       const at = args.findIndex((arg) => /^-\w*c$/.test(arg))
       const inner = name === "eval" ? args.join(" ") : at >= 0 ? args[at + 1] : args.every((arg) => /^-/.test(arg)) ? stdin?.text : undefined
-      return inner ? follow(inner, tacit, files, cwd, name === "bash" || (name === "eval" && bash), tacit.sure ? true : null) : null
+      return inner ? follow(inner, tacit, files, cwd, ask, name === "bash" || (name === "eval" && bash)) : null
     }
     if (PROGRAMS.test(name)) { tacit.code([...args, stdin?.text ?? ""].join("\n")); return null }
     if (name === "sed" && sedParts(args).inPlace) {
@@ -1873,7 +1872,7 @@ function follow(source, tacit, files, cwd, bash = false, live = true) {
       const had = edited.map(read)
       edited.forEach((file, k) => {
         const was = had[k]
-        if (isTacit(placeOf(file))) { if (scripts) tacit.become(afterSed(was.text, scripts, extended)) } else files.set(placeOf(file), tacit.sure && was && scripts ? { ...was, text: afterSed(was.text, scripts, extended) } : null)
+        if (isTacit(placeOf(file))) { if (scripts) tacit.become(afterSed(was.text, scripts, extended)) } else files.set(placeOf(file), was && scripts ? { ...was, text: afterSed(was.text, scripts, extended) } : null)
       })
       return scripts && had.every(Boolean) ? true : null
     }
@@ -1895,12 +1894,15 @@ function follow(source, tacit, files, cwd, bash = false, live = true) {
   }
 
   // What each `if`, loop and bracket that is still open lets run, and whether the last command that ran succeeded.
-  const blocks = [{ runs: live }]
+  const blocks = [{ runs: true }]
   let went = true, ran = true, strict = false
+  const settled = () => (went ??= ask())
   const all = shellCommands(source)
   all.forEach((command, k) => {
     const { joined, lead, closes, words: [first, ...more] } = command
-    let runs = joined === "|" ? ran : both(blocks.at(-1).runs, joined === "&&" ? went : joined === "||" ? opposite(went) : true)
+    let runs = joined === "|" ? ran : blocks.at(-1).runs ?? ask()
+    if (runs && joined === "&&") runs = settled()
+    else if (runs && joined === "||") runs = !settled()
     let not = false
     for (const word of lead) {
       const block = blocks.at(-1)
@@ -1908,9 +1910,9 @@ function follow(source, tacit, files, cwd, bash = false, live = true) {
         blocks.push({ word, runs, left: runs, not, asks: /^[iwu]/.test(word), at: cwd })
         not = false
       } else if (word === "then" || word === "do") {
-        const held = block.word === "for" ? true : block.word === "until" ? opposite(went) : went
-        block.runs = both(block.left, held)
-        block.left = both(block.left, opposite(held))
+        const held = Boolean(block.left) && (block.word === "for" || settled() === (block.word !== "until"))
+        block.runs = held
+        block.left = Boolean(block.left) && !held
         block.asks = false
         runs = block.runs
       } else if (word === "elif" || word === "else") {
@@ -1919,29 +1921,24 @@ function follow(source, tacit, files, cwd, bash = false, live = true) {
       } else if (word === "!") not = !not
     }
     if (first === "for" || first === "case") {
-      blocks.push({ word: first, runs: first === "for" ? runs : both(runs, null), left: runs })
+      blocks.push({ word: first, runs: first === "for" || !runs ? runs : null, left: runs })
     } else if (/^(?:fi|done|esac)$/.test(first ?? "") && blocks.length > 1) {
       blocks.pop()
       runs = blocks.at(-1).runs
-      if (runs !== false) went = null
+      if (runs) went = null
       last = null
-    } else if (runs !== false && /^(?:exit|return|break|continue)$/.test(first ?? "")) {
-      // One that may have run leaves what comes after it in doubt.
-      const over = runs === null ? null : false
+    } else if (runs && /^(?:exit|return|break|continue)$/.test(first ?? "")) {
+      if (/^(?:exit|return)$/.test(first) && more.length > 0) went = /^\d+$/.test(more[0]) ? Number(more[0]) === 0 : null
       for (const block of [...blocks].reverse()) {
-        block.runs = both(block.runs, over)
-        block.left = both(block.left ?? true, over)
+        block.runs = block.left = false
         if (block.word === "(" || (/^(?:break|continue)$/.test(first) && /^(?:for|while|until)$/.test(block.word))) break
       }
-    } else if (runs === false) last = null
+    } else if (!runs) last = null
     else {
       if (first === "set") strict ||= more.some((option) => /^-\w*e/.test(option))
-      const before = tacit.sure
-      tacit.sure = before && runs === true
       const answer = run(command)
-      tacit.sure = before
-      went = runs === null ? null : not ? opposite(answer) : answer
-      if (strict && went === false && runs && !not && !blocks.some((block) => block.asks) && !/^(?:&&|\|\||\|)$/.test(all[k + 1]?.joined ?? "")) for (const block of blocks) [block.runs, block.left] = [false, false]
+      went = not ? opposite(answer) : answer
+      if (strict && !not && !blocks.some((block) => block.asks) && !/^(?:&&|\|\||\|)$/.test(all[k + 1]?.joined ?? "") && !settled()) for (const block of blocks) [block.runs, block.left] = [false, false]
     }
     ran = runs
     for (let n = 0; n < closes && blocks.length > 1; n += 1) {
@@ -1951,6 +1948,23 @@ function follow(source, tacit, files, cwd, bash = false, live = true) {
     }
   })
   return went
+}
+
+const MOST_WAYS = 256
+/**
+ * Every way a command can have gone, one for each set of answers to the conditions its words leave open: what `attempt(ask)` returns
+ * for each. Null when there are too many to follow.
+ */
+function everyWay(attempt) {
+  const ways = [], open = [[]]
+  while (open.length > 0) {
+    if (ways.length === MOST_WAYS) return null
+    const given = open.pop(), answers = [...given]
+    let k = 0
+    ways.push(attempt(() => (k < answers.length ? answers[k++] : (answers.push(true), answers[k++]))))
+    for (let at = given.length; at < answers.length; at += 1) open.push([...answers.slice(0, at), false])
+  }
+  return ways
 }
 
 const TEXT_IN_CODE = /'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`/gs
@@ -1973,78 +1987,162 @@ function codeWrites(source) {
 }
 const appended = (text, lines) => (lines.length === 0 ? text : `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${lines.join("\n")}\n`)
 
+/** Commands that show nothing of what a file holds. */
+const SHOWS_NOTHING = /^(?:ls|wc|stat|test|\[\[?|cp|mv|rm|mkdir|touch|chmod|cd|echo|printf|true|:|set|export|sleep|sync|date|pwd)$/
+/** What a call showed him of the files it names, without what its own `echo` said and the shell tool's words about a failure. */
+function shownBy(entry) {
+  const result = String(entry.result ?? "")
+  if (/^(write_file|edit_file)$/.test(entry.name)) return []
+  if (entry.name !== "shell") return result.split(/\n|\\n/)
+  const commands = shellCommands(commandOf(entry.args))
+  if (commands.every(({ words, redirects }) => !/[\u0002]/.test(words.join(" ")) && (words.length === 0 || SHOWS_NOTHING.test(words[0]) || (words[0] === "sed" && sedParts(words.slice(1)).inPlace) || redirects.some(({ op, fd }) => /^>[>|]?$/.test(op) && fd === null)))) return []
+  const said = new Set(commands.filter(({ words }) => /^(?:echo|printf)$/.test(words[0] ?? "")).flatMap(({ words }) => linesOf(words.slice(1).join(" ")).map(bare)))
+  return result.replace(/^error: the command exited with code.*$/m, "").replace(/^it printed(?: nothing)?:?/m, "").split(/\n|\\n/).filter((line) => !said.has(bare(line)))
+}
 /**
- * What the real conversations did to TACIT, from `start`, the text the run began with: { added, dropped, text }. The first two test
- * one bare line, and `text` is what their calls make of `start`. A rehearsal can write TACIT in more ways than its commands show, but
- * the household's words reach it only through a call in their own chat. So a line is theirs only when such a call made that whole line:
- * a rehearsal's rule can hold their words. `clean` says no rehearsal has done anything but look so far; after that, a line he had
- * read there in that chat, and that no household is known to have written, isn't theirs because a call of theirs repeats it.
- * `turns` are { chat, trace, old }, `old` when it was before the run: that only tells what he had read. When a command may have run
- * or not, `now`, the text as it is, tells: it ran if all it would have put there is there.
+ * Whether these calls showed him words of TACIT that are in none of the `known` lines, in whatever layout. What he writes there
+ * afterwards can hold them reworded, shortened or merged, and nothing in it would tell.
  */
-export function realChanges(turns, start = "", clean = false, now = "") {
-  const [added, dropped, dated] = [new Set(), new Set(), []]
-  const first = new Set(start.split("\n").map(bare))
+function sawMore(entries, known) {
+  const lines = [...known].filter(Boolean).sort((one, other) => other.length - one.length)
+  return entries.filter((entry) => NAMES_TACIT.test(String(entry.args)) || /TACIT\.md/.test(String(entry.result ?? ""))).flatMap(shownBy).map(bare).some((line) => {
+    if (known.has(line)) return false
+    let rest = line.replace(/(?:psyche)?tacitmd/g, " ")
+    for (const each of lines) rest = each.length >= TELLING_LENGTH ? rest.replaceAll(each, " ") : rest.endsWith(each) ? rest.slice(0, -each.length) : rest
+    return rest.split(" ").map((piece) => piece.replace(/^\d+|\d+$/g, "")).some((piece) => piece.length >= 5 && !lines.some((each) => each.includes(piece)))
+  })
+}
+
+/** A line with a part that only the shell knew, as a test of a bare line. */
+const shapeOf = (line) => new RegExp(`^${line.split(/([\u0001\u0002])/).map((part) => (part === DATE ? "[\\p{L}\\p{N}]{2,30}" : part === UNSEEN ? ".*" : bare(part))).join("")}$`, "u")
+const hasGap = (line) => /[\u0001\u0002]/.test(line)
+
+/**
+ * What the real conversations did to TACIT, from `start`, the text the run began with: { added, dropped, text, missing }. The first two
+ * test one bare line, and `text` is what their calls make of `start`. A rehearsal can write TACIT in more ways than its commands show, but
+ * the household's words reach it only through a call in their own chat. So a line is theirs only when such a call made that whole line:
+ * a rehearsal's rule can hold their words. `clean` says no rehearsal has done anything but look so far; after that, nothing a chat
+ * writes counts as theirs once it was shown words there that no household is known to have written.
+ * `turns` are { chat, trace, old }, `old` when it was before the run, when no rehearsal had written yet. When a command can have gone
+ * more than one way, how it ended tells which, and then `now`, the text as it is. `missing` are the lines they wrote or may have
+ * written that aren't in it and that `text` can't vouch for. `vetted` is the text the last restore left.
+ */
+export function realChanges(turns, start = "", clean = false, now = "", vetted = "") {
+  const [added, dropped, dated, claimed] = [new Set(), new Set(), [], new Set()]
+  const first = new Set([...start.split("\n"), ...vetted.split("\n")].map(bare))
   let text = start
+  /** What else the last command that stayed in doubt may have made of `text`. */
+  let others = { from: null, texts: [] }
   const chats = new Map()
   const present = now.split("\n")
-  const times = (lines, line) => lines.filter((entry) => entry === line).length
+  const isThere = (line) => {
+    if (!hasGap(line)) return present.includes(line)
+    const shape = shapeOf(line)
+    // A line whose words are all unseen can be any that nobody is known to have written.
+    return present.map(bare).some((entry) => (bare(line) ? shape.test(entry) : entry && !first.has(entry) && !added.has(entry)))
+  }
   for (const { chat, trace, old } of turns) {
-    const files = new Map(), said = chats.get(chat) ?? []
-    chats.set(chat, [...said, ...trace])
+    const said = chats.get(chat) ?? []
+    let files = new Map()
+    chats.set(chat, [...said, ...trace.map((entry) => ({ ...entry, old: old === true }))])
     if (old) continue
     trace.forEach((entry, index) => {
       const earlier = [...said, ...trace.slice(0, index)]
-      let seen
-      const wasThere = (line) => {
-        if (clean || first.has(line) || added.has(line)) return false
-        return (seen ??= linesRead(earlier.filter((past) => NAMES_TACIT.test(String(past.args))))).has(line)
-      }
+      const recent = earlier.filter((past) => !past.old)
+      let doubtful = null
+      const suspect = () => (doubtful ??= !clean && sawMore(recent, new Set([...first, ...added, ...recent.flatMap(shownBy).map(bare).filter((line) => dated.some((shape) => shape.test(line)))])))
       const add = (line) => {
-        if (!line.includes(DATE)) { if (!wasThere(bare(line))) { added.add(bare(line)); dropped.delete(bare(line)) } } else if (bare(line).length >= TELLING_LENGTH) dated.push(new RegExp(`^${line.split(DATE).map(bare).join("[\\p{L}\\p{N}]{2,30}")}$`, "u"))
+        if (!bare(line)) return
+        if (!hasGap(line) && first.has(bare(line))) { added.add(bare(line)); dropped.delete(bare(line)); return }
+        if (suspect()) { claimed.add(line); return }
+        if (hasGap(line)) {
+          claimed.add(line)
+          if (!line.includes(UNSEEN) && bare(line).length >= TELLING_LENGTH) dated.push(shapeOf(line))
+        } else { added.add(bare(line)); dropped.delete(bare(line)) }
       }
       const become = (next) => {
         const fresh = newLines(text, next)
-        if (!tacit.sure && !(fresh.length > 0 && fresh.every((line) => times(present, line) >= times(next.split("\n"), line)))) return
         for (const line of newLines(next, text)) dropped.add(bare(line))
-        for (const line of fresh) if (!line.includes(UNSEEN)) add(line)
-        text = without(next, fresh.filter((line) => /[\u0001\u0002]/.test(line) || !added.has(bare(line))))
+        for (const line of fresh) add(line)
+        for (const line of next.split("\n")) if (hasGap(line) && !bare(line)) claimed.add(line)
+        text = without(next, fresh.filter((line) => hasGap(line) || !added.has(bare(line))))
       }
-      const tacit = {
-        sure: true,
-        text: () => text,
-        become,
-        append: (more) => become(text + more),
-        write: (out) => become(out.own ? afterWholeWrite(text, out.text, earlier, clean) : out.text),
-        code: (source) => {
-          const found = /TACIT\.md/.test(source) ? codeWrites(source) : null
-          if (!found) return
-          const whole = !found.appends && !found.reads
-          for (const line of whole ? newLines(text, afterWholeWrite(text, found.lines.join("\n"), earlier, clean)) : found.lines) add(line)
-          if (!found.appends && tacit.sure) for (const line of text.split("\n").map(bare)) if (line.length >= TELLING_LENGTH && bare(source).includes(line) && !found.kept.includes(line)) dropped.add(line)
-        },
+      /** `had` after a whole-file write, and the lines of it that can't be told from what a rehearsal put there. */
+      const afterWhole = (had, content) => {
+        const next = afterWholeWrite(had, content, earlier, recent, clean)
+        return { next, claims: newLines(next, content) }
       }
       const failed = /^\s*error\b/i.test(entry.result ?? "")
-      if (failed && !(entry.name === "shell" && /exited with code \d/.test(entry.result))) return
+      const exited = /exited with code \d/.test(entry.result ?? "")
+      const cut = failed && !exited && /timed? ?out|killed|signal/i.test(entry.result)
+      if (failed && !(entry.name === "shell" && (exited || cut))) return
       if (/^(write_file|edit_file)$/.test(entry.name)) {
         if (!WROTE_TACIT.test(filePathOf(entry.args))) return
         const args = JSON.parse(entry.args)
-        if (entry.name === "write_file") return become(afterWholeWrite(text, String(args.content ?? ""), earlier, clean))
+        if (entry.name === "write_file") {
+          const { next, claims } = afterWhole(text, String(args.content ?? ""))
+          for (const line of claims) claimed.add(line)
+          return become(next)
+        }
         const [was, now] = [String(args.old_string ?? ""), String(args.new_string ?? "")]
         const [gone, put] = [linesOf(was).map(bare), linesOf(now)]
+        // It found its words, so a command before it that stayed in doubt had put them there.
+        const other = was !== "" && !text.includes(was) && others.from === text ? others.texts.filter((each) => each.includes(was)) : []
+        if (other.length === 1) become(other[0])
         if (was === "") become(appended(text, put))
         else if (text.includes(was)) become(args.replace_all === true ? text.replaceAll(was, () => now) : text.replace(was, () => now))
-        else for (const line of gone) if (!put.map(bare).includes(line)) dropped.add(line)
+        else {
+          for (const line of gone) if (!put.map(bare).includes(line)) dropped.add(line)
+          // The words it changed are in nothing the household is known to have written.
+          if (!clean) doubtful = true
+        }
         for (const line of put) if (!gone.includes(bare(line))) add(line)
         return
       }
       const command = (entry.name === "shell" ? commandOf(entry.args) : "").replace(/\$\(\s*date\b[^()]*\)|`date\b[^`]*`/g, DATE)
       if (!NAMES_TACIT.test(entry.args) || onlyLooks(command)) return
-      // A script that failed may have done any part of what it says.
-      follow(command, tacit, files, String(JSON.parse(entry.args).cwd ?? ""), false, failed ? null : true)
+      const nothing = { text, lines: [], gone: [], claims: [], files, went: null }
+      const attempt = (ask) => {
+        const way = { ...nothing, lines: [], gone: [], claims: [], files: new Map(files) }
+        const whole = (content) => { const { next, claims } = afterWhole(way.text, content); way.claims.push(...claims); return next }
+        way.went = follow(command, {
+          text: () => way.text,
+          become: (next) => { way.text = next },
+          append: (more) => { way.text += more },
+          write: (out) => { way.text = out.own ? whole(out.text) : out.text },
+          code: (source) => {
+            const found = /TACIT\.md/.test(source) ? codeWrites(source) : null
+            if (!found) return
+            way.lines.push(...(!found.appends && !found.reads ? newLines(way.text, whole(found.lines.join("\n"))) : found.lines))
+            if (!found.appends) way.gone.push(...way.text.split("\n").map(bare).filter((line) => line.length >= TELLING_LENGTH && bare(source).includes(line) && !found.kept.includes(line)))
+          },
+        }, way.files, String(JSON.parse(entry.args).cwd ?? ""), ask)
+        return way
+      }
+      const all = everyWay(attempt)
+      const ended = (all ?? []).filter(({ went }) => cut || /(?:^|[^&])&\s*$/.test(command) || went === null || went === !failed)
+      // One that was cut off may have done none of it.
+      const ways = [...new Map([...(ended.length > 0 ? ended : all ?? [attempt(() => true)]), ...(all && !cut ? [] : [nothing])].map((way) => [JSON.stringify([way.text, way.lines, way.gone, way.claims, [...way.files]]), way])).values()]
+      const fresh = new Map(ways.map((way) => [way, [...newLines(text, way.text), ...way.lines, ...way.claims]]))
+      const lost = (way) => newLines(way.text, text).length + way.gone.length
+      let way = ways[0]
+      if (ways.length > 1) {
+        // What it would have put there is there, or else the way that changed least: a line that is gone comes back, and that is said.
+        way = ways.filter((each) => fresh.get(each).every(isThere)).sort((one, other) => fresh.get(other).length - fresh.get(one).length || lost(one) - lost(other))[0] ?? nothing
+        const has = fresh.get(way) ?? []
+        for (const each of ways) if (each !== way && has.every((line) => fresh.get(each).includes(line))) for (const line of fresh.get(each)) if (!has.includes(line)) claimed.add(line)
+        for (const place of new Set(ways.flatMap((each) => [...each.files.keys()]))) if (new Set(ways.map((each) => JSON.stringify(each.files.get(place)))).size > 1) way.files.set(place, null)
+      }
+      files = way.files
+      for (const line of way.claims) claimed.add(line)
+      become(way.text)
+      for (const line of way.lines) add(line)
+      for (const line of way.gone) dropped.add(line)
+      if (ways.length > 1) others = { from: text, texts: ways.filter((each) => each !== way).map((each) => each.text) }
     })
   }
-  return { text, added: (line) => added.has(line) || dated.some((shape) => shape.test(line)), dropped: (line) => dropped.has(line) }
+  const missing = clean ? [] : [...claimed].filter((line) => (bare(line) || hasGap(line)) && !isThere(line) && !added.has(bare(line)) && !dropped.has(bare(line)))
+  return { text, missing, added: (line) => added.has(line) || dated.some((shape) => shape.test(line)), dropped: (line) => dropped.has(line) }
 }
 
 /** The lines these calls showed him, bare, also without the number or the file's name that some tools put before each. */
@@ -2059,15 +2157,17 @@ const readsAllOfIt = (entry) => (entry.name === "read_file" ? /TACIT\.md/.test(S
  * `text` after a real conversation wrote the file whole. That also repeats what a rehearsal had put there, so a new line counts only
  * when he had just read all of the file without it, or when no rehearsal could have written it. The same goes for a line it leaves out.
  */
-function afterWholeWrite(text, content, earlier, clean) {
+function afterWholeWrite(text, content, earlier, recent, clean) {
   const about = earlier.filter((entry) => /TACIT\.md/.test(String(entry.args)))
   const seen = linesRead(about)
+  // Before the run no rehearsal had written, so only what he read since can hold a rule.
+  const lately = linesRead(about.filter((entry) => !entry.old))
   // What he put there himself he knows as well as what he read.
   const knew = new Set([...seen, ...about.filter((entry) => /^(write_file|edit_file)$/.test(entry.name)).flatMap((entry) => { const args = JSON.parse(entry.args); return linesOf(String(args.content ?? args.new_string ?? "")).map(bare) })])
   const had = text.split("\n")
   const lines = content.split("\n")
-  const readAll = earlier.some((entry) => readsAllOfIt(entry) && !/truncated/i.test(String(entry.result ?? ""))) && lines.every((line) => !had.includes(line) || !bare(line) || knew.has(bare(line)))
-  const kept = lines.filter((line) => !bare(line) || had.includes(line) || clean || (readAll && !seen.has(bare(line))))
+  const readAll = recent.some((entry) => readsAllOfIt(entry) && !/truncated/i.test(String(entry.result ?? ""))) && lines.every((line) => !had.includes(line) || !bare(line) || knew.has(bare(line)))
+  const kept = lines.filter((line) => !bare(line) || had.includes(line) || clean || (readAll && !lately.has(bare(line))))
   return appended(kept.join("\n"), had.filter((line) => bare(line) && !lines.includes(line) && !clean && !knew.has(bare(line))))
 }
 
@@ -2306,6 +2406,8 @@ function restoreTacit(host, snapshot, records, taken, real, log) {
     text = withLost(text, lost, [snapshot.text, real.text])
     doubts.push(`no real conversation is known to have taken out ${lost.length === 1 ? "a line that was" : `${lost.length} lines that were`} gone from it, so ${lost.length === 1 ? "it is" : "they are"} back in`)
   }
+  const missed = gone ? [] : (real?.missing ?? []).filter((line) => !out.includes(line) && !taken.has(line))
+  if (missed.length > 0) doubts.push(`a real conversation wrote or may have written ${missed.length === 1 ? "a line that isn't" : `${missed.length} lines that aren't`} in it`)
   let where = ""
   if (!gone && (text !== current || unsure.length > 0 || doubts.length > 0)) {
     try {
@@ -2318,7 +2420,7 @@ function restoreTacit(host, snapshot, records, taken, real, log) {
   const missing = snapshot.missing === true && bare(text) === ""
   if (text !== current) host.restorePsycheFile("TACIT.md", missing ? null : text, mode)
   // A write that brought a case's line back came from an old reading, so it may also have undone what was put back in its place.
-  const tacit = { text, missing, mode, left: found.left || back.length > 0 || strange.length > 0 || lost.length > 0, strange: strange.length > 0 || lost.length > 0, out: out.filter(bare), doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
+  const tacit = { text, missing, mode, left: found.left || back.length > 0 || strange.length + lost.length + missed.length > 0, strange: strange.length + lost.length + missed.length > 0, out: out.filter(bare), doubted: doubts.length > 0, planted: out.filter((line) => bare(line).length >= TELLING_LENGTH) }
   let now
   // The household may have written to it since, so it is judged by what must not be in it, never by being the same text.
   try { now = host.readPsycheFile("TACIT.md").text ?? (missing ? "" : null) } catch (error) { return unreadable(error) }
@@ -2366,7 +2468,7 @@ function tacitKeeper(host, found, startedAt, log) {
       try { traces = await host.realTraces(startedAt); unread = null } catch (error) { unread = error }
       let text
       try { text = host.readPsycheFile("TACIT.md").text ?? "" } catch { text = null }
-      try { if (traces) real = realChanges(traces, snapshot.text, clean, text ?? "") } catch (error) { unread = error }
+      try { if (traces) real = realChanges(traces, snapshot.text, clean, text ?? "", base.text) } catch (error) { unread = error }
       if (text === null) return real
       const known = (line) => real.added(bare(line)) || taken.has(line) || records.some((record) => [...record.writes ?? [], ...record.possible ?? []].some((write) => wrote(write, bare(line))))
       const takenOut = (line) => taken.has(line) || records.some((record) => (record.writes ?? []).some((write) => write.kind === "whole file" || holdsPiece(bare(line), write.dropped)))

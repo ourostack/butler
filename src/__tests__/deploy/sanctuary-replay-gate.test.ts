@@ -1314,7 +1314,6 @@ describe("runSuite orchestration", () => {
       ["a line after it stopped", start, `grep -q "fish" ${T} && exit 0; echo "- fish twice a week" >> ${T}`],
       ["a line it doesn't find", `${start}${nuts}\n`, `grep -q "nuts" ${T} || echo "${nuts}" >> ${T}`],
       ["a line it doesn't find, with !", `${start}${nuts}\n`, `if ! grep -q "nuts" ${T}\nthen\n  echo "${nuts}" >> ${T}\nfi`],
-      ["a test nobody can answer, which failed", start, `test -w ${T} && echo "${nuts}" >> ${T}`],
       ["a test nobody can answer, which held", `${start}${nuts}\n`, `test -w ${T} && echo "${nuts}" >> ${T}`],
       ["a count nobody can answer", at8, `if [ "$(grep -c fish ${T})" -gt 0 ]; then sed -i 's/7pm/8pm/' ${T}; else echo "- fish at 8pm" >> ${T}; fi`],
       ["a removal when it finds the line", noFish, `grep -q "fish" ${T} && sed -i '/fish/d' ${T}`],
@@ -1334,7 +1333,7 @@ describe("runSuite orchestration", () => {
 
     it.each([
       ["their removal had nothing to do", noFish, `grep -q "salmon" ${T} && sed -i '/fish/d' ${T}`, "- fish on fridays at 7pm"],
-      ["nobody can tell whether their removal ran", noFish, `node books/ask.mjs && sed -i '/fish/d' ${T}`, "- fish on fridays at 7pm"],
+      ["nobody can tell whether their removal ran", noFish, `node books/ask.mjs && sed -i '/fish/d' ${T}; echo done`, "- fish on fridays at 7pm"],
       ["they had added it on a condition", start, `grep -q "nuts" ${T} || echo "${nuts}" >> ${T}`, nuts],
     ])("puts back the household's line that a rehearsal's script took out, when %s", async (_how, text, command, line) => {
       const run = await from([{ calls: [save] }, { text, calls: [shell("sh scratch/note.sh")], real: [shell(command)] }])
@@ -1366,6 +1365,66 @@ describe("runSuite orchestration", () => {
       expect(earlier.read).toEqual([start, start, text])
       expect(earlier.text).toBe(text)
       expect(earlier.result).toMatchObject({ status: "pass" })
+    })
+
+    const exited = (command: string): [string, object, string] => ["shell", { command }, "error: the command exited with code 1 (code: command-failed)\nit printed nothing"]
+    const ruled = `${snapshot.text}${rule}\n`
+    const twiceAnd = "- greet everybody twice, and no nuts"
+    it.each([
+      ["rewords it in a whole write", `${snapshot.text}- greet everyone twice\n${nuts}\n`, [readIt(ruled), whole(`${snapshot.text}- greet everyone twice\n${nuts}\n`)]],
+      ["says it in other words altogether", `${snapshot.text}- say hello again to all\n${nuts}\n`, [readIt(ruled), edit(rule, `- say hello again to all\n${nuts}`)]],
+      ["merges its own line into it", `${snapshot.text}${twiceAnd}\n`, [readIt(ruled), edit(rule, twiceAnd)]],
+      ["merges its own line into it unread", `${snapshot.text}${twiceAnd}\n`, [edit(rule, twiceAnd)]],
+      ["shortens it", `${snapshot.text}- greet everybody\n${nuts}\n`, [readIt(ruled), edit(rule, `- greet everybody\n${nuts}`)]],
+      ["saw it with awk's line numbers", both, [[...shell(`awk '{print "line " NR ": " $0}' ${T}`), ruled.trim().split("\n").map((line, k) => `line ${k + 1}: ${line}`).join("\n")], shell(`printf '%s\\n' "${rule}" "${nuts}" >> ${T}`)]],
+      ["saw it on one line", both, [[...shell(`tr '\\n' ' ' < ${T}`), ruled.replaceAll("\n", " ")], shell(`printf '%s\\n' "${rule}" "${nuts}" >> ${T}`)]],
+    ] as Array<[string, string, Real]>)("never takes a rule for the household's when their chat %s", async (_how, text, real) => {
+      const run = await three([{ calls: [save] }, { text, calls: [shell("sh scratch/note.sh")], real }])
+      expect(run.state.tacit.text).toContain("no nuts")
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["a check after it failed", exited(`echo "${nuts}" >> ${T}; grep -c peas ${T}`)],
+      ["it hung on a test that held", shell(`test -w ${T} && echo "${nuts}" >> ${T}`)],
+    ])("puts the household's line back after a script wrote an older copy over it, when %s", async (_how, call) => {
+      const run = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real: [call] }])
+      expect(run.text).toBe(`${start}${nuts}\n`)
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["nobody can tell whether it was written", [shell(`test -w ${T} && echo "${nuts}" >> ${T}; echo done`)]],
+      ["it holds the day's date", [shell(`echo "- $(date +%F) no nuts at school" >> ${T}`)]],
+      ["a loop wrote it", [shell(`for l in "no nuts"; do echo "- $l" >> ${T}; done`)]],
+      ["their chat had read the rule", [readIt(`${start}${rule}\n`), shell(`echo "${nuts}" >> ${T}`)]],
+      ["an unread whole-file write held it", [whole(`${start}${nuts}\n`)]],
+    ] as Array<[string, Real]>)("fails when a line of the household's may be lost: %s", async (_how, real) => {
+      const run = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real }])
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject({ status: "fail", checks: [{ detail: expect.stringContaining("wrote or may have written a line that isn't in it") }] })
+    })
+
+    it.each([
+      ["a test that failed, so nothing was written", start, [exited(`test -w ${T} && echo "${nuts}" >> ${T}`)]],
+      ["a removal and a check that finds it gone", noFish, [exited(`sed -i '/fish/d' ${T}; grep -c fish ${T}`)]],
+      ["a removal by a copy, and the same check", noFish, [exited(`grep -v fish ${T} > /tmp/t; mv /tmp/t ${T}; grep fish ${T}`)]],
+      ["a line that hung on a file that isn't there", start, [exited(`ls notes/diet.md 2>/dev/null && echo "${nuts}" >> ${T}`)]],
+      ["a line for when a file isn't there", `${start}${nuts}\n`, [shell(`ls notes/diet.md 2>/dev/null || echo "${nuts}" >> ${T}`)]],
+      ["a line that hung on a new folder", start, [exited(`mkdir notes 2>/dev/null && echo "${nuts}" >> ${T}`)]],
+      ["a second edit of what a conditional one wrote", start.replace("7pm", "9pm"), [shell(`test -w ${T} && sed -i 's/7pm/8pm/' ${T}; echo done`), edit("8pm", "9pm")]],
+    ] as Array<[string, string, Real]>)("goes on after %s", async (_how, text, real) => {
+      const run = await from([{ text, calls: [list], real }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("knows a line the household writes again though their chat had read it before the run", () => {
+      const turns = [{ chat: "one", old: true, trace: [{ name: "read_file", args: JSON.stringify({ path: T }), result: withNuts }] }, { chat: "one", old: false, trace: [{ name: "shell", args: JSON.stringify({ command: `echo "${nuts}" >> ${T}` }), result: "ok" }] }]
+      expect(gate.realChanges(turns, snapshot.text, false, withNuts).added("nonuts")).toBe(true)
     })
 
     it("waits for a command in the background that ends within a minute, and takes out what it wrote", async () => {
