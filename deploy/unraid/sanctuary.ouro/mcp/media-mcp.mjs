@@ -1096,24 +1096,29 @@ function namesOther(asked, title, kind, year, media = null) {
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
 /**
- * Whether another show here has a name that fits the words as well as the id's show does, though the words fit that one or name no show.
- * "Latest episode of The Ninth Season" can be of a show or a season, and "Signal 1988 S01E02" of Signal 1988 or of Signal, from 1988.
- * Any other words that fit have only one reading, so nothing is looked up for them and no service has to answer.
+ * Whether another show here has a name that fits the words as well as the id's show does, or better.
+ * "Copper Lane Season 2" with the id of Copper Lane can be of a show with just that name, if there is one here.
+ * When what is here can't be read, only words that are unsure by themselves count as another's: "latest episode of The Ninth Season"
+ * can be of a show or a season, and "Signal 1988 S01E02" of Signal 1988 or of Signal, from 1988.
  */
 async function anotherShowFits(asked, { title, tmdb_id, year }, read = readLibrary) {
   if (!asked || !title || asked.length > LONGEST) return false
-  const sure = allShorter(asked).filter((x) => x.episode && !x.unsure), its = (name) => sure.some((x) => sameName(x.title, name))
+  const readings = allShorter(asked), sure = readings.filter((x) => x.episode && !x.unsure), its = (name) => sure.some((x) => sameName(x.title, name))
   const plain = title.replace(/\s*\((?:19|20)\d\d\)\s*$/u, ""), dated = `${plain} ${year}`
-  const names = onlyEpisode(asked)
+  const unclear = onlyEpisode(asked)
     ? its(title) ? [] : sure.map((x) => x.title).filter((t) => !ONLY_A_NUMBER.test(t))
-    : year && its(plain) && !sameName(dated, title) && unspaced(asked).includes(unspaced(dated)) && !new RegExp(`[([]\\s*${year}`, "u").test(asked) ? [dated] : []
+    : year && (its(plain) || its(title)) && unspaced(asked).includes(unspaced(dated)) && !new RegExp(`[([]\\s*${year}`, "u").test(asked) ? [dated] : []
+  const longer = [asked, asked.replace(FROM_EPISODE, "").trim(), ...readings.map((x) => x.title)]
+    .filter((n) => unspaced(n).includes(unspaced(plain)) && ![title, plain, dated].some((own) => sameName(n, own)))
+  const names = [...new Set([...unclear, ...longer])]
   if (!names.length) return false
+  const other = (shows) => shows.some((c) => c.kind === "series" && c.tmdb_id !== tmdb_id && names.some((n) => sameName(n, c.title)))
   try {
     const library = await read()
+    if (other(library)) return true
     const found = await Promise.all(names.map((n) => findLibraryCandidates(n, "series", library))) // Jellyfin's too
-    if (library.notes?.length || found.some((f) => f.notes?.length)) return true
-    return [...library, ...found.flat()].some((c) => c.kind === "series" && c.tmdb_id !== tmdb_id && names.some((n) => sameName(n, c.title)))
-  } catch { return true }
+    return other(found.flat()) || (unclear.length > 0 && Boolean(library.notes?.length || found.some((f) => f.notes?.length)))
+  } catch { return unclear.length > 0 }
 }
 
 /**

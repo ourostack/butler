@@ -2913,6 +2913,27 @@ describe("media MCP: playing what is on the shelf", () => {
         await searchesFor(1, ["Signal 1988 S01E02", "Signal (1988) S01E02"])
         shows.push(show(2, "Signal 1988", 2))
         await asks("Signal 1988 S01E02", 1)
+        shows[0].title = "Signal (1988)"
+        for (const title of ["Signal 1988 S01E02", "first episode of Signal 1988"]) await asks(title, 1)
+        await searchesFor(1, ["Signal (1988) S01E02"])
+      })
+
+      it.each([
+        ["Copper Lane Season 2", ["Copper Lane Season 2", "Copper Lane Season 2 episode 3"]],
+        ["Copper Lane The Final Season", ["Copper Lane The Final Season"]],
+        ["The Last Season of Copper Lane", ["The Last Season of Copper Lane"]],
+        ["The First Season of Copper Lane", ["last episode of The First Season of Copper Lane"]],
+      ])("asks when the words are the name of %s, a longer one than the id's show has", async (name, titles) => {
+        shows = [show(1, "Copper Lane", 2)]
+        await searchesFor(1, titles)
+        shows.push(show(2, name, 2))
+        for (const title of titles) await asks(title, 1)
+        await searchesFor(2, titles)
+      })
+
+      it("asks about the id of Ninth when the words name The Ninth Season", async () => {
+        shows = [show(1, "Ninth", 2), show(2, "The Ninth Season", 2)]
+        await asks("last The Ninth Season episode", 1)
       })
 
       it.each(wordings)("does not act on a film's id for $title", async ({ title, name }) => {
