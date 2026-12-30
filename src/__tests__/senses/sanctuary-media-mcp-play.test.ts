@@ -1239,6 +1239,19 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
+      it("fills Copper Vale for Copper Vale's first season, though another show is called Copper Vales", async () => {
+        const fill = () => mod.mediaFillMissing({ series: "Copper Vale's first season", season_number: 1 })
+        for (const other of ["Copper Vales", "The Copper Vales"]) {
+          shelve("series", [["Copper Vale", 2019]])
+          alsoFound = [outside("series", 4900, other)]
+          expect(await fill()).toMatchObject({ series: "Copper Vale" })
+          alsoFound = []
+          shelve("series", [[other, 2010], ["Copper Vale", 2019]])
+          expect(await fill()).toMatchObject({ series: "Copper Vale" })
+        }
+        changed.length = 0
+      })
+
       it("starts nothing for Copper Vale's first season finale", async () => {
         shelve("series", [["Copper Vale", 2019]])
         expect(await mod.mediaFillMissing({ series: "Copper Vale's first season finale", season_number: 1 })).toMatchObject({ result: expect.stringMatching(/^(?:ambiguous|not_found)$/u) })
@@ -1355,7 +1368,7 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
-      it.each(["L.A.", "M.D.", "LA", "IT", "Redux", "Heard", "Wallis", "Turks", "St. Vincent", "Saint Vincent", "St. Pierre", "South Georgia"])("Orbit 2024 asks about Orbit 2024 %s, whose ending is no country", async (ending) => {
+      it.each(["L.A.", "M.D.", "LA", "IT", "Redux", "Heard", "Wallis", "Turks", "St. Vincent", "Saint Vincent", "St. Pierre", "South Georgia", "(MAC)", "(PER)", "(AND)", "(COM)", "(DVD)", "(BBC)", "(III)"])("Orbit 2024 asks about Orbit 2024 %s, whose ending is no country", async (ending) => {
         for (const kind of both) {
           shelve(kind, [[`Orbit 2024 ${ending}`, 2010], ["Orbit", 2015]])
           await asks(kind, "Orbit 2024", [11, 12])
@@ -1370,12 +1383,20 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it.each(["(Australia)", "(United Kingdom)", "(the Netherlands)", "Australia", "US", "(Ireland) (GB)", "(the US)", "(The USA)", "(usa)", "us", "u.s.", "(Bosnia)", "(Saint Lucia)", "(Trinidad)", "(Russian Federation)", "(Viet Nam)",
-        "(US)", "(UK)", "(AU)", "(NZ)", "(CA)", "(GBR)", "DE", "BR", "SE", "MX", "(US / UK)", "(UK & Ireland)", "(US/IT)", "(Antigua)", "(Antigua and Barbuda)", "(Cabo Verde)", "(IND)", "(NOR)", "(TUR)", "(BEL)", "(FIN)", "(PRT)"])("Road (1999-2005) asks beside one shelved with %s after it", async (country) => {
+        "(US)", "(UK)", "(AU)", "(NZ)", "(CA)", "(GBR)", "DE", "BR", "SE", "MX", "(US / UK)", "(UK & Ireland)", "(US/IT)", "(Antigua)", "(Antigua and Barbuda)", "(Cabo Verde)", "(IND)", "(NOR)", "(TUR)", "(BEL)", "(FIN)", "(PRT)", "(AUS)",
+        "(St. Vincent & the Grenadines)", "(Saint Vincent and the Grenadines)"])("Road (1999-2005) asks beside one shelved with %s after it", async (country) => {
         for (const kind of both) {
           shelve(kind, [[`Road (1999-2005) ${country}`, 2010], ["Road", 1999]])
           await asks(kind, "Road (1999-2005)", [11, 12])
           shelve(kind, [[`Road (1999-2005) ${country}`, 2010], ["Road", 2015]])
           await goesOn(kind, "Road (1999-2005)", 11)
+        }
+      })
+
+      it.each(["(MAC)", "(PER)", "(AND)", "(COM)", "(St. Pierre)", "(US & St. Vincent)"])("Road (1999-2005) asks beside one shelved with %s after it, which may be a country", async (ending) => {
+        for (const kind of both) {
+          shelve(kind, [[`Road (1999-2005) ${ending}`, 2010], ["Road", 1999]])
+          await asks(kind, "Road (1999-2005)", [11, 12])
         }
       })
 
