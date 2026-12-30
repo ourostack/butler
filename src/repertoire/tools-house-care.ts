@@ -51,7 +51,7 @@ export function digestLines(summaries: string[]): { lines: string[]; shownSummar
   const counts = new Map<string, number>()
   for (const summary of summaries) counts.set(summary, (counts.get(summary) ?? 0) + 1)
   const groups = [...counts].slice(0, DIGEST_MAX_LINES)
-  const lines = groups.map(([summary, count]) => `- ${summary}${count > 1 ? ` (x${count})` : ""}`)
+  const lines = groups.map(([summary, count]) => `- ${count > 1 ? summary.replace(/\n|$/u, (end) => ` (x${count})${end}`) : summary}`)
   const hidden = summaries.length - groups.reduce((sum, [, count]) => sum + count, 0)
   if (hidden > 0) lines.push(`and ${hidden} more (ask me for the full list)`)
   return { lines, shownSummaries: new Set(groups.map(([summary]) => summary)) }

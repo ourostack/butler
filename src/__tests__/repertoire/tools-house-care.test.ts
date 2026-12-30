@@ -160,6 +160,7 @@ describe("house_digest_send tool", () => {
   })
   it("collapses identical summaries into one counted line, caps the lines, and points to the rest", async () => {
     expect(digestLines(["a", "a", "a", "b"]).lines).toEqual(["- a (x3)", "- b"])
+    expect(digestLines(["a\n  why", "a\n  why"]).lines).toEqual(["- a (x2)\n  why"])
     const many = Array.from({ length: 24 }, (_, i) => `item ${i}`)
     const lines = digestLines(many).lines
     expect(lines).toHaveLength(DIGEST_MAX_LINES + 1)

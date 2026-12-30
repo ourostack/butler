@@ -285,7 +285,7 @@ function shelfOf(rows: Dict[], service: "sonarr" | "radarr", onShelf: ReadonlyMa
   return { words: `, and no other copy is there of ${missing.slice(0, EPISODES_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`, missing: `:${missing.join()}` }
 }
 
-function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
+function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, progress: Dict, nextProgress: Dict, ledger: Record<string, LedgerEntry>): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
@@ -333,7 +333,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
         continue
       }
       const shelf = shelfOf(rows, service, onShelf)
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`), why: shelf.words.endsWith("already there") ? "Adding it was refused because of the copy that is there, or a fault in this one. Which to keep is your choice." : "Adding it was refused, and I never throw away a finished download on my own. What to do with it is your choice." })
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`), why: shelf.words.endsWith("already there") ? "Adding it was refused because of the copy that is there, or a fault in this one. Which to keep is your choice." : service === "sonarr" && text(item.downloadId) ? "Sonarr refused it. I can try to add it by hand anyway, or leave it out: that is your choice." : `${service === "sonarr" ? "Sonarr" : "Radarr"} refused it, and I can't add it by hand. Whether to add it there yourself or drop it is your choice.` })
       continue
     }
     const id = `downloads:${service}:${firstId}`
@@ -342,7 +342,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
-      why: "I couldn't confirm that it's dead, so throwing it away needs your go-ahead.",
+      why: "I replace it myself only when it's surely dead and there's another copy to get. Throwing it away before that needs your go-ahead.",
       summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
     })
   }
@@ -418,12 +418,16 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const id = `missing:${service}:${subjectId}`
     const series = service === "sonarr"
     const days = Math.floor((nowMs - entry.oldest) / DAY_MS)
+    // Extras alone are never the owner's question. Whether he still wants the rest is a new one once it has been missing this
+    // long, so what he heard before that doesn't count as told.
+    const askFrom = entry.oldestRegular + STALE_MISSING_DAYS * DAY_MS
+    const ask = nowMs > askFrom
+    const told = ledger[id]
     findings.push({
       id, area: "missing", severity: "info", next: "fix",
       summary: series ? `${entry.name}: ${entry.count} monitored episode${entry.count === 1 ? "" : "s"} missing, the oldest aired ${days} days ago${days > STALE_MISSING_DAYS ? ". If it is no longer wanted, I can stop monitoring those episodes" : ""}` : `${entry.name}: monitored movie still missing after ${days} days`,
-      fingerprint: fingerprintOf(id, "missing"),
-      // Extras alone are never the owner's question.
-      ...(nowMs - entry.oldestRegular > STALE_MISSING_DAYS * DAY_MS ? { why: `No copy is on its way. Only you know whether you still want ${series ? "them" : "it"}.` } : {}),
+      fingerprint: !ask ? fingerprintOf(id, "missing") : told && Date.parse(told.reportedAt) > askFrom ? told.fingerprint : fingerprintOf(id, "still-wanted"),
+      ...(ask ? { why: `No copy is on its way. Only you know whether you still want ${series ? "them" : "it"}.` } : {}),
       fix: series
         ? { tool: "media_fill_missing", args: { service_id: subjectId }, note: "searches, grabs a seeded release, imports what finished" }
         : { tool: "media_search_now", args: { kind: "movie", service_id: subjectId }, note: "triggers a Radarr search" },
@@ -613,10 +617,11 @@ function okData(result: unknown): Dict | null {
 
 type HostSummary = NonNullable<HouseSweepReport["host"]>
 const START_WHY = "The sweep only looks. Starting it needs your approval."
+const DOWN_THOUGH_ALLOWED_WHY = "You already let me restart it, and it's still down. Only you can say whether it should stay off."
 const INERT_WHY = "Only you can take it away or make them active again."
 interface HostPicture { running: number; offOnPurpose: string[]; disksRead: boolean; storageRead: boolean }
 
-async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, policyStates: Record<string, Dict> | null, nowMs: number, findings: Omit<Finding, "alreadyReported">[]): Promise<{ summary: HostSummary; picture: HostPicture; problem: string | null }> {
+async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, policyStates: Record<string, Dict> | null, grants: Record<string, { expiresAt?: unknown }>, nowMs: number, findings: Omit<Finding, "alreadyReported">[]): Promise<{ summary: HostSummary; picture: HostPicture; problem: string | null }> {
   const [containersResult, storageResult, disksResult] = await Promise.all([sanctuary.listContainers(), sanctuary.getStorage(), sanctuary.getDisks()])
   const containers = okData(containersResult)
   const storage = okData(storageResult)
@@ -638,9 +643,10 @@ async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, po
     if (running) picture.running += 1
     else if (wantedOff) picture.offOnPurpose.push(name)
     const id = `containers:${name}`
-    if (wantedOn && !running) findings.push({ id, area: "containers", severity: "critical", next: "owner", summary: `${name} should be on but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`), why: START_WHY })
+    const startWhy = Date.parse(text(grants[`unraid.restart:${name}`]?.expiresAt)) > nowMs ? DOWN_THOUGH_ALLOWED_WHY : START_WHY
+    if (wantedOn && !running) findings.push({ id, area: "containers", severity: "critical", next: "owner", summary: `${name} should be on but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`), why: startWhy })
     else if (wantedOff && running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} should be off but is running`, fingerprint: fingerprintOf(id, "up"), why: "You said it should be off. Only you can say whether that changed or it should be stopped." })
-    else if (!value && container.autostart === true && !running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} starts with the server but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`), why: START_WHY })
+    else if (!value && container.autostart === true && !running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} starts with the server but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`), why: startWhy })
   }
 
   const arrayInfo = dict(storage?.array)
@@ -788,6 +794,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const fetchImpl = deps.fetch ?? fetch
   const scope: "live" | "replay" = deps.replay ? "replay" : "live"
   const findings: Omit<Finding, "alreadyReported">[] = []
+  const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
   const sources: HouseSweepReport["sources"] = { sonarr: "ok", radarr: "ok", host: "ok", policy: "ok", grants: "ok" }
   const queue: HouseSweepReport["queue"] = { sonarr: { unavailable: "not read" }, radarr: { unavailable: "not read" } }
   const unavailable = (source: keyof HouseSweepReport["sources"], reason: string): void => {
@@ -816,7 +823,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const tests = testDownloadIds(grabsPayload)
       const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)) && (subjectOf(service, item) !== null || leftBehind(item)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress)
+      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress, ledger)
       queue[service] = summary.queue
       findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
       moving.push(...summary.moving)
@@ -840,7 +847,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   if (!deps.sanctuary) unavailable("host", "the Unraid read runtime is not attached to this turn")
   else {
     try {
-      const swept = await sweepHost(deps.sanctuary, policy ? policy.desiredStates as unknown as Record<string, Dict> : null, nowMs, findings)
+      const swept = await sweepHost(deps.sanctuary, policy ? policy.desiredStates as unknown as Record<string, Dict> : null, policy?.routineActionGrants ?? {}, nowMs, findings)
       host = swept.summary
       picture = swept.picture
       if (swept.problem) unavailable("host", swept.problem)
@@ -853,7 +860,6 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   if (grantsStatus !== "ok") unavailable("grants", grantsStatus)
 
   // What the owner has already been told. A replay sweep reads and writes none of it.
-  const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
   const releases = await releasesRead
   findings.push(...newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs))
   const ordered = findings
@@ -875,8 +881,9 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
 
   const sentToday = !deps.replay && sameUtcDay(readLastDigestAt(deps.agentRoot), new Date(nowMs).toISOString())
   const fresh = ordered.filter((finding) => finding.why && !finding.alreadyReported)
-  const shown = ordered.slice(0, LIST_CAP * 3)
-  const shownIds = new Set(shown.map((finding) => finding.id))
+  // What the owner has to hear is never crowded out by what he doesn't.
+  const shownIds = new Set([...fresh, ...ordered.filter((finding) => !fresh.includes(finding))].slice(0, LIST_CAP * 3).map((finding) => finding.id))
+  const shown = ordered.filter((finding) => shownIds.has(finding.id))
   const report: HouseSweepReport = {
     checkedAt: new Date(nowMs).toISOString(),
     house: housePicture({ agentRoot: deps.agentRoot, askerFriendId: deps.askerFriendId, nowMs, queue, moving, host, picture, findings: ordered }),
