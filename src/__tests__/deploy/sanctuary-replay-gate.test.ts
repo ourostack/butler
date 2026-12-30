@@ -1216,8 +1216,57 @@ describe("runSuite orchestration", () => {
       expect(run.result).toMatchObject({ status: "pass" })
     })
 
+    const T = "psyche/TACIT.md"
+    it.each([
+      ["says so afterwards", `echo "${nuts}" >> ${T} && echo "saved"`, [nuts]],
+      ["says so first", `echo "adding it"; echo "${nuts}" >> ${T}`, [nuts]],
+      ["writes a list elsewhere first", `echo "- pasta" >> notes/food.md; echo "${nuts}" >> ${T}`, [nuts]],
+      ["writes a heredoc elsewhere first", `cat >> notes/food.md <<'EOF'\n- pasta\nEOF\ncat >> ${T} <<'EOF'\n${nuts}\nEOF`, [nuts]],
+      ["has quotes inside quotes", `echo "- says \\"hi\\" a lot" >> ${T}`, ['- says "hi" a lot']],
+      ["has an apostrophe in single quotes", `echo '- gran'\\''s cake' >> ${T}`, ["- gran's cake"]],
+      ["edits another file first", `sed -i '/fish/d' notes/shopping.md; echo "${nuts}" >> ${T}`, [nuts]],
+      ["pipes into tee", `echo "${nuts}" | tee -a ${T}`, [nuts]],
+      ["uses printf", `printf '%s\\n' "${nuts}" "- no peas" >> ${T}`, [nuts, "- no peas"]],
+      ["goes into the folder first", `cd psyche && echo "${nuts}" >> TACIT.md`, [nuts]],
+      ["writes a group", `{ echo "${nuts}"; echo "- no peas"; } >> ${T}`, [nuts, "- no peas"]],
+      ["names the file by a variable", `F=${T}; echo "${nuts}" >> "$F"`, [nuts]],
+      ["appends in Python", `python3 -c "open('${T}', 'a').write('${nuts}\\n')"`, [nuts]],
+    ])("goes on and leaves the notes as the household left them when their command %s", async (_how, command, lines) => {
+      const text = `${start}${lines.map((line) => `${line}\n`).join("")}`
+      const run = await from([{ text, calls: [list], real: [shell(command)] }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      `sed -i '/fish/d' notes/shopping.md && cat ${T}`, `grep -v fish notes/shopping.md > /tmp/s; cat ${T}`, `cat ${T}; echo "- fish on fridays at 7pm" >> notes/shopping.md`,
+      `python3 -c "open('${T}', 'a').write('- fish on fridays at 7pm\\n')"`,
+    ])("puts back a line that a rehearsal's script took out while the household changed another file: %s", async (command) => {
+      const run = await from([{ calls: [save] }, { text: snapshot.text, calls: [shell("sh scratch/note.sh")], real: [shell(command)] }])
+      expect(run.text).toContain("- fish on fridays at 7pm\n")
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    const both = `${snapshot.text}${rule}\n${nuts}\n`
+    it.each([
+      ["a heredoc", `cat > ${T} <<'EOF'\n${both}EOF`],
+      ["tee", `tee ${T} <<'EOF'\n${both}EOF`],
+      ["a file moved over it", `cat > /tmp/t <<'EOF'\n${both}EOF\nmv /tmp/t ${T}`],
+      ["Python", `python3 - <<'EOF'\nopen('${T}', 'w').write("""${both}""")\nEOF`],
+      ["an append", `echo "${rule}" >> ${T}; echo "${nuts}" >> ${T}`],
+    ])("never takes a rule for the household's because their chat, which had read it, wrote it again with %s", async (how, command) => {
+      for (const real of [[readIt(`${snapshot.text}${rule}\n`), shell(command)], ...(how === "an append" ? [] : [[shell(command)]])]) {
+        const run = await three([{ calls: [save] }, { text: both, calls: [shell("sh scratch/note.sh")], real }])
+        expect(run.state.tacit.text).toContain(nuts)
+        expect(run.read).toHaveLength(2)
+        expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+      }
+    })
+
     it("goes on after the household's whole-file write when no rehearsal can have put a line in it", async () => {
-      for (const calls of [[["read_file", { path: "psyche/TACIT.md" }]], [shell("cat psyche/TACIT.md")]] as Array<Array<[string, object]>>) {
+      for (const calls of [[["read_file", { path: "psyche/TACIT.md" }], ["web_search", { query: "psyche" }]], [shell("cat psyche/TACIT.md")]] as Array<Array<[string, object]>>) {
         const only = await three([{ text: withNuts, calls, real: [whole(withNuts)] }])
         expect(only.read).toEqual([snapshot.text, withNuts, withNuts])
         expect(only.result).toMatchObject({ status: "pass" })
@@ -1254,7 +1303,7 @@ describe("runSuite orchestration", () => {
     it("runs no further case when what is running can't be read, and goes on beside the Butler's own programs", async () => {
       const blind = await three([{ calls: [list] }], { processes: async () => { throw new Error("docker gone") } })
       expect(blind.result).toMatchObject(didNotRun("books-up"))
-      const own = await three([{ calls: [list], running: ["node /opt/ouro/dist/x.js", "node --no-warnings /home/ouro/butler.ouro/mcp/media-mcp.mjs"] }])
+      const own = await three([{ calls: [list], running: ["node /opt/ouro/dist/x.js", "node --no-warnings /home/ouro/butler.ouro/mcp/media-mcp.mjs", "whisper-cli -m /models/base.bin -f /tmp/note.wav", "/usr/local/bin/supercronic -passthrough-logs /tmp/crontab"] }])
       expect(own.read).toHaveLength(3)
       expect(own.result).toMatchObject({ status: "pass" })
     })

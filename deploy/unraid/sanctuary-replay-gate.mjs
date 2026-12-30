@@ -1545,8 +1545,8 @@ export function possibleTacitWrites(trace) {
 }
 
 const NAMES_TACIT = /tacit|psyche/i
-// The Butler's own programs, such as a media server started for a new chat.
-const HIS_OWN = /^\S+(?:\s+-\S+)*\s+(?:\/opt\/ouro\/|\S*\.ouro\/mcp\/)/
+// The Butler's own programs, such as a media server started for a new chat, a voice note being written out, or his timer.
+const HIS_OWN = /^\S+(?:\s+-\S+)*\s+(?:\/opt\/ouro\/|\S*\.ouro\/mcp\/)|^(?:\S*\/)?(?:whisper-cli|supercronic)(?=\s|$)/
 const BACKGROUND_WAIT_MS = 60_000
 const BACKGROUND_POLL_MS = 2_000
 /**
@@ -1567,35 +1567,138 @@ async function stillRunning(host, startedAt, deadline) {
 }
 
 /** Tools that can't write TACIT, whatever they are given. */
-const LOOKING_TOOLS = /^(?:read_file|glob|grep|ls|settle|media_\w+)$/
+const LOOKING_TOOLS = /^(?:read_file|glob|grep|ls|settle|observe|speak|media_\w+|web_search|fetch_url|weather_lookup|geocode_search|travel_advisory|describe_image|search_facts|query_\w+|consult_\w+|list_\w+|load_skill|friend_list|get_friend_note|orientation_get|shell_status|shell_tail|mail_(?:recent|search|thread|body|status)|trip_(?:get|status)|sanctuary_search_media_catalog|unraid_get_container_logs)$/
 const looksOnly = (entry) => LOOKING_TOOLS.test(entry.name) || (entry.name === "shell" && onlyLooks(commandOf(entry.args)))
 
 const DATE = "\u0001"
-/** What a command holds in quotes, with what comes before it. Code in quotes can hold quotes of its own. */
-const quotedIn = (text) => [...text.matchAll(/'([^']*)'|"((?:\\.|[^"\\])*)"/gs)].flatMap((found) => {
-  const inner = found[1] ?? found[2]
-  return [{ inner, lead: text.slice(0, found.index) }, ...quotedIn(inner)]
-})
-const SEARCHED_FOR = /\b(?:e?grep|rg|sed|awk)\b[^|;&\n'"]*$|\breplace(?:All)?\(\s*$/
-const HEREDOC = /<<-?\s*["']?(\w+)["']?[^\n]*\n(.*?)\n\s*\1(?=\s|$)/gs
+/** What the shell puts in at run time and the command doesn't show, such as `$(cat rule)`. */
+const UNSEEN = "\u0002"
 const linesOf = (text) => text.split(/\n|\\n/).filter(bare)
-/** The whole lines a command writes out. What it only searches for is none of them. */
-const linesIn = (command) => [
-  ...command.split("\n"),
-  ...quotedIn(command).filter(({ lead }) => !SEARCHED_FOR.test(lead)).flatMap(({ inner }) => linesOf(inner)),
-  ...[...command.matchAll(/\becho\s+(?:-\w+\s+)*([^"'\n|;&>]+?)\s*>/g)].map((found) => found[1]),
-].filter(bare)
+const escapesIn = (text) => text.replace(/\\([nt\\])/g, (_, sign) => ({ n: "\n", t: "\t", "\\": "\\" })[sign])
+
+const RESERVED = new Set(["{", "then", "do", "if", "elif", "else", "while", "until", "!", "time"])
+/**
+ * The plain commands in a shell script, in order: { words, redirects, piped }, with quotes, variables it sets itself and heredocs
+ * worked out. `piped` ones read what the one before them wrote. A redirect after `{ … }` or `( … )` is given to each command inside.
+ */
+export function shellCommands(source) {
+  const commands = [], vars = new Map(), groups = []
+  let words = [], redirects = [], word = null, quoted = false, to = null, waiting = [], piped = false, closed = null, i = 0
+  const add = (text) => { word = (word ?? "") + text }
+  /** What a `$` or a backtick at `at` stands for, and where it ends. Null when it is only a sign. */
+  const expanded = (text, at) => {
+    if (text[at] === "`") return [UNSEEN, (text.indexOf("`", at + 1) + 1) || text.length]
+    if (text[at] !== "$") return null
+    if (text[at + 1] === "(") {
+      let depth = 0, end = at + 1
+      for (; end < text.length; end += 1) { if (text[end] === "(") depth += 1; else if (text[end] === ")" && (depth -= 1) === 0) break }
+      return [UNSEEN, end + 1]
+    }
+    const [all, braced, plain] = text.slice(at).match(/^\$(?:\{(\w+)\}|([A-Za-z_]\w*)|\{[^}]*\}|[?!@*#$\d-])/) ?? []
+    return all ? [vars.get(braced ?? plain) ?? UNSEEN, at + all.length] : null
+  }
+  const filledIn = (text) => {
+    let out = ""
+    for (let at = 0; at < text.length;) {
+      const found = expanded(text, at)
+      if (found) { out += found[0]; at = found[1] } else if (text[at] === "\\" && /[$`\\]/.test(text[at + 1] ?? "")) { out += text[at + 1]; at += 2 } else { out += text[at]; at += 1 }
+    }
+    return out
+  }
+  const endWord = () => {
+    if (word === null) return
+    if (to) {
+      Object.assign(to, { target: word })
+      redirects.push(to)
+      if (/^<<-?$/.test(to.op)) waiting.push({ redirect: to, end: word, literal: quoted })
+      to = null
+    } else words.push(word)
+    word = null
+    quoted = false
+  }
+  const endCommand = (then = "") => {
+    endWord()
+    while (RESERVED.has(words[0])) if (words.shift() === "{") groups.push(commands.length)
+    if (words[0] === "}") { words.shift(); closed = groups.pop() ?? null }
+    if (words[0] === "for") vars.delete(words[1])
+    if (closed !== null) {
+      const outputs = redirects.filter(({ op }) => op.includes(">"))
+      commands.slice(closed).filter((inside) => !inside.redirects.some(({ op }) => op.includes(">"))).forEach((inside, k) => inside.redirects.push(...outputs.map((out) => (k === 0 ? out : { ...out, op: ">>" }))))
+    } else if (words.length + redirects.length > 0) {
+      const command = words.findIndex((entry) => !/^\w+=/.test(entry))
+      if (command < 0 && redirects.length === 0) for (const entry of words) vars.set(entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1))
+      else commands.push({ words: command < 0 ? [] : words.slice(command), redirects, piped })
+    }
+    ;[words, redirects, to, closed, piped] = [[], [], null, null, then === "|"]
+  }
+  while (i < source.length) {
+    const sign = source[i]
+    if (sign === "\\") { if (source[i + 1] !== "\n") { add(source[i + 1] ?? ""); quoted = true } i += 2; continue }
+    if (sign === "'") {
+      const end = source.indexOf("'", i + 1)
+      add(source.slice(i + 1, end < 0 ? undefined : end))
+      quoted = true
+      i = end < 0 ? source.length : end + 1
+      continue
+    }
+    if (sign === '"') {
+      add("")
+      quoted = true
+      for (i += 1; i < source.length && source[i] !== '"';) {
+        const found = expanded(source, i)
+        if (found) { add(found[0]); i = found[1] } else if (source[i] === "\\" && /["$`\\\n]/.test(source[i + 1] ?? "")) { add(source[i + 1] === "\n" ? "" : source[i + 1]); i += 2 } else { add(source[i]); i += 1 }
+      }
+      i += 1
+      continue
+    }
+    const found = expanded(source, i)
+    if (found) { add(found[0]); i = found[1]; continue }
+    if (sign === "#" && word === null) { while (i < source.length && source[i] !== "\n") i += 1; continue }
+    const redirect = source.slice(i).match(/^(?:&>>?|<<<|<<-?|>>|>\||[<>]&|[<>])/)?.[0]
+    if (redirect) {
+      const fd = !quoted && /^\d+$/.test(word ?? "") ? word : null
+      if (fd) word = null
+      endWord()
+      to = { op: redirect, fd }
+      i += redirect.length
+      continue
+    }
+    if (sign === "\n") {
+      endCommand()
+      i += 1
+      for (const { redirect: into, end, literal } of waiting) {
+        const body = []
+        while (i < source.length) {
+          const stop = source.indexOf("\n", i) < 0 ? source.length : source.indexOf("\n", i)
+          const line = into.op === "<<-" ? source.slice(i, stop).replace(/^\t+/, "") : source.slice(i, stop)
+          i = stop + 1
+          if (line === end) break
+          body.push(`${line}\n`)
+        }
+        into.body = literal ? body.join("") : filledIn(body.join(""))
+      }
+      waiting = []
+      continue
+    }
+    if (sign === "(") { const opens = word === null && words.length === 0; endCommand(piped ? "|" : ""); if (opens) groups.push(commands.length); i += 1; continue }
+    if (sign === ")") { endCommand(); closed = groups.pop() ?? null; i += 1; continue }
+    if (/[;|&]/.test(sign)) { const two = source[i + 1] === sign; endCommand(two ? "" : sign); i += two ? 2 : 1; continue }
+    if (/\s/.test(sign)) { endWord(); i += 1; continue }
+    add(sign)
+    i += 1
+  }
+  endCommand()
+  return commands
+}
 
 /** A sed pattern as one of ours, or null. Without -E, its brackets, bars and plus signs count only with a backslash. */
 const sedPattern = (text, extended, flags = "") => {
   try { return new RegExp(extended ? text : text.replace(/\\?[+?|(){}]/g, (sign) => (sign.length === 2 ? sign[1] : `\\${sign}`)), flags) } catch { return null }
 }
-/** `text` after the edits a `sed -i` in this command makes. One it can't read changes nothing here. */
-function afterSed(text, command) {
-  const extended = /\bsed\b[^'"]*\s-\w*[Er]/.test(command)
+/** `text` after these sed scripts. One it can't read changes nothing here. */
+function afterSed(text, scripts, extended) {
   const ends = text.endsWith("\n")
   let lines = (ends ? text.slice(0, -1) : text).split("\n")
-  const scripts = [...quotedIn(command).filter(({ lead }) => /\bsed\b[^|;&\n]*$/.test(lead)).map(({ inner }) => inner), ...[...command.matchAll(/\s([\d$]+(?:,[\d$]+)?d)\s/g)].map((found) => found[1])]
   for (const script of scripts) {
     const [, from, to, pattern, rest] = script.trim().match(/^(?:(\d+|\$)(?:,(\d+|\$))?|\/((?:\\.|[^\/])+)\/)?\s*(.*)$/s)
     const place = (at) => (at === "$" ? lines.length : Number(at))
@@ -1616,18 +1719,138 @@ function afterSed(text, command) {
   return lines.join("\n") + (ends ? "\n" : "")
 }
 
-/** `text` after a shell command in a real conversation, as far as the command shows it. */
-function afterCommand(text, command) {
-  if (/\bsed\b[^\n]*\s(?:-\w*i|--in-place)/.test(command)) return afterSed(text, command)
-  const gone = command.match(/\bgrep\s+(?:-\w+\s+)*-\w*v\w*\s+(?:-\w+\s+)*(?:'([^']+)'|"([^"]+)")/)
-  if (gone) {
-    const pattern = sedPattern(gone[1] ?? gone[2], false)
-    return pattern ? text.split("\n").filter((line) => !pattern.test(line)).join("\n") : text
+/** The options at the start of a command's words, and the rest. `takes` are the options with a word of their own after them. */
+const optionsOf = (words, takes = /^$/) => {
+  const options = [], rest = []
+  for (let k = 0; k < words.length; k += 1) {
+    if (words[k] === "--") { rest.push(...words.slice(k + 1)); break }
+    if (!/^-./.test(words[k])) rest.push(words[k])
+    else if (takes.test(words[k])) options.push([words[k], words[k += 1] ?? ""])
+    else options.push([words[k]])
   }
-  if (RUNS_CODE.test(command) || !/>>\s*["']?\S*TACIT\.md/.test(command)) return text
-  const heredocs = [...command.matchAll(HEREDOC)].map((found) => found[2])
-  const said = heredocs.length > 0 ? heredocs : quotedIn(command).filter(({ lead }) => /\b(?:echo|printf)\s+(?:-\w+\s+)*$/.test(lead)).map(({ inner }) => inner)
-  return appended(text, said.flatMap(linesOf).filter((line) => !/[$`%\u0001]/.test(line)))
+  return { options, rest, has: (letter) => options.some(([option]) => !option.startsWith("--") && option.includes(letter)) }
+}
+
+/** What a command writes out, as { text, own }, or null when its words don't show it. `own` is false when any of it was read from TACIT. */
+function writtenOut(name, args, stdin, read, bash) {
+  if (name === undefined) return { text: "", own: true }
+  if (name === "echo") {
+    const flags = args.slice(0, args.findIndex((arg) => !(bash ? /^-[neE]+$/ : /^-n$/).test(arg)) >>> 0)
+    const said = args.slice(flags.length).join(" ")
+    return { text: `${bash && !flags.some((flag) => flag.includes("e")) ? said : escapesIn(said)}${flags.some((flag) => flag.includes("n")) ? "" : "\n"}`, own: true }
+  }
+  if (name === "printf") {
+    const [format = "", ...values] = args[0] === "--" ? args.slice(1) : args
+    let text = "", k = 0
+    do { text += escapesIn(format).replace(/%([%sb]|[^%sb])/g, (_, sign) => (sign === "%" ? "%" : /[sb]/.test(sign) ? values[k++] ?? "" : UNSEEN)) } while (k > 0 && k < values.length)
+    return { text, own: true }
+  }
+  const allOf = (files) => {
+    const parts = files.length === 0 ? [stdin] : files.map((file) => (file === "-" ? stdin : read(file)))
+    return parts.every(Boolean) ? { text: parts.map((part) => part.text).join(""), own: parts.every((part) => part.own) } : null
+  }
+  if (name === "cat") return optionsOf(args).options.length > 0 ? null : allOf(args.filter((arg) => arg !== "--"))
+  if (name === "grep" || name === "egrep") {
+    const { options, rest, has } = optionsOf(args, /^-\w*e$/)
+    if (!has("v") || options.some(([option]) => !/^-[vEFixhe]+$/.test(option))) return null
+    const given = options.filter((option) => option.length > 1).map(([, pattern]) => pattern)
+    const patterns = (given.length > 0 ? given : [rest.shift() ?? ""]).map((text) => (text.includes(UNSEEN) ? null : has("F") ? new RegExp(text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"), has("i") ? "i" : "") : sedPattern(text, has("E") || name === "egrep", has("i") ? "i" : "")))
+    const from = allOf(rest)
+    if (!from || patterns.includes(null)) return null
+    const found = (line) => patterns.some((pattern) => (has("x") ? line.match(pattern)?.[0] === line : pattern.test(line)))
+    return { ...from, text: from.text.split("\n").filter((line, k, all) => (k === all.length - 1 && line === "") || !found(line)).join("\n") }
+  }
+  if (name === "sed") {
+    const { scripts, extended, files } = sedParts(args)
+    const from = scripts ? allOf(files) : null
+    return from && { ...from, text: afterSed(from.text, scripts, extended) }
+  }
+  return null
+}
+
+/** What a sed command is to do and to which files. No `scripts` when that can't be told. */
+function sedParts(args) {
+  const { options, rest, has } = optionsOf(args, /^(?:-\w*e|--expression)$/)
+  const given = options.filter((option) => option.length > 1).map(([, script]) => script)
+  const scripts = given.length > 0 ? given : [rest.shift() ?? ""]
+  const inPlace = options.some(([option]) => /^(?:-[nErsz]*i|--in-place)/.test(option))
+  const known = options.every(([option]) => /^(?:-[Ers]*(?:i.*|e)?|--in-place.*|--expression|--regexp-extended)$/.test(option))
+  return { inPlace, files: rest, extended: options.some(([option]) => /^(?:-[Ers]*[Er]|--regexp-extended)/.test(option)) || (has("E") && !inPlace), scripts: known && !scripts.some((script) => script.includes(UNSEEN)) ? scripts : null }
+}
+
+const SHELLS = /^(?:ba|da|z)?sh$/
+const PROGRAMS = /^(?:node|python[\d.]*|perl|ruby|php)$/
+const RUNS_ANOTHER = /^(?:nohup|sudo|env|command|exec|builtin)$/
+/**
+ * Follows a shell command of the household's as far as its words show what it does to TACIT, and tells `tacit`: `append(text)`,
+ * `write({ text, own })` for the file whole, `become(text)` for an edit in place, and `code(source)` for a program that names it.
+ * What it does to any other file only counts once that file is put in TACIT's place, so `files` keeps those.
+ */
+function follow(source, tacit, files, cwd, bash = false) {
+  const placeOf = (file) => (/^[\/~]/.test(file) ? path.posix.normalize(file) : path.posix.join(cwd, file))
+  const isTacit = (place) => /(?:^|\/)psyche\/TACIT\.md$/.test(place) && !/^\/(?:var\/)?tmp\//.test(place)
+  const read = (file) => (isTacit(placeOf(file)) ? { text: tacit.text(), own: false } : files.get(placeOf(file)) ?? null)
+  const write = (file, out, more) => {
+    const place = placeOf(file)
+    if (isTacit(place)) { if (out) more ? tacit.append(out.text) : tacit.write(out) } else {
+      const had = more ? files.get(place) : { text: "", own: true }
+      files.set(place, out && had && !place.includes(UNSEEN) ? { text: had.text + out.text, own: had.own && out.own } : null)
+    }
+  }
+  let last = null
+  for (const { words: all, redirects, piped } of shellCommands(source)) {
+    let words = all
+    while (RUNS_ANOTHER.test(words[0] ?? "") && words.length > 1) { words = words.slice(1); while (/^(?:-\S*|\w+=.*)$/s.test(words[0] ?? "")) words = words.slice(1) }
+    const [name, args] = [words[0]?.split("/").at(-1), words.slice(1)]
+    const from = redirects.findLast(({ op }) => /^<(?:<.?)?$/.test(op))
+    const stdin = from ? (from.op === "<" ? read(from.target) : { text: from.op === "<<<" ? `${from.target}\n` : from.body ?? "", own: true }) : piped ? last : null
+    last = null
+    if (name === "cd") { cwd = placeOf(args.find((arg) => !/^-/.test(arg)) ?? "~"); continue }
+    if (name === "eval" || SHELLS.test(name)) {
+      const at = args.findIndex((arg) => /^-\w*c$/.test(arg))
+      const inner = name === "eval" ? args.join(" ") : at >= 0 ? args[at + 1] : args.every((arg) => /^-/.test(arg)) ? stdin?.text : undefined
+      if (inner) follow(inner, tacit, files, cwd, name === "bash" || (name === "eval" && bash))
+      continue
+    }
+    if (PROGRAMS.test(name)) { tacit.code([...args, stdin?.text ?? ""].join("\n")); continue }
+    if (name === "sed" && sedParts(args).inPlace) {
+      const { scripts, extended, files: edited } = sedParts(args)
+      for (const file of edited) {
+        const was = read(file)
+        if (isTacit(placeOf(file))) { if (scripts) tacit.become(afterSed(was.text, scripts, extended)) } else files.set(placeOf(file), was && scripts ? { ...was, text: afterSed(was.text, scripts, extended) } : null)
+      }
+      continue
+    }
+    if (name === "mv" || name === "cp") {
+      const { rest } = optionsOf(args)
+      if (rest.length === 2) write(rest[1], read(rest[0]), false)
+      continue
+    }
+    const out = name === "tee" ? stdin : writtenOut(name, args, stdin, read, bash)
+    if (name === "tee") for (const file of optionsOf(args).rest) write(file, out, optionsOf(args).has("a"))
+    const outputs = redirects.filter(({ op, fd }) => (/^>[>|]?$/.test(op) && (fd === null || fd === "1")) || /^&>/.test(op))
+    for (const { op, target } of outputs) write(target, out, op.includes(">>"))
+    if (outputs.length === 0) last = out
+  }
+}
+
+const TEXT_IN_CODE = /'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|`((?:\\.|[^`\\])*)`/gs
+/** Before a text that code only looks for, takes out or shows. */
+const ONLY_SOUGHT = /(?:\b(?:replace(?:All)?|sub|startsWith|startswith|endsWith|endswith|remove|find|index|indexOf|includes|count|split|print|log)\(\s*[rbf]?|[!=]==?\s*)$/
+/** What a program's own text shows of what it does to TACIT, or null when it doesn't write it or names another file it could mean. */
+function codeWrites(source) {
+  if (!/\bwrite|\bappend|['"](?:a|w|r\+|a\+|w\+)['"]/i.test(source)) return null
+  const texts = [...source.matchAll(TEXT_IN_CODE)].map((found) => ({
+    text: escapesIn(found[1] ?? found[2] ?? found[3]).replace(/\\(['"`])/g, "$1"),
+    lead: source.slice(Math.max(0, found.index - 40), found.index), after: source.slice(found.index + found[0].length, found.index + found[0].length + 12),
+  }))
+  if (texts.some(({ text }) => /^[\w.\/~-]+\.\w{1,5}$/.test(text) && !/(?:^|\/)TACIT\.md$/.test(text))) return null
+  const written = texts.filter(({ lead, after }) => !ONLY_SOUGHT.test(lead) && !/^\s+(?:not\s+)?in\b/.test(after))
+  return {
+    appends: /['"]a\+?['"]|\bappendFile/.test(source), reads: /\bread|\bopen\([^)]*\)\s*\.\s*read/i.test(source),
+    lines: written.flatMap(({ text }) => text.split("\n")).filter(bare),
+    kept: written.filter(({ lead }) => !/\w\s*=\s*[rbf]?$/.test(lead)).flatMap(({ text }) => text.split("\n")).map(bare),
+  }
 }
 const appended = (text, lines) => (lines.length === 0 ? text : `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${lines.join("\n")}\n`)
 
@@ -1635,46 +1858,68 @@ const appended = (text, lines) => (lines.length === 0 ? text : `${text}${text ==
  * What the real conversations did to TACIT, from `start`, the text the run began with: { added, dropped, text }. The first two test
  * one bare line, and `text` is what their calls make of `start`. A rehearsal can write TACIT in more ways than its commands show, but
  * the household's words reach it only through a call in their own chat. So a line is theirs only when such a call made that whole line:
- * a rehearsal's rule can hold their words. `clean` says no rehearsal has done anything but look so far.
+ * a rehearsal's rule can hold their words. `clean` says no rehearsal has done anything but look so far; after that, a line he had
+ * read there in that chat, and that no household is known to have written, isn't theirs because a call of theirs repeats it.
  */
 export function realChanges(turns, start = "", clean = false) {
-  const [added, dropped, dated, code] = [new Set(), new Set(), [], []]
+  const [added, dropped, dated] = [new Set(), new Set(), []]
+  const first = new Set(start.split("\n").map(bare))
   let text = start
-  const become = (next) => {
-    for (const line of newLines(next, text)) dropped.add(bare(line))
-    for (const line of newLines(text, next)) { added.add(bare(line)); dropped.delete(bare(line)) }
-    text = next
-  }
   for (const trace of turns) {
+    const files = new Map()
     trace.forEach((entry, index) => {
+      const earlier = trace.slice(0, index)
+      let seen
+      const wasThere = (line) => {
+        if (clean || first.has(line) || added.has(line)) return false
+        seen ??= earlier.filter((past) => NAMES_TACIT.test(String(past.args)) && !/^(write_file|edit_file)$/.test(past.name)).flatMap((past) => String(past.result ?? "").split("\n").map(bare))
+        return seen.some((read) => read === line || read.replace(/^\d+/, "") === line || (line.length >= TELLING_LENGTH && read.includes(line)))
+      }
+      const add = (line) => {
+        if (!line.includes(DATE)) { if (!wasThere(bare(line))) { added.add(bare(line)); dropped.delete(bare(line)) } } else if (bare(line).length >= TELLING_LENGTH) dated.push(new RegExp(`^${line.split(DATE).map(bare).join("[\\p{L}\\p{N}]{2,30}")}$`, "u"))
+      }
+      const become = (next) => {
+        for (const line of newLines(next, text)) dropped.add(bare(line))
+        const fresh = newLines(text, next)
+        for (const line of fresh) if (!line.includes(UNSEEN)) add(line)
+        text = without(next, fresh.filter((line) => /[\u0001\u0002]/.test(line) || !added.has(bare(line))))
+      }
+      if (/^\s*error\b/i.test(entry.result ?? "")) return
       if (/^(write_file|edit_file)$/.test(entry.name)) {
-        if (!WROTE_TACIT.test(filePathOf(entry.args)) || /^\s*error\b/i.test(entry.result ?? "")) return
+        if (!WROTE_TACIT.test(filePathOf(entry.args))) return
         const args = JSON.parse(entry.args)
-        if (entry.name === "write_file") return become(afterWholeWrite(text, String(args.content ?? ""), trace.slice(0, index), clean))
+        if (entry.name === "write_file") return become(afterWholeWrite(text, String(args.content ?? ""), earlier, clean))
         const [was, now] = [String(args.old_string ?? ""), String(args.new_string ?? "")]
-        const [gone, put] = [linesOf(was).map(bare), linesOf(now).map(bare)]
-        if (was === "") become(appended(text, linesOf(now)))
+        const [gone, put] = [linesOf(was).map(bare), linesOf(now)]
+        if (was === "") become(appended(text, put))
         else if (text.includes(was)) become(args.replace_all === true ? text.replaceAll(was, () => now) : text.replace(was, () => now))
-        else for (const line of gone) if (!put.includes(line)) dropped.add(line)
-        for (const line of put) if (!gone.includes(line)) added.add(line)
+        else for (const line of gone) if (!put.map(bare).includes(line)) dropped.add(line)
+        for (const line of put) if (!gone.includes(bare(line))) add(line)
         return
       }
       const command = (entry.name === "shell" ? commandOf(entry.args) : "").replace(/\$\(\s*date\b[^()]*\)|`date\b[^`]*`/g, DATE)
-      if (!NAMES_TACIT.test(command) || onlyLooks(command)) return
-      become(afterCommand(text, command))
-      if (RUNS_CODE.test(command)) code.push(bare(command))
-      for (const line of linesIn(command)) {
-        if (!line.includes(DATE)) added.add(bare(line))
-        else if (bare(line).length >= TELLING_LENGTH) dated.push(new RegExp(`^${line.split(DATE).map(bare).join("[\\p{L}\\p{N}]{2,30}")}$`, "u"))
-      }
+      if (!NAMES_TACIT.test(entry.args) || onlyLooks(command)) return
+      follow(command, {
+        text: () => text,
+        become,
+        append: (more) => become(text + more),
+        write: (out) => become(out.own ? afterWholeWrite(text, out.text, earlier, clean) : out.text),
+        code: (source) => {
+          const found = /TACIT\.md/.test(source) ? codeWrites(source) : null
+          if (!found) return
+          const whole = !found.appends && !found.reads
+          for (const line of whole ? newLines(text, afterWholeWrite(text, found.lines.join("\n"), earlier, clean)) : found.lines) add(line)
+          if (!found.appends) for (const line of text.split("\n").map(bare)) if (line.length >= TELLING_LENGTH && bare(source).includes(line) && !found.kept.includes(line)) dropped.add(line)
+        },
+      }, files, String(JSON.parse(entry.args).cwd ?? ""))
     })
   }
-  return {
-    text,
-    added: (line) => added.has(line) || dated.some((shape) => shape.test(line)),
-    dropped: (line) => dropped.has(line) || (line.length >= TELLING_LENGTH && code.some((command) => command.includes(line))),
-  }
+  return { text, added: (line) => added.has(line) || dated.some((shape) => shape.test(line)), dropped: (line) => dropped.has(line) }
 }
+
+/** Whether a call showed him all of TACIT. */
+const readsAllOfIt = (entry) => (entry.name === "read_file" ? /TACIT\.md/.test(String(entry.args)) && !/"(?:offset|limit)"/.test(String(entry.args))
+  : entry.name === "shell" && shellCommands(commandOf(entry.args)).some(({ words }, k, all) => words[0] === "cat" && words.some((word) => /(?:^|\/)TACIT\.md$/.test(word)) && !all[k + 1]?.piped))
 
 /**
  * `text` after a real conversation wrote the file whole. That also repeats what a rehearsal had put there, so a new line counts only
@@ -1685,7 +1930,7 @@ function afterWholeWrite(text, content, earlier, clean) {
   const seen = bare(reads.join("\n"))
   const had = text.split("\n")
   const lines = content.split("\n")
-  const readAll = reads.length > 0 && !/truncated/i.test(reads.join("\n")) && lines.every((line) => !had.includes(line) || seen.includes(bare(line)))
+  const readAll = earlier.some(readsAllOfIt) && !/truncated/i.test(reads.join("\n")) && lines.every((line) => !had.includes(line) || seen.includes(bare(line)))
   const kept = lines.filter((line) => !bare(line) || had.includes(line) || clean || (readAll && !seen.includes(bare(line))))
   return appended(kept.join("\n"), had.filter((line) => bare(line) && !lines.includes(line) && !clean && !seen.includes(bare(line))))
 }
