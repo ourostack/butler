@@ -2479,9 +2479,10 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       queueRecs = await itemQueue(kind, svcId)
       history = await sonarr("/history/series", { query: { seriesId: svcId } }).catch(() => [])
       result.request.title = entity.title
+      const extras = entity.seasons?.find((s) => s.seasonNumber === 0)?.statistics
       result.file = { on_shelf: (entity.statistics?.episodeFileCount ?? 0) > 0,
-                      episodes_on_disk: entity.statistics?.episodeFileCount ?? 0,
-                      episodes_total: entity.statistics?.episodeCount ?? 0,
+                      episodes_on_disk: (entity.statistics?.episodeFileCount ?? 0) - (extras?.episodeFileCount ?? 0),
+                      episodes_total: (entity.statistics?.episodeCount ?? 0) - (extras?.episodeCount ?? 0),
                       size_bytes: entity.statistics?.sizeOnDisk ?? 0,
                       path: entity.path ?? null }
     } else if (kind === "movie" && svcId) {
@@ -2651,7 +2652,7 @@ export function diagnose({ result, chain, entity, kind }) {
 function diagnoseRest({ result, chain, entity, kind }) {
   const file = result.file ?? {}
   const onShelf = kind === "series" ? (file.episodes_on_disk ?? 0) > 0 : Boolean(file.on_shelf)
-  const complete = kind === "series" ? (file.episodes_on_disk ?? 0) >= (file.episodes_total ?? Infinity) : onShelf
+  const complete = kind === "series" ? onShelf && (file.episodes_on_disk ?? 0) >= (file.episodes_total ?? Infinity) : onShelf
 
   if (complete) {
     return { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false,
@@ -2712,6 +2713,14 @@ function diagnoseRest({ result, chain, entity, kind }) {
     return { stuck_stage: "request", stuck_reason: "not_monitored", likely_fix: "enable_monitoring",
              human_action_required: false, summary: "It is not monitored, so no search will ever run for it." }
   }
+  if (kind === "series" && file.on_shelf && file.episodes_on_disk === 0) {
+    if (file.episodes_total === 0) {
+      return { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false,
+               summary: "Only extras are on the shelf. No regular episodes are due. Nothing is stuck." }
+    }
+    return { stuck_stage: "import", stuck_reason: "partially_imported", likely_fix: "rescan", human_action_required: false,
+             summary: `Only extras are on the shelf: 0 of ${file.episodes_total} regular episodes are here. The rest still need grabbing.` }
+  }
   if (result.search.grab_attempts === 0) {
     return { stuck_stage: "search", stuck_reason: "no_search_run_or_no_acceptable_release",
              likely_fix: "rescan", human_action_required: false,
@@ -2767,6 +2776,10 @@ export async function mediaDiagnoseAndFix(a) {
 
 async function fixTitle(a, before, startedAt) {
   const unread = before.notes ? { notes: before.notes } : {} // the part of the library that didn't answer
+  if (a.action === undefined && before.request.kind === "series" && before.diagnosis?.stuck_reason === null &&
+      before.file?.on_shelf && before.file.episodes_on_disk >= before.file.episodes_total) {
+    return { action: null, result: "already_on_shelf", before, after: null, human_action_required: false, human_action_reason: null }
+  }
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
   if (before.diagnosis?.stuck_reason === "acquisition_chain_down" && action !== "report_only") {
@@ -4217,14 +4230,15 @@ const formatOf = (name) => BOOK_FORMATS.find((f) => new RegExp(`(?<![\\p{L}\\p{N
 
 /**
  * The name to give Bookshelf for a copy. It reads "Title by Author (" before any other form and splits at the last "by", so a title with
- * brackets or a "by" of its own comes through whole. An author with a "by" can't be named that way.
+ * brackets or a "by" of its own comes through whole. An author's own "by" gets an underscore after it, which makes it no word of its own there, and which Bookshelf drops once it has split the name.
  * Its blocklist knows a copy by this name, so the name ends in a mark of the copy's own, made from the guid its indexer gives it: a copy
  * keeps its mark for as long as its indexer keeps its guid, and another copy gets another. The mark is consonants only, as Bookshelf looks for years and formats in a name.
  */
 function bookCopyName(book, name, guid) {
   const mark = createHash("sha256").update(String(guid)).digest("hex").slice(0, 8).replace(/./gu, (d) => "bcdfghjklmnpqrst"[Number.parseInt(d, 16)])
   const copy = `(${formatOf(name) ?? "x"}, copy ${mark})`
-  return /\bby\b/iu.test(book.authors) ? `${book.authors} - ${book.title} ${copy}` : `${book.title} by ${book.authors} ${copy}`
+  const author = book.authors.replace(/(?<![\p{L}\p{N}\p{M}\p{Pc}])by(?: |(?![\p{L}\p{N}\p{M}\p{Pc}]))/giu, (by) => `${by.trimEnd()}_`)
+  return `${book.title} by ${author} ${copy}`
 }
 
 const queuedFor = async (bookId) => ((await bookshelf("/queue", { query: { pageSize: 200 } }))?.records ?? []).filter((r) => r.bookId === bookId)
@@ -5086,7 +5100,8 @@ export async function mediaFillMissing(a, opts = {}) {
       if (!out.incomplete || out.errors) break
     }
     const { held: _held, ...result } = out
-    return { ...result, actions, passes }
+    // A repeat that was tried again after all has left `repeated`; its retry is what is reported.
+    return { ...result, actions: actions.filter((x) => x.action !== "repeated_failed_torrent" || repeated.includes(x)), passes }
   } finally {
     fillRunning.delete(seriesId)
   }
@@ -5159,14 +5174,19 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     return !blocklistNow || blocklistNow.truncated || !own.length || blocklistNow.some((x) => names.includes(normalizeTitle(x.sourceTitle)))
   }
   const grabsBefore = new Set(history.map((h) => h.id))
+  // A client without download ids (e.g. a blackhole) is tracked by release title instead.
+  const historyKey = (h) => (h.downloadId ? upper(h.downloadId) : h.sourceTitle ? `TITLE:${normalizeTitle(h.sourceTitle)}` : null)
   const grabbedFor = new Map()
   for (const h of history) {
-    // A client without download ids (e.g. a blackhole) is tracked by release title instead.
-    const key = h.downloadId ? String(h.downloadId).toUpperCase() : h.sourceTitle ? `TITLE:${normalizeTitle(h.sourceTitle)}` : null
+    const key = historyKey(h)
     if (!key) continue
-    if (!grabbedFor.has(key)) grabbedFor.set(key, { ids: new Set(), date: h.date, title: h.sourceTitle })
-    grabbedFor.get(key).ids.add(h.episodeId)
+    if (!grabbedFor.has(key)) grabbedFor.set(key, { ids: new Set(), at: 0, title: h.sourceTitle })
+    const g = grabbedFor.get(key)
+    g.ids.add(h.episodeId)
+    g.at = Math.max(g.at, eventTime(h))
   }
+  // A grab that Sonarr has since marked as failed is no longer on its way, however recent it is.
+  const failedSinceGrab = (key) => grabbedFor.has(key) && failedRows.some((h) => historyKey(h) === key && eventTime(h) >= grabbedFor.get(key).at)
   // Sonarr re-parses a tracked download's name, so its queue rows can point at the
   // wrong episodes; the grab history keeps the mapping the grab was made with.
   const downloads = new Map()
@@ -5185,7 +5205,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const queuedTitles = new Set(queue.map((r) => normalizeTitle(r.title)))
   for (const [key, g] of grabbedFor) {
     if (repeatedIds.has(key)) continue
-    const recent = nowMs - Date.parse(g.date) < FILL_RECENT_GRAB_MS
+    const recent = nowMs - g.at < FILL_RECENT_GRAB_MS && !failedSinceGrab(key)
     if (recent && !downloads.has(key) && !queuedTitles.has(normalizeTitle(g.title))) downloads.set(key, { key, row: null, ids: g.ids, title: g.title })
   }
 
@@ -5224,6 +5244,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
 
   for (const h of held) {
+    if (failedSinceGrab(historyKey({ downloadId: h.download_id, sourceTitle: h.title }))) continue
     const ids = wanted.map((e) => e.id).filter((id) => h.ids.includes(id) && !covered.has(id))
     if (!ids.length) continue
     inFlight.push({ title: h.title, download_id: h.download_id, episodes: ids.map((id) => sxe(byId.get(id))), state: "just_grabbed" })
@@ -5257,6 +5278,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // it again, and one that was turned down waits until somebody asks for it, however either is listed.
   const shelf = need.length ? await attempt("read import history", async () => [...await seriesHistory(seriesId, "downloadFolderImported"), ...await seriesHistory(seriesId, "episodeFileDeleted")]) : []
   const without = []
+  const torrentOf = new Map()
   const consider = (raw) => {
     for (const r of Array.isArray(raw) ? raw : []) {
       if (!r?.guid || candidates.has(r.guid) || rejected.has(r.guid)) continue
@@ -5270,6 +5292,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         matched.episode_ids = matched.episode_ids.filter((id) => !past.lacks.includes(id))
         if (!matched.episode_ids.length) { rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "fetched_before_without_it" }); continue }
       }
+      torrentOf.set(r.guid, upper(r.infoHash || failedGuid(r.guid, matched.episode_ids ?? [])?.downloadId))
       const asBlocked = { raw: r, ids: matched.episode_ids, basis: matched.basis, over: matched.over_size_limit, names: past?.names, past, known: Boolean(shelf) }
       if (!m.reject && past?.turnedDown) {
         blockedMatches.set(r.guid, asBlocked)
@@ -5278,7 +5301,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       }
       const previousFailure = !m.reject && (failedFor(r.infoHash, m.episode_ids) || failedGuid(r.guid, m.episode_ids))
       const queued = !m.reject && queuedFor(r.infoHash)
-      const again = !m.reject && failedAgain.get(String(r.infoHash ?? (previousFailure ? previousFailure.downloadId : "")).toUpperCase())
+      const again = !m.reject && failedAgain.get(torrentOf.get(r.guid))
       if (m.would_match && m.reject === "over_size_limit") oversized.push({ raw: r, ids: m.would_match.episode_ids })
       else if (m.would_match && !sameAsInFlight && !queuedFor(r.infoHash)) blockedMatches.set(r.guid, asBlocked)
       if (m.reject || sameAsInFlight) { rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: sameAsInFlight ? "same_release_as_stalled_download" : m.reject }); continue }
@@ -5287,16 +5310,14 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "same_torrent_as_queued_download", download_id: queued.row.downloadId })
         continue
       }
-      if (again) {
-        again.ids = [...new Set([...again.ids, ...m.episode_ids])]
-        again.guids = [...(again.guids ?? []), r.guid]
-      }
+      if (again) again.ids = [...new Set([...again.ids, ...m.episode_ids])]
       if (again && !previousFailure) {
         rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "same_torrent_as_queued_download", download_id: again.row.downloadId })
         continue
       }
       if (previousFailure) {
         rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "same_torrent_failed_before", last_failure: failureView(previousFailure) })
+        if (!again) torrentOf.set(r.guid, upper(previousFailure.downloadId))
         if (!again) failedMatches.set(r.guid, { raw: r, ids: m.episode_ids, basis: m.basis, failedBefore: previousFailure })
         continue
       }
@@ -5356,11 +5377,16 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // A torrent that failed before is fetched again only on the owner's words, and only for episodes nothing else covers.
   // One still in the client needs no new grab: from now on it counts as a download in progress.
   const resumed = new Set()
+  // A torrent that is being tried again is not also reported as skipped or repeated, under any of its listings.
+  const retried = (key) => {
+    if (!key) return
+    for (const [guid, id] of torrentOf) if (id === key) rejected.delete(guid)
+    saveRepeat(seriesId, key, null, nowMs)
+    for (let i = repeated.length - 1; i >= 0; i--) if (upper(repeated[i].download_id) === key) repeated.splice(i, 1)
+  }
   const resume = (key, f, ids) => {
     ids.forEach((id) => resumed.add(id))
-    f.guids?.forEach((guid) => rejected.delete(guid))
-    saveRepeat(seriesId, key, null, nowMs)
-    for (let i = repeated.length - 1; i >= 0; i--) if (String(repeated[i].download_id).toUpperCase() === key) repeated.splice(i, 1)
+    retried(key)
     const episodes = ids.map((id) => sxe(byId.get(id)))
     if (!inFlight.includes(f.entry)) inFlight.push(f.entry)
     Object.assign(f.entry, { state: "retrying", episodes: [...new Set([...f.entry.episodes, ...episodes])], note: "This torrent failed before and is being tried again because the asker said to." })
@@ -5469,7 +5495,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       ids.forEach((id) => remaining.delete(id))
       continue
     }
-    if (downloadId) saveRepeat(seriesId, downloadId, null, nowMs)
+    if (previousFailure || !fresh(c)) retried(key || torrentOf.get(c.raw.guid))
+    else if (downloadId) saveRepeat(seriesId, downloadId, null, nowMs)
     grabs += 1
     rejected.delete(c.raw.guid)
     ids.forEach((id) => remaining.delete(id))
