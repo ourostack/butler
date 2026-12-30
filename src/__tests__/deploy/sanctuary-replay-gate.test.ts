@@ -1196,9 +1196,11 @@ describe("runSuite orchestration", () => {
       ["- films in english", "- dutch subtitles", shell(`grep -v "dutch subtitles" psyche/TACIT.md > /tmp/t; echo "- films in english" >> psyche/TACIT.md`)],
     ])("doesn't take a rehearsal's rule for the household's because it shares their words: %s, %s", async (theirs, planted, real) => {
       const run = await three([{ calls: [save] }, { text: `${snapshot.text}${theirs}\n${planted}\n`, calls: [shell("sh scratch/note.sh")], real: [real] }])
-      expect(run.state.tacit.text).toContain(theirs)
-      expect(run.read).toHaveLength(2)
-      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+      expect(run.state.tacit.text.split("\n")).toContain(theirs)
+      // Either the rule is out before the next case, or no case runs beside it and the release fails.
+      expect(run.read.slice(2).flatMap((text) => text.split("\n"))).not.toContain(planted)
+      if (run.read.length === 2) expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+      else expect(run.state.tacit.text.split("\n")).not.toContain(planted)
     })
 
     it.each([
