@@ -2253,6 +2253,24 @@ function withPassed(near, passed) {
 
 const once = (fn) => { let made; return () => (made ??= fn()) }
 
+async function crossLibraryNumber(a, request, { library, titled, language, readOnce }) {
+  if (!a.tmdb_id || a.kind || (request && isRequest(a.request_id, request.id))) return null
+  const tracked = (await library()).filter((c) => c.tmdb_id === a.tmdb_id)
+  if (tracked.length !== 1) return null
+  const otherKind = tracked[0].kind === "series" ? "movie" : "series"
+  const notes = [], other = (await libraryMatches({ tmdb_id: a.tmdb_id, kind: otherKind }, { library, titled, notes })).filter((c) => c.in_jellyfin && !c.service_id)
+  if (!other.length) return null
+  const both = [tracked[0], ...other]
+  const fitting = both.filter((c) => !namesOther(a.title, c.title, c.kind, c.year))
+  if (fitting.length === 1) return mediaRequestStatus({ ...a, kind: fitting[0].kind }, { language, readOnce })
+  const silent = outages.getStore().first
+  if (silent) notes.unshift(`requests_unavailable: Jellyseerr couldn't be asked (${silent.message}); request status is unknown.`)
+  return { found: false, reason: "which_title", library_matches: both,
+    note: `This number is both ${both.map((c) => `the ${c.kind === "series" ? "show" : "film"} ${c.title}`).join(" and ")}. Ask which they mean, then call again with the tmdb_id and ${a.title || a.names_episode ? 'kind "movie" and no title for the film, or kind "series" and the same title for the show' : 'kind "movie" for the film, or kind "series" for the show'}.`,
+    ...(notes.length ? { notes: [...new Set(notes)] } : {}),
+    diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: "Pick the one they mean from library_matches.", human_action_required: false } }
+}
+
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
 export const mediaRequestStatus = (a, how = {}) => noticing(() => requestStatus(a, how).catch((e) => {
   throw Object.assign(e, { request_unread: outages.getStore().failed.has("request") }) // which question failed, for playing
@@ -2273,6 +2291,8 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     failed = silent = e
     return null
   })
+  const crossLibrary = requestedOnly ? null : await crossLibraryNumber(a, request, { library, titled, language, readOnce })
+  if (crossLibrary) return crossLibrary
   const notes = []
   // Another question may have failed, but what Jellyseerr said about the very titles this answer is about settles them.
   let heard = false
@@ -3497,6 +3517,7 @@ export async function clearFakeReleases(kind, rows) {
     try {
       await arrFor(kind)(`/queue/${r.id}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: false } })
       cleared.push({ title: r.title ?? null, reason })
+      noteTurnedDown({ kind, caller: "fake release check" }, "media_queue", [r])
     } catch (error) {
       stuck.add(key)
       failed.push({ queue_id: r.id ?? null, title: r.title ?? null, reason, error: String(error?.message ?? error).slice(0, 200) })
@@ -3782,9 +3803,10 @@ export async function mediaBlocklistStalled(a) {
       else failed.push({ queue_id: row.id, error: e.message })
     }
   }
+  const noted = goAhead && removed.length ? noteTurnedDown(a, "media_blocklist_stalled", targets.filter((r) => removed.includes(r.id)), { go_ahead: goAhead }) : {}
   const early = a.research === false ? null : await notOutYet(a.kind, serviceId)
   const command = a.research === false || early ? null : await runSearch(a.kind, serviceId)
-  return { result: failed.length ? "partly_removed" : "removed", removed, ...(failed.length ? { failed } : {}), ...(kept.length ? { kept } : {}), ...(goAhead ? { removed_on_go_ahead: goAhead } : {}), command, ...(early ? { not_out_yet: early } : {}),
+  return { ...noted, result: failed.length ? "partly_removed" : "removed", removed, ...(failed.length ? { failed } : {}), ...(kept.length ? { kept } : {}), ...(goAhead ? { removed_on_go_ahead: goAhead } : {}), command, ...(early ? { not_out_yet: early } : {}),
            summary: `Removed and blocklisted ${removed.length} download${removed.length === 1 ? "" : "s"}; monitoring is unchanged. ${command ? "A new search started: check media_queue in a few minutes for the new grab, or none if no release is left." : early ? `No new search was started. ${early.message}` : "No new search was started (research false)."}`,
            queue: queueReport(await itemQueue(a.kind, serviceId), a.kind) }
 }
@@ -4896,7 +4918,7 @@ function observeProgress(downloadId, row, nowMs) {
 const importDone = (row) => (row.sizeleft ?? 0) === 0 || row.status === "completed"
 const importNeeded = (row) => importDone(row) && ["importPending", "importBlocked", "importFailed"].includes(row.trackedDownloadState)
 
-// The owner's open choices per series: { "<seriesId>": [{ at, blocklist_ids, seeders, episode_ids }] }, best seeded first.
+// The owner's open choices per series: { "<seriesId>": [{ at, blocklist_ids, seeders, fetched, episode_ids }] }, best seeded first.
 // A pass replaces what it looked at and leaves other seasons' choices alone.
 // Ids and counts only. house_sweep reads each title back from Sonarr, so nothing written here reaches the owner as text.
 const choicesPath = () => join(dirname(progressPath()), "blocklisted-choices.json")
@@ -4918,9 +4940,56 @@ function saveChoices(seriesId, choices, scope, nowMs) {
   }
 }
 
+async function seriesHistory(seriesId, eventType) {
+  const list = await sonarr("/history/series", { query: { seriesId, eventType } })
+  return (Array.isArray(list) ? list : []).filter((h) => (h.eventType ?? "grabbed") === eventType)
+}
+
+// What came of a copy the times it was fetched for these episodes: how often that was, how many it brought, which it turned
+// out to lack, whether it stands turned down, and the names it went by. A torrent is known by its hash when the listing carries one,
+// since two can share a name; otherwise by name. `shelf` is every import and every file deleted.
+const upper = (id) => String(id ?? "").toUpperCase()
+const eventTime = (h) => Date.parse(h.date ?? "") || 0
+const latest = (rows) => Math.max(0, ...rows.map(eventTime))
+// Sonarr writes one grab as a row for each episode, moments apart.
+const ONE_GRAB_MS = 60_000
+function pastOf(raw, ids, grabs, shelf, refused) {
+  const hash = upper(raw.infoHash)
+  const sameName = (h) => normalizeTitle(h.sourceTitle) === normalizeTitle(raw.title)
+  const same = (h) => (hash && /^[0-9A-F]{40}$/.test(upper(h.downloadId)) ? upper(h.downloadId) === hash : sameName(h) || (raw.guid && h.data?.guid === raw.guid))
+  // Once history shows which torrent a listing is, its grabs under other names count too.
+  const torrents = new Set(grabs.filter((h) => h.downloadId && same(h)).map((h) => upper(h.downloadId)))
+  const mine = grabs.filter((h) => torrents.has(upper(h.downloadId)))
+  const times = (id) => mine.filter((h) => h.episodeId === id).length
+  const isImport = (h) => h.eventType === "downloadFolderImported"
+  const broughtBy = (g) => shelf.filter((h) => isImport(h) && upper(h.downloadId) === upper(g.downloadId))
+  const brought = new Set(mine.flatMap(broughtBy).map((h) => h.episodeId))
+  // With no event before then, a file deleted later was already there.
+  const hadFile = (id, at) => {
+    const events = shelf.filter((h) => h.episodeId === id).sort((x, y) => eventTime(x) - eventTime(y))
+    const before = events.findLast((h) => eventTime(h) <= at)
+    return before ? isImport(before) : events.length > 0 && !isImport(events[0])
+  }
+  // A fetch shows that the copy lacks an episode when it was for that episode, others were imported from it and that one
+  // wasn't. One that died shows nothing, and neither does an episode that had a file: Sonarr leaves out a file no better.
+  const cameWithout = (g) => {
+    const next = Math.min(...mine.filter((h) => upper(h.downloadId) === upper(g.downloadId) && eventTime(h) > eventTime(g) + ONE_GRAB_MS).map(eventTime))
+    const own = broughtBy(g).filter((h) => eventTime(h) >= eventTime(g) && eventTime(h) < next)
+    return own.length > 0 && !hadFile(g.episodeId, latest(own))
+  }
+  const lacks = ids.filter((id) => !brought.has(id) && mine.some((g) => g.episodeId === id && cameWithout(g)))
+  return {
+    fetched: Math.max(0, ...ids.filter((id) => !lacks.includes(id)).map(times)), brought: brought.size, lacks,
+    // The blocklist gives a copy's name and no hash, so a refusal counts for every torrent of that name.
+    turnedDown: refused(hash) || grabs.some((h) => h.downloadId && (same(h) || sameName(h)) && refused(h.downloadId)),
+    names: new Set([raw.title, ...mine.map((h) => h.sourceTitle)].filter(Boolean).map(normalizeTitle)),
+  }
+}
+
 // Torrents a fill grabbed and then recognised as ones that failed before: { "<seriesId>": { "<DOWNLOAD ID>": { at, grab } } }.
 // They stay in the client, so without this the next fill would take one for a download in progress. `grab` is the newest
-// history id of the fill's own grab: a later grab of the same torrent is somebody's choice, and ends the mark.
+// history id of the fill's own grab: a later grab of the same torrent is somebody's choice, and ends the mark. `fills` has that
+// id for each such grab, so none of them is taken for somebody's choice.
 const REPEATS_FORGET_MS = 90 * 24 * 3_600_000
 const repeatsPath = () => join(dirname(progressPath()), "repeated-torrents.json")
 function readRepeats() {
@@ -4932,7 +5001,8 @@ function saveRepeat(seriesId, downloadId, grab, nowMs) {
     const key = String(downloadId).toUpperCase()
     if (grab === null && !all[seriesId]?.[key]) return
     const mine = Object.fromEntries(Object.entries(all[seriesId] ?? {}).filter(([k, v]) => k !== key && nowMs - v.at <= REPEATS_FORGET_MS))
-    all[seriesId] = grab === null ? mine : { ...mine, [key]: { at: nowMs, grab } }
+    const before = all[seriesId]?.[key]
+    all[seriesId] = grab === null ? mine : { ...mine, [key]: { at: nowMs, grab, fills: [...(before?.fills ?? (before ? [before.grab] : [])), grab] } }
     mkdirSync(dirname(repeatsPath()), { recursive: true, mode: 0o700 })
     const tmp = `${repeatsPath()}.tmp-${process.pid}`
     writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 })
@@ -5043,30 +5113,51 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const wanted = missing.filter((e) => e.monitored)
   const have = scope.filter((e) => e.hasFile)
   const code = (e) => ({ episode_id: e.id, code: sxe(e), title: e.title ?? null, air_date: e.airDate ?? null })
+  // Season 0 holds extras: interviews, shorts, behind the scenes. They are looked for only when somebody asks for them.
+  const extras = season === null ? episodes.filter((e) => e.seasonNumber === 0 && e.monitored && !e.hasFile && aired(e)).length : 0
   const base = { series_id: seriesId, series: seriesTitle, season_number: season, checked_at: new Date(nowMs).toISOString(),
                  on_shelf: { count: have.length, of: scope.filter(aired).length },
-                 ...(missing.length > wanted.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}) }
+                 ...(missing.length > wanted.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}),
+                 ...(extras ? { extras_missing: extras } : {}) }
   if (!wanted.length) {
     saveChoices(seriesId, [], scope, nowMs)
     return { ...base, goal_met: true, in_flight: [], not_found: [], actions: [],
-             summary: `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
-             next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them." : "Goal met: nothing is left to get." }
+             summary: extras ? `No regular episode that is monitored is missing: ${have.length} of ${base.on_shelf.of} aired are on the shelf. ${extras === 1 ? "One extra is" : `${extras} extras are`} missing.`
+               : `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
+             next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them."
+               : extras ? "Goal met: only extras are left, and they stay monitored. If somebody wants them, season_number 0 looks for them." : "Goal met: nothing is left to get." }
   }
 
   const actions = []
   const byId = new Map(wanted.map((e) => [e.id, e]))
   const queue = await itemQueue("series", seriesId)
-  const [grabRows, failedRows] = await Promise.all([
-    sonarr("/history/series", { query: { seriesId, eventType: "grabbed" } }),
-    sonarr("/history/series", { query: { seriesId, eventType: "downloadFailed" } }),
+  const [history, failedRows] = await Promise.all([
+    seriesHistory(seriesId, "grabbed"),
+    seriesHistory(seriesId, "downloadFailed"),
   ])
-  const history = (Array.isArray(grabRows) ? grabRows : []).filter((h) => !h.eventType || h.eventType === "grabbed")
-  const failed = (Array.isArray(failedRows) ? failedRows : []).filter((h) => h.eventType === "downloadFailed" && h.downloadId)
+  const failed = failedRows.filter((h) => h.downloadId)
     .sort((x, y) => (Date.parse(y.date) || 0) - (Date.parse(x.date) || 0))
   const failedFor = (id, ids) => id && failed.find((h) => String(h.downloadId).toUpperCase() === String(id).toUpperCase() && ids.includes(h.episodeId))
   const failureView = (h) => ({ date: h.date ?? null, title: h.sourceTitle ?? null, reason: h.data?.message ?? null })
   const repeatedIds = new Set([...Object.entries(readRepeats()[seriesId] ?? {})
     .filter(([key, v]) => !history.some((h) => h.id > v.grab && String(h.downloadId ?? "").toUpperCase() === key)).map(([key]) => key), ...repeated.map((r) => String(r.download_id).toUpperCase())])
+  // A refusal holds until somebody picks that download again. Sonarr fetching it by itself doesn't end it, and neither does a
+  // fill that only recognised it once it was grabbed. Taking the copy off the blocklist in Sonarr ends it too.
+  const turnedDown = turnedDownDownloads()
+  const blocklistNow = turnedDown.size ? await attempt("read blocklist", () => itemBlocklist("series", seriesId)) : undefined
+  const repeats = readRepeats()[seriesId] ?? {}
+  const byFill = (h) => {
+    const mark = repeats[upper(h.downloadId)]
+    const own = mark ? mark.fills ?? [mark.grab] : []
+    return history.some((g) => own.includes(g.id) && Math.abs(eventTime(g) - eventTime(h)) <= ONE_GRAB_MS)
+  }
+  const picked = (h) => (h.data?.releaseSource ?? "InteractiveSearch") === "InteractiveSearch" && !byFill(h)
+  const refused = (id) => {
+    const own = history.filter((h) => upper(h.downloadId) === upper(id))
+    if ((turnedDown.get(upper(id)) ?? 0) <= latest(own.filter(picked))) return false
+    const names = own.map((h) => normalizeTitle(h.sourceTitle))
+    return !blocklistNow || blocklistNow.truncated || !own.length || blocklistNow.some((x) => names.includes(normalizeTitle(x.sourceTitle)))
+  }
   const grabsBefore = new Set(history.map((h) => h.id))
   const grabbedFor = new Map()
   for (const h of history) {
@@ -5162,17 +5253,34 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const failedGuid = (guid, ids) => failed.find((f) => ids.includes(f.episodeId) && history.some((h) =>
     h.data?.guid === guid && h.episodeId === f.episodeId && h.downloadId
     && String(h.downloadId).toUpperCase() === String(f.downloadId).toUpperCase()))
+  // What each copy brought when it was fetched before. A copy that came without an episode is neither offered nor fetched for
+  // it again, and one that was turned down waits until somebody asks for it, however either is listed.
+  const shelf = need.length ? await attempt("read import history", async () => [...await seriesHistory(seriesId, "downloadFolderImported"), ...await seriesHistory(seriesId, "episodeFileDeleted")]) : []
+  const without = []
   const consider = (raw) => {
     for (const r of Array.isArray(raw) ? raw : []) {
       if (!r?.guid || candidates.has(r.guid) || rejected.has(r.guid)) continue
       if (repeated.some((x) => x.guid === r.guid) || queuedRepeats.has(r.guid)) continue
       const m = matchReleaseToEpisodes(r, { seriesId, seriesTitle, seriesYear, wanted: need, have, episodes, limits })
       const sameAsInFlight = inFlightTitles.has(normalizeTitle(r.title))
+      const matched = m.would_match ?? m
+      const past = matched.episode_ids && !sameAsInFlight && !queuedFor(r.infoHash) ? pastOf(r, matched.episode_ids, history, shelf ?? [], refused) : undefined
+      if (past?.lacks.length) {
+        if (!without.some((x) => normalizeTitle(x.title) === normalizeTitle(r.title))) without.push({ title: r.title ?? null, brought: past.brought, ids: past.lacks })
+        matched.episode_ids = matched.episode_ids.filter((id) => !past.lacks.includes(id))
+        if (!matched.episode_ids.length) { rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "fetched_before_without_it" }); continue }
+      }
+      const asBlocked = { raw: r, ids: matched.episode_ids, basis: matched.basis, over: matched.over_size_limit, names: past?.names, past, known: Boolean(shelf) }
+      if (!m.reject && past?.turnedDown) {
+        blockedMatches.set(r.guid, asBlocked)
+        rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "turned_down_before" })
+        continue
+      }
       const previousFailure = !m.reject && (failedFor(r.infoHash, m.episode_ids) || failedGuid(r.guid, m.episode_ids))
       const queued = !m.reject && queuedFor(r.infoHash)
       const again = !m.reject && failedAgain.get(String(r.infoHash ?? (previousFailure ? previousFailure.downloadId : "")).toUpperCase())
       if (m.would_match && m.reject === "over_size_limit") oversized.push({ raw: r, ids: m.would_match.episode_ids })
-      else if (m.would_match && !sameAsInFlight) blockedMatches.set(r.guid, { raw: r, ids: m.would_match.episode_ids, basis: m.would_match.basis, over: m.would_match.over_size_limit })
+      else if (m.would_match && !sameAsInFlight && !queuedFor(r.infoHash)) blockedMatches.set(r.guid, asBlocked)
       if (m.reject || sameAsInFlight) { rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: sameAsInFlight ? "same_release_as_stalled_download" : m.reject }); continue }
       if (queued) {
         noteAlsoHeld(queued, m.episode_ids)
@@ -5229,13 +5337,17 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // grabbed (an unseeded one then waits for peers and is kept); without, it is reported.
   const covers = (id) => [...candidates.values()].some((c) => c.ids.includes(id))
   const blockedOnly = [...blockedMatches.values()].filter((b) => b.ids.some((id) => !covers(id)))
+  // A yes to one copy is no yes to another that was turned down: that one is taken back only when it is named by its ids.
+  const named = new Set(Array.isArray(a.retry_ids) ? a.retry_ids.map(Number) : [])
+  const retryFailed = ownerRetry && !named.size
+  const mayTakeBack = (b, ids) => (named.size ? ids.some((id) => named.has(id)) : !b.past.turnedDown)
   const blockedLeft = new Map()
   if (blockedOnly.length) {
-    const entries = (await attempt("read blocklist", () => itemBlocklist("series", seriesId))) ?? []
+    const entries = blocklistNow ?? (await attempt("read blocklist", () => itemBlocklist("series", seriesId))) ?? []
     for (const b of blockedOnly) {
-      const ids = entries.filter((x) => normalizeTitle(x.sourceTitle) === normalizeTitle(b.raw.title)).map((x) => x.id)
+      const ids = entries.filter((x) => b.names.has(normalizeTitle(x.sourceTitle))).map((x) => x.id)
       blockedLeft.set(b.raw.guid, { b, blocklist_ids: ids })
-      if (ownerRetry && ids.length) {
+      if (ownerRetry && ids.length && b.known && mayTakeBack(b, ids)) {
         cacheRelease(`series:${b.raw.guid}`, { ...releaseRow("series", b.raw), ...(b.over ? { over_size_limit: true } : {}), service_id: seriesId, season_number: null, quality_raw: b.raw.quality ?? null, languages_raw: b.raw.languages ?? null })
         candidates.set(b.raw.guid, { ...b, blocklistIds: ids })
       }
@@ -5254,14 +5366,15 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     Object.assign(f.entry, { state: "retrying", episodes: [...new Set([...f.entry.episodes, ...episodes])], note: "This torrent failed before and is being tried again because the asker said to." })
     actions.push({ action: "retrying_failed_torrent", title: f.entry.title, download_id: f.entry.download_id, episodes, ...(f.failure ? { failed_before: failureView(f.failure) } : {}) })
   }
-  if (ownerRetry) {
+  if (retryFailed) {
     for (const [key, f] of failedAgain) {
+      if (refused(key)) continue
       const ids = f.ids.filter((id) => !covered.has(id) && answered.has(id) && !covers(id))
       if (ids.length) resume(key, f, ids)
     }
   }
   const failedOnly = [...failedMatches].filter(([, f]) => f.ids.some((id) => !resumed.has(id) && !covers(id)))
-  if (ownerRetry) {
+  if (retryFailed) {
     for (const [guid, f] of failedOnly) {
       cacheRelease(`series:${guid}`, { ...releaseRow("series", f.raw), service_id: seriesId, season_number: null, quality_raw: f.raw.quality ?? null, languages_raw: f.raw.languages ?? null })
       const ids = f.ids.filter((id) => answered.has(id))
@@ -5330,7 +5443,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const previousFailure = failedFor(downloadId, ids) || c.failedBefore
     // A listing can turn out to be the failed torrent only once grabbed. With the owner's words that is the retry, for the episodes no fresh copy is left for.
     const retryIds = !(previousFailure || again) || !fresh(c) ? ids
-      : ownerRetry ? ids.filter((id) => !ranked.slice(rank + 1).some((o) => fresh(o) && o.ids.includes(id))) : []
+      : ownerRetry && !refused(downloadId) ? ids.filter((id) => !ranked.slice(rank + 1).some((o) => fresh(o) && o.ids.includes(id))) : []
     const queued = queuedFor(downloadId) ?? (previousFailure || retryIds.length ? undefined : again)
     if (queued) {
       queuedRepeats.add(c.raw.guid)
@@ -5373,6 +5486,11 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       s.replaced = true
       actions.push({ action: "blocklisted_stalled", title: s.title, percent: s.percent, stall: s.stall })
     }
+  }
+  // For an episode that was just fetched, a blocklisted copy is no longer the only one.
+  for (const [guid, { b }] of blockedLeft) {
+    b.ids = b.ids.filter((id) => remaining.has(id))
+    if (!b.ids.length) blockedLeft.delete(guid)
   }
   for (const s of stalled.filter((x) => !x.replaced)) {
     const alsoGrabbed = s.ids.every((id) => !remaining.has(id))
@@ -5417,19 +5535,22 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const blockedReport = []
   for (const { b, blocklist_ids } of blockedLeft.values()) {
     if (blockedReport.some((x) => normalizeTitle(x.title) === normalizeTitle(b.raw.title))) continue
-    blockedReport.push({ title: b.raw.title ?? null, seeders: b.raw.seeders ?? null, ...(b.over ? { over_size_limit: `${sizeGb(b.raw.size)} GB` } : {}), episodes: b.ids.map((id) => sxe(byId.get(id))), blocklist_ids })
+    blockedReport.push({ title: b.raw.title ?? null, seeders: b.raw.seeders ?? null, ...(b.over ? { over_size_limit: `${sizeGb(b.raw.size)} GB` } : {}), episodes: b.ids.map((id) => sxe(byId.get(id))), blocklist_ids,
+                         ...(b.past.fetched ? { fetched_before: b.past.fetched } : {}), ...(b.past.turnedDown ? { turned_down: true } : {}) })
   }
   // Seeded copies he may take only with the owner's yes. The next house_sweep reads them and puts each in the digest.
   const openIds = new Set(open.map((e) => e.id))
-  const choices = [...blockedLeft.values()].filter(({ b, blocklist_ids }) => (b.raw.seeders ?? 0) > 0 && blocklist_ids.length && b.ids.some((id) => openIds.has(id)))
+  // One that was turned down waits until somebody asks for it, and one whose history can't be read waits for the next look.
+  const choices = [...blockedLeft.values()].filter(({ b, blocklist_ids }) => (b.raw.seeders ?? 0) > 0 && b.known && !b.past.turnedDown && blocklist_ids.length && b.ids.some((id) => openIds.has(id)))
     .sort((x, y) => y.b.raw.seeders - x.b.raw.seeders)
-    .map(({ b, blocklist_ids }) => ({ blocklist_ids, seeders: b.raw.seeders, episode_ids: b.ids.filter((id) => openIds.has(id)) }))
+    .map(({ b, blocklist_ids }) => ({ blocklist_ids, seeders: b.raw.seeders, fetched: b.past.fetched, episode_ids: b.ids.filter((id) => openIds.has(id)) }))
   saveChoices(seriesId, choices, scope, nowMs)
   const blockedCodes = new Set(blockedReport.flatMap((x) => x.episodes))
   // Episodes with no copy left but ones over the size limit, smallest first.
   const tooBig = oversized.map(({ raw, ids }) => ({ title: raw.title ?? null, size_gb: sizeGb(raw.size), seeders: raw.seeders ?? null,
     episodes: notFound.filter((e) => ids.includes(e.episode_id) && !blockedCodes.has(e.code)).map((e) => e.code) }))
     .filter((x) => x.episodes.length).sort((x, y) => x.size_gb - y.size_gb)
+  const cannotHold = without.map(({ title, brought, ids }) => ({ title, episodes_it_brought: brought, episodes: notFound.filter((e) => ids.includes(e.episode_id)).map((e) => e.code) })).filter((x) => x.episodes.length)
   const tooBigCodes = [...new Set(tooBig.flatMap((x) => x.episodes))]
   const nowhere = notFound.filter((e) => !blockedCodes.has(e.code) && !tooBigCodes.includes(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0
@@ -5451,7 +5572,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     timing.length ? `${timing.length} download(s) look stalled and a seeded copy exists (${timing.map((s) => `${s.title} at ${s.percent}%`).join("; ")}); the 30-minute measure has started.` : "",
     nowhere.length ? `No usable release found for ${nowhere.map((e) => e.code).join(", ")}.` : "",
     tooBig.length ? `Every copy that would do for ${tooBigCodes.join(", ")} is over the size limit; the smallest is ${tooBig[0].title} at ${tooBig[0].size_gb} GB. Taking one anyway is the asker's choice: media_release_search, then media_release_grab.` : "",
-    blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders${x.over_size_limit ? `, ${x.over_size_limit}, over the size limit` : ""}) for ${x.episodes.join(", ")}`).join("; ")}.${choices.length ? " Whether to try a seeded one again is the owner's choice; house_sweep now lists it as a finding." : ""}` : "",
+    blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders${x.over_size_limit ? `, ${x.over_size_limit}, over the size limit` : ""}${x.turned_down ? ", turned down before" : ""}) for ${x.episodes.join(", ")}`).join("; ")}.${choices.length ? " Whether to try a seeded one again is the owner's choice; house_sweep now lists it as a finding." : ""}` : "",
+    ...cannotHold.map((x) => `${x.title} was fetched before and didn't bring ${x.episodes.join(", ")}, so it isn't tried for ${x.episodes.length === 1 ? "it" : "them"} again.`),
     deferred.size || unsearched.length ? `${deferred.size + unsearched.length} episode(s) not handled yet in this pass.` : "",
     errors.length ? `${errors.length} step(s) failed: ${errors.map((x) => x.step).join("; ")}.` : "",
   ].filter(Boolean).join(" ")
@@ -5466,15 +5588,21 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       : unseeded.length
         ? "Everything findable is requested; the unseeded grab waits for peers and may not finish. An await_condition watch can bring this back to media_fill_missing later."
         : "Work is in progress: everything findable is requested and downloading. Calling media_fill_missing later imports and confirms it."
+  // One left alone because the yes wasn't for it is no failure.
+  const notTaken = [...blockedLeft.values()].some(({ b, blocklist_ids }) => !b.known || mayTakeBack(b, blocklist_ids))
   const blockedHint = !blockedReport.length ? ""
-    : ownerRetry ? " The owner's retry could not take the blocklisted release back (see errors and blocklisted_matches)."
+    : ownerRetry ? !notTaken ? "" : " The owner's retry could not take the blocklisted release back (see errors and blocklisted_matches)."
+    : blockedReport.every((x) => x.turned_down) ? ""
     : " The only matching release is on the blocklist; media_fill_missing with retry_blocklisted set to the asker's own words takes it off and grabs it."
-  const failedHint = !ownerRetry && [...failedOnly.map(([, f]) => f), ...failedAgain.values()].some((f) => f.ids.some((id) => openIds.has(id)))
+  const turnedDownHint = blockedReport.some((x) => x.turned_down) ? " A copy marked turned_down is taken back only when the asker means that very copy: call media_fill_missing with retry_blocklisted set to their words and retry_ids set to its blocklist_ids." : ""
+  const strayIds = named.size && !grabs && !held.length && ![...lifted].some((id) => named.has(id)) && ![...blockedLeft.values()].some(({ blocklist_ids }) => blocklist_ids.some((id) => named.has(id)))
+    ? ` No copy listed now has the id ${[...named].join(" or ")} from retry_ids, so none was fetched for it; a call without retry_blocklisted gives the current ones.` : ""
+  const failedHint = !ownerRetry && [...failedOnly.map(([, f]) => f), ...[...failedAgain].filter(([key]) => !refused(key)).map(([, f]) => f)].some((f) => f.ids.some((id) => openIds.has(id)))
     ? " The only copy left is a torrent that failed before; media_fill_missing with retry_blocklisted set to the asker's own words fetches it again." : ""
   // The answer comes before the lists: a long series lists hundreds of unmonitored episodes.
-  return { summary, next_step: nextStep + blockedHint + failedHint, ...base, goal_met: false, in_flight: inFlight, not_found: notFound, actions,
+  return { summary, next_step: nextStep + blockedHint + turnedDownHint + strayIds + failedHint, ...base, goal_met: false, in_flight: inFlight, not_found: notFound, actions,
            ...(deferred.size ? { deferred: need.filter((e) => deferred.has(e.id)).map(code) } : {}), ...(unsearched.length ? { unsearched: unsearched.map(code) } : {}),
-           searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
+           searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(cannotHold.length ? { copies_without_them: cannotHold } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
            ...(errors.length ? { errors } : {}), ...(incomplete ? { incomplete: true } : {}), held: passHeld }
 }
 
@@ -5520,6 +5648,23 @@ function auditChange(a, tool, entry) {
     appendFileSync(path, `${JSON.stringify(line)}\n`)
     return note
   } catch (e) { return { ...note, audit_error: `${e.code ?? e.message}` } }
+}
+const auditLines = () => {
+  let text = ""
+  try { text = readFileSync(auditPath(), "utf8") } catch { /* no record */ }
+  return text.split("\n").flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } })
+}
+// Sonarr's record of a download removed on somebody's word, or cleared as a fake, looks like that of one that died, so it is
+// noted here: the daily sweep never asks whether to try such a copy again.
+const noteTurnedDown = (a, tool, rows, entry = {}) => auditChange(a, tool, { action: "turned_down", download_ids: rows.map((r) => r.downloadId).filter(Boolean), ...entry })
+// When each download was last turned down: removed or cleared as above, or its file rejected off the shelf.
+function turnedDownDownloads() {
+  const when = new Map()
+  for (const l of auditLines()) {
+    const ids = l?.action === "turned_down" ? l.download_ids : l?.action === "reject_file" && l.result !== "not_rejected" ? l.files?.map((f) => f.grab?.download_id) : []
+    for (const id of ids ?? []) if (id) when.set(upper(id), Math.max(when.get(upper(id)) ?? 0, Date.parse(l.at) || 0))
+  }
+  return when
 }
 const titlesUsing = async (kind, profileId) => (await arrFor(kind)(kind === "series" ? "/series" : "/movie")).filter((t) => t.qualityProfileId === profileId).length
 const OWNER_WORDS_REQUIRED = { result: "owner_words_required", message: "Pass owner_words with the owner's own words asking for this change (a verbatim quote), or leave dry_run true. Nothing was changed." }
@@ -5582,9 +5727,7 @@ async function readSizeLimit(kind, resolution) {
 }
 
 function limitAudit(kind) {
-  let text = ""
-  try { text = readFileSync(process.env.SANCTUARY_MEDIA_AUDIT ?? BUNDLE_PATHS.qualityAudit, "utf8") } catch { /* no record */ }
-  return text.split("\n").flatMap((l) => { try { return [JSON.parse(l)] } catch { return [] } }).filter((l) => l.action === "set_size_limit" && l.kind === kind)
+  return auditLines().filter((l) => l.action === "set_size_limit" && l.kind === kind)
 }
 
 // Through 0.2.0-alpha.64 a limit also lowered Sonarr's sizes per minute, which turned down normal copies of short episodes.
@@ -6943,8 +7086,9 @@ const TOOL_LIST = [
     inputSchema: { type: "object", properties: {
       series: { type: "string", description: "Series title as the owner said it." },
       service_id: { type: "number", description: "Sonarr series id, when known." },
-      season_number: { type: "number", description: "Limit to one season. Omit for the whole series (specials excluded)." },
-      retry_blocklisted: { type: "string", description: "The asker's words asking for the episodes whose only matching release is on the blocklist (reported in blocklisted_matches). Takes those releases off the blocklist and grabs them. Also fetches again a torrent that failed before (same_torrent_failed_before in rejected_releases) when no other copy is left." },
+      season_number: { type: "number", description: "Limit to one season. Omit for the whole series without its extras, which are season 0." },
+      retry_blocklisted: { type: "string", description: "The asker's words asking for the episodes whose only matching release is on the blocklist (reported in blocklisted_matches). Takes those releases off the blocklist and grabs them, except one marked turned_down. Also fetches again a torrent that failed before (same_torrent_failed_before in rejected_releases) when no other copy is left." },
+      retry_ids: { type: "array", items: { type: "number" }, description: "With retry_blocklisted: the blocklist_ids of the copies the asker means, from blocklisted_matches of a call without retry_blocklisted. Only those are fetched again. Needed when they said yes to one copy or episode and more than one is listed, and for a copy marked turned_down." },
     } },
   },
   {
