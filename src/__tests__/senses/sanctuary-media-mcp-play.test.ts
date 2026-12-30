@@ -693,6 +693,33 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await play({ tmdb_id: 1001 })).toMatchObject(there)
   })
 
+  describe("regular episodes and extras", () => {
+    it.each([
+      { regularFiles: 3, extraFiles: 0, summary: "On the shelf and complete. Nothing is stuck." },
+      { regularFiles: 3, extraFiles: 1, summary: "On the shelf and complete. Nothing is stuck." },
+      { regularFiles: 2, extraFiles: 1, summary: "Partly here: 2 of 3 episodes. The rest still need grabbing." },
+    ])("reports $regularFiles regular episodes on the shelf with $extraFiles extras", async ({ regularFiles, extraFiles, summary }) => {
+      shows = [show(1, "Paper Lantern", regularFiles + extraFiles, {
+        statistics: { episodeFileCount: regularFiles + extraFiles, episodeCount: 5, sizeOnDisk: 400 },
+        seasons: [
+          { seasonNumber: 0, statistics: { episodeFileCount: extraFiles, episodeCount: 2 } },
+          { seasonNumber: 1, statistics: { episodeFileCount: regularFiles, episodeCount: 3 } },
+        ],
+      })]
+      const fetchBefore = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => new URL(url).pathname === "/api/v3/history/series"
+        ? json([{ eventType: "grabbed", sourceTitle: "Paper Lantern" }])
+        : fetchBefore(url, init))
+
+      const expected = { episodes_on_disk: regularFiles, episodes_total: 3 }
+      const status = await mod.mediaRequestStatus({ title: "paper lantern" })
+      expect(status).toMatchObject({ file: expected, diagnosis: { summary: expect.stringContaining(summary) } })
+      expect(await mod.mediaDiagnoseAndFix({ title: "paper lantern", action: "report_only" })).toMatchObject({ result: "reported", before: { file: expected, diagnosis: { summary } } })
+      expect(await play({ title: "paper lantern" })).toMatchObject({ playable: true, ...expected, diagnosis: { summary: expect.stringContaining(summary) } })
+      expect(changed).toEqual([])
+    })
+  })
+
   it("a film or show only Jellyfin has plays, and he says its language wasn't checked", async () => {
     onJellyfin = [inJellyfin("j1", "Movie", "Glass Orchard", 55), inJellyfin("j2", "Series", "Salt Road", undefined, 4)]
     const film = { playable: true, kind: "movie", title: "Glass Orchard", tmdb_id: 55, path: "/media/Glass Orchard", size_bytes: 500, starts_in: { not_known: expect.stringContaining("read from Jellyfin and not Radarr") } }
