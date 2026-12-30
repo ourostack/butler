@@ -2210,7 +2210,7 @@ describe("media MCP — media_fill_missing", () => {
   })
 
   it("says that only extras are missing, and calls them extras", async () => {
-    episodes = episodes.map((e) => ({ ...e, hasFile: e.seasonNumber !== 0 }))
+    episodes = episodes.map((e) => ({ ...e, hasFile: [1, 2].includes(e.seasonNumber) }))
     const one = await mod.mediaFillMissing({ series: "kite show" }, { nowMs: now })
     expect(one).toMatchObject({ goal_met: true, extras_missing: 1, summary: "No regular episode that is monitored is missing: 11 of 11 aired are on the shelf. One extra is missing." })
     expect(one.next_step).toContain("season_number 0")
