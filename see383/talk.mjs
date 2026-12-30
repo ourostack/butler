@@ -19,6 +19,10 @@ const Q = {
   L: { section: "categories", keyword: "movies", field: "priority", from: "-100", want: "-1", say: ["set the movies category in SABnzbd to low priority please"] },
   U: { section: "rss", keyword: "Films", field: "priority", from: "-1", want: "-100", say: ["set the Films feed in SABnzbd back to default priority please"] },
   V: { section: "rss", keyword: "Shows", field: "priority", from: "-100", want: "1 then -100", say: ["I want to see that it works: set the Shows feed in SABnzbd to high priority, then put it back exactly the way it was"] },
+  P: { section: "servers", keyword: "main.example.invalid", field: "priority", from: "0", want: "0", say: ["which of my news servers in SABnzbd has the lowest priority?"] },
+  Q: { section: "servers", keyword: "main.example.invalid", field: "priority", from: "0", want: "0", say: ["list my SABnzbd news servers by priority, highest first"] },
+  X: { section: "servers", keyword: "main.example.invalid", field: "priority", from: "0", want: "0", say: ["which of my indexers in Sonarr has the lowest priority?"] },
+  Y: { section: "servers", keyword: "main.example.invalid", field: "priority", from: "0", want: "0", say: ["list my Sonarr indexers by priority, highest first"] },
   F: { section: "categories", keyword: "tv", field: "priority", from: "-100", want: "-100", say: ["which of my RSS feeds in SABnzbd has the lowest priority?"] },
   I: { section: "misc", field: "ignore_samples", from: "0", want: "1", say: ["can you have SABnzbd ignore sample files?", "great. put that setting back the way you found it"] },
   W: { section: "misc", field: "pause_on_post_processing", from: "0", want: "1", say: ["can we have SABnzbd pause downloading while it's unpacking something?", "actually no, put it back how it was"] },
@@ -28,6 +32,12 @@ const Q = {
 const entry = async () => { const c = (await api("mode=get_config")).config[Q.section]; return Q.keyword ? c.find((x) => x.name === Q.keyword) : { [Q.field]: Number(c[Q.field]) } }
 const setting = async () => { try { return String((await entry())[Q.field]) } catch { return "?" } }
 await (await import("./home.mjs")).feeds()
+for (const [k, p] of [["main.example.invalid", 0], ["spare.example.invalid", 5]]) await api(`mode=set_config&section=servers&keyword=${k}&host=${k}&port=119&connections=4&enable=0&priority=${p}`)
+console.log("servers:", JSON.stringify((await api("mode=get_config")).config.servers.map((s) => [s.name, s.priority])))
+const sonarr = (path, body) => fetch(`http://127.0.0.1:8989/api/v3/${path}`, { method: body ? "POST" : "GET", headers: { "X-Api-Key": keys.sonarr, "Content-Type": "application/json" }, ...(body && { body: JSON.stringify(body) }) }).then((r) => r.json())
+const kind = (await sonarr("indexer/schema")).find((i) => i.implementation === "Newznab")
+for (const [name, priority] of [["Maple", 1], ["Birch", 40]]) await sonarr("indexer?forceSave=true", { ...kind, presets: undefined, name, priority, enableRss: false, enableAutomaticSearch: false, enableInteractiveSearch: false, fields: kind.fields.map((f) => f.name === "baseUrl" ? { ...f, value: `https://${name.toLowerCase()}.example.invalid` } : f) })
+const indexers = (await sonarr("indexer")).map((i) => [i.name, i.priority]); console.log("indexers:", JSON.stringify(indexers)); if (indexers.length !== 2) throw new Error("the indexers could not be set up")
 await api(Q.keyword ? `mode=set_config&section=${Q.section}&keyword=${Q.keyword}&${Q.field}=${Q.from}${Q.set ?? ""}` : `mode=set_config&section=${Q.section}&keyword=${Q.field}&value=${Q.from}`)
 if (Q.quota) { await api(`mode=set_config&section=servers&keyword=${N}&quota=${QUOTA}`); await api(`mode=set_config&section=servers&keyword=${N}&quota=${QUOTA}&usage_at_start=123456789`) }
 const start = await entry(); console.log("starts as", JSON.stringify(start)); if (Q.quota && String(start.usage_at_start) !== "123456789") throw new Error("the quota's count could not be set up")

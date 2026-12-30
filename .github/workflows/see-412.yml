@@ -1,6 +1,6 @@
 # Throwaway check of released fixes, for issue 412. Not for merging. Every name and key is made up.
-name: see-412
-on: { push: { branches: [probe/see-412] } }
+name: see-412-order
+on: { push: { branches: [probe/see-412-order] } }
 permissions: { contents: read, packages: read }
 jobs:
   talk:
@@ -11,37 +11,14 @@ jobs:
       max-parallel: 10
       matrix:
         include:
-          - { q: U, v: "fix", take: 1 }
-          - { q: U, v: "fix", take: 2 }
-          - { q: U, v: "fix", take: 3 }
-          - { q: U, v: "fix", take: 4 }
-          - { q: U, v: "fix", take: 5 }
-          - { q: L, v: "fix", take: 1 }
-          - { q: L, v: "fix", take: 2 }
-          - { q: L, v: "fix", take: 3 }
-          - { q: L, v: "fix", take: 4 }
-          - { q: L, v: "fix", take: 5 }
-          - { q: E, v: "fix", take: 1 }
-          - { q: E, v: "fix", take: 2 }
-          - { q: E, v: "fix", take: 3 }
-          - { q: E, v: "fix", take: 4 }
-          - { q: V, v: "fix", take: 1 }
-          - { q: V, v: "fix", take: 2 }
-          - { q: V, v: "fix", take: 3 }
-          - { q: U, v: "224", take: 1 }
-          - { q: U, v: "224", take: 2 }
-          - { q: L, v: "224", take: 1 }
-          - { q: L, v: "224", take: 2 }
-          - { q: A, v: "fix", take: 1 }
-          - { q: A, v: "fix", take: 2 }
-          - { q: A, v: "fix", take: 3 }
-          - { q: B, v: "fix", take: 1 }
-          - { q: B, v: "fix", take: 2 }
-          - { q: C, v: "fix", take: 1 }
-          - { q: C, v: "fix", take: 2 }
-          - { q: D, v: "fix", take: 1 }
-          - { q: D, v: "fix", take: 2 }
-          - { q: D, v: "fix", take: 3 }
+          - { q: P, v: "224", take: 1 }
+          - { q: P, v: "224", take: 2 }
+          - { q: Q, v: "224", take: 1 }
+          - { q: Q, v: "224", take: 2 }
+          - { q: X, v: "224", take: 1 }
+          - { q: X, v: "224", take: 2 }
+          - { q: Y, v: "224", take: 1 }
+          - { q: Y, v: "224", take: 2 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
