@@ -10,7 +10,7 @@ const ISBN = "9780000000019"
 
 describe("media MCP: a book copy found on the indexers", () => {
   let mod: any, credentials: Record<string, unknown>, path: string
-  let books: any[], authors: any[], posts: any[], puts: any[], queue: any[], known: Record<string, any[]>, library: any, answer: any, fetched: boolean, pushFails: boolean, terms: string[], refusals: number, copyName: string, pendingAfter: any
+  let books: any[], authors: any[], posts: any[], puts: any[], queue: any[], known: Record<string, any[]>, library: any, answer: any, fetched: boolean, pushFails: boolean, terms: string[], refusals: number, copyName: string, pendingAfter: any, blocklist: string[]
   const author = { foreignAuthorId: "a1", authorName: "Mara Vale" }
   const almanac = { title: "The Salt Almanac", foreignBookId: "b1", author }
 
@@ -23,7 +23,7 @@ describe("media MCP: a book copy found on the indexers", () => {
   }
 
   beforeEach(async () => {
-    books = []; authors = []; posts = []; puts = []; queue = []; fetched = true; pushFails = false; terms = []; refusals = 0; copyName = COPY; pendingAfter = null
+    books = []; authors = []; posts = []; puts = []; queue = []; fetched = true; pushFails = false; terms = []; refusals = 0; copyName = COPY; pendingAfter = null; blocklist = []
     known = { [`isbn:${ISBN}`]: [{ book: almanac }] }
     library = { docs: [{ title: "The Salt Almanac", author_name: ["Mara Vale"], isbn: ["0000000019", ISBN] }] }
     answer = { approved: true, temporarilyRejected: false, rejections: [] }
@@ -34,14 +34,14 @@ describe("media MCP: a book copy found on the indexers", () => {
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const asked = new URL(url), at = asked.pathname.replace(/^\/api\/v\d/u, ""), body = init.body ? JSON.parse(init.body) : null
       if (asked.hostname === "openlibrary") return library ? json(library) : json({}, 503)
-      if (asked.hostname === "prowlarr") return json([{ guid: "g:1", indexerId: 4, indexer: "Tracker", title: copyName, size: 3e6, seeders: 12, age: 3, protocol: "torrent", publishDate: "2026-11-01T00:00:00Z", downloadUrl: `http://192.0.2.10:9696/4/download?apikey=${KEY}&link=abc` }])
+      if (asked.hostname === "prowlarr") return json(["g:1", "g:2"].map((guid) => ({ guid, indexerId: 4, indexer: "Tracker", title: copyName, size: 3e6, seeders: 12, age: 3, protocol: "torrent", publishDate: "2026-11-01T00:00:00Z", downloadUrl: `http://192.0.2.10:9696/4/download?apikey=${KEY}&link=abc` })))
       if (asked.hostname !== "bookshelf") return json({ records: [], totalRecords: 0 })
       if (init.method === "POST" && at === "/book") {
         authors.push({ id: 5, ...body.author }); books.push({ ...body, id: 9, authorId: 5 })
         posts.push({ at, body })
         return json(books.at(-1))
       }
-      if (init.method === "POST") { posts.push({ at, body, authorOn: authors[0].monitored }); if (pendingAfter) queue = [pendingAfter]; return pushFails ? json({ message: "no" }, 500) : json([answer]) }
+      if (init.method === "POST") { posts.push({ at, body, authorOn: authors[0].monitored }); if (pendingAfter) queue = [pendingAfter]; return pushFails ? json({ message: "no" }, 500) : json([blocklist.some((held) => held.includes(body.title)) ? { approved: false, rejections: ["Release is blocklisted"] } : answer]) }
       if (init.method === "PUT" && at === "/book/monitor") { puts.push(body); books.find((b) => b.id === body.bookIds[0]).monitored = body.monitored; return json({}) }
       if (init.method === "PUT") { puts.push({ author: body.monitored }); authors[0] = body; return json(body) }
       if (at === "/search") {
@@ -77,7 +77,7 @@ describe("media MCP: a book copy found on the indexers", () => {
     expect(await take()).toMatchObject({ result: "grabbed", book: "The Salt Almanac", author: "Mara Vale", title: COPY, download_id: "DL-0", changed: [expect.stringContaining("Added")] })
     expect(posts[0].body).toMatchObject({ title: "The Salt Almanac", monitored: true, addOptions: { searchForNewBook: false }, author: { rootFolderPath: "/books", qualityProfileId: 2, metadataProfileId: 3, monitorNewItems: "none", addOptions: { booksToMonitor: ["b1"], searchForMissingBooks: false } } })
     expect(posts[0].body.author.addOptions).not.toHaveProperty("monitor")
-    expect(posts[1]).toMatchObject({ at: "/release/push", body: { title: "The Salt Almanac by Mara Vale (EPUB)", downloadUrl: `http://prowlarr:9696/4/download?apikey=${KEY}&link=abc`, protocol: "torrent", indexer: "Tracker (Prowlarr)" } })
+    expect(posts[1]).toMatchObject({ at: "/release/push", body: { title: expect.stringMatching(/^The Salt Almanac by Mara Vale \(EPUB, copy [b-t]{8}\)$/u), downloadUrl: `http://prowlarr:9696/4/download?apikey=${KEY}&link=abc`, protocol: "torrent", indexer: "Tracker (Prowlarr)" } })
   })
 
   it("takes one for a book already wanted there, and puts an author nobody follows back afterwards", async () => {
@@ -116,13 +116,24 @@ describe("media MCP: a book copy found on the indexers", () => {
   })
 
   it.each([
-    ["Bird by Bird", "Mara Vale", "X.MP3.with.PDF", "Bird by Bird by Mara Vale (MP3)"],
-    ["Salt (A Novel)", "Mara Vale", "X", "Salt (A Novel) by Mara Vale (x)"],
-    ["Salt", "Stand By Vale", "X.EPUB", "Stand By Vale - Salt (EPUB)"],
+    ["Bird by Bird", "Mara Vale", "X.MP3.with.PDF", "Bird by Bird by Mara Vale (MP3, copy "],
+    ["Salt (A Novel)", "Mara Vale", "X", "Salt (A Novel) by Mara Vale (x, copy "],
+    ["Salt", "Stand By Vale", "X.EPUB", "Stand By Vale - Salt (EPUB, copy "],
   ])("names %s so that Bookshelf reads it whole", async (title, name, copy, pushed) => {
     shelve({ title }, { authorName: name }); copyName = copy
     expect(await take({ title, author: name })).toMatchObject({ result: "grabbed" })
-    expect(posts[0].body.title).toBe(pushed)
+    expect(posts[0].body.title.slice(0, -9)).toBe(pushed)
+    // A year or a format in the mark would be read as the book's.
+    expect(posts[0].body.title.slice(-9)).toMatch(/^[bcdfghjklmnpqrst]{8}\)$/u)
+  })
+
+  // Bookshelf refuses a copy whose name is in a blocklisted one's, from the same indexer. Both copies here have the same name there too.
+  it("takes another copy after one is blocklisted, and the blocklisted one stays refused", async () => {
+    shelve()
+    expect(await take()).toMatchObject({ result: "grabbed" })
+    blocklist = [posts[0].body.title]
+    expect(await take()).toMatchObject({ result: "rejected_by_bookshelf", reasons: ["Release is blocklisted"] })
+    expect(await take({ guid: "g:2" })).toMatchObject({ result: "grabbed" })
   })
 
   it("says a copy is held while the download client is down, and keeps the author on for it", async () => {
