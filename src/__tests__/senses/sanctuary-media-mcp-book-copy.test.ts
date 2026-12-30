@@ -159,7 +159,11 @@ describe("media MCP: a book copy found on the indexers", () => {
   it("shows why the old name is misread, and refuses an author it cannot name safely", async () => {
     expect(shelfReads("Stand By Vale - Salt (EPUB, copy bcdfghjk)")).toEqual({ title: "Stand", author: "Vale - Salt" })
     shelve({ title: "Salt", monitored: false }, { authorName: "Stand-By-Vale", monitored: false })
-    expect(await take({ title: "Salt", author: "Stand-By-Vale" })).toMatchObject({ result: "book_author_not_supported", message: expect.stringContaining("can't get a copy") })
+    expect(await take({ title: "Salt", author: "Stand-By-Vale" })).toMatchObject({ result: "book_author_not_supported", message: expect.stringContaining("can't be grabbed") })
+    expect([posts, puts]).toEqual([[], []])
+    books = []; authors = []
+    known = { [`isbn:${ISBN}`]: [{ book: { title: "Salt", foreignBookId: "b2", author: { foreignAuthorId: "a2", authorName: "Stand-By-Vale" } } }] }
+    expect(await take({ title: "Salt", author: "Stand-By-Vale", isbn: ISBN })).toMatchObject({ result: "book_author_not_supported" })
     expect([posts, puts]).toEqual([[], []])
   })
 

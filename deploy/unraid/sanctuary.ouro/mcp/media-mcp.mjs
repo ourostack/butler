@@ -4082,7 +4082,7 @@ function bookCopyName(book, name, guid) {
 const queuedFor = async (bookId) => ((await bookshelf("/queue", { query: { pageSize: 200 } }))?.records ?? []).filter((r) => r.bookId === bookId)
 const heldBook = "Bookshelf is holding this copy, for those reasons, and may download it by itself later. Take no other copy meanwhile."
 const bookNote = "Bookshelf files the book when the download is done. Call this again the same way to see how far it is."
-const unreadableBook = { result: "book_author_not_supported", message: "I can't get a copy of this book because Bookshelf can't read the author's name correctly. Nothing was grabbed." }
+const unreadableBook = { result: "book_author_not_supported", message: "A copy of this book can't be grabbed because Bookshelf can't read the author's name correctly. Nothing was grabbed." }
 
 /** Hands Bookshelf a copy of a book from media_indexer_search, adding the book first when it isn't there. */
 async function grabBook(a, found) {
