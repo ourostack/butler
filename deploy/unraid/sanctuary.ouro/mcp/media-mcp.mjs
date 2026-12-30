@@ -2683,7 +2683,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   }
   // A request that isn't in Sonarr or Radarr yet, or that they can't be asked about, has only its number.
   if (!status.request.title && status.request.tmdb_id && foundById(a, status.request)) {
-    const known = (await findExistingRequest(status.request.tmdb_id, status.request.kind, true).catch(() => null))?.media
+    const known = (await findExistingRequest(status.request.tmdb_id, status.request.kind, true, SHORTER_SEARCH_MS).catch(() => null))?.media
     if (known?.title) Object.assign(status.request, { title: known.title, year: status.request.year ?? known.year })
   }
   if (requestedOnly || !foundById(a, status.request) || !namesOther(a.title, status.request.title, status.request.kind, status.request.year)) return status
@@ -3029,7 +3029,7 @@ export async function mediaDiagnoseAndFix(a) {
     return { result: "requests_unavailable", title, kind: k, before, after: null, message: `Nothing was changed. Jellyseerr couldn't be asked about the request id given, so it may be for another title than "${title ?? a.title}". Ask whether that is the one they mean, and if so call again with only its kind and tmdb_id.`,
              candidates: [{ title, kind: k, tmdb_id: before.request.tmdb_id }], human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
   }
-  const other = byId && ((k === "movie" && namesEpisode(a.title, title)) || ((namesOther(a.title, title, k, before.request.year) || (k === "series" && spokenEpisodes(a.title).length)) && !(changes && await sameByAnotherName(a.title, before.request, readBoth))))
+  const other = byId && ((k === "movie" && title && namesEpisode(a.title, title)) || ((namesOther(a.title, title, k, before.request.year) || (k === "series" && spokenEpisodes(a.title).length)) && !(changes && await sameByAnotherName(a.title, before.request, readBoth))))
   const sure = !other && (!a.title || (byId && (title || onlyEpisode(a.title))) || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title))))
   if (!sure && changes) {
     return { result: "which_title", title, kind: k, before, after: null, message: other ? `Nothing was changed. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean, then call again with only the kind and tmdb_id for "${title}", or with only the title for the other.`

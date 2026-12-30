@@ -169,6 +169,35 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ request_id: "9", tmdb_id: 3002, title: "Kite" })).toMatchObject({ playable: true, kind: "movie" })
     })
 
+    it.each(["series", "movie"] as const)("doesn't wait long for the name of a request that isn't in Sonarr or Radarr yet (%s)", async (kind) => {
+      shows = []; films = []
+      const type = kind === "series" ? "tv" : "movie"
+      requests = [{ id: 9, type, status: 1, title: "Paper Lantern", media: { tmdbId: 1003 } }]
+      const limits = new WeakMap<AbortSignal, number>(), timeout = AbortSignal.timeout.bind(AbortSignal), answers = globalThis.fetch
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const signal = timeout(60_000); limits.set(signal, ms); return signal })
+      let silent = true, waited = 0
+      vi.stubGlobal("fetch", (url: string, init: any) => {
+        if (!silent || !url.endsWith(`/${type}/1003`)) return answers(url, init)
+        waited += limits.get(init.signal) ?? Infinity
+        return Promise.reject(new DOMException("too late", "TimeoutError"))
+      })
+      try {
+        for (const by of [{}, { tmdb_id: 1003 }, { tmdb_id: 3002 }]) for (silent of [true, false]) {
+          const asked = { request_id: "9", ...by }
+          for (const ask of [() => mod.mediaRequestStatus(asked), () => play(asked), () => fix(asked)]) {
+            waited = 0
+            const answer: any = await ask(), about = answer.request ?? answer.before?.request ?? answer
+            expect(about, JSON.stringify(asked)).toMatchObject({ kind, tmdb_id: 1003, ...(silent ? {} : { title: "Paper Lantern" }) })
+            expect(JSON.stringify(answer)).not.toContain("requests_unavailable")
+            expect(waited).toBeLessThanOrEqual(10_000)
+          }
+        }
+        silent = true
+        expect(await fix({ request_id: "9", title: "Paper Lantern" })).toMatchObject({ result: "which_title", candidates: [{ kind, tmdb_id: 1003 }] })
+        expect(changed).toEqual([])
+      } finally { vi.restoreAllMocks() }
+    })
+
     it.each([undefined, "S01E02", "Paper Lantern S01E02"])("stays with what the request is for once that was answered, whatever fails after it (%s)", async (title) => {
       request = 503
       const asked = { request_id: "jellyseerr:9", tmdb_id: 3002, ...(title ? { title } : {}) }
@@ -3694,7 +3723,7 @@ describe("media MCP: playing what is on the shelf", () => {
           expect((await fix({ title: "Copper Lane", request_id: "jellyseerr:404", tmdb_id: 1001 })).touched).toEqual(["1"])
         } finally { vi.useRealTimers() }
         expect(await status("Copper Lane S01E02", { request_id: "jellyseerr:404" })).toMatchObject({ found: true, episode_asked: "S01E02 of Copper Lane is on the shelf." })
-      })
+      }, 30_000) // some 170 answers, which take GitHub's machines 3 to 5 seconds
 
       it("asks about a loose match instead of answering for it", async () => {
         requests = [hill]
