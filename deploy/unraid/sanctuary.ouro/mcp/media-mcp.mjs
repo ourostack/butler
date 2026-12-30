@@ -948,17 +948,20 @@ async function episodeAsked(cut, show, { askJellyfin = true, sonarrRead = true }
     const season = listed.filter((e) => e.seasonNumber === asked.season)
     const have = new Set(season.filter((e) => e.hasFile).map((e) => e.episodeNumber))
     const out = new Set([...have, ...season.filter(aired).map((e) => e.episodeNumber)])
+    // For a request: an episode with no date isn't one to wait for, unless none of the season has aired. `off` is when Sonarr won't look for some of it.
+    const inSonarr = () => (sonarrKnows ? { in_sonarr: { listed: season.length > 0, missing: out.size > have.size, off: season.some((e) => !e.hasFile && e.monitored === false),
+      airs: season.length > 0 && (!out.size || season.some((e) => Date.parse(e.airDateUtc) > Date.now())) } } : {})
     if (!out.size || have.size < out.size) {
       const more = await inJellyfin()
-      if (!more) return unknown("Jellyfin couldn't be asked. ")
+      if (!more) return { ...unknown("Jellyfin couldn't be asked. "), ...inSonarr() }
       for (const [s, n] of more) if (s === asked.season) { have.add(n); out.add(n) }
     }
     if (!sonarrKnows && !have.size) return unknown("Sonarr couldn't be asked. ")
-    if (!season.length && !have.size) return { on_shelf: false, say: `Nothing here lists a season ${asked.season} of ${title}.` }
-    if (!season.length) return { on_shelf: true, say: `Season ${asked.season} of ${title}: ${have.size} on the shelf. How many there are isn't known.` }
-    const later = season.filter((e) => !out.has(e.episodeNumber)), starts = later.map((e) => e.airDate ?? e.airDateUtc?.slice(0, 10)).filter(Boolean).sort()[0]
-    if (!out.size) return { on_shelf: false, can_search: false, to_air: true, say: `None of season ${asked.season} of ${title} has aired yet${starts ? `: it starts on ${starts}` : ", and Sonarr has no air date for it"}.` }
-    return { on_shelf: have.size > 0, can_search: out.size > have.size, to_air: later.length > 0, say: `Season ${asked.season} of ${title}: ${have.size} of ${out.size} aired episodes are on the shelf.` }
+    if (!season.length && !have.size) return { on_shelf: false, ...inSonarr(), say: `Nothing here lists a season ${asked.season} of ${title}.` }
+    if (!season.length) return { on_shelf: true, ...inSonarr(), say: `Season ${asked.season} of ${title}: ${have.size} on the shelf. How many there are isn't known.` }
+    const starts = season.map((e) => e.airDate ?? e.airDateUtc?.slice(0, 10)).filter(Boolean).sort()[0]
+    if (!out.size) return { on_shelf: false, can_search: false, ...inSonarr(), say: `None of season ${asked.season} of ${title} has aired yet${starts ? `: it starts on ${starts}` : ", and Sonarr has no air date for it"}.` }
+    return { on_shelf: have.size > 0, can_search: out.size > have.size, ...inSonarr(), say: `Season ${asked.season} of ${title}: ${have.size} of ${out.size} aired episodes are on the shelf.` }
   }
 
   // Releases can number a show their own way, and Sonarr knows both.
@@ -1466,17 +1469,29 @@ const requestsOf = (media) => (media?.requests ?? []).filter((r) => !r.is4k)
 // What Jellyseerr holds a season to be, or null for "unknown" (1) and "deleted" (7), the only two it takes a request for.
 const seasonState = (media, season) => media?.seasonStates?.find((s) => s.seasonNumber === season && s.status !== 1 && s.status !== 7)?.status ?? null
 
-/** For a show asked for as a whole: the seasons somebody has asked for, those that were declined, and those no request is for. */
-function seasonsAskedFor(media) {
-  const requests = requestsOf(media)
-  if (!requests.length || !requests.every((r) => Array.isArray(r.seasons))) return null
+const seasonList = (list) => `season${list.length > 1 ? "s" : ""} ${listed(list.map(String))}`
+
+/** For a show asked for as a whole: the seasons somebody has asked for, those that were turned down, those no request is for, and those with aired episodes missing (null when that can't be read). */
+async function seasonsAskedFor(media, show) {
+  const requests = requestsOf(media), known = requests.length > 0 && requests.every((r) => Array.isArray(r.seasons))
   const of = (list) => [...new Set(list.flatMap((r) => r.seasons.map((s) => s.seasonNumber)))].sort((x, y) => x - y)
-  const requested = of(requests.filter((r) => r.status !== 3)), declined = of(requests.filter((r) => r.status === 3)).filter((n) => !requested.includes(n))
-  const left = media.seasons.map((s) => s.seasonNumber).filter((n) => n > 0 && !requested.includes(n) && !declined.includes(n) && seasonState(media, n) === null)
-  const seasons = (list, verb) => (list.length ? ` ${verb} season${list.length > 1 ? "s" : ""} ${listed(list.map(String))}.` : "")
-  return { fields: { seasons_requested: requested, seasons_not_requested: left, ...(declined.length ? { seasons_declined: declined } : {}) }, some: left.length + declined.length > 0,
-    say: `${seasons(declined, "A request was declined for")}${seasons(left, "No request is for")}${left.length ? " season_number requests one of them." : ""}` }
+  const requested = known ? of(requests.filter((r) => r.status !== 3)) : [], declined = known ? of(requests.filter((r) => r.status === 3)).filter((n) => !requested.includes(n)) : []
+  const left = known ? media.seasons.map((s) => s.seasonNumber).filter((n) => n > 0 && !requested.includes(n) && !declined.includes(n) && seasonState(media, n) === null) : []
+  const missing = show ? await seasonsMissing(show) : null
+  return { missing, fields: { ...(known ? { seasons_requested: requested, seasons_not_requested: left, ...(declined.length ? { seasons_declined: declined } : {}) } : {}), ...(missing?.length ? { seasons_missing_episodes: missing } : {}) },
+    say: `${declined.length ? ` A request was turned down for ${seasonList(declined)}.` : ""}${left.length ? ` No request is for ${seasonList(left)}.` : ""}${left.length || missing?.length ? " season_number requests one season." : ""}` }
 }
+
+async function seasonsMissing(show) {
+  const episodes = await seriesEpisodes(show.service_id).catch(() => null)
+  if (!episodes?.length) return null
+  const missing = episodes.filter((e) => e.seasonNumber > 0 && !e.hasFile && Date.parse(e.airDateUtc) <= Date.now())
+  const copies = missing.length && JELLYFIN.url && JELLYFIN.apiKey ? await withinTime(jellyfinEpisodes(show)).catch(() => []) : []
+  return [...new Set(missing.filter((e) => !copies.some(([s, n]) => s === e.seasonNumber && n === e.episodeNumber)).map((e) => e.seasonNumber))].sort((x, y) => x - y)
+}
+
+// How long a request may take to show up in Sonarr before it is sent again. Jellyseerr sends it within seconds, so this is a generous guess (Claude, 2026-12-30, #362).
+const ON_ITS_WAY_MS = 10 * 60_000
 
 /**
  * One season of a show. Whether it is here, or being looked for, comes from Sonarr as it is now: Jellyseerr's state for a season can be a day old,
@@ -1484,45 +1499,77 @@ function seasonsAskedFor(media) {
  */
 async function requestSeason(season, media, { title, year, tmdb_id }) {
   const shows = await sonarr("/series").catch(() => null), show = shows?.find((s) => (media?.tvdbId && s.tvdbId === media.tvdbId) || (s.tmdbId && s.tmdbId === tmdb_id))
-  const inSonarr = show?.seasons?.find((s) => s.seasonNumber === season), watched = Boolean(show?.monitored && inSonarr?.monitored)
+  const inSonarr = show?.seasons?.find((s) => s.seasonNumber === season)
   const look = await episodeAsked(`season ${season}`, { service_id: show?.id, title, year, tmdb_id, tvdb_id: show?.tvdbId ?? media?.tvdbId }, { sonarrRead: Boolean(shows) })
+  const now = look.in_sonarr, watched = Boolean(show?.monitored && inSonarr?.monitored && !now?.off)
   const about = { title, year, kind: "series", tmdb_id }
-  const shelf = { shelf_state: look.on_shelf === null ? "unknown_library_unreadable" : !look.on_shelf ? "not_on_shelf" : look.can_search === undefined ? "on_shelf_total_unknown" : look.can_search ? "partly_available" : "available", season_asked: shows && !show && look.on_shelf === false ? `None of season ${season} of ${title} is on the shelf.` : look.say }
+  const shelf = { shelf_state: look.on_shelf === null ? "unknown_library_unreadable" : !look.on_shelf ? "not_on_shelf" : look.can_search === undefined ? "on_shelf_total_unknown" : look.can_search ? "partly_available" : "available",
+    season_asked: look.on_shelf !== false ? look.say : !show ? `None of season ${season} of ${title} is on the shelf.` : !now.listed ? `Sonarr lists no episodes for season ${season} of ${title}.` : look.say }
   const answer = (approval_state, note, request = null, isNew = false) => ({ resolved: true, ...about, request_id: request && `jellyseerr:${request.id}`, approval_state,
     duplicate_of: request && !isNew ? `jellyseerr:${request.id}` : null, jellyseerr_status: request && (REQUEST_STATUS[request.status] ?? "unknown"), ...shelf, submitted_at: request?.createdAt ?? null,
     ...serviceIds("series", { tvdbId: show?.tvdbId ?? media?.tvdbId, externalServiceId: show?.id ?? media?.externalServiceId }), seasons_requested: isNew ? [season] : (request?.seasons ?? []).map((s) => s.seasonNumber), note })
   const nothing = (why) => ({ resolved: false, reason: "nothing_to_request", ...about, ...shelf, seasons_asked: [season], human_action_required: true, human_action_reason: `Nothing was requested. ${why}` })
 
+  // The two can number a show their own way, so a season is only said not to exist when both were read.
   const known = [...new Set([...(media?.seasons ?? []), ...(show?.seasons ?? [])].map((s) => s.seasonNumber))].sort((x, y) => x - y)
-  if (known.length && !known.includes(season)) return nothing(`There is no season ${season} of ${title}, only ${listed(known.map(String))}.`)
+  if (known.length && !known.includes(season)) {
+    return nothing(shows && media ? `There is no season ${season} of ${title}, only ${listed(known.map(String))}.` : `${media ? "Jellyseerr" : "Sonarr"} lists no season ${season} of ${title}, and ${media ? "Sonarr" : "Jellyseerr"} couldn't be asked.`)
+  }
 
   const asked = requestsOf(media).filter((r) => r.seasons?.some((s) => s.seasonNumber === season))
   // A request is over once it is completed (5), as a whole or for this season: what came then may have been deleted since.
   const open = asked.filter((r) => ![3, 5].includes(r.status)), request = open.filter((r) => r.seasons.find((s) => s.seasonNumber === season).status !== 5).at(-1)
-  if (look.on_shelf && look.can_search === false && (watched || !look.to_air)) return answer("already_available", `Season ${season} is already here${look.to_air ? " as far as it has aired, and the rest comes as it airs" : ""}. Nothing new was requested.`, request)
+  const requested = (rest) => answer("already_requested", `Season ${season} is already requested${rest}`, request)
+  if (look.on_shelf && now?.listed && !now.missing && (watched || !now.airs)) return answer("already_available", `Season ${season} is already here${now.airs ? " as far as it has aired, and the rest comes as it airs" : ""}. Nothing new was requested.`, request)
+  if (request?.status === 1) return requested(", and waits for approval in Jellyseerr.")
+  if (!watched && asked.length && asked.every((r) => r.status === 3)) return answer("already_requested", `A request for season ${season} was turned down. Nothing new was requested.`, asked.at(-1))
+  if (!now) {
+    if (request) return requested(", and Sonarr couldn't be asked how far it is. Nothing new was requested.")
+    if (look.on_shelf) return answer("already_available", `Some of season ${season} is here, and Sonarr couldn't be asked whether all of it is. Nothing new was requested.`)
+    return nothing(`Sonarr couldn't be asked whether season ${season} is here, and has to answer before it can be requested.`)
+  }
   if (watched) {
-    return answer(request ? "already_requested" : "already_in_sonarr", `${request ? `Season ${season} is already requested` : `Sonarr is already set to get season ${season}, without a request for it`}. Nothing new was requested.${look.can_search ? " media_request_status says why any of it is missing." : ""}`, request)
+    if (!now.missing) return answer(request ? "already_requested" : "already_in_sonarr", `Sonarr is already set to get season ${season}${now.listed ? " as it airs" : ", and lists no episodes for it yet"}. Nothing new was requested.`, request)
+    if (request?.status === 2) return requested(". Nothing new was requested. media_request_status says why any of it is missing.")
+    if ((await itemQueue("series", show.id).catch(() => [])).some((r) => r.seasonNumber === season)) return answer("already_in_sonarr", `Season ${season} is in Sonarr's downloads already. Nothing new was requested.`, request)
   }
-  if (request?.status === 1) return answer("already_requested", `Season ${season} is already requested, and waits for approval in Jellyseerr.`, request)
-  if (asked.length && asked.every((r) => r.status === 3)) return answer("already_requested", `A request for season ${season} was declined. Nothing new was requested.`, asked.at(-1))
-  if (request && !inSonarr) return answer("already_requested", `Season ${season} is already requested, ${!shows ? "and Sonarr couldn't be asked how far it is" : request.status === 4 ? "but it never reached Sonarr" : "and Sonarr doesn't list it yet"}. Nothing new was requested.`, request)
+  if (season === 0 && !watched && !request && (await seerr("/settings/public").catch(() => null))?.enableSpecialEpisodes === false) {
+    return nothing(`Jellyseerr is set to take no requests for specials.${inSonarr ? " media_monitor turns season 0 on in Sonarr." : ""}`)
+  }
 
-  // Nothing is looking for it. Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as
-  // available, as it does when a new season comes out: 2.7.3 then re-saves the request forever. Turning the season on in Sonarr is all it would have done.
-  const everyone = media?.status === 5, state = seasonState(media, season)
-  if (season === 0 && everyone && !request && state === null) return nothing("Jellyseerr lists the whole show as on the shelf, so it takes no request for the specials. media_monitor turns season 0 on in Sonarr.")
-  if (inSonarr && (open.length || everyone || state !== null)) {
-    await mediaMonitor({ service_id: show.id, season_numbers: [season], monitored: true, search: true }, { andShow: true })
-    return { ...answer("sent_to_sonarr", `Sonarr wasn't looking for season ${season}. It was turned on there, ${look.can_search === false ? "and is fetched as it airs" : "and is being searched for now"}.`, request), seasons_requested: [season] }
+  // Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as available, as it does when
+  // a new season comes out: 2.7.3 then re-saves the request forever. It also leaves a season alone that Sonarr has on already, whatever its episodes say.
+  const everyone = media?.status === 5
+  if (inSonarr && (open.length || everyone || seasonState(media, season) !== null || inSonarr.monitored)) {
+    await mediaMonitor({ service_id: show.id, season_numbers: [season], monitored: true }, { andShow: true })
+    const failed = now.missing && await sonarr("/command", { method: "POST", body: { name: "SeasonSearch", seriesId: show.id, seasonNumber: season } }).then(() => null, (e) => e.message)
+    const next = !now.listed ? "which lists no episodes for it yet" : !now.missing ? "and is fetched as it airs" : failed ? `but the search for it didn't start: ${failed}. media_search_now starts one` : "and is being searched for now"
+    return { ...answer("sent_to_sonarr", `Season ${season} is turned on in Sonarr, ${next}.`, request), seasons_requested: [season] }
   }
-  if (everyone) return nothing(`Jellyseerr lists the whole show as on the shelf, and ${!shows ? "Sonarr couldn't be asked" : show ? "Sonarr doesn't list this season yet" : "it isn't in Sonarr"}, so season ${season} couldn't be asked for.`)
-  // Without is4k, Jellyseerr compares its requests with "undefined" and files the same season twice.
-  const created = await seerr("/request", { method: "POST", body: { mediaType: "tv", mediaId: tmdb_id, seasons: [season], is4k: false } })
-  if (!created?.id) return nothing(`Jellyseerr made no request${created?.message ? `: ${created.message}` : ""}.${season === 0 ? " It may be set not to take requests for specials." : ""}`)
+  if (request && show) return requested(", and Sonarr doesn't list it yet. Nothing new was requested.")
+  if (everyone) return nothing(`Jellyseerr lists the whole show as on the shelf, and ${show ? "Sonarr doesn't list this season yet" : "it isn't in Sonarr"}, so season ${season} couldn't be asked for.`)
+  if (request) {
+    if (request.status === 2 && Date.now() - Date.parse(request.updatedAt ?? request.createdAt) < ON_ITS_WAY_MS) return requested(", and is on its way to Sonarr. Nothing new was requested.")
+    // It failed, or the show was taken out of Sonarr since. Jellyseerr sends a request when it becomes approved, so an approved one goes back to pending first.
+    if (request.status === 2) await seerr(`/request/${request.id}/pending`, { method: "POST" })
+    await seerr(`/request/${request.id}/approve`, { method: "POST" })
+    return requested(", but the show wasn't in Sonarr. The request was sent there again; media_request_status will show whether a release was grabbed.")
+  }
+  // Without is4k, Jellyseerr compares its requests with "undefined" and files the same season twice. With it, a request it once made by itself for this user
+  // blocks every other season (409). No open request covers this season when they could be read, so then it is safe to leave out.
+  const post = (more) => seerr("/request", { method: "POST", body: { mediaType: "tv", mediaId: tmdb_id, seasons: [season], ...more } })
+  const created = await post({ is4k: false }).catch((e) => { if (media && /_http_409$/u.test(e.code)) return post({}); throw e })
+  if (!created?.id) return nothing(`Jellyseerr made no request${created?.message ? `: ${created.message}` : ""}.`)
   const next = created.status === 1 ? "It waits for approval in Jellyseerr." : show && !inSonarr ? "Sonarr doesn't list this season yet, so nothing is being looked for."
-    : look.to_air && look.can_search === false ? "It is fetched as it airs." : "The indexer hunt runs next; media_request_status will show whether a release was grabbed."
+    : show && !now.listed ? "Sonarr lists no episodes for it yet, so nothing is being looked for." : show && !now.missing ? "It is fetched as it airs."
+    : "The indexer hunt runs next; media_request_status will show whether a release was grabbed."
   return { ...answer(REQUEST_STATUS[created.status] ?? "submitted", `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
 }
+
+// "Seasons 2 and 3" and "season 1-3": season_number takes one, and the whole show is more than they asked for.
+const SEASON_NUMBER = "(?:\\d{1,2}(?!\\d)|one|two|three|four|five|six|seven|eight|nine|ten)"
+const SEVERAL_SEASONS = new RegExp(`\\b(?:seasons?\\s+|s)${SEASON_NUMBER}\\s*(?:,|&|-|–|to\\b|and\\b|through\\b)\\s*(?:and\\s+)?(?:seasons?\\s+|s)?${SEASON_NUMBER}`, "iu")
+const seasonsUnclear = (title) => SEVERAL_SEASONS.test(title) || (/\bseasons?\b/iu.test(title) && seasonIn(title) === undefined && !/\b(?:all|every|complete|entire|whole)\b/iu.test(title))
 
 export async function mediaRequest(a) {
   if (a.kind === "book") return bookAdd(a)
@@ -1572,11 +1619,18 @@ export async function mediaRequest(a) {
     // "Tin Compass season 3" says which one too, unless that is the show's own name.
     const given = String(a.season_number ?? "").trim(), named = given || (unspaced(a.title) !== unspaced(resolvedTitle) ? seasonIn(a.title) : undefined)
     if (given && !/^\d+$/u.test(given)) throw new ServiceError("bad_arguments", `season_number is a whole number, and "${given}" isn't. Nothing was requested.`)
+    if (!given && /\bs(?:easons?\b|\d)/iu.test(a.title ?? "") && !/\bseasons?\b/iu.test(resolvedTitle ?? "") && seasonsUnclear(a.title)) {
+      return { resolved: false, reason: "which_season", title: resolvedTitle, year: resolvedYear, kind, tmdb_id: tmdbId, human_action_required: false,
+        next: `Nothing was requested yet: "${a.title}" doesn't name one season. Call again with season_number, once for each season they named, or with only the show's name for all of it.` }
+    }
     if (named !== undefined) return requestSeason(Number(named), existing?.media, { title: resolvedTitle, year: resolvedYear, tmdb_id: tmdbId })
   }
   // Never request a title Jellyseerr lists as available: 2.7.3 then re-saves the approved request forever (sendToRadarr <-> afterUpdate).
   if (existing?.hasRequest || existing?.media?.status === 5) {
-    const shelf = await shelfOfTitle(kind, existing.media), seasons = kind === "series" ? seasonsAskedFor(existing.media) : null
+    const library = await readLibrary(kind).catch(() => null), shelf = shelfOf(library, kind, tmdbId, existing.media.tvdbId)
+    const show = kind === "series" && library?.find((c) => c.kind === kind && (c.tmdb_id === tmdbId || (c.tvdb_id && c.tvdb_id === existing.media.tvdbId)))
+    const seasons = kind === "series" ? await seasonsAskedFor(existing.media, show) : null
+    const here = !seasons || (library && !show) || seasons.missing?.length === 0 ? "Already on the shelf." : seasons.missing ? `Some of it is on the shelf, with episodes missing from ${seasonList(seasons.missing)}.` : "It's on the shelf, and Sonarr couldn't be asked whether all of it is."
     return {
       resolved: true, title: resolvedTitle ?? existing.media?.title ?? null, year: resolvedYear, kind, tmdb_id: tmdbId,
       request_id: existing.id && `jellyseerr:${existing.id}`,
@@ -1587,12 +1641,12 @@ export async function mediaRequest(a) {
       submitted_at: existing.createdAt,
       ...serviceIds(kind, existing.media),
       ...seasons?.fields,
-      note: `${shelf === "available" || !existing.hasRequest ? (seasons?.some ? "Some of it is on the shelf." : "Already on the shelf.") : "Already requested; use media_request_status to see why it has not landed."}${seasons?.say ?? ""}`,
+      note: `${shelf === "available" || !existing.hasRequest ? here : "Already requested; use media_request_status to see why it has not landed."}${seasons?.say ?? ""}`,
     }
   }
 
   const seasons = kind === "series" ? "all" : null
-  const payload = { mediaType: kind === "series" ? "tv" : "movie", mediaId: tmdbId, ...(seasons ? { seasons } : {}) }
+  const payload = { mediaType: kind === "series" ? "tv" : "movie", mediaId: tmdbId, ...(seasons ? { seasons, is4k: false } : {}) }
   const created = await seerr("/request", { method: "POST", body: payload })
   // Jellyseerr answers without a request when every season is here or on its way already.
   if (!created?.id) {

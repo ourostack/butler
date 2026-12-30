@@ -1366,7 +1366,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
         expect(posts).toHaveLength(4)
       }
-      expect(posts).toEqual(Array(4).fill({ mediaType: "tv", mediaId: 42, seasons: "all" }))
+      expect(posts).toEqual(Array(4).fill({ mediaType: "tv", mediaId: 42, seasons: "all", is4k: false }))
 
       existing = false
       detail = {}
@@ -1383,6 +1383,10 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       let specials: boolean
       let detailDown: boolean
       let sonarrDown: boolean
+      let episodesDown: boolean
+      let searchDown: boolean
+      let autoRequested: boolean
+      let queue: any[]
       let sent: { url: string; body: any }[]
       const of = (seasonNumber: number, files: boolean[], airDate: string | null = "2024-01-01") => files.map((hasFile, n) => ({ id: seasonNumber * 100 + n + 1, seasonNumber, episodeNumber: n + 1, hasFile, ...(airDate ? { airDate, airDateUtc: `${airDate}T00:00:00Z` } : {}) }))
       const request = (id: number, seasons: (number | [number, number])[], status = 2) => ({ id, status, is4k: false, createdAt: `2026-0${id}-01`, seasons: seasons.map((s) => (Array.isArray(s) ? { seasonNumber: s[0], status: s[1] } : { seasonNumber: s, status: 2 })) })
@@ -1400,7 +1404,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         info = { status: 4, tmdbId: 700, tvdbId: 7000, externalServiceId: 70, seasons: states([1, 5], [2, 1], [3, 1]), requests: [request(3, [1])] }
         episodes = [...of(1, [true, true]), ...of(2, [false, false]), ...of(3, [true, false])]
         specials = true
-        detailDown = sonarrDown = false
+        detailDown = sonarrDown = episodesDown = searchDown = autoRequested = false
+        queue = []
         sent = []
         const base = (globalThis as any).fetch
         vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
@@ -1409,6 +1414,9 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           if (sonarrDown && url.startsWith("http://sonarr")) throw new Error("connect ECONNREFUSED")
           if (url.startsWith("http://seerr/api/v1/search")) return json({ results: [{ id: 700, mediaType: "tv", name: "Tin Compass", firstAirDate: "2021-05-01" }] })
           if (url === "http://seerr/api/v1/tv/700") return detailDown ? { ok: false, status: 500, text: async () => "{}" } : json({ name: "Tin Compass", firstAirDate: "2021-05-01", seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber })), mediaInfo: info })
+          if (url === "http://seerr/api/v1/settings/public") return json({ enableSpecialEpisodes: specials })
+          if (/^http:\/\/seerr\/api\/v1\/request\/\d+\/(?:pending|approve)$/u.test(url)) return json({})
+          if (url === "http://seerr/api/v1/request" && autoRequested && body.is4k === false) return { ok: false, status: 409, text: async () => "Auto-request for this media and user already exists." }
           if (url === "http://seerr/api/v1/request") {
             // As Jellyseerr 2.7.3 decides: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/entity/MediaRequest.ts
             const taken = [...(info?.requests ?? []).filter((r: any) => r.is4k === body.is4k && ![3, 5].includes(r.status)).flatMap((r: any) => (r.seasons ?? []).map((s: any) => s.seasonNumber)),
@@ -1418,7 +1426,9 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           }
           if (url === "http://sonarr/api/v3/series/70") return json(shown)
           if (url.startsWith("http://sonarr/api/v3/episode/monitor")) return json([])
-          if (url.startsWith("http://sonarr/api/v3/episode?")) return json(episodes)
+          if (url.startsWith("http://sonarr/api/v3/episode?")) return episodesDown ? { ok: false, status: 503, text: async () => "" } : json(episodes)
+          if (url.startsWith("http://sonarr/api/v3/queue?") && queue.length) return json({ records: queue, totalRecords: queue.length })
+          if (url === "http://sonarr/api/v3/command" && searchDown) return { ok: false, status: 503, text: async () => "busy" }
           return base(url, init)
         })
       })
@@ -1448,11 +1458,11 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(await season(2)).toMatchObject({ resolved: true, request_id: "jellyseerr:4", duplicate_of: "jellyseerr:4", approval_state: "already_requested", jellyseerr_status: "approved", submitted_at: "2026-04-01", seasons_requested: [2, 3],
           shelf_state: "not_on_shelf", note: `Season 2 is already requested. ${none} media_request_status says why any of it is missing.` })
         expect(await season(3)).toMatchObject({ request_id: "jellyseerr:4", shelf_state: "partly_available" })
-        // It was sent a moment ago, and Sonarr doesn't have the show yet.
-        series.pop()
+        shown.seasons = shown.seasons.filter((s: any) => s.seasonNumber !== 2)
         expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: `Season 2 is already requested, and Sonarr doesn't list it yet. ${none}` })
-        info.requests = [request(4, [2], 4)]
-        expect(await season(2)).toMatchObject({ jellyseerr_status: "failed", note: `Season 2 is already requested, but it never reached Sonarr. ${none}` })
+        series.pop()
+        info.requests = [{ ...request(4, [2]), createdAt: new Date().toISOString() }]
+        expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: `Season 2 is already requested, and is on its way to Sonarr. ${none}` })
         info.requests = [request(4, [2], 1)]
         expect(await season(2)).toMatchObject({ jellyseerr_status: "pending_approval", note: "Season 2 is already requested, and waits for approval in Jellyseerr." })
         expect(sent).toEqual([])
@@ -1470,14 +1480,57 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(sent).toEqual([])
       })
 
-      it("counts a season Sonarr is set to get without a request", async () => {
+      it("sends a request again when the show isn't in Sonarr", async () => {
+        series.pop()
+        for (const [status, steps] of [[4, ["approve"]], [2, ["pending", "approve"]]] as const) {
+          sent = []
+          info.requests = [request(4, [2], status)]
+          expect(await season(2)).toMatchObject({ approval_state: "already_requested", request_id: "jellyseerr:4", note: expect.stringContaining("The request was sent there again") })
+          expect(sent.map((c) => c.url)).toEqual(steps.map((step) => `http://seerr/api/v1/request/4/${step}`))
+        }
+        info.status = 5 // sending it again would never end
+        sent = []
+        expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
+        expect(sent).toEqual([])
+      })
+
+      it("leaves a season alone that Sonarr is already getting", async () => {
         info.requests = []
         info.seasons = states([2, 3])
         watching(2)
-        expect(await season(2)).toMatchObject({ request_id: null, approval_state: "already_in_sonarr", jellyseerr_status: null, seasons_requested: [], note: expect.stringMatching(/^Sonarr is already set to get season 2, without a request for it\. Nothing new was requested\./u) })
+        queue = [{ id: 1, seriesId: 70, seasonNumber: 2 }]
+        expect(await season(2)).toMatchObject({ request_id: null, approval_state: "already_in_sonarr", jellyseerr_status: null, seasons_requested: [], note: `Season 2 is in Sonarr's downloads already. ${none}` })
+        episodes = of(2, [false, false], "2099-02-03")
+        expect(await season(2)).toMatchObject({ approval_state: "already_in_sonarr", note: `Sonarr is already set to get season 2 as it airs. ${none}` })
+        info.requests = [request(4, [2])]
+        expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: `Sonarr is already set to get season 2 as it airs. ${none}` })
+        episodes = []
+        expect(await season(2)).toMatchObject({ season_asked: "Sonarr lists no episodes for season 2 of Tin Compass.", note: `Sonarr is already set to get season 2, and lists no episodes for it yet. ${none}` })
         episodes = [...of(2, [true, true]), { ...of(2, [false], "2099-02-03")[0], id: 203, episodeNumber: 3 }]
         expect(await season(2)).toMatchObject({ approval_state: "already_available", note: `Season 2 is already here as far as it has aired, and the rest comes as it airs. ${none}` })
         expect(sent).toEqual([])
+      })
+
+      it("searches for a season that is on in Sonarr when nothing is getting it", async () => {
+        const cases: [string, () => void][] = [
+          ["came, then was deleted", () => { info.requests = [request(3, [2], 5)]; info.seasons = states([2, 7]) }],
+          ["came and was deleted while another season is still to come", () => { info.requests = [request(3, [[2, 5], 3])] }],
+          ["episodes turned off", () => { info.requests = [request(3, [2])]; episodes = episodes.map((e) => ({ ...e, monitored: false })) }],
+          ["nobody requested it", () => { info.requests = []; queue = [{ id: 1, seriesId: 70, seasonNumber: 1 }] }],
+        ]
+        for (const [name, setUp] of cases) {
+          info.seasons = []
+          queue = []
+          episodes = of(2, [false, false])
+          watching(2)
+          sent = []
+          setUp()
+          expect(await season(2), name).toMatchObject({ approval_state: "sent_to_sonarr", note: "Season 2 is turned on in Sonarr, and is being searched for now." })
+          expect(toSonarr().slice(1), name).toEqual([["/episode/monitor", { episodeIds: [201, 202], monitored: true }], ["/command", { name: "SeasonSearch", seriesId: 70, seasonNumber: 2 }]])
+          expect(posts(), name).toEqual([])
+        }
+        searchDown = true
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", note: expect.stringMatching(/^Season 2 is turned on in Sonarr, but the search for it didn't start: .*503.* media_search_now starts one\.$/u) })
       })
 
       // Jellyseerr leaves a show at "available" when a new season comes out, and a request for one then never ends there. It also takes none for
@@ -1495,7 +1548,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           episodes = of(2, [false, false])
           sent = []
           setUp()
-          expect(await season(2), name).toMatchObject({ resolved: true, approval_state: "sent_to_sonarr", seasons_requested: [2], sonarr_id: 70, note: "Sonarr wasn't looking for season 2. It was turned on there, and is being searched for now." })
+          expect(await season(2), name).toMatchObject({ resolved: true, approval_state: "sent_to_sonarr", seasons_requested: [2], sonarr_id: 70, note: "Season 2 is turned on in Sonarr, and is being searched for now." })
           expect(posts(), name).toEqual([])
           expect(toSonarr(), name).toEqual([
             ["/series/70", { ...shown, monitored: true, seasons: shown.seasons.map((s: any) => (s.seasonNumber === 2 ? { ...s, monitored: true } : s)) }],
@@ -1510,16 +1563,60 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         info.status = 5
         expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request", human_action_reason: expect.stringContaining("it isn't in Sonarr, so season 2 couldn't be asked for") })
         sonarrDown = true
-        expect(await season(2)).toMatchObject({ resolved: false, shelf_state: "unknown_library_unreadable", human_action_reason: expect.stringContaining("Sonarr couldn't be asked, so season 2") })
+        expect(await season(2)).toMatchObject({ resolved: false, shelf_state: "unknown_library_unreadable", human_action_reason: expect.stringContaining("Sonarr couldn't be asked whether season 2 is here") })
         expect(sent).toEqual([])
       })
 
       it("takes the specials to Sonarr only when Jellyseerr takes requests for them", async () => {
         specials = false
-        expect(await season(0)).toMatchObject({ resolved: false, reason: "nothing_to_request", human_action_reason: "Nothing was requested. Jellyseerr made no request: No seasons available to request. It may be set not to take requests for specials." })
+        for (const status of [4, 5]) {
+          info.status = status
+          expect(await season(0)).toMatchObject({ resolved: false, reason: "nothing_to_request", human_action_reason: "Nothing was requested. Jellyseerr is set to take no requests for specials. media_monitor turns season 0 on in Sonarr." })
+        }
+        series.pop()
+        expect(await season(0)).toMatchObject({ human_action_reason: "Nothing was requested. Jellyseerr is set to take no requests for specials." })
+        expect(sent).toEqual([])
+        series.push(shown)
+        specials = true
+        episodes = [...of(0, [false]), { id: 9, seasonNumber: 0, episodeNumber: 2, hasFile: false }]
+        expect(await season(0)).toMatchObject({ approval_state: "sent_to_sonarr" })
+        // An old episode without a date isn't one to wait for.
+        sent = []
+        episodes[0].hasFile = true
+        expect(await season(0)).toMatchObject({ approval_state: "already_available", note: `Season 0 is already here. ${none}` })
+        expect(sent).toEqual([])
+      })
+
+      it("switches nothing on when nobody can say whether the season is here", async () => {
         info.status = 5
-        expect(await season(0)).toMatchObject({ resolved: false, human_action_reason: expect.stringContaining("it takes no request for the specials") })
-        expect(toSonarr()).toEqual([])
+        episodesDown = true
+        for (const down of [false, true]) {
+          sonarrDown = down
+          expect(await season(2)).toMatchObject({ resolved: false, shelf_state: "unknown_library_unreadable", human_action_reason: "Nothing was requested. Sonarr couldn't be asked whether season 2 is here, and has to answer before it can be requested." })
+        }
+        expect(await season(4)).toMatchObject({ resolved: false, human_action_reason: "Nothing was requested. Jellyseerr lists no season 4 of Tin Compass, and Sonarr couldn't be asked." })
+        jellyfinItems = [{ Id: "j7", Name: "Tin Compass", Type: "Series", ProviderIds: { Tmdb: "700" }, Path: "/x.mkv", ParentIndexNumber: 2, IndexNumber: 1 }]
+        expect(await season(2)).toMatchObject({ approval_state: "already_available", shelf_state: "on_shelf_total_unknown", note: `Some of season 2 is here, and Sonarr couldn't be asked whether all of it is. ${none}` })
+        expect(sent).toEqual([])
+      })
+
+      it("gets another season though Jellyseerr once requested one by itself", async () => {
+        autoRequested = true
+        expect(await season(2)).toMatchObject({ approval_state: "approved", request_id: "jellyseerr:12" })
+        expect(posts()).toEqual([{ mediaType: "tv", mediaId: 700, seasons: [2], is4k: false }, { mediaType: "tv", mediaId: 700, seasons: [2] }])
+        detailDown = true
+        await expect(season(2)).rejects.toThrow("409")
+      })
+
+      it("asks for one season at a time when the title names several, and never requests them all", async () => {
+        info.requests = []
+        for (const title of ["Tin Compass seasons 2 and 3", "Tin Compass seasons 1-3", "Tin Compass season 2 and season 3", "Tin Compass seasons two and three", "Tin Compass new season"]) {
+          expect(await compass({ tmdb_id: 700, title }), title).toMatchObject({ resolved: false, reason: "which_season", tmdb_id: 700, next: expect.stringContaining("once for each season") })
+        }
+        expect(sent).toEqual([])
+        expect(await compass({ tmdb_id: 700, title: "Tin Compass seasons 2 and 3", season_number: 2 })).toMatchObject({ approval_state: "approved", seasons_requested: [2] })
+        expect(await compass({ tmdb_id: 700, title: "Tin Compass all seasons" })).toMatchObject({ approval_state: "approved" })
+        expect(posts().at(-1)).toEqual({ mediaType: "tv", mediaId: 700, seasons: "all", is4k: false })
       })
 
       it("requests nothing for a season the show doesn't have", async () => {
@@ -1537,11 +1634,20 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         sent = []
         expect(await season(3)).toMatchObject({ resolved: false, human_action_reason: expect.stringContaining("Sonarr doesn't list this season yet") })
         expect(sent).toEqual([])
+        // It lists the season, and none of its episodes.
+        shown.seasons.push({ seasonNumber: 3, monitored: false })
+        expect(await season(3)).toMatchObject({ approval_state: "sent_to_sonarr", note: "Season 3 is turned on in Sonarr, which lists no episodes for it yet." })
+        info.status = 4
+        expect(await season(3)).toMatchObject({ approval_state: "approved", note: "Submitted. Sonarr lists no episodes for it yet, so nothing is being looked for." })
+        detailDown = true
+        sent = []
+        expect(await season(9)).toMatchObject({ resolved: false, human_action_reason: "Nothing was requested. Sonarr lists no season 9 of Tin Compass, and Jellyseerr couldn't be asked." })
+        expect(sent).toEqual([])
       })
 
       it("says a season was declined only when nothing came of asking again", async () => {
         info.requests = [request(3, [2], 3)]
-        expect(await season(2)).toMatchObject({ approval_state: "already_requested", jellyseerr_status: "declined", request_id: "jellyseerr:3", note: `A request for season 2 was declined. ${none}` })
+        expect(await season(2)).toMatchObject({ approval_state: "already_requested", jellyseerr_status: "declined", request_id: "jellyseerr:3", note: `A request for season 2 was turned down. ${none}` })
         expect(sent).toEqual([])
         info.requests = [request(3, [2]), request(4, [2], 3)]
         watching(2)
@@ -1574,7 +1680,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         episodes = of(2, [false, false], "2099-02-03")
         expect(await season(2)).toMatchObject({ approval_state: "approved", season_asked: "None of season 2 of Tin Compass (2021) has aired yet: it starts on 2099-02-03.", note: "Submitted. It is fetched as it airs." })
         info.status = 5
-        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", note: "Sonarr wasn't looking for season 2. It was turned on there, and is fetched as it airs." })
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", note: "Season 2 is turned on in Sonarr, and is fetched as it airs." })
+        expect(toSonarr().map(([path]) => path)).not.toContain("/command")
         episodes = of(2, [false], null)
         expect(await season(2)).toMatchObject({ season_asked: "None of season 2 of Tin Compass (2021) has aired yet, and Sonarr has no air date for it." })
       })
@@ -1584,19 +1691,38 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         info.requests = [request(3, [2])]
         expect(await season(2)).toMatchObject({ approval_state: "already_requested", shelf_state: "unknown_library_unreadable", note: `Season 2 is already requested, and Sonarr couldn't be asked how far it is. ${none}` })
         jellyfinItems = [{ Id: "j7", Name: "Tin Compass", Type: "Series", ProviderIds: { Tmdb: "700" }, Path: "/x.mkv", ParentIndexNumber: 2, IndexNumber: 1 }]
-        expect(await season(2)).toMatchObject({ shelf_state: "on_shelf_total_unknown", season_asked: "Season 2 of Tin Compass (2021): 1 on the shelf. How many there are isn't known." })
+        expect(await season(2)).toMatchObject({ approval_state: "already_requested", shelf_state: "on_shelf_total_unknown", season_asked: "Season 2 of Tin Compass (2021): 1 on the shelf. How many there are isn't known." })
       })
 
-      it("says which seasons were asked for when the whole show is asked for", async () => {
+      it("says which seasons were asked for, and which have episodes missing, when the whole show is asked for", async () => {
         shown.statistics = { episodeFileCount: 3 }
-        expect(await compass()).toMatchObject({ approval_state: "already_requested", request_id: "jellyseerr:3", seasons_requested: [1], seasons_not_requested: [2, 3],
-          note: "Some of it is on the shelf. No request is for seasons 2 and 3. season_number requests one of them." })
+        const some = "Some of it is on the shelf, with episodes missing from seasons 2 and 3."
+        expect(await compass()).toMatchObject({ approval_state: "already_requested", request_id: "jellyseerr:3", seasons_requested: [1], seasons_not_requested: [2, 3], seasons_missing_episodes: [2, 3],
+          note: `${some} No request is for seasons 2 and 3. season_number requests one season.` })
         info.requests = [request(3, [1], 5), request(4, [2], 3)]
         expect(await compass()).toMatchObject({ seasons_requested: [1], seasons_not_requested: [3], seasons_declined: [2],
-          note: "Some of it is on the shelf. A request was declined for season 2. No request is for season 3. season_number requests one of them." })
+          note: `${some} A request was turned down for season 2. No request is for season 3. season_number requests one season.` })
         info.requests = [request(3, [1, 2, 3])]
-        expect(await compass()).toMatchObject({ seasons_not_requested: [], note: "Already on the shelf." })
-        info.requests = [{ id: 3, status: 2 }]
+        expect(await compass()).toMatchObject({ seasons_not_requested: [], note: `${some} season_number requests one season.` })
+        jellyfinItems = [{ Id: "j7", Name: "Tin Compass", Type: "Series", ProviderIds: { Tmdb: "700" }, Path: "/x.mkv", ParentIndexNumber: 3, IndexNumber: 2 }]
+        expect(await compass()).toMatchObject({ seasons_missing_episodes: [2] })
+        episodes = [...of(1, [true, true]), ...of(2, [true]), ...of(3, [false], "2099-01-01"), ...of(0, [false])]
+        const complete = await compass()
+        expect(complete).toMatchObject({ note: "Already on the shelf." })
+        expect(complete).not.toHaveProperty("seasons_missing_episodes")
+        episodesDown = true
+        expect(await compass()).toMatchObject({ note: "It's on the shelf, and Sonarr couldn't be asked whether all of it is." })
+        expect(sent).toEqual([])
+      })
+
+      it("doesn't call a whole show here because Jellyseerr does", async () => {
+        info = { status: 5, tvdbId: 7000, requests: [] }
+        const answer = await compass()
+        expect(answer).toMatchObject({ approval_state: "already_available", seasons_missing_episodes: [2, 3], note: expect.stringMatching(/^Some of it is on the shelf/u) })
+        expect(answer).not.toHaveProperty("seasons_requested")
+        series.pop() // only Jellyfin has it
+        expect(await compass()).toMatchObject({ note: "Already on the shelf." })
+        info = { status: 4, tvdbId: 7000, requests: [{ id: 3, status: 2 }] }
         expect(await compass()).not.toHaveProperty("seasons_requested")
         expect(sent).toEqual([])
         info.requests = []
