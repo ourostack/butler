@@ -39,7 +39,10 @@ function harnessAtPin() {
 }
 
 /** Files of the harness that aren't as its tag has them. They're left alone, because someone may be trying something out. */
-const changed = () => git("status", "--porcelain", "--untracked-files=no").split("\n").filter(Boolean)
+const changed = () => [
+  ...git("status", "--porcelain", "--untracked-files=no").split("\n").filter(Boolean),
+  ...git("ls-files", "--others", "--exclude-standard", "--", "src").split("\n").filter(Boolean).map((file) => `?? ${file}`),
+]
 
 function lockedAtPin() {
   const locked = readJson(path.join(root, "package-lock.json")).packages["node_modules/@ouro.bot/cli"]?.version
@@ -64,7 +67,7 @@ try {
   lockedAtPin()
   harnessAtPin()
   const edits = changed()
-  if (edits.length) console.warn(`The harness's source isn't as ${tag} has it, so results here can differ from everyone else's:\n${edits.slice(0, 10).join("\n")}${edits.length > 10 ? `\nand ${edits.length - 10} more` : ""}\n\`git -C .harness checkout HEAD -- .\` puts it back.`)
+  if (edits.length) console.warn(`The harness's source isn't as ${tag} has it, so results here can differ from everyone else's:\n${edits.slice(0, 10).join("\n")}${edits.length > 10 ? `\nand ${edits.length - 10} more` : ""}\n\`git -C .harness checkout HEAD -- .\` restores tracked files; move untracked source files out of .harness to remove them.`)
   packages(root)
   packages(harness)
   console.log(edits.length ? `Ready, with the harness at ${tag} and the changes above` : `Ready: the harness is at ${tag}`)

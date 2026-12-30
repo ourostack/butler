@@ -133,6 +133,17 @@ describe("getting a checkout ready for its tests (#378)", () => {
     expect(git(inHarness(), "status", "--porcelain", "--untracked-files=no")).toContain("version.txt")
   })
 
+  it("reports untracked harness source without removing it", () => {
+    ready()
+    fs.mkdirSync(inHarness("src"))
+    fs.writeFileSync(inHarness("src", "extra.ts"), "export const extra = true")
+    const run = ready()
+    expect(run).toMatchObject({ status: 0, installs: [] })
+    expect(run.stderr).toContain("src/extra.ts")
+    expect(run.stdout).toContain("and the changes above")
+    expect(fs.existsSync(inHarness("src", "extra.ts"))).toBe(true)
+  })
+
   it("finishes what a stopped setup left", () => {
     fs.mkdirSync(path.join(root, ".harness"))
     fs.writeFileSync(path.join(at, "npm-breaks"), "")
