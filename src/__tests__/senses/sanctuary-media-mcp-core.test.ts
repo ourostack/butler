@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -2668,6 +2669,7 @@ describe("media MCP — media_fill_missing", () => {
   let fail: ((method: string, url: string) => boolean) | null
   let blocklist: any[]
   let downloadIds: Record<string, string>
+  let torrentLink: ((url: string) => Response) | null
 
   const rel = (guid: string, title: string, seeders: number, over: Record<string, unknown> = {}) => ({ guid, indexerId: 5, indexer: "Lime", title, size: 5e9, seeders, quality: q, languages: langs, rejections: [], mappedEpisodeInfo: [], ...over })
   const mappedHave = [9, 10, 11, 12, 13, 14].map((n) => ({ id: 14451 + n, seasonNumber: 1, episodeNumber: n }))
@@ -2695,6 +2697,7 @@ describe("media MCP — media_fill_missing", () => {
     manual = []
     blocklist = []
     downloadIds = {}
+    torrentLink = null
     prowlarrRows = [{ title: "Vegas Kite Prizefight S01E03", seeders: 13, indexer: "Lime" }, { title: "The Kite Show [Season 2] (2020) [WEB DL 1080p]", seeders: 0, indexer: "LimeTorrents" }, { title: "The Kite Show S02 1080p WEB X264 STARZ", seeders: 3, indexer: "Lime" }]
     releases = {
       "seasonNumber=2": [
@@ -2730,11 +2733,6 @@ describe("media MCP — media_fill_missing", () => {
         return json({})
       }
       if (url.startsWith("http://sonarr/api/v3/queue")) return json({ records: queue, totalRecords: queue.length })
-      if (url.startsWith("http://sonarr/api/v3/history/failed/") && method === "POST") {
-        const grab = history.find((h) => h.id === Number(url.split("/failed/")[1]))
-        markFailed(grab.downloadId, grab.sourceTitle)
-        return json({})
-      }
       if (url.startsWith("http://sonarr/api/v3/history/series")) return json(history)
       if (url.startsWith("http://sonarr/api/v3/blocklist/bulk") && method === "DELETE") { blocklist = blocklist.filter((b) => !body.ids.includes(b.id)); return json({}) }
       if (url.startsWith("http://sonarr/api/v3/blocklist")) return json({ records: blocklist, totalRecords: blocklist.length })
@@ -2747,6 +2745,7 @@ describe("media MCP — media_fill_missing", () => {
       if (url.startsWith("http://sonarr/api/v3/command") && method === "GET") return json(commands)
       if (url.startsWith("http://sonarr/api/v3/command")) return json({ id: 42, name: body.name, status: "queued" })
       if (url.startsWith("http://prowlarr/api/v1/search")) return json(prowlarrRows)
+      if (torrentLink && url.startsWith("http://prowlarr/5/download?")) return torrentLink(url)
       if (url.endsWith("/api/v3/customformat")) return json([])
       throw new Error(`unexpected ${method} ${url}`)
     })
@@ -2926,30 +2925,92 @@ describe("media MCP — media_fill_missing", () => {
       ])
     })
 
-    it("marks a turned-down repeat as failed when Sonarr's queue never lists it, once, and tries again if that didn't work", async () => {
+    it("says Sonarr may still shelve a turned-down repeat it doesn't list, and doesn't say so again on a later look", async () => {
       rejectOldCopy()
-      const marks = () => posts().filter((c) => c.url.includes("/history/failed/"))
-      fail = (_method, url) => url.includes("/history/failed/")
       const first = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-      expect(first.summary).toContain("so Sonarr could still put it on the shelf; the next call tries again.")
-      fail = null
-      calls = []
-      const second = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-      expect(marks()).toHaveLength(1)
-      const failed = history.find((h) => h.id === Number(marks()[0].url.split("/failed/")[1]))
-      expect(failed).toMatchObject({ eventType: "grabbed", downloadId: "HASH-A", sourceTitle: "The Kite Show S02E01 First 1080p" })
-      expect(second.actions).toContainEqual(expect.objectContaining({ action: "kept_off_shelf", download_id: "HASH-A" }))
-      calls = []
-      const third = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-      expect(marks()).toEqual([])
-      expect(third.summary).not.toContain("turned down before as")
+      expect(first.summary).toContain("turned down before as The Kite Show S02E01 Old. Sonarr doesn't list the download, so it couldn't be removed: Sonarr can still put it on the shelf when it next starts, unless it is removed in the download client.")
+      expect(first.summary).not.toContain("stays off the shelf")
+      expect(first.actions).not.toContainEqual(expect.objectContaining({ action: "kept_off_shelf" }))
+      expect((await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })).summary).not.toContain("turned down before as")
+    })
+
+    describe("when a listing doesn't say which torrent it is", () => {
+      const info = "d6:lengthi5e4:name3:olde"
+      const file = (part = info) => `d8:announce12:http://made/7:comment4:info4:info${part}e`
+      const OLD = createHash("sha1").update(info).digest("hex").toUpperCase()
+      const base32 = (hex: string) => [...hex].map((c) => Number.parseInt(c, 16).toString(2).padStart(4, "0")).join("").match(/.{5}/gu)!.map((b) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"[Number.parseInt(b, 2)]).join("")
+      const redirect = (to: string) => new Response(null, { status: 301, headers: { location: to } })
+      const LINK = "http://where-sonarr-finds-it:9696/5/download?apikey=k&link=abc&file=First"
+      const listed = (over: Record<string, unknown>) => { Object.assign(releases["seasonNumber=2"]![0], over) }
+      const grabbed = () => posts().filter((c) => c.body?.guid).map((c) => c.body.guid)
+      const opened = () => calls.filter((c) => c.url.includes("/download?") || c.url.startsWith("magnet:")).map((c) => c.url)
+      beforeEach(() => {
+        rejectOldCopy()
+        history.forEach((h) => { h.downloadId = OLD })
+        writeFileSync(process.env.SANCTUARY_MEDIA_AUDIT!, readFileSync(process.env.SANCTUARY_MEDIA_AUDIT!, "utf8").replace("HASH-A", OLD))
+        downloadIds.first = OLD
+        listed({ downloadUrl: LINK })
+      })
+
+      it.each<[string, () => void]>([
+        ["its torrent file", () => { torrentLink = () => new Response(file()) }],
+        ["a redirect to its magnet link", () => { torrentLink = () => redirect(`magnet:?xt=urn:btih:${OLD.toLowerCase()}&dn=First`) }],
+        ["a magnet link in the short spelling", () => { listed({ downloadUrl: null, magnetUrl: `magnet:?dn=First&xt=urn:btih:${base32(OLD)}` }) }],
+      ])("finds a turned-down torrent by %s, and fetches another copy instead", async (_how, set) => {
+        set()
+        const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        expect(grabbed()).toEqual(["second"])
+        expect(out.rejected_releases).toContainEqual(expect.objectContaining({ title: "The Kite Show S02E01 First 1080p", reason: "turned_down_before", turned_down_as: "The Kite Show S02E01 Old" }))
+      })
+
+      it("offers the turned-down torrent when it is the only copy, says which one it is, and fetches it once it is named", async () => {
+        torrentLink = () => new Response(file())
+        releases["seasonNumber=2"]!.pop()
+        const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        expect(grabbed()).toEqual([])
+        expect(out.summary).toContain("The Kite Show S02E01 First 1080p (10 seeders, turned down before as The Kite Show S02E01 Old) for S02E01")
+        await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, get it" }, { nowMs: now })
+        expect(grabbed()).toEqual([])
+        await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: now })
+        expect(grabbed()).toEqual(["first"])
+      })
+
+      it("searches for the episode by itself when the season's only copy is the turned-down torrent", async () => {
+        torrentLink = () => new Response(file())
+        releases["episodeId=14472"] = [releases["seasonNumber=2"]!.pop()!]
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        expect(grabbed()).toEqual(["second"])
+      })
+
+      it.each<[string, () => void]>([
+        ["is another torrent", () => { torrentLink = () => new Response(file("d4:name5:othere")) }],
+        ["can't be fetched", () => { torrentLink = () => new Response("no", { status: 500 }) }],
+        ["is no torrent file", () => { torrentLink = () => new Response("d4:info") }],
+        ["counts backwards", () => { torrentLink = () => new Response("d-3:") }],
+      ])("fetches a listing whose link %s", async (_how, set) => {
+        set()
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        expect(grabbed()[0]).toBe("first")
+        expect(opened()).toHaveLength(1)
+        expect(opened()[0]).toBe(LINK.replace("where-sonarr-finds-it:9696", "prowlarr"))
+      })
+
+      it("opens no link of a tracker's own, and none at all when nothing was turned down", async () => {
+        listed({ downloadUrl: "http://tracker.example/download?id=9" })
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        expect(grabbed()[0]).toBe("first")
+        writeFileSync(process.env.SANCTUARY_MEDIA_AUDIT!, "")
+        listed({ guid: "again", downloadUrl: LINK })
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        expect(opened()).toEqual([])
+      })
     })
 
     it.each(["finishes", "is still downloading"])("keeps a turned-down repeat off the shelf when it %s before a later look", async (how) => {
       rejectOldCopy()
       episodes[0].title = "Lantern Parade"
       const first = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-      expect(first.summary).toContain("It stays off the shelf until somebody asks for it, but may still be in the download client.")
+      expect(first.summary).toContain("Sonarr doesn't list the download, so it couldn't be removed")
       finished(how === "finishes" ? {} : { status: "downloading", trackedDownloadState: "downloading", sizeleft: 5 })
       const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
       expect(imports()).toEqual([])
