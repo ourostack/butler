@@ -12,7 +12,7 @@ const make = (folder, seconds, freq) => { fs.mkdirSync(`${W}/files/${folder}`, {
 const qbit = (p, body) => fetch(`http://qbit:8080/api/v2${p}`, body ? { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body) } : {}).then((r) => r.json().catch(() => null))
 await setupArr(sonarr, "/tv")
 const dc = (await sonarr("/downloadclient/schema")).find((s) => s.implementation === "QBittorrent"); for (const f of dc.fields) { if (f.name === "host") f.value = "qbit"; if (f.name === "port") f.value = 8080; if (f.name === "tvCategory") f.value = "tv" }
-await sonarr("/downloadclient", { method: "POST", body: { ...dc, name: "qbit", enable: true, priority: 1, tags: [], removeCompletedDownloads: false, removeFailedDownloads: false } })
+await sonarr("/downloadclient", { method: "POST", body: { ...dc, name: "qbit", enable: true, priority: 1, tags: [], removeCompletedDownloads: false, removeFailedDownloads: true } })
 offers.push(["5040", "Other.Show.S01E01.1080p.WEB-X", 1000]); offer()
 sh("docker", ["run", "-d", "--name", "extra", "--network", "see", "-v", `${W}/files:/files:ro`, "-v", `${HERE}:/see229:ro`, "node:22-bookworm-slim", "node", "/see229/extra.mjs"]); await sleep(4000)
 const ix = (await sonarr("/indexer/schema")).find((s) => s.implementation === "Torznab"); for (const f of ix.fields) { if (f.name === "baseUrl") f.value = "http://extra:5070/torznab"; if (f.name === "apiPath") f.value = "/api"; if (f.name === "categories") f.value = [5030, 5040] }
@@ -59,6 +59,9 @@ for (const n of [1, 2]) {
     await fill(); await settle(n, "a minute after he looked", 12); await fill(); await settle(n, "after another look", 4)
     const files = (await sonarr(`/episodefile?seriesId=${show.id}`)).map((f) => `${f.relativePath} from ${f.sceneName}`); note(`files on the shelf: ${files.join("; ") || "none"}`)
     note(`blocklist: ${cut((await sonarr("/blocklist?pageSize=50")).records.map((r) => [r.id, r.sourceTitle]), 500)}`)
+  })
+  if (n === 1) await step("episode 1: Sonarr is restarted", async () => {
+    sh("docker", ["restart", "sonarr"]); await sleep(5000); await until("sonarr", async () => (await sonarr("/system/status").catch(() => null))?.version); await settle(1, "after Sonarr was restarted", 14)
   })
   if (n === 1) await step("episode 1: somebody asks for that very copy", async () => {
     const r = await fill(), ids = (r.blocklisted_matches ?? []).flatMap((b) => b.blocklist_ids ?? []); note(`offered: ${cut(r.blocklisted_matches, 700)}`)
