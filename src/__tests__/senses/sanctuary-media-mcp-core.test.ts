@@ -2691,6 +2691,25 @@ describe("media MCP — media_fill_missing", () => {
       downloadIds = { first: "HASH-A", second: "HASH-B" }
     })
 
+    it("looks for another copy immediately when a recent grab has failed", async () => {
+      history[0].date = new Date(now - 120_000).toISOString()
+      history[1].date = new Date(now - 60_000).toISOString()
+      releases["seasonNumber=2"][0].infoHash = "HASH-A"
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(posts().map((c) => c.body?.guid)).toEqual(["second"])
+      expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "HASH-B" })])
+      expect(out.rejected_releases).toContainEqual(expect.objectContaining({ reason: "same_torrent_failed_before" }))
+    })
+
+    it("counts a later grab of a previously failed torrent as in progress", async () => {
+      history[0].date = new Date(now - 180_000).toISOString()
+      history[1].date = new Date(now - 120_000).toISOString()
+      history.unshift({ ...history[0], id: 3, date: new Date(now - 60_000).toISOString() })
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(posts()).toEqual([])
+      expect(out.in_flight).toEqual([expect.objectContaining({ download_id: "HASH-A", state: "just_grabbed" })])
+    })
+
     it("reports the repeated torrent and tries the next listing without removing it", async () => {
       const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
       expect(posts().map((c) => c.body?.guid)).toEqual(["first", "second"])
