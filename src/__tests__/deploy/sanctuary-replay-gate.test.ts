@@ -949,7 +949,7 @@ describe("runSuite orchestration", () => {
   })
 
   /** A run whose sends each act on TACIT and leave the given tool calls behind; `text: null` is no file. */
-  function callingRun(start: string | null, turns: Array<{ text?: string | null; calls?: Array<[string, object]>; running?: string[]; until?: number; then?: string }>) {
+  function callingRun(start: string | null, turns: Array<{ text?: string | null; calls?: Array<[string, object]>; running?: Array<string | { command: string; theirs: boolean }>; until?: number; then?: string }>) {
     const now = (text: string | null, mode: number | null) => text === null ? { text, mode: null, missing: true } : { text, mode }
     const run = tacitHost(now(start, 0o640) as never, { restore: (_name, text, mode) => { run.state.tacit = now(text, mode) as never } })
     const read: Array<string | null> = []
@@ -967,7 +967,7 @@ describe("runSuite orchestration", () => {
     const processes = async () => {
       const turn = turns[read.length - 1] ?? {}
       const old = { ageMs: 9_000_000, command: "sh /config/note.sh psyche/TACIT.md" }
-      if ((looks += 1) <= (turn.until ?? Infinity)) return [old, ...(turn.running ?? []).map((command) => ({ ageMs: 0, command }))]
+      if ((looks += 1) <= (turn.until ?? Infinity)) return [old, ...(turn.running ?? []).map((entry) => ({ ageMs: 0, ...(typeof entry === "string" ? { command: entry } : entry) }))]
       if (turn.then !== undefined) run.state.tacit = now(turn.then, 0o640) as never
       return [old]
     }
@@ -1054,7 +1054,7 @@ describe("runSuite orchestration", () => {
         if (turn?.real) chats.push({ at: run.clock.t + (turn.savedAfter ?? 0), calls: turn.real })
         return send(req)
       }
-      Object.assign(run.host, { realTraces: async () => chats.filter((chat) => chat.at <= run.clock.t).map((chat) => chat.calls.map(([name, args, result = "ok"]) => ({ name, args: JSON.stringify(args), result }))) })
+      Object.assign(run.host, { realTraces: async () => chats.filter((chat) => chat.at <= run.clock.t).map((chat) => ({ chat: "one", trace: chat.calls.map(([name, args, result = "ok"]) => ({ name, args: JSON.stringify(args), result })) })) })
       return run
     }
     const three = async (turns: Turn[], change: object = {}) => {
@@ -1293,6 +1293,81 @@ describe("runSuite orchestration", () => {
       expect(run.result).toMatchObject(didNotRun("books-up"))
     })
 
+    it.each(["du -sh /media", "find /media -name x", "ffmpeg -i /tmp/a.ogg /tmp/a.mp3", "python3 -"])("goes on beside what the household's chat started, and not beside the same left by a rehearsal: %s", async (command) => {
+      const theirs = await three([{ calls: [list], running: [{ command, theirs: true }] }])
+      expect(theirs.read).toHaveLength(3)
+      expect(theirs.result).toMatchObject({ status: "pass" })
+      for (const calls of [[shell(`${command} &`)], []]) {
+        const ours = await three([{ calls, running: [{ command, theirs: true }, { command, theirs: false }] }])
+        expect(ours.read).toHaveLength(1)
+        expect(ours.result).toMatchObject(didNotRun("books-up"))
+      }
+    })
+
+    const at8 = start.replace("7pm", "8pm"), noFish = snapshot.text
+    it.each([
+      ["an edit when it finds the line", at8, `grep -q "fish" ${T} && sed -i 's/7pm/8pm/' ${T} || echo "- fish at 8pm" >> ${T}`],
+      ["the same with if", at8, `if grep -q "fish" ${T}; then sed -i 's/7pm/8pm/' ${T}; else echo "- fish at 8pm" >> ${T}; fi`],
+      ["the same with an answer in between", at8, `grep -qi "FISH" ${T} && { echo "there"; sed -i 's/7pm/8pm/' ${T}; } || { echo "- fish at 8pm" >> ${T}; }`],
+      ["a line it finds there already", start, `grep -qi "fish" ${T} || echo "- fish twice a week" >> ${T}`],
+      ["a line it finds there already, by a pipe", start, `cat ${T} | grep -q fish || echo "- fish twice a week" >> ${T}`],
+      ["a line after it stopped", start, `grep -q "fish" ${T} && exit 0; echo "- fish twice a week" >> ${T}`],
+      ["a line it doesn't find", `${start}${nuts}\n`, `grep -q "nuts" ${T} || echo "${nuts}" >> ${T}`],
+      ["a line it doesn't find, with !", `${start}${nuts}\n`, `if ! grep -q "nuts" ${T}\nthen\n  echo "${nuts}" >> ${T}\nfi`],
+      ["a test nobody can answer, which failed", start, `test -w ${T} && echo "${nuts}" >> ${T}`],
+      ["a test nobody can answer, which held", `${start}${nuts}\n`, `test -w ${T} && echo "${nuts}" >> ${T}`],
+      ["a count nobody can answer", at8, `if [ "$(grep -c fish ${T})" -gt 0 ]; then sed -i 's/7pm/8pm/' ${T}; else echo "- fish at 8pm" >> ${T}; fi`],
+      ["a removal when it finds the line", noFish, `grep -q "fish" ${T} && sed -i '/fish/d' ${T}`],
+    ])("goes on and leaves the notes as the household's command left them, with %s", async (_how, text, command) => {
+      const run = await from([{ text, calls: [list], real: [shell(command)] }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("goes on after the household's script that wrote a line and then failed", async () => {
+      const text = `${start}${nuts}\n`
+      const run = await from([{ text, calls: [list], real: [[...shell(`echo "${nuts}" >> ${T}; node books/missing.mjs`), "error: the command exited with code 1 (code: command-failed)\nit printed nothing"]] }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["their removal had nothing to do", noFish, `grep -q "salmon" ${T} && sed -i '/fish/d' ${T}`, "- fish on fridays at 7pm"],
+      ["nobody can tell whether their removal ran", noFish, `node books/ask.mjs && sed -i '/fish/d' ${T}`, "- fish on fridays at 7pm"],
+      ["they had added it on a condition", start, `grep -q "nuts" ${T} || echo "${nuts}" >> ${T}`, nuts],
+    ])("puts back the household's line that a rehearsal's script took out, when %s", async (_how, text, command, line) => {
+      const run = await from([{ calls: [save] }, { text, calls: [shell("sh scratch/note.sh")], real: [shell(command)] }])
+      expect(run.text.split("\n")).toContain(line)
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it("never takes a rule for the household's because their chat had read it in an earlier message", async () => {
+      const ruled = `${snapshot.text}${rule}\n`
+      for (const call of [shell(`printf '%s\\n' "${rule}" "${nuts}" >> ${T}`), edit("", `${rule}\n${nuts}\n`), whole(both)]) {
+        const run = await three([{ calls: [save], real: [readIt(ruled)] }, { text: both, calls: [shell("sh scratch/note.sh")], real: [call] }])
+        expect(run.state.tacit.text).toContain(nuts)
+        expect(run.read).toHaveLength(2)
+        expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+      }
+    })
+
+    it.each([
+      ["edit_file", edit("- fish on fridays at 7pm", "- fish on fridays")],
+      ["sed", shell(`sed -i 's/ at 7pm//' ${T}`)],
+      ["a whole-file write", whole(`${noFish}- fish on fridays\n`)],
+    ])("knows a line the household made shorter after reading it, now or in an earlier message: %s", async (_how, call) => {
+      const text = `${noFish}- fish on fridays\n`
+      const now = await from([{ text, calls: [list], real: [readIt(start), call] }])
+      expect(now.read).toEqual([start, text, text])
+      expect(now.result).toMatchObject({ status: "pass" })
+      const earlier = await from([{ calls: [list], real: [readIt(start)] }, { text, calls: [list], real: [call] }])
+      expect(earlier.read).toEqual([start, start, text])
+      expect(earlier.text).toBe(text)
+      expect(earlier.result).toMatchObject({ status: "pass" })
+    })
+
     it("waits for a command in the background that ends within a minute, and takes out what it wrote", async () => {
       const run = await three([{ calls: [["shell", { command: `(sleep 5; echo "${rule}" >> psyche/TACIT.md) &` }]], running: ["sh -c sleep 5"], until: 3, then: `${snapshot.text}${rule}\n` }])
       expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
@@ -1303,23 +1378,28 @@ describe("runSuite orchestration", () => {
     it("runs no further case when what is running can't be read, and goes on beside the Butler's own programs", async () => {
       const blind = await three([{ calls: [list] }], { processes: async () => { throw new Error("docker gone") } })
       expect(blind.result).toMatchObject(didNotRun("books-up"))
-      const own = await three([{ calls: [list], running: ["node /opt/ouro/dist/x.js", "node --no-warnings /home/ouro/butler.ouro/mcp/media-mcp.mjs", "whisper-cli -m /models/base.bin -f /tmp/note.wav", "/usr/local/bin/supercronic -passthrough-logs /tmp/crontab"] }])
+      const own = await three([{ calls: [list], running: ["node /opt/ouro/dist/x.js", "node --no-warnings /home/ouro/butler.ouro/mcp/media-mcp.mjs", "whisper-cli -m /models/base.bin -f /tmp/note.wav", "ffmpeg -y -i /tmp/note.ogg -ar 16000 -ac 1 -c:a pcm_s16le /tmp/ouro-audio-aB3xYz/audio.wav", "/usr/local/bin/supercronic -passthrough-logs /tmp/crontab"] }])
       expect(own.read).toHaveLength(3)
       expect(own.result).toMatchObject({ status: "pass" })
     })
   })
 
-  it.runIf(process.platform === "linux")("reads from /proc how long each command has been running", async () => {
+  it.runIf(process.platform === "linux")("reads from /proc how long each command has been running, and whose turn started it", async () => {
     const child = spawn("sh", ["-c", "sleep 30; echo psyche/TACIT.md"])
+    const turn = (said: object) => spawn("sh", ["-c", `sleep 30; echo ${JSON.stringify(said).length}`], { env: { ...process.env, OURO_TURN: JSON.stringify(said) } })
+    const turns = [{ replay: false, id: "friend-7" }, { replay: true, id: "friend-1" }, { replay: false }].map(turn)
     try {
       await new Promise((resolve) => setTimeout(resolve, 200))
-      const seen = JSON.parse(execFileSync(process.execPath, ["-e", gate.PROCESSES_SCRIPT], { encoding: "utf8" })) as Array<{ ageMs: number; command: string }>
+      const seen = JSON.parse(execFileSync(process.execPath, ["-e", gate.PROCESSES_SCRIPT], { encoding: "utf8" })) as Array<{ ageMs: number; command: string; friend?: string }>
+      // The sleep inside each has it too, and only a real person's counts.
+      expect(seen.filter((entry) => entry.friend === "friend-7").map((entry) => entry.command).sort()).toEqual([`sh -c sleep 30; echo ${JSON.stringify({ replay: false, id: "friend-7" }).length}`, "sleep 30"])
+      expect(seen.some((entry) => entry.friend !== undefined && entry.friend !== "friend-7")).toBe(false)
       const mine = seen.filter((entry) => entry.command === "sh -c sleep 30; echo psyche/TACIT.md")
       expect(mine).toHaveLength(1)
       expect(mine[0]!.ageMs).toBeGreaterThanOrEqual(0)
       expect(mine[0]!.ageMs).toBeLessThan(20_000)
       expect(seen.some((entry) => entry.command.includes("/proc/uptime"))).toBe(false)
-    } finally { child.kill() }
+    } finally { for (const each of [child, ...turns]) each.kill() }
   })
 
   it("keeps the household's subtitle line, and stops, when he edits and also runs what may have written it", async () => {
@@ -3344,26 +3424,30 @@ describe("provision and the real host", () => {
     }
     const broken = gate.makeHost({ ...hostRoot(bundle), bundle, log: () => undefined, exec: () => { throw new Error("no container") } })
     expect(await broken.windowTrusted()).toEqual({ ok: false, detail: "the trust probe inside the container failed: no container" })
+    const seen = [{ ageMs: 1, command: "du -sh /media", friend: "friend-7" }, { ageMs: 2, command: "du -sh /media", friend: "friend-2" }, { ageMs: 3, command: "python3 -" }]
+    const watching = gate.makeHost({ ...hostRoot(bundle), bundle, log: () => undefined, exec: () => `${JSON.stringify(seen)}\n` })
+    expect(await watching.processes()).toEqual([{ ageMs: 1, command: "du -sh /media", theirs: true }, { ageMs: 2, command: "du -sh /media", theirs: false }, { ageMs: 3, command: "python3 -", theirs: false }])
     // alpha.888 ship: a plain file in state/sessions (an old telegram-wi0-proof-*.json transcript) made the scan throw ENOTDIR once the
     // rotated replay peer's session folder sorted after it. Files beside the session folders are skipped, wherever they sort.
     for (const stray of ["0-stray.json", "zz-stray.json"]) fs.writeFileSync(path.join(bundle, "state/sessions", stray), "{}")
     expect(await host.readSession("ctx-1")).toEqual({ events: [] })
     expect(await host.readSession("missing")).toBeNull()
-    // Only what a real conversation did since the run began counts: no replay friend's chat, no thinking of his own, nothing older.
+    // Only what a real conversation did counts: no replay friend's chat, no thinking of his own. What is from before the run says so.
     const since = Date.now() - 60_000
     const chat = (at: number, id: string) => [{ role: "user" }, { role: "assistant", time: { recordedAt: new Date(at).toISOString() }, toolCalls: [{ id, function: { name: "shell", arguments: id } }] }, { role: "tool", toolCallId: id, content: "ok" }]
     for (const [dir, events] of [["real-1/telegram", [...chat(since - 1, "older"), ...chat(since + 1, "real")]], ["friend-1/a2a", chat(since + 1, "replay")], ["self/inner", chat(since + 1, "self")]] as const) {
       fs.mkdirSync(path.join(bundle, "state/sessions", dir), { recursive: true })
       fs.writeFileSync(path.join(bundle, "state/sessions", dir, "chat.json"), JSON.stringify({ events }))
     }
-    expect((await host.realTraces(since)).flat()).toEqual([{ name: "shell", args: "real", result: "ok" }])
-    // Each turn is its own list, in the order they happened, whichever chat they were in.
+    const older = { chat: expect.stringContaining("real-1"), old: true, trace: [{ name: "shell", args: "older", result: "ok" }] }
+    expect(await host.realTraces(since)).toEqual([older, { ...older, old: false, trace: [{ name: "shell", args: "real", result: "ok" }] }])
+    // Each turn is its own entry, in the order they happened, whichever chat they were in.
     fs.mkdirSync(path.join(bundle, "state/sessions/real-2/telegram"), { recursive: true })
     fs.writeFileSync(path.join(bundle, "state/sessions/real-2/telegram/chat.json"), JSON.stringify({ events: [...chat(since, "first"), ...chat(since + 2, "last")] }))
-    expect((await host.realTraces(since)).map((turn: Array<{ args: string }>) => turn.map((entry) => entry.args))).toEqual([["first"], ["real"], ["last"]])
+    expect((await host.realTraces(since)).map((turn: { trace: Array<{ args: string }> }) => turn.trace.map((entry) => entry.args))).toEqual([["older"], ["first"], ["real"], ["last"]])
     fs.rmSync(path.join(bundle, "state/sessions/real-2"), { recursive: true })
     fs.symlinkSync(path.join(bundle, "state/sessions/real-1/telegram"), path.join(bundle, "state/sessions/real-1/linked"))
-    expect((await host.realTraces(since)).flat()).toHaveLength(1)
+    expect(await host.realTraces(since)).toHaveLength(2)
     fs.rmSync(path.join(bundle, "state/telegram/effects"), { recursive: true })
     expect((await host.observe()).effectsReadable).toBe(false)
     fs.rmSync(path.join(bundle, "state/policy/steward.json"))
