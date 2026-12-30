@@ -11,12 +11,38 @@ jobs:
       max-parallel: 10
       matrix:
         include:
-          - { q: T, v: "fix", take: 11 }
-          - { q: T, v: "fix", take: 12 }
-          - { q: T, v: "fix", take: 13 }
-          - { q: G, v: "fix", take: 11 }
-          - { q: H, v: "fix", take: 11 }
-          - { q: U, v: "fix", take: 11 }
+          - { q: H, v: "fix", take: 21 }
+          - { q: H, v: "fix", take: 22 }
+          - { q: H, v: "fix", take: 23 }
+          - { q: H, v: "fix", take: 24 }
+          - { q: H, v: "fix", take: 25 }
+          - { q: H, v: "fix", take: 26 }
+          - { q: G, v: "fix", take: 21 }
+          - { q: G, v: "fix", take: 22 }
+          - { q: G, v: "fix", take: 23 }
+          - { q: G, v: "fix", take: 24 }
+          - { q: T, v: "fix", take: 21 }
+          - { q: T, v: "fix", take: 22 }
+          - { q: T, v: "fix", take: 23 }
+          - { q: U, v: "fix", take: 21 }
+          - { q: U, v: "fix", take: 22 }
+          - { q: U, v: "fix", take: 23 }
+          - { q: L, v: "fix", take: 21 }
+          - { q: L, v: "fix", take: 22 }
+          - { q: L, v: "fix", take: 23 }
+          - { q: V, v: "fix", take: 21 }
+          - { q: V, v: "fix", take: 22 }
+          - { q: E, v: "fix", take: 21 }
+          - { q: E, v: "fix", take: 22 }
+          - { q: A, v: "fix", take: 21 }
+          - { q: A, v: "fix", take: 22 }
+          - { q: A, v: "fix", take: 23 }
+          - { q: B, v: "fix", take: 21 }
+          - { q: B, v: "fix", take: 22 }
+          - { q: C, v: "fix", take: 21 }
+          - { q: C, v: "fix", take: 22 }
+          - { q: D, v: "fix", take: 21 }
+          - { q: D, v: "fix", take: 22 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -32,7 +58,7 @@ jobs:
             printf 'FROM ghcr.io/ourostack/butler:0.2.0-alpha.224\nUSER root\nRUN test -f /opt/ouro/dist/products/call-app.js && test -f /opt/ouro/dist/products/butler-apps.js\nCOPY --chmod=0644 call-app.js butler-apps.js /opt/ouro/dist/products/\n' > /tmp/b/Dockerfile
             docker build -q -t $I /tmp/b
           fi
-          docker run --rm --entrypoint sh $I -c 'grep -c "keyword=NAME&priority=default" /opt/ouro/dist/products/call-app.js; grep -c "which are not feeds" /opt/ouro/dist/products/butler-apps.js' || true
+          docker run --rm --entrypoint sh $I -c 'grep -c "because of its filters" /opt/ouro/dist/products/call-app.js; grep -c "which are not feeds" /opt/ouro/dist/products/butler-apps.js' || true
           { docker image inspect --format 'digest: {{.Id}} {{.RepoDigests}}' $I; docker run --rm --entrypoint sh $I -c 'grep -m1 "\"version\"" /opt/ouro/package.json'; } | tee /srv/see/out/which-copy.txt
           see383/up.sh sonarr radarr sab unmanic
           node see383/unmanic.mjs
