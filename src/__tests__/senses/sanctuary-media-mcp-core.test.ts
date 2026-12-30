@@ -1387,7 +1387,6 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       let searchDown: boolean
       let autoRequested: boolean
       let queue: any[]
-      let approveDown: boolean
       let lookedUp: number[] | null
       let sent: { url: string; body: any }[]
       const of = (seasonNumber: number, files: boolean[], airDate: string | null = "2024-01-01") => files.map((hasFile, n) => ({ id: seasonNumber * 100 + n + 1, seasonNumber, episodeNumber: n + 1, hasFile, ...(airDate ? { airDate, airDateUtc: `${airDate}T00:00:00Z` } : {}) }))
@@ -1408,7 +1407,6 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         specials = true
         detailDown = sonarrDown = episodesDown = searchDown = autoRequested = false
         queue = []
-        approveDown = false
         lookedUp = [0, 1, 2, 3]
         sent = []
         const base = (globalThis as any).fetch
@@ -1419,7 +1417,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           if (url.startsWith("http://seerr/api/v1/search")) return json({ results: [{ id: 700, mediaType: "tv", name: "Tin Compass", firstAirDate: "2021-05-01" }] })
           if (url === "http://seerr/api/v1/tv/700") return detailDown ? { ok: false, status: 500, text: async () => "{}" } : json({ name: "Tin Compass", firstAirDate: "2021-05-01", externalIds: { tvdbId: 7000 }, seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber })), mediaInfo: info })
           if (url === "http://seerr/api/v1/settings/public") return json({ enableSpecialEpisodes: specials })
-          if (/^http:\/\/seerr\/api\/v1\/request\/\d+\/(?:pending|approve)$/u.test(url)) return approveDown && url.endsWith("approve") ? { ok: false, status: 503, text: async () => "" } : json({})
+          if (/^http:\/\/seerr\/api\/v1\/request\/\d+\/approve$/u.test(url)) return json({})
           if (url.startsWith("http://sonarr/api/v3/series/lookup?term=tvdb%3A7000")) return lookedUp ? json([{ tvdbId: 7000, seasons: lookedUp.map((seasonNumber) => ({ seasonNumber })) }]) : { ok: false, status: 503, text: async () => "" }
           if (url === "http://seerr/api/v1/request" && autoRequested && body.is4k === false) return { ok: false, status: 409, text: async () => "Auto-request for this media and user already exists." }
           if (url === "http://seerr/api/v1/request") {
@@ -1466,8 +1464,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         shown.seasons = shown.seasons.filter((s: any) => s.seasonNumber !== 2)
         expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: `Season 2 is already requested, and Sonarr doesn't list it yet. ${none}` })
         series.pop()
-        info.requests = [{ ...request(4, [2]), createdAt: new Date().toISOString() }]
-        expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: `Season 2 is already requested, and is on its way to Sonarr. ${none}` })
+        expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: `Season 2 is already requested, and Sonarr doesn't have the show. ${none}` })
         info.requests = [request(4, [2], 1)]
         expect(await season(2)).toMatchObject({ jellyseerr_status: "pending_approval", note: "Season 2 is already requested, and waits for approval in Jellyseerr." })
         expect(sent).toEqual([])
@@ -1485,31 +1482,15 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(sent).toEqual([])
       })
 
-      it("sends a request again when the show isn't in Sonarr, once", async () => {
+      it("sends a request again when it never reached Sonarr", async () => {
         series.pop()
-        const steps = () => sent.map((c) => c.url.replace("http://seerr/api/v1/request/", ""))
-        info.requests = [request(4, [2], 4)]
-        expect(await season(2)).toMatchObject({ approval_state: "already_requested", request_id: "jellyseerr:4", note: expect.stringContaining("The request was sent there again; media_request_status") })
-        expect(steps()).toEqual(["4/approve"])
+        for (const [seasons, others] of [[[2], ""], [[2, 3], ", with season 3, which it is also for"]] as const) {
+          sent = []
+          info.requests = [request(4, [...seasons], 4)]
+          expect(await season(2)).toMatchObject({ approval_state: "already_requested", request_id: "jellyseerr:4", note: `Season 2 is already requested, but it never reached Sonarr. The request was sent there again${others}; media_request_status will show whether a release was grabbed.` })
+          expect(sent.map((c) => c.url)).toEqual(["http://seerr/api/v1/request/4/approve"])
+        }
         sent = []
-        info.requests = [request(5, [2, 3])]
-        expect(await season(2)).toMatchObject({ note: expect.stringContaining("The request was sent there again, with season 3, which it is also for;") })
-        expect(await season(2)).toMatchObject({ note: `Season 2 is already requested, and is on its way to Sonarr. ${none}` })
-        expect(steps()).toEqual(["5/pending", "5/approve"])
-        // Approving it failed, so it still waits for that, and asking again does it.
-        sent = []
-        info.requests = [request(6, [2])]
-        approveDown = true
-        await expect(season(2)).rejects.toThrow("503")
-        approveDown = false
-        info.requests = [request(6, [2], 1)]
-        expect(await season(2)).toMatchObject({ note: expect.stringContaining("The request was sent there again;") })
-        expect(steps()).toEqual(["6/pending", "6/approve", "6/approve"])
-        // All of a request goes, and season 1 came already.
-        sent = []
-        info.requests = [request(7, [[1, 5], 2])]
-        expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request", human_action_reason: expect.stringContaining("would fetch season 1 again too") })
-        info.requests = [request(8, [2])]
         info.status = 5 // sending it again would never end
         expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request" })
         expect(sent).toEqual([])
@@ -1660,7 +1641,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
         expect(sent).toEqual([])
         expect(await compass({ tmdb_id: 700, title: "Tin Compass seasons 2 and 3", season_number: 2 })).toMatchObject({ approval_state: "approved", seasons_requested: [2] })
-        expect(await compass({ tmdb_id: 700, title: "Tin Compass all seasons" })).toMatchObject({ approval_state: "approved" })
+        expect(await compass({ title: "Tin Compass all seasons" })).toMatchObject({ approval_state: "approved" })
         expect(posts().at(-1)).toEqual({ mediaType: "tv", mediaId: 700, seasons: "all", is4k: false })
       })
 
@@ -1899,7 +1880,10 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       await goes({ kind: "series", title: "Quarry Row", year: new Date().getFullYear(), season_number: 10 }, "Quarry Row") // not dated yet
       await goes({ kind: "series", title: "Quarry Row", year: 2010, season_number: 7 }, "Quarry Row")
       for (const season_number of [1, undefined]) await asks({ kind: "series", title: "Quarry Row", year: 2010, season_number }, 'The id is for "Quarry Row" from 2005, and the year given with it was 2010.')
-      for (const title of ["Quarry Row (US)", "Quarry Row US", "Quarry Row U.S.", "Quarry Row (USA)", "Quarry Row (US) (2005)", "Quarry Row (US) Season 2", "Quarry Row US season 2", "Quarry Row (US) S02E01", "Quarry Row (US) latest season", "Quarry Row (US) 2x01", "Quarry Row (US), season 2", "Quarry Row (US) second season", "Quarry Row (US) seasons 1-3"]) await goes({ kind: "series", title }, "Quarry Row")
+      for (const title of ["Quarry Row (US)", "Quarry Row US", "Quarry Row U.S.", "Quarry Row (USA)", "Quarry Row (US) (2005)", "Quarry Row (US) Season 2", "Quarry Row US season 2", "Quarry Row (US) S02E01", "Quarry Row (US) 2x01", "Quarry Row (US), season 2", "Quarry Row (US) second season"]) await goes({ kind: "series", title }, "Quarry Row")
+      const before = posts.length
+      for (const title of ["Quarry Row (US) latest season", "Quarry Row (US) seasons 1-3"]) expect(await mod.mediaRequest({ tmdb_id: 44, kind: "series", title }), title).toMatchObject({ reason: "which_season" })
+      expect(posts).toHaveLength(before)
       for (const title of ["Quarry Row (UK)", "Quarry Row (US) (1999)", "Quarry (US)", "Quarry Row (UK) Season 2"]) await asks({ kind: "series", title }, `The id is for "Quarry Row", and the title given with it was "${title}".`)
       detail = { ...detail, originCountry: ["GB"] }
       await goes({ kind: "series", title: "Quarry Row (UK)" }, "Quarry Row")

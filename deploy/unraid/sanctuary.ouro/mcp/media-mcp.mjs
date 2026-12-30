@@ -1490,11 +1490,6 @@ async function seasonsMissing(show) {
   return [...new Set(missing.filter((e) => !copies.some(([s, n]) => s === e.seasonNumber && n === e.episodeNumber)).map((e) => e.seasonNumber))].sort((x, y) => x - y)
 }
 
-// How long a request may take to show up in Sonarr before it is sent again. Jellyseerr sends it within seconds, so this is a generous guess (Claude, 2026-12-30, #362).
-const ON_ITS_WAY_MS = 10 * 60_000
-// Requests sent again, and whether approving one is still to be done: Jellyseerr's own "updated" time only moves on MySQL.
-const sentAgain = new Map()
-
 /**
  * One season of a show. Whether it is here, or being looked for, comes from Sonarr as it is now: Jellyseerr's state for a season can be a day old,
  * and stays "available" or "processing" after somebody deletes the files or turns the season off.
@@ -1527,8 +1522,7 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
   if (look.on_shelf && now?.listed && !now.missing.length && (watched || !now.airs)) return answer("already_available", `Season ${season} is already here${now.airs ? " as far as it has aired, and the rest comes as it airs" : ""}. Nothing new was requested.`, request)
   // Only Jellyfin has it: Sonarr doesn't have the show or its episodes, or didn't answer. Asking for it again would fetch what is here.
   if (look.on_shelf && !now?.listed) return answer("already_available", `Season ${season} is on the shelf, and Sonarr ${now ? "doesn't list its episodes" : "couldn't be asked"}, so whether all of it is here isn't known. Nothing new was requested.`, request)
-  const sent = sentAgain.get(request?.id)
-  if (request?.status === 1 && !sent?.pending) return requested(", and waits for approval in Jellyseerr.")
+  if (request?.status === 1) return requested(", and waits for approval in Jellyseerr.")
   if (!watched && asked.length && asked.every((r) => r.status === 3)) return answer("already_requested", `A request for season ${season} was turned down. Nothing new was requested.`, asked.at(-1))
   if (!now) {
     if (request) return requested(", and Sonarr couldn't be asked how far it is. Nothing new was requested.")
@@ -1556,17 +1550,11 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
   if (request && show) return requested(", and Sonarr doesn't list it yet. Nothing new was requested.")
   if (everyone) return nothing(`Jellyseerr lists the whole show as on the shelf, and ${show ? "Sonarr doesn't list this season yet" : "it isn't in Sonarr"}, so season ${season} couldn't be asked for.`)
   if (request) {
-    const wentOut = Math.max(Date.parse(request.updatedAt ?? request.createdAt), sent && !sent.pending ? sent.at : 0)
-    if (request.status === 2 && Date.now() - wentOut < ON_ITS_WAY_MS) return requested(", and is on its way to Sonarr. Nothing new was requested.")
-    // It failed, or the show was taken out of Sonarr since. All of the request goes, so not when that fetches a season again that came already.
-    const others = request.seasons.filter((s) => s.seasonNumber !== season), came = others.filter((s) => s.status === 5).map((s) => s.seasonNumber)
-    if (came.length) return nothing(`Season ${season} is in one request with ${seasonList(came)}, which came already, and the show isn't in Sonarr any more. Sending that request again would fetch ${seasonList(came)} again too.`)
-    // Jellyseerr sends a request when it becomes approved, so an approved one goes back to pending first.
-    if (request.status === 2) await seerr(`/request/${request.id}/pending`, { method: "POST" })
-    sentAgain.set(request.id, { at: Date.now(), pending: true })
+    // Jellyseerr sends a request when it becomes approved, so only one that failed can be sent again: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/subscriber/MediaRequestSubscriber.ts
+    if (request.status !== 4) return requested(", and Sonarr doesn't have the show. Nothing new was requested.")
     await seerr(`/request/${request.id}/approve`, { method: "POST" })
-    sentAgain.set(request.id, { at: Date.now() })
-    return requested(`, but the show wasn't in Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others.map((s) => s.seasonNumber))}, which it is also for` : ""}; media_request_status will show whether a release was grabbed.`)
+    const others = request.seasons.map((s) => s.seasonNumber).filter((n) => n !== season)
+    return requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}; media_request_status will show whether a release was grabbed.`)
   }
   // Without is4k, Jellyseerr compares its requests with "undefined" and files the same season twice. With it, a request it once made by itself for this user
   // blocks every other season (409). No open request covers this season when they could be read, so then it is safe to leave out.
