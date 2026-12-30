@@ -8,6 +8,30 @@ const KEY = "prowlarr-key-made-up"
 const COPY = "Vale.Salt.Almanac.EPUB.PDF.Bundle-MADE"
 const ISBN = "9780000000019"
 
+// Bookshelf's ReportBookTitleRegex, in order through its author - book (something) pattern.
+// https://github.com/pennydreadful/bookshelf/blob/c21c4134fdb710481ed69db05bf943b0acdbbf60/src/NzbDrone.Core/Parser/Parser.cs
+const shelfPatterns = [
+  /^(?:\(.+?\))(?:\W*(?:\[(?<source>.+?)\]))?\W*(?<author>.+?)(?: - )(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})/iu,
+  /^(?<author>.+?)(?: - )(?:.+?)?(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})/iu,
+  /^(?<author>.+?)(?: - )(?:.+?)?(?<discography>Discography|Discografia).+?(?<endyear>\d{4})/iu,
+  /^(?<author>.+?)\W*(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})/iu,
+  /^(?<author>.+?)\W*(?<discography>Discografia|Discography).+?(?<endyear>\d{4})/iu,
+  /^(?<author>.+?)\W*(?<discography>Discography|Discografia)/iu,
+  /^(?<book>.+)\bby\b(?<author>.+?)(?:\[|\()/iu,
+  /^(?:\(.+?\))(?:\W*(?:\[(?<source>.+?)\]))?\W*(?<author>.+?)(?: - )(?<book>.+?)(?: - )(?<releaseyear>\d{4})/iu,
+  /^(?<author>.+?)[-](?<book>.+?)[-](?:[\(|\[]?)(?<version>.+?(?:Edition)?)(?:[\)|\]]?)[-](?<source>\d?CD|WEB).+?(?<releaseyear>\d{4})/iu,
+  /^(?<author>.+?)[-](?<book>.+?)[-](?<source>\d?CD|WEB).+?(?<releaseyear>\d{4})/iu,
+  /^(?:(?<author>.+?)(?: - )+)(?<book>.+?)\W*(?:\(|\[).+?(?<releaseyear>\d{4})/iu,
+  /^(?:(?<author>.+?)(?: - )+)(?<book>.+?)\W*(?:\(|\[)(?<releaseyear>\d{4})/iu,
+  /^(?:(?<author>.+?)(?: - )+)(?<book>.+?)\W*(?: - )(?<releaseyear>\d{4})\W*(?:\(|\[)/iu,
+  /^(?:(?<author>.+?)(?: - )+)(?<book>.+?)\W*(?:\(|\[)/iu,
+]
+const shelfReads = (name: string) => {
+  const groups = shelfPatterns.map((pattern) => pattern.exec(name)?.groups).find(Boolean)
+  const clean = (s = "") => s.replace(/[._]/gu, " ").replace(/\[.+?\]/gu, "").trim()
+  return groups && { title: groups.discography ? "Discography" : clean(groups.book), author: clean(groups.author) }
+}
+
 describe("media MCP: a book copy found on the indexers", () => {
   let mod: any, credentials: Record<string, unknown>, path: string
   let books: any[], authors: any[], posts: any[], puts: any[], queue: any[], known: Record<string, any[]>, library: any, answer: any, fetched: boolean, pushFails: boolean, terms: string[], refusals: number, copyName: string, pendingAfter: any, blocklist: string[]
@@ -116,15 +140,27 @@ describe("media MCP: a book copy found on the indexers", () => {
   })
 
   it.each([
-    ["Bird by Bird", "Mara Vale", "X.MP3.with.PDF", "Bird by Bird by Mara Vale (MP3, copy "],
+    ["Salt by Star", "Mara Vale", "X.MP3.with.PDF", "Salt by Star by Mara Vale (MP3, copy "],
     ["Salt (A Novel)", "Mara Vale", "X", "Salt (A Novel) by Mara Vale (x, copy "],
-    ["Salt", "Stand By Vale", "X.EPUB", "Stand By Vale - Salt (EPUB, copy "],
+    ["Salt", "Stand By Vale", "X.EPUB", "Salt by Stand_By Vale (EPUB, copy "],
+    ["Salt (A Novel)", "Stand By Vale", "X.EPUB", "Salt (A Novel) by Stand_By Vale (EPUB, copy "],
+    ["Salt", "By Vale", "X.EPUB", "By Vale - Salt (EPUB, copy "],
+    ["Salt", "Vale By", "X.EPUB", "Salt by Vale_By (EPUB, copy "],
+    ["Salt", "By Vale By", "X.EPUB", "Salt by By_Vale_By (EPUB, copy "],
   ])("names %s so that Bookshelf reads it whole", async (title, name, copy, pushed) => {
     shelve({ title }, { authorName: name }); copyName = copy
     expect(await take({ title, author: name })).toMatchObject({ result: "grabbed" })
     expect(posts[0].body.title.slice(0, -9)).toBe(pushed)
+    expect(shelfReads(posts[0].body.title)).toEqual({ title, author: name })
     // A year or a format in the mark would be read as the book's.
     expect(posts[0].body.title.slice(-9)).toMatch(/^[bcdfghjklmnpqrst]{8}\)$/u)
+  })
+
+  it("shows why the old name is misread, and refuses an author it cannot name safely", async () => {
+    expect(shelfReads("Stand By Vale - Salt (EPUB, copy bcdfghjk)")).toEqual({ title: "Stand", author: "Vale - Salt" })
+    shelve({ title: "Salt", monitored: false }, { authorName: "Stand-By-Vale", monitored: false })
+    expect(await take({ title: "Salt", author: "Stand-By-Vale" })).toMatchObject({ result: "book_author_not_supported", message: expect.stringContaining("can't get a copy") })
+    expect([posts, puts]).toEqual([[], []])
   })
 
   // Bookshelf refuses a copy whose name is in a blocklisted one's, from the same indexer. Both copies here have the same name there too.
