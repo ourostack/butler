@@ -2951,6 +2951,32 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
+      it.each([["9-1-1", "9-1-1 Season 2", "911 Season 2"], ["S.W.A.T.", "S.W.A.T. Season 2", "SWAT Season 2 episode 3"], ["Copper Lane", "Copper Lane Season 2", "CopperLane Season 2"], ["Брат", "Брат Season 2", "Брат Season 2"]])("asks with the id of %s when the words name %s, spelled %s", async (name, other, title) => {
+        shows = [show(1, name, 2), show(2, other, 2)]
+        await asks(title, 1)
+      })
+
+      it("does not take an episode's own name, or a name that only shares a number, for another show", async () => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane Heist", 2), show(3, "Return to Copper Lane", 2)]
+        await searchesFor(1, ["Copper.Lane.S01E05.Copper.Lane.Heist.1080p", "Copper Lane S01E05 Return to Copper Lane"])
+        shows = [show(1, "Брат 2", 2), show(2, "Сваты 2", 2)]
+        await searchesFor(1, ["Брат 2 S01E02"])
+      })
+
+      it("still finds the other show in Sonarr while Radarr cannot be read", async () => {
+        shows = [show(1, "Copper Lane", 2), show(2, "The Last Season of Copper Lane", 2)]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => (new URL(url).host === "radarr" ? json({}, 503) : answers(url, init)))
+        await asks("The Last Season of Copper Lane", 1)
+        await searchesFor(1, plain)
+      })
+
+      it.each(["seerr", "jellyfin"])("asks about a longer name while %s, which alone may know it, cannot be read", async (service) => {
+        shows = [show(1, "Copper Lane", 2)]
+        failing(service)
+        await asks("Copper Lane Season 2", 1)
+      })
+
       it("asks about the id of Ninth when the words name The Ninth Season", async () => {
         shows = [show(1, "Ninth", 2), show(2, "The Ninth Season", 2)]
         await asks("last The Ninth Season episode", 1)
