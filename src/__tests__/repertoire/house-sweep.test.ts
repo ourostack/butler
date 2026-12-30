@@ -341,6 +341,17 @@ describe("runHouseSweep queue findings", () => {
       expect(report.house.waiting_on_owner).toContain(report.findings[0]!.summary)
       expect(JSON.stringify(report)).not.toContain("Text from the file")
     })
+    it("says how often the copy was fetched, and never cuts off the question", async () => {
+      record({ fetched: 2 })
+      expect((await found())!.summary).toBe("The Kite Show S02E03: the only right copy was fetched twice before and isn't on the shelf, The.Kite.Show.S02E03.1080p-MADEUP (6 seeders). Want me to try it again?")
+      record({ fetched: 1 })
+      expect((await found())!.summary).toContain("was fetched once before")
+      record({ fetched: 13, seeders: 12345, episode_ids: [40, 41] })
+      const long = { series: { title: "The Kite Show ".repeat(9) } }
+      const summary = (await found({ episodes: [episode(long), episode({ ...long, id: 41 })], blocklist: { records: [{ id: 77, seriesId: 4, sourceTitle: "The.Kite.Show.".repeat(20) }] } }))!.summary
+      expect(summary).toMatch(/fetched 13 times before .*, The\.K.*\.\.\. \(12345 seeders\)\. Want me to try it again\?$/u)
+      expect(summary.length).toBeLessThanOrEqual(220)
+    })
     it("counts more episodes, one seeder and a show with no name", async () => {
       record({ seeders: 1, episode_ids: [40, 41] })
       expect((await found({ episodes: [episode({ series: undefined }), episode({ id: 41, episodeNumber: undefined })] }))!.summary).toMatch(/^A show S02E03 and 1 more: .*\(1 seeder\)/u)
@@ -488,6 +499,41 @@ describe("runHouseSweep queue findings", () => {
     expect(byId["missing:radarr:20"]).toMatchObject({ summary: "Movie A: monitored movie still missing after 30 days", fix: { tool: "media_search_now", args: { kind: "movie", service_id: 20 } } })
     expect(byId["missing:radarr:22"].summary).toContain("an unknown title")
     for (const absent of ["missing:sonarr:3", "missing:sonarr:4", "missing:sonarr:5", "missing:sonarr:6", "missing:radarr:21"]) expect(byId[absent]).toBeUndefined()
+  })
+  it("says nothing of a missing extra, and leaves extras out of a show's count", async () => {
+    const row = (id: number, seasonNumber: number) => ({ id, seriesId: 1, seasonNumber, series: { title: "The Kite Show" }, airDateUtc: iso(-9 * DAY), monitored: true })
+    const extras = await sweep({}, { sonarr: { missing: { records: [row(2, 0), row(3, 0)] } } })
+    expect(extras.findings).toEqual([])
+    expect(extras.digest_draft).toBe("")
+    const one = await sweep({}, { sonarr: { missing: { records: [row(2, 0), row(3, 0), row(4, 1)] } } })
+    expect(one.findings.map((f) => f.summary)).toEqual(["The Kite Show: 1 monitored episode missing, the oldest aired 9 days ago"])
+  })
+  it("says nothing of an extra whose download failed, even one Sonarr no longer lists as missing", async () => {
+    const failed = (id: number, seasonNumber: number) => ({ id, date: iso(-DAY), seriesId: 1, episodeId: id, sourceTitle: `Copy ${id}`, episode: { seasonNumber } })
+    const answer = fakeFetch({ sonarr: { history: [failed(7, 0), failed(8, 1)] } })
+    const urls: string[] = []
+    const report = await sweep({ fetch: (async (url: string) => { urls.push(url); return answer(url) }) as unknown as typeof fetch })
+    expect(report.findings.map((f) => f.id)).toEqual(["downloads:sonarr:failed:8"])
+    // Sonarr names the season of a failed download only when it is asked to.
+    expect(urls.filter((url) => url.includes("includeEpisode=true"))).toHaveLength(1)
+  })
+  it("never lets a stuck extra start a search for other extras or hide the show's missing episodes", async () => {
+    const stuck = (id: number, seasonNumber: number) => ({ id, seriesId: 1, episodeId: id, downloadId: "AB", seasonNumber, series: { title: "The Kite Show" }, title: "Pack", size: 10, sizeleft: 5, status: "warning", errorMessage: "stalled with no connections" })
+    const missing = { records: [{ id: 4, seriesId: 1, seasonNumber: 1, series: { title: "The Kite Show" }, airDateUtc: iso(-9 * DAY), monitored: true }] }
+    const fixes = async (queue: unknown[], since: number) => {
+      fs.mkdirSync(path.dirname(progressPath(root)), { recursive: true })
+      fs.writeFileSync(progressPath(root), JSON.stringify({ items: { "sonarr:1": { sizeleft: 5, since: iso(since) } } }))
+      return Object.fromEntries((await sweep({}, { sonarr: { queue, missing } })).findings.map((f) => [f.id, f.fix!.args]))
+    }
+    const extra = [stuck(1, 0)]
+    const pack = [stuck(1, 0), stuck(2, 1)]
+    expect(await fixes(extra, -DAY)).toEqual({ "missing:sonarr:1": { service_id: 1 } })
+    expect(await fixes(extra, -8 * DAY)).toEqual({ "downloads:sonarr:1": { kind: "series", service_id: 1, queue_ids: [1], research: false }, "missing:sonarr:1": { service_id: 1 } })
+    expect((await sweep({}, { sonarr: { queue: extra } })).findings[0]!.summary).toMatch(/^the download of an extra for The Kite Show is stuck/)
+    expect(await fixes(pack, -DAY)).toEqual({ "downloads:sonarr:1": { service_id: 1 } })
+    expect((await sweep({}, { sonarr: { queue: pack } })).findings[0]!.summary).toMatch(/^the download of The Kite Show is stuck/)
+    expect((await sweep({}, { sonarr: { queue: [{ ...extra[0], sizeleft: 0, trackedDownloadState: "importBlocked" }] } })).findings[0]!.summary).toMatch(/^an extra for The Kite Show is downloaded but could not be added/)
+    expect(await fixes(pack, -8 * DAY)).toEqual({ "downloads:sonarr:1": { kind: "series", service_id: 1, queue_ids: [1] } })
   })
   it("reports unreadable and credential-less sources without throwing", async () => {
     fs.writeFileSync(path.join(root, "mcp", "media-credentials.json"), JSON.stringify({ sonarr: { url: "http://sonarr", apiKey: "s" } }))
@@ -690,9 +736,50 @@ describe("runHouseSweep reporting ledger", () => {
     const old = (await sweep({}, { sonarr: { missing: { records: [episode(STALE_MISSING_DAYS + 1)] } } })).findings[0]!
     expect(recent.summary).not.toContain("stop monitoring")
     expect(old.summary).toContain("If it is no longer wanted, I can stop monitoring those episodes")
-    expect(old.fingerprint).toBe(recent.fingerprint)
+    expect(recent.why).toBeUndefined()
+    // What he heard while it was only late doesn't count as the question; once asked, it stays asked.
+    const asked = async (reportedAt: string, fingerprint: string) => {
+      writeLedger(root, { [old.id]: { fingerprint, reportedAt } })
+      return (await sweep({}, { sonarr: { missing: { records: [episode(STALE_MISSING_DAYS + 9)] } } })).fresh
+    }
+    expect(await asked(iso(-60 * DAY), recent.fingerprint)).toEqual([old.id])
+    expect(await asked(iso(-DAY), old.fingerprint)).toEqual([])
+    expect(await asked(iso(-DAY), recent.fingerprint)).toEqual([])
+    writeLedger(root, {})
     const movie = (await sweep({}, { radarr: { missing: { records: [{ id: 2, title: "SIX", monitored: true, added: iso(-400 * DAY) }] } } })).findings[0]!
     expect(movie.summary).not.toContain("stop monitoring")
+  })
+  it("asks the owner only what he alone can settle, and says for each what that is", async () => {
+    const extra = (seriesId: number, days: number) => ({ seriesId, series: { title: `Show ${seriesId}` }, seasonNumber: 0, airDateUtc: iso(-days * DAY), monitored: true })
+    const report = await sweep({}, {
+      sonarr: {
+        missing: { records: [extra(1, 400), extra(2, 900), extra(3, 30), extra(4, 2000), { ...extra(5, 20), seasonNumber: 1 }, { ...extra(6, 400), seasonNumber: 1 }] },
+        queue: { records: [{ id: 12, seriesId: 8, series: { title: "Pawn Parade" }, episodeId: 81, title: "Pawn.Parade.S01E01", size: 10, sizeleft: 0, trackedDownloadState: "importBlocked" }] },
+        episodes: [{ id: 81, hasFile: true }],
+        history: { records: [{ id: 70, seriesId: 7, episodeId: 71, sourceTitle: "Show.7.S01E01", date: iso(-DAY) }] },
+      },
+    })
+    expect(report.findings.map((f) => f.id).sort()).toEqual(["downloads:sonarr:failed:70", "imports:sonarr:12", "missing:sonarr:5", "missing:sonarr:6"])
+    expect([...report.fresh].sort()).toEqual(["imports:sonarr:12", "missing:sonarr:6"])
+    expect(report.digest_draft).toContain("Which to keep is your choice.")
+    expect(report.digest_draft).toContain("Only you know whether you still want them.")
+  })
+  it("keeps what a digest recorded while the sweep was reading the house", async () => {
+    const gone = { fingerprint: "x", reportedAt: iso(-DAY) }
+    const told = { fingerprint: "y", reportedAt: iso(0) }
+    writeLedger(root, { "downloads:sonarr:98": gone })
+    const read = fakeFetch({})
+    const fetch = (async (...args: Parameters<typeof read>) => {
+      writeLedger(root, { "downloads:sonarr:98": gone, "downloads:sonarr:99": told })
+      return read(...args)
+    }) as typeof read
+    await sweep({ fetch })
+    expect(readLedger(root)).toMatchObject({ "downloads:sonarr:98": { goneSince: iso(0) }, "downloads:sonarr:99": told })
+  })
+  it("sends no digest when nothing needs the owner", async () => {
+    const report = await sweep({}, { sonarr: { missing: { records: [{ seriesId: 1, series: { title: "Show" }, seasonNumber: 1, airDateUtc: iso(-20 * DAY), monitored: true }] } } })
+    expect(report.findings).toHaveLength(1)
+    expect(report).toMatchObject({ fresh: [], digest_due: false, digest_draft: "" })
   })
   it("keeps a finding's fingerprint when only its numbers drift", async () => {
     const row = (days: number) => ({ seriesId: 1, series: { title: "Old Show" }, airDateUtc: iso(-days * DAY), monitored: true })
@@ -718,9 +805,24 @@ describe("runHouseSweep reporting ledger", () => {
     expect(report.omitted).toBe(4)
     expect(report.digest_draft).toContain(`and ${LIST_CAP * 3 - LIST_CAP} more`)
   })
+  it("never lets findings without a question crowd out one with a question", async () => {
+    const history = Array.from({ length: LIST_CAP * 3 + 4 }, (_, i) => ({ id: i + 1, seriesId: 7, episodeId: i + 1, sourceTitle: `Failed.${i}`, date: iso(-DAY) }))
+    const missing = [{ seriesId: 5, series: { title: "The Kite Show" }, seasonNumber: 1, airDateUtc: iso(-400 * DAY), monitored: true }]
+    const report = await sweep({}, { sonarr: { history: { records: history }, missing: { records: missing } } })
+    expect(report).toMatchObject({ fresh: ["missing:sonarr:5"], digest_due: true, omitted: 5 })
+    expect(report.digest_draft).toContain("The Kite Show")
+  })
+  it("doesn't ask for an approval the owner already gave", async () => {
+    const down = { sanctuary: host({ containers: [{ name: "books", state: "exited", autostart: true }] }) }
+    expect((await sweep(down)).findings[0]!.why).toContain("needs your approval")
+    state.policy = { desiredStates: {}, routineActionGrants: { "unraid.restart:books": { expiresAt: iso(90 * DAY) } } }
+    expect((await sweep(down)).findings[0]!.why).toContain("You already let me restart it")
+    state.policy = { desiredStates: {}, routineActionGrants: { "unraid.restart:books": { expiresAt: iso(-DAY) } } }
+    expect((await sweep(down)).findings.find((f) => f.id === "containers:books")!.why).toContain("needs your approval")
+  })
   it("draftDigest handles empty and short lists", () => {
     expect(draftDigest([])).toBe("")
-    expect(draftDigest([{ summary: "a" }])).toBe("- a")
+    expect(draftDigest([{ summary: "a", why: "Your choice." }])).toBe("- a\n  Your choice.")
   })
 })
 
