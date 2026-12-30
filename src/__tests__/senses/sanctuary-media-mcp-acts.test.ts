@@ -36,6 +36,7 @@ describe("media MCP: a stuck partial download is replaced without asking", () =>
     process.env.SANCTUARY_MEDIA_CREDENTIALS = credentials((name) => `http://${name}`)
     process.env.SANCTUARY_MEDIA_STATE = join(mkdtempSync(join(tmpdir(), "media-acts-state-")), "progress.json")
     vi.useFakeTimers({ toFake: ["Date"] })
+    const grabs: any[] = []
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const method = init.method ?? "GET"
       calls.push({ method, url, body: init.body ? JSON.parse(init.body) : undefined })
@@ -47,7 +48,12 @@ describe("media MCP: a stuck partial download is replaced without asking", () =>
       if (path === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
       if (path === "/applications") return json([{ name: "Sonarr", syncLevel: "fullSync" }])
       if (path === "/release" && method === "GET") return json(releases)
-      if (path === "/release") return json({ approved: true })
+      if (path === "/release") {
+        const { guid, episodeIds } = JSON.parse(init.body)
+        for (const episodeId of episodeIds ?? []) grabs.push({ id: grabs.length + 1, eventType: "grabbed", episodeId, date: new Date().toISOString(), downloadId: `DL-${guid}`, data: { guid } })
+        return json({ approved: true })
+      }
+      if (path === "/history/series") return json(grabs)
       if (path.startsWith("/queue/")) return json({})
       if (path === "/queue") return json({ records: queue, totalRecords: queue.length })
       if (path === "/command") return json({ id: 1, name: JSON.parse(init.body).name })
