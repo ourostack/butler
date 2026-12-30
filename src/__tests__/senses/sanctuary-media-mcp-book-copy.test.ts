@@ -17,7 +17,8 @@ const shelfPatterns = [
   /^(?<author>.+?)\W*(?<discography>Discography|Discografia).+?(?<startyear>\d{4}).+?(?<endyear>\d{4})/iu,
   /^(?<author>.+?)\W*(?<discography>Discografia|Discography).+?(?<endyear>\d{4})/iu,
   /^(?<author>.+?)\W*(?<discography>Discography|Discografia)/iu,
-  /^(?<book>.+)\bby\b(?<author>.+?)(?:\[|\()/iu,
+  // .NET's \b counts accented letters as letters; JavaScript's doesn't.
+  /^(?<book>.+)(?<![\p{L}\p{N}\p{M}\p{Pc}])by(?![\p{L}\p{N}\p{M}\p{Pc}])(?<author>.+?)(?:\[|\()/iu,
   /^(?:\(.+?\))(?:\W*(?:\[(?<source>.+?)\]))?\W*(?<author>.+?)(?: - )(?<book>.+?)(?: - )(?<releaseyear>\d{4})/iu,
   /^(?<author>.+?)[-](?<book>.+?)[-](?:[\(|\[]?)(?<version>.+?(?:Edition)?)(?:[\)|\]]?)[-](?<source>\d?CD|WEB).+?(?<releaseyear>\d{4})/iu,
   /^(?<author>.+?)[-](?<book>.+?)[-](?<source>\d?CD|WEB).+?(?<releaseyear>\d{4})/iu,
@@ -31,6 +32,8 @@ const shelfReads = (name: string) => {
   const clean = (s = "") => s.replace(/[._]/gu, " ").replace(/\[.+?\]/gu, "").trim()
   return groups && { title: groups.discography ? "Discography" : clean(groups.book), author: clean(groups.author) }
 }
+// Bookshelf compares authors without spaces and marks.
+const bare = (s: string) => s.replace(/[\W_]/gu, "").toLowerCase()
 
 describe("media MCP: a book copy found on the indexers", () => {
   let mod: any, credentials: Record<string, unknown>, path: string
@@ -142,51 +145,31 @@ describe("media MCP: a book copy found on the indexers", () => {
   it.each([
     ["Salt by Star", "Mara Vale", "X.MP3.with.PDF", "Salt by Star by Mara Vale (MP3, copy "],
     ["Salt (A Novel)", "Mara Vale", "X", "Salt (A Novel) by Mara Vale (x, copy "],
-    ["Salt", "Stand By Vale", "X.EPUB", "Salt by Stand_By Vale (EPUB, copy "],
-    ["Salt (A Novel)", "Stand By Vale", "X.EPUB", "Salt (A Novel) by Stand_By Vale (EPUB, copy "],
+    ["Salt", "Stand By Vale", "X.EPUB", "Salt by Stand By_Vale (EPUB, copy "],
+    ["Salt (A Novel)", "Stand By Vale", "X.EPUB", "Salt (A Novel) by Stand By_Vale (EPUB, copy "],
     ["Salt", "By Vale", "X.EPUB", "Salt by By_Vale (EPUB, copy "],
     ["Salt (A Novel)", "By Vale", "X.EPUB", "Salt (A Novel) by By_Vale (EPUB, copy "],
     ["Salt (1984)", "By Vale", "X.EPUB", "Salt (1984) by By_Vale (EPUB, copy "],
-    ["Salt - Star by Star", "By Vale", "X.EPUB", "Salt - Star by Star by By_Vale (EPUB, copy "],
+    ["Salt by Star", "By Vale", "X.EPUB", "Salt by Star by By_Vale (EPUB, copy "],
     ["Salt", "By Vale - Star", "X.EPUB", "Salt by By_Vale - Star (EPUB, copy "],
-    ["Salt", "Stand By By Vale", "X.EPUB", "Salt by Stand_By_By_Vale (EPUB, copy "],
-    ["Salt", "By-Vale", "X.EPUB", "By-Vale - Salt (EPUB, copy "],
-    ["Salt - Star", "By-Vale", "X.EPUB", "By-Vale - Salt - Star (EPUB, copy "],
-    ["Salt", "By", "X.EPUB", "By - Salt (EPUB, copy "],
+    ["Salt", "Vale By", "X.EPUB", "Salt by Vale By_ (EPUB, copy "],
+    ["Salt", "By Vale By", "X.EPUB", "Salt by By_Vale By_ (EPUB, copy "],
+    ["Salt", "Stand By By Vale", "X.EPUB", "Salt by Stand By_By_Vale (EPUB, copy "],
+    ["Salt (A Novel)", "By-Vale", "X.EPUB", "Salt (A Novel) by By_-Vale (EPUB, copy "],
+    ["Salt - 1984", "By-Vale", "X.EPUB", "Salt - 1984 by By_-Vale (EPUB, copy "],
+    ["Star-Web 1984", "By-Vale", "X.EPUB", "Star-Web 1984 by By_-Vale (EPUB, copy "],
+    ["Salt", "Stand-By-Vale", "X.EPUB", "Salt by Stand-By_-Vale (EPUB, copy "],
+    ["Salt", "By", "X.EPUB", "Salt by By_ (EPUB, copy "],
     ["Salt (A Novel)", "Éby Vale", "X.EPUB", "Salt (A Novel) by Éby Vale (EPUB, copy "],
-    ["Salt", "Vale By", "X.EPUB", "Salt by Vale_By (EPUB, copy "],
-    ["Salt", "By Vale By", "X.EPUB", "Salt by By_Vale_By (EPUB, copy "],
+    ["Salt", "Abby Bylaw", "X.EPUB", "Salt by Abby Bylaw (EPUB, copy "],
   ])("names %s so that Bookshelf reads it whole", async (title, name, copy, pushed) => {
     shelve({ title }, { authorName: name }); copyName = copy
     expect(await take({ title, author: name })).toMatchObject({ result: "grabbed" })
     expect(posts[0].body.title.slice(0, -9)).toBe(pushed)
-    expect(shelfReads(posts[0].body.title)).toEqual({ title, author: name })
+    expect(shelfReads(posts[0].body.title)).toMatchObject({ title })
+    expect(bare(shelfReads(posts[0].body.title)!.author)).toBe(bare(name))
     // A year or a format in the mark would be read as the book's.
     expect(posts[0].body.title.slice(-9)).toMatch(/^[bcdfghjklmnpqrst]{8}\)$/u)
-  })
-
-  it("shows why the old name is misread, and refuses an author it cannot name safely", async () => {
-    expect(shelfReads("Stand By Vale - Salt (EPUB, copy bcdfghjk)")).toEqual({ title: "Stand", author: "Vale - Salt" })
-    shelve({ title: "Salt", monitored: false }, { authorName: "Stand-By-Vale", monitored: false })
-    expect(await take({ title: "Salt", author: "Stand-By-Vale" })).toMatchObject({ result: "book_author_not_supported", message: expect.stringContaining("can't be grabbed") })
-    expect([posts, puts]).toEqual([[], []])
-    books = []; authors = []
-    known = { [`isbn:${ISBN}`]: [{ book: { title: "Salt", foreignBookId: "b2", author: { foreignAuthorId: "a2", authorName: "Stand-By-Vale" } } }] }
-    expect(await take({ title: "Salt", author: "Stand-By-Vale", isbn: ISBN })).toMatchObject({ result: "book_author_not_supported" })
-    expect([posts, puts]).toEqual([[], []])
-  })
-
-  it.each([
-    ["Salt (A Novel)", "By-Vale"],
-    ["Salt (1984)", "By-Vale"],
-    ["Salt - 1984", "By-Vale"],
-    ["Salt by Star", "By-Vale"],
-    ["Salt", "By-Vale - Star"],
-    ["Salt", "Stand By-Vale"],
-  ])("refuses %s by %s before anything is changed, as Bookshelf would read another book", async (title, name) => {
-    shelve({ title, monitored: false }, { authorName: name, monitored: false })
-    expect(await take({ title, author: name })).toMatchObject({ result: "book_author_not_supported" })
-    expect([posts, puts]).toEqual([[], []])
   })
 
   // Bookshelf refuses a copy whose name is in a blocklisted one's, from the same indexer. Both copies here have the same name there too.

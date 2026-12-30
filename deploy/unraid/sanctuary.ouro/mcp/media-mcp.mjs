@@ -4217,26 +4217,20 @@ const formatOf = (name) => BOOK_FORMATS.find((f) => new RegExp(`(?<![\\p{L}\\p{N
 
 /**
  * The name to give Bookshelf for a copy. It reads "Title by Author (" before any other form and splits at the last "by", so a title with
- * brackets or a "by" of its own comes through whole. It turns underscores into spaces only after that, so an author's own "by" is tied to the next word with one.
+ * brackets or a "by" of its own comes through whole. An author's own "by" gets an underscore after it, which makes it no word of its own there, and which Bookshelf drops once it has split the name.
  * Its blocklist knows a copy by this name, so the name ends in a mark of the copy's own, made from the guid its indexer gives it: a copy
  * keeps its mark for as long as its indexer keeps its guid, and another copy gets another. The mark is consonants only, as Bookshelf looks for years and formats in a name.
  */
 function bookCopyName(book, name, guid) {
   const mark = createHash("sha256").update(String(guid)).digest("hex").slice(0, 8).replace(/./gu, (d) => "bcdfghjklmnpqrst"[Number.parseInt(d, 16)])
   const copy = `(${formatOf(name) ?? "x"}, copy ${mark})`
-  const by = /(?<![\p{L}\p{N}\p{M}\p{Pc}])by(?![\p{L}\p{N}\p{M}\p{Pc}])/iu
-  const author = book.authors.replace(/ by(?![\p{L}\p{N}\p{M}\p{Pc}])/giu, (part) => `_${part.slice(1)}`)
-    .replace(/(?<![\p{L}\p{N}\p{M}\p{Pc}])by /giu, (part) => `${part.slice(0, -1)}_`)
-  if (!by.test(author)) return `${book.title} by ${author} ${copy}`
-  // "By-Vale" can't be written with underscores. "Author - Title" is read whole only when nothing in either name can end it early.
-  const whole = /^by/iu.test(author) && !by.test(`${author.slice(2)} ${book.title}`) && !/ - |[([]/u.test(author) && !/[([]| - \d{4}\W*$/u.test(book.title)
-  return whole ? `${author} - ${book.title} ${copy}` : null
+  const author = book.authors.replace(/(?<![\p{L}\p{N}\p{M}\p{Pc}])by(?: |(?![\p{L}\p{N}\p{M}\p{Pc}]))/giu, (by) => `${by.trimEnd()}_`)
+  return `${book.title} by ${author} ${copy}`
 }
 
 const queuedFor = async (bookId) => ((await bookshelf("/queue", { query: { pageSize: 200 } }))?.records ?? []).filter((r) => r.bookId === bookId)
 const heldBook = "Bookshelf is holding this copy, for those reasons, and may download it by itself later. Take no other copy meanwhile."
 const bookNote = "Bookshelf files the book when the download is done. Call this again the same way to see how far it is."
-const unreadableBook = { result: "book_author_not_supported", message: "A copy of this book can't be grabbed because Bookshelf can't read the author's name correctly. Nothing was grabbed." }
 
 /** Hands Bookshelf a copy of a book from media_indexer_search, adding the book first when it isn't there. */
 async function grabBook(a, found) {
@@ -4266,7 +4260,6 @@ async function grabBook(a, found) {
     const looked = await lookUpBook({ title: a.title, author: a.author, isbn })
     if (looked.close) return { result: "which_book", candidates: looked.close.slice(0, 8).map((b) => ({ title: b.title, author: b.authors, released: b.releaseDate?.slice(0, 10) ?? null })), message: `${looked.silent ? "Bookshelf found these. The services it looks books up with didn't all answer, so it may know the exact book too." : "Bookshelf knows these, and none has exactly that title and author."} If one is the book, call again with its title and author. If none is, the isbn of a well-known publisher's edition can find it. Nothing was grabbed.` }
     if (!looked.book) return { result: looked.silent ? "book_lookup_unavailable" : "book_not_found", message: `${looked.silent ? "The services Bookshelf looks books up with didn't all answer, so it isn't known whether they have this one. They refuse questions that come too fast: try again in a few minutes." : "Bookshelf found no book with that title and author. It can say so when its lookup service is failing too, so a second try in a few minutes may find it."} The isbn of a well-known publisher's edition can find it. Nothing was grabbed.` }
-    if (!bookCopyName(looked.book, found.title ?? "", a.guid)) return unreadableBook
     const root = (await bookshelf("/rootfolder"))?.[0]
     if (!root) return { result: "no_root_folder", message: "Bookshelf has no root folder to file books in. The owner adds one in Bookshelf under Settings > Media Management. Nothing was grabbed.", human_action_required: true }
     const { authors: by, ...resource } = looked.book
@@ -4275,8 +4268,7 @@ async function grabBook(a, found) {
     book = { authors: by, ...await bookshelf("/book", { method: "POST", timeoutMs: 90_000, body: { ...resource, monitored: true, addOptions: { addType: "automatic", searchForNewBook: false },
       author: { ...resource.author, qualityProfileId: root.defaultQualityProfileId, metadataProfileId: root.defaultMetadataProfileId, rootFolderPath: root.path, monitored: true, monitorNewItems: "none", addOptions: { booksToMonitor: [resource.foreignBookId], searchForMissingBooks: false } } } }) }
     changed.push(`Added "${book.title}" to Bookshelf.`)
-  } else if (!bookCopyName(book, found.title ?? "", a.guid)) return unreadableBook
-  else if (!book.monitored) {
+  } else if (!book.monitored) {
     await bookshelf("/book/monitor", { method: "PUT", body: { bookIds: [book.id], monitored: true } })
     changed.push(`Set "${book.title}" to monitored in Bookshelf.`)
   }
