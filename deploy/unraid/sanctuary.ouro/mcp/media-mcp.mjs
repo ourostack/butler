@@ -1570,7 +1570,7 @@ async function requestSeason(season, media, { title, year, tmdb_id }) {
 // "Seasons 2 and 3" and "season 1-3": season_number takes one, and the whole show is more than they asked for.
 const SEASON_NUMBER = "(?:\\d{1,2}(?!\\d)|one|two|three|four|five|six|seven|eight|nine|ten)"
 const SEVERAL_SEASONS = new RegExp(`\\b(?:(?:seasons?|series)\\s+|s)${SEASON_NUMBER}\\s*(?:,|&|-|–|to\\b|and\\b|through\\b)\\s*(?:and\\s+)?(?:(?:seasons?|series)\\s+|s)?${SEASON_NUMBER}`, "iu")
-const seasonsUnclear = (title) => SEVERAL_SEASONS.test(title) || (/\bseasons?\b/iu.test(title) && seasonIn(title) === undefined && !/\b(?:all|every|complete|entire|whole)\b/iu.test(title))
+const seasonsUnclear = (title, show) => (SEVERAL_SEASONS.test(title) && !SEVERAL_SEASONS.test(show)) || (/\bseasons?\b/iu.test(title) && !/\bseasons?\b/iu.test(show) && seasonIn(title) === undefined && !/\b(?:all|every|complete|entire|whole)\b/iu.test(title))
 
 export async function mediaRequest(a) {
   if (a.kind === "book") return bookAdd(a)
@@ -1620,7 +1620,7 @@ export async function mediaRequest(a) {
     // "Tin Compass season 3" says which one too, unless that is the show's own name.
     const given = String(a.season_number ?? "").trim(), named = given || (unspaced(a.title) !== unspaced(resolvedTitle) ? seasonIn(a.title) : undefined)
     if (given && !/^\d+$/u.test(given)) throw new ServiceError("bad_arguments", `season_number is a whole number, and "${given}" isn't. Nothing was requested.`)
-    if (!given && seasonsUnclear((a.title ?? "").toLowerCase().replace((resolvedTitle ?? "").toLowerCase(), " "))) {
+    if (!given && seasonsUnclear(a.title ?? "", resolvedTitle ?? "")) {
       return { resolved: false, reason: "which_season", title: resolvedTitle, year: resolvedYear, kind, tmdb_id: tmdbId, human_action_required: false,
         next: `Nothing was requested yet: "${a.title}" doesn't name one season. Call again with season_number, once for each season they named, or with only the show's name for all of it.` }
     }

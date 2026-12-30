@@ -1388,6 +1388,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       let autoRequested: boolean
       let queue: any[]
       let lookedUp: number[] | null
+      let name: string
       let sent: { url: string; body: any }[]
       const of = (seasonNumber: number, files: boolean[], airDate: string | null = "2024-01-01") => files.map((hasFile, n) => ({ id: seasonNumber * 100 + n + 1, seasonNumber, episodeNumber: n + 1, hasFile, ...(airDate ? { airDate, airDateUtc: `${airDate}T00:00:00Z` } : {}) }))
       const request = (id: number, seasons: (number | [number, number])[], status = 2) => ({ id, status, is4k: false, createdAt: `2026-0${id}-01`, seasons: seasons.map((s) => (Array.isArray(s) ? { seasonNumber: s[0], status: s[1] } : { seasonNumber: s, status: 2 })) })
@@ -1408,14 +1409,15 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         detailDown = sonarrDown = episodesDown = searchDown = autoRequested = false
         queue = []
         lookedUp = [0, 1, 2, 3]
+        name = "Tin Compass"
         sent = []
         const base = (globalThis as any).fetch
         vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
           const body = init.body ? JSON.parse(init.body) : undefined
           if ((init.method ?? "GET") !== "GET") sent.push({ url, body })
           if (sonarrDown && url.startsWith("http://sonarr")) throw new Error("connect ECONNREFUSED")
-          if (url.startsWith("http://seerr/api/v1/search")) return json({ results: [{ id: 700, mediaType: "tv", name: "Tin Compass", firstAirDate: "2021-05-01" }] })
-          if (url === "http://seerr/api/v1/tv/700") return detailDown ? { ok: false, status: 500, text: async () => "{}" } : json({ name: "Tin Compass", firstAirDate: "2021-05-01", externalIds: { tvdbId: 7000 }, seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber })), mediaInfo: info })
+          if (url.startsWith("http://seerr/api/v1/search")) return json({ results: [{ id: 700, mediaType: "tv", name, firstAirDate: "2021-05-01" }] })
+          if (url === "http://seerr/api/v1/tv/700") return detailDown ? { ok: false, status: 500, text: async () => "{}" } : json({ name, firstAirDate: "2021-05-01", externalIds: { tvdbId: 7000 }, seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber })), mediaInfo: info })
           if (url === "http://seerr/api/v1/settings/public") return json({ enableSpecialEpisodes: specials })
           if (/^http:\/\/seerr\/api\/v1\/request\/\d+\/approve$/u.test(url)) return json({})
           if (url.startsWith("http://sonarr/api/v3/series/lookup?term=tvdb%3A7000")) return lookedUp ? json([{ tvdbId: 7000, seasons: lookedUp.map((seasonNumber) => ({ seasonNumber })) }]) : { ok: false, status: 503, text: async () => "" }
@@ -1641,8 +1643,15 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
         expect(sent).toEqual([])
         expect(await compass({ tmdb_id: 700, title: "Tin Compass seasons 2 and 3", season_number: 2 })).toMatchObject({ approval_state: "approved", seasons_requested: [2] })
+        for (const title of ["Tin Compass, season 2", "Tin Compass: season 2", "Tin Compass - season 2", "Tin Compass (season 2)"]) {
+          expect(await compass({ tmdb_id: 700, title }), title).toMatchObject({ seasons_requested: [2] })
+        }
         expect(await compass({ title: "Tin Compass all seasons" })).toMatchObject({ approval_state: "approved" })
         expect(posts().at(-1)).toEqual({ mediaType: "tv", mediaId: 700, seasons: "all", is4k: false })
+        name = "The Tin Seasons" // the word is in its own name
+        expect(await compass({ title: "Tin Seasons" })).toMatchObject({ approval_state: "approved", title: "The Tin Seasons" })
+        expect(posts().at(-1)).toMatchObject({ seasons: "all" })
+        expect(await compass({ title: "Tin Seasons season 2" })).toMatchObject({ seasons_requested: [2] })
       })
 
       it("requests nothing for a season the show doesn't have", async () => {
