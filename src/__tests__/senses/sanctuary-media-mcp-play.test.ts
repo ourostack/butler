@@ -325,6 +325,92 @@ describe("media MCP: playing what is on the shelf", () => {
       }
     })
 
+    describe("a title kept under another name (#349)", () => {
+      const inEach = async (title: string) => {
+        const { said } = await offered(title)
+        return { search: await mod.mediaSearch({ query: title }), ...said }
+      }
+      const here = ({ search, status, playing }: any) => [search.library_matches, status.library_matches, playing.candidates]
+
+      it.each(["Kite Wars", "Kite Wars: The Long Wind", "The Long Wind"])("every tool says it's here for %s", async (title) => {
+        const kept: Array<() => void> = [
+          () => { onJellyfin = [inJellyfin("j9", "Movie", "Le Vent", 4000)] },
+          () => { onJellyfin = []; films = [film(7, "Le Vent", true, { tmdbId: 4000 })] },
+        ]
+        for (const [shelf, keep] of [[], ["Kite"]].flatMap((x) => kept.map((k) => [x, k] as const))) {
+          films = []
+          shows = shelf.map((name, i) => show(i + 1, name, 2))
+          keep()
+          const all = await inEach(title)
+          for (const list of here(all)) expect(list.filter((c: any) => c.tmdb_id === 4000)).toEqual([expect.objectContaining({ title: "Le Vent", also_called: "Kite Wars: The Long Wind" })])
+          for (const { note } of [all.search, all.status, all.playing]) expect(note).toContain("say both")
+          expect(all.search.items).toEqual([expect.objectContaining({ tmdb_id: 4000, on_shelf: true })])
+          expect(all.status.lookup_candidates).toEqual([])
+          expect(all.status.diagnosis.stuck_reason).toBeNull()
+          expect(all.playing).toMatchObject({ reason: "which_title" })
+          expect(JSON.stringify(all)).not.toMatch(/isn't on the shelf|Submit it with media_request/u)
+        }
+      })
+
+      it("still says a film that is nowhere is missing", async () => {
+        shows = []
+        onJellyfin = [inJellyfin("j9", "Movie", "Le Vent", 4001)]
+        const { search, status, playing } = await inEach("Kite Wars: The Long Wind")
+        expect(search).toMatchObject({ library_matches: [], items: [{ on_shelf: false }] })
+        expect(status).toMatchObject({ library_matches: [], diagnosis: { stuck_reason: "never_requested" } })
+        expect(playing).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request" })
+      })
+
+      it("waits once for a Jellyfin that hangs", async () => {
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "jellyfin" ? new Promise((_, no) => { setTimeout(() => no(Object.assign(new Error("late"), { name: "TimeoutError" })), 5000) }) : answers(url, init)))
+        vi.useFakeTimers()
+        try {
+          for (const ask of [() => mod.mediaRequestStatus({ title: "Kite Wars season 1" }), () => play({ title: "Kite Wars season 1" }), () => mod.mediaSearch({ query: "Kite Wars season 1" })]) {
+            const began = Date.now()
+            let took = 0
+            const answer = ask().then((x: any) => { took = Date.now() - began; return x })
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect(JSON.stringify((await answer).notes)).toContain("jellyfin_unavailable")
+            expect(took).toBeLessThan(6000)
+          }
+        } finally { vi.useRealTimers() }
+      })
+
+      it("keeps all ten that fit when one more is here under another name", async () => {
+        const parts = Array.from({ length: 10 }, (_, i) => `Kite Wars: Part ${i + 1}`)
+        shows = parts.map((title, i) => show(i + 1, title, 2))
+        onJellyfin = [inJellyfin("j9", "Movie", "Le Vent", 4000)]
+        for (const list of here(await inEach("Kite Wars"))) expect(list.map((c: any) => c.title).sort()).toEqual([...parts, "Le Vent"].sort())
+      })
+
+      it("doesn't blame the library when only the look for other titles failed", async () => {
+        const answers = globalThis.fetch
+        let unread = (u: URL) => !u.searchParams.has("searchTerm")
+        vi.stubGlobal("fetch", async (url: string, init: any) => { const u = new URL(url); return u.host === "jellyfin" && unread(u) ? json({}, 503) : answers(url, init) })
+        const status = await mod.mediaRequestStatus({ title: "Kite Wars" })
+        expect(status).toMatchObject({ library_matches: [{ title: "Kite" }], diagnosis: { stuck_reason: null } })
+        expect(JSON.stringify(status)).not.toContain("isn't on the shelf")
+        unread = () => true
+        expect((await mod.mediaRequestStatus({ title: "Kite Wars" })).diagnosis.stuck_reason).toBe("library_unreadable")
+      })
+
+      it("gives the other name when that is what they misspelled", async () => {
+        shows = [show(1, "Silver Meadow", 2)]
+        onJellyfin = [inJellyfin("j1", "Series", "Amber Cliff", 1001)]
+        alsoFound = []
+        for (const list of here(await inEach("Ambr Cliff"))) expect(list).toEqual([expect.objectContaining({ title: "Silver Meadow", also_called: "Amber Cliff" })])
+      })
+
+      it("doesn't give the same name with its year as another", async () => {
+        shows = [show(1, "Amber Cliff", 2, { year: 2019 })]
+        onJellyfin = [inJellyfin("j1", "Series", "Amber Cliff (2019)", 1001, 2, 2019)]
+        alsoFound = []
+        expect((await mod.mediaSearch({ query: "Amber Cliff 2019" })).library_matches).toEqual([expect.not.objectContaining({ also_called: expect.anything() })])
+        expect(JSON.stringify(await offered("Amber Cliff 2019"))).not.toContain("also_called\":")
+      })
+    })
+
     it("keeps Jellyfin's name for a show when only Jellyfin knows it by that", async () => {
       shows = [show(1, "Silver Meadow", 2)]
       onJellyfin = [inJellyfin("j1", "Series", "Amber Cliff", 1001)]
