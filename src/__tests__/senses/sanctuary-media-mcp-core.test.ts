@@ -2271,6 +2271,14 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         }
       }
       requested = false
+      // A title that doesn't fit would only confuse the film's answer, and an episode has to stay with the show.
+      expect((await mod.mediaRequestStatus({ tmdb_id: 1001 })).note).not.toContain("title for")
+      const episode = "latest episode of Paper Lantern"
+      for (const title of ["Kite", episode]) {
+        const out = await mod.mediaRequestStatus({ tmdb_id: 1001, title })
+        expect(out, title).toMatchObject({ reason: "which_title", note: expect.stringContaining('kind "movie" and no title for the film, or kind "series" and the same title for the show') })
+      }
+      expect((await mod.mediaRequestStatus({ tmdb_id: 1001, kind: "series", title: episode })).episode_asked).toContain("Paper Lantern")
       expect(await mod.mediaRequestStatus({ tmdb_id: 1001, kind })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
       expect(await mod.mediaRequestStatus({ tmdb_id: 1001, title: tracked.title })).toMatchObject({ found: true, request: { kind, title: tracked.title } })
       expect(await mod.mediaRequestStatus({ tmdb_id: 1001, title: other.Name })).toMatchObject({ found: false, reason: "only_in_jellyfin", library_matches: [expect.objectContaining({ title: other.Name })] })

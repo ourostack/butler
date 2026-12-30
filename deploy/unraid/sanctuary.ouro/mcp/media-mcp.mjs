@@ -2266,7 +2266,7 @@ async function crossLibraryNumber(a, request, { library, titled, language, readO
   const silent = outages.getStore().first
   if (silent) notes.unshift(`requests_unavailable: Jellyseerr couldn't be asked (${silent.message}); request status is unknown.`)
   return { found: false, reason: "which_title", library_matches: both,
-    note: `This number is both ${both.map((c) => `the ${c.kind === "series" ? "show" : "film"} ${c.title}`).join(" and ")}. Ask which they mean, then call again with the tmdb_id and kind.`,
+    note: `This number is both ${both.map((c) => `the ${c.kind === "series" ? "show" : "film"} ${c.title}`).join(" and ")}. Ask which they mean, then call again with the tmdb_id and ${a.title || a.names_episode ? 'kind "movie" and no title for the film, or kind "series" and the same title for the show' : 'kind "movie" for the film, or kind "series" for the show'}.`,
     ...(notes.length ? { notes: [...new Set(notes)] } : {}),
     diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: "Pick the one they mean from library_matches.", human_action_required: false } }
 }
