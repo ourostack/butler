@@ -22,5 +22,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: node scripts/ready-for-tests.mjs
+      # An agent can be sent back to a branch from before this script, and then main's copy gets that branch ready.
+      - run: |
+          script=scripts/ready-for-tests.mjs
+          if [ ! -f "$script" ]; then
+            git fetch --quiet --depth 1 origin main
+            script="$RUNNER_TEMP/ready-for-tests.mjs"
+            git show FETCH_HEAD:scripts/ready-for-tests.mjs > "$script"
+          fi
+          node "$script" .
         timeout-minutes: 10
