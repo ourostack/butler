@@ -2849,17 +2849,26 @@ describe("media MCP — media_fill_missing", () => {
       expect(deletes()).toEqual([])
     })
 
-    it("puts a turned-down copy on the shelf once somebody asked for that very copy", async () => {
+    it("fetches a turned-down copy again once somebody asked for that very copy, and puts it on the shelf", async () => {
       rejectOldCopy()
+      const id = "A".repeat(40)
+      history.forEach((h) => { h.downloadId = id })
+      writeFileSync(process.env.SANCTUARY_MEDIA_AUDIT!, readFileSync(process.env.SANCTUARY_MEDIA_AUDIT!, "utf8").replace("HASH-A", id))
+      downloadIds.first = id
       episodes[0].title = "Lantern Parade"
-      releases["seasonNumber=2"] = [{ ...releases["seasonNumber=2"][0], infoHash: "HASH-A" }]
-      finished()
-      await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: Date.now() })
-      expect(posts().find((c) => c.body?.guid)?.body.guid).toBe("first")
+      releases["seasonNumber=2"] = [{ ...releases["seasonNumber=2"][0], infoHash: id }]
+      finished({ downloadId: id })
+      await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(deletes()).toEqual([LEFT_ALONE])
+      expect(posts().filter((c) => c.body?.guid)).toEqual([])
+      queue = []; calls = []
+      const asked = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: Date.now() })
+      expect(asked.actions).toContainEqual(expect.objectContaining({ action: "grabbed", download_id: id }))
       expect(deletes()).toEqual(["/blocklist/bulk"])
-      calls = []
+      finished({ downloadId: id })
       const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
-      expect(out.actions).toContainEqual(expect.objectContaining({ action: "imported_by_title", download_id: "hash-a" }))
+      expect(deletes()).toEqual([])
+      expect(out.actions).toContainEqual(expect.objectContaining({ action: "imported_by_title", download_id: id }))
     })
 
     it("imports a repeat that only failed if it finishes", async () => {
@@ -3456,7 +3465,7 @@ describe("media MCP — media_fill_missing", () => {
         queue = [packRow(9, first, { downloadId: HASH, title: other })]
         const out = await fill({ retry_blocklisted: "yes" })
         expect(grabs()).toHaveLength(1)
-        expect(out.actions).toEqual([])
+        expect(out.actions.map((x: any) => x.action)).toEqual(["kept_off_shelf"])
         expect(out.blocklisted_matches).toMatchObject([{ blocklist_ids: [77], turned_down: true }])
         expect((await fill()).next_step).not.toContain("fetches it again")
         expect(() => choices()).toThrow()
