@@ -1890,7 +1890,9 @@ function withPassed(near, passed) {
 const once = (fn) => { let made; return () => (made ??= fn()) }
 
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
-export const mediaRequestStatus = (a, how = {}) => noticing(() => requestStatus(a, how))
+export const mediaRequestStatus = (a, how = {}) => noticing(() => requestStatus(a, how).catch((e) => {
+  throw Object.assign(e, { request_unread: outages.getStore().failed.has("request") }) // which question failed, for playing
+}))
 async function requestStatus(a, { language = true, readOnce = once(() => readLibrary(a.kind)), titled = once(async () => findLibraryCandidates(a.title, a.kind, await readOnce())), requestedOnly = false } = {}) {
   const again = requestedOnly ? null : await byIdWithEpisode(a, (b) => mediaRequestStatus(b, { language, readOnce }), readOnce)
   if (again?.film) return { found: false, reason: "which_title", library_matches: [again.film], note: filmNotShow(again.film),
@@ -2678,7 +2680,7 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
   asked = await mediaRequestStatus(a, { titled, readOnce, requestedOnly: true }).catch((e) => {
     if (a.request_id && !a.title && !a.tmdb_id) throw e
     notes.push(`requests_unavailable: ${e.message}`)
-    return { found: false, request_unread: true }
+    return { found: false, request_unread: e.request_unread }
   })
   if (!asked.found && a.request_id && (a.title || a.tmdb_id)) return mediaPlayOrResolve({ ...a, request_id: undefined }, { unread: asked.request_unread ? "requests_unavailable: Jellyseerr couldn't be asked about the request id given, so what it was for is unknown." : null })
   // What it says about the number is no answer about that request.

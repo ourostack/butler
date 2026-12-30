@@ -2874,13 +2874,14 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(JSON.stringify(shelved)).not.toContain("Submit it with")
       })
 
-      it("a request id that couldn't be looked up is said by every tool, and one that is gone changes nothing", async () => {
+      it("a request id that couldn't be looked up is said, and one that is gone changes nothing", async () => {
         for (const by of [{}, { kind: "series" }]) {
           refuses = (path) => path.startsWith("/request/")
           for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "9", ...by }), await play({ tmdb_id: 1001, request_id: "9", ...by })]) {
             expect(JSON.stringify(answer), JSON.stringify(by)).toMatch(silence)
             expect(JSON.stringify(answer), JSON.stringify(by)).not.toMatch(/never_requested|Submit it with/u)
           }
+          expect((await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, request_id: "9", ...by })).result).toBe("requests_unavailable")
           refuses = () => false
           expect(JSON.stringify(await play({ tmdb_id: 1001, request_id: "9", ...by }))).not.toMatch(silence)
         }
@@ -2888,6 +2889,11 @@ describe("media MCP: playing what is on the shelf", () => {
         refuses = (path) => path.startsWith("/request/")
         const by = { tmdb_id: 1001, request_id: "9", title: "Paper Lantern S01E02" }
         for (const answer of [await play(by), await mod.mediaRequestStatus(by)]) expect(JSON.stringify(answer)).toMatch(silence)
+        // Only the search fails, so the request is known to be gone.
+        refuses = (path) => path === "/search"
+        const played = await play({ title: "Paper Lantern", request_id: "404" })
+        expect(played).toMatchObject({ playable: true })
+        for (const answer of [played, await play({ tmdb_id: 3001, kind: "movie", title: "Harbour Lights", request_id: "404" })]) expect(JSON.stringify(answer)).not.toContain("about the request id given")
       })
 
       it("with Jellyfin down, an old request id doesn't lead to requesting what may be on its shelf", async () => {
@@ -2898,6 +2904,11 @@ describe("media MCP: playing what is on the shelf", () => {
           expect(found.notes, JSON.stringify(by)).toEqual(expect.arrayContaining([expect.stringContaining("jellyfin_unavailable")]))
           expect(JSON.stringify(found)).not.toContain("Submit it with")
           expect((await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, request_id: "404", ...by })).next).toBeNull()
+        }
+        for (const by of [{}, { request_id: "404" }]) {
+          const found = JSON.stringify(await mod.mediaRequestStatus({ tmdb_id: 1001, ...by }))
+          expect(found, JSON.stringify(by)).toMatch(silence)
+          expect(found, JSON.stringify(by)).not.toContain("nobody has requested")
         }
       })
 
