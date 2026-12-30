@@ -3322,6 +3322,46 @@ describe("media MCP: playing what is on the shelf", () => {
         for (const title of where === "nowhere" ? ["Paper Lantern"] : words) expect(await mod.mediaRequestStatus({ title }), title).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
       })
 
+      it("still offers the similar title when the one named is nowhere", async () => {
+        for (refusal of [500, 503, "hang"] as const) for (const title of refusal === "hang" ? words.slice(0, 1) : words) {
+          const by = `${title} ${refusal}`, tales = expect.objectContaining({ title: "Paper Lantern Tales", tmdb_id: 1002, request_state: "unknown" })
+          const found = await mod.mediaRequestStatus({ title }), fix = await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), played = await play({ title })
+          expect(found, by).toMatchObject({ found: false, reason: "no_matching_request", library_matches: [tales] })
+          expect(fix, by).toMatchObject({ result: "no_such_request", next: "media_diagnose_and_fix" })
+          expect(played, by).toMatchObject({ reason: "which_title", candidates: [tales] })
+          for (const answer of [found, fix, played]) {
+            expect(JSON.stringify(answer), by).not.toMatch(silence)
+            expect(JSON.stringify(answer), by).not.toMatch(offersIt)
+          }
+        }
+      })
+
+      it("says it couldn't be asked when a later search fails, for that one may list the requested one", async () => {
+        const answers = globalThis.fetch, newer = { id: 2024, mediaType: "tv", name: "Paper Lantern", firstAirDate: "2024-01-01", ...requested(9, 2024) }
+        let failing = true
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const { host, pathname, searchParams } = new URL(url)
+          if (host === "seerr" && pathname.endsWith("/tv/2024")) return json(newer)
+          if (host !== "seerr" || searchParams.get("query") !== "Paper Lantern") return answers(url, init)
+          return failing ? json({}, 503) : json({ results: [newer, ...(await (await answers(url, init)).json()).results] })
+        })
+        for (refusal of [500, 503, "hang"] as const) for (const title of [...words.slice(1), "Paper Lantern season 1"]) {
+          // After a hang the second search is never sent. Playing asks afresh, so there it has to fail.
+          for (failing of refusal === "hang" ? [false, true] : [true]) for (const [tool, answer] of Object.entries({ status: await mod.mediaRequestStatus({ title }), fix: await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), play: await play({ title }) }) as [string, any][]) {
+            const by = `${tool} ${title} ${refusal} ${failing}`
+            if (tool === "play" && !failing) expect(answer, by).toMatchObject({ tmdb_id: 2024, next: "media_diagnose_and_fix" })
+            else expect(JSON.stringify(answer), by).toMatch(silence)
+            expect(JSON.stringify(answer), by).not.toMatch(offersIt)
+            if (tool !== "play" || failing) expect(answer.next, by).not.toBe("media_request")
+          }
+        }
+      })
+
+      it("with nothing else to offer, playing doesn't lead to requesting what may be requested already", async () => {
+        refuses = () => true
+        for (refusal of [500, 503]) expect(await play({ title: "Paper Lantern" }), String(refusal)).toMatchObject({ reason: "not_on_shelf", next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
+      })
+
       // The other one of that name was requested, and only its details fail.
       const unsure = async (title: string, by: string) => {
         const found = await mod.mediaRequestStatus({ title }), fix = await mod.mediaDiagnoseAndFix({ title, action: "report_only" })

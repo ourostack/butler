@@ -2323,9 +2323,17 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       theirs.push(...(passed.showOf?.(x) ?? []), ...shows)
     }
     if ([...notes, ...seen, ...((await library()).notes ?? [])].some((n) => /^(?:library|jellyfin)_unavailable/u.test(n))) return
-    if (theirs.length && theirs.every((c) => c.tmdb_id && (unasked(c) || (!heardAbout(c) && listed.has(numberPath(c)) && !listed.get(numberPath(c)).mediaInfo)))) settled()
+    if (theirs.length && theirs.every((c) => c.tmdb_id && (unasked(c) || (!heardAbout(c) && listed.has(numberPath(c)) && !listed.get(numberPath(c)).mediaInfo)))) {
+      settled()
+      // A similar one that Jellyseerr knows and didn't answer about may be requested, and the one they mean, so it's still offered.
+      const unanswered = [...listed.values()].filter((r) => r.mediaInfo).map((r) => ({ kind: r.mediaType === "tv" ? "series" : "movie", title: r.title ?? r.name ?? null, tmdb_id: r.id, ...(releasedIn(r) ? { year: releasedIn(r) } : {}), match: "request", request_state: "unknown" }))
+        .filter((c) => (!["movie", "series"].includes(a.kind) || c.kind === a.kind) && !heardAbout(c) && !passed.some((p) => sameTmdb(p, c)))
+      passed.push(...unanswered.slice(0, Math.max(0, 3 - passed.length)))
+    }
   }
   const noticeSilence = () => {
+    // A question asked since then can fail too, and it may have been about theirs.
+    if (heard && !a.tmdb_id && !onlyOthersFailed()) heard = false
     if (heard) return
     silent ??= outages.getStore().first
     if (silent && !notes.some((n) => n.startsWith("requests_unavailable"))) notes.unshift(`requests_unavailable: Jellyseerr couldn't be asked (${silent.message}); request status is unknown.`)
@@ -3183,9 +3191,12 @@ export async function mediaPlayOrResolve(a, { readOnce = once(() => readLibrary(
   }
 
   const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
+  // A search made since the request status was read can fail too, so nobody is told it was never requested.
+  if (!asked.found && !a.tmdb_id && notes.some((n) => n.startsWith("requests_unavailable"))) asked.diagnosis = requestUnknown
+  const nobodyKnows = !status && asked.diagnosis?.stuck_reason === "requests_unavailable"
   return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
            diagnosis: status?.diagnosis ?? (couldNotCheck ? null : asked.diagnosis ?? null), human_action_required: false,
-           next: couldNotCheck ? null : status?.request.id ? "media_diagnose_and_fix" : status || matches.length ? "media_search_now" : "media_request" }
+           next: couldNotCheck || (nobodyKnows && !matches.length) ? null : status?.request.id ? "media_diagnose_and_fix" : status || matches.length ? "media_search_now" : "media_request" }
 }
 
 const withNotes = (list, notes) => Object.defineProperty(list, "notes", { value: notes, enumerable: false })
