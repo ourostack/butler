@@ -1887,25 +1887,32 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(await mod.mediaRequestStatus({ tmdb_id: 700, kind: "series" })).toMatchObject({ request: { sonarr_id: null, shelf_state: "unknown_library_unreadable" } })
       })
 
-      /** A Sonarr that takes a show once, as the real one does, and answers what it is doing with `looks` before it is done reading the show's details. */
-      const sonarrThatAdds = (looks: Array<"started" | "queued" | "down"> = ["started", "started"]) => {
+      /** A Sonarr that takes a show once, as the real one does, and answers what it is doing with `looks` before it is done reading the show's details. Then it saves the seasons as they were when it began. */
+      let finishRead: () => void
+      const sonarrThatAdds = (looks: Array<"started" | "queued" | "down" | "hangs"> = ["started", "started"]) => {
         series.pop()
         info.requests = [request(3, [2]), request(4, [3])]
         const base = (globalThis as any).fetch
         let earlier: any
+        finishRead = () => {
+          looks.length = 0
+          if (earlier) series[series.length - 1] = shown = { ...shown, seasons: earlier }
+          earlier = undefined
+        }
         vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
           if (url === "http://sonarr/api/v3/command" && (init.method ?? "GET") === "GET") {
             const status = earlier && looks.shift()
+            if (status === "hangs") return new Promise((_, fail) => init.signal.addEventListener("abort", () => fail(init.signal.reason)))
             if (status === "down") return { ok: false, status: 503, text: async () => "busy" }
             if (status) return json([{ name: "RefreshSeries", status, body: { seriesIds: [70] } }])
-            if (earlier) { series[series.length - 1] = shown = { ...shown, seasons: earlier }; earlier = undefined }
+            finishRead()
             return json([])
           }
           const answer = await base(url, init)
           const body = init.body ? JSON.parse(init.body) : undefined
           if (url === "http://sonarr/api/v3/series" && init.method === "POST") {
             if (series.includes(shown)) return { ok: false, status: 400, text: async () => "This series has already been added" }
-            shown = { ...shown, seasons: body.seasons }
+            shown = { ...shown, seasons: body.seasons, added: new Date().toISOString() }
             earlier = shown.seasons
             series.push(shown)
             return json({ id: 70 })
@@ -1920,6 +1927,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         sonarrThatAdds()
         const answers = await Promise.all([season(2), season(3)])
         expect(answers).toMatchObject([{ approval_state: "sent_to_sonarr", seasons_requested: [2] }, { approval_state: "sent_to_sonarr", seasons_requested: [3] }])
+        finishRead()
         expect(on()).toEqual([2, 3])
         expect(sent.filter((c) => c.url === "http://sonarr/api/v3/series")).toHaveLength(1)
       })
@@ -1942,38 +1950,39 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         onlySeason2Requested()
         const answers = together ? await Promise.all([season(2), season(3)]) : [await season(2), await season(3)]
         expect(answers).toMatchObject([{ approval_state: "sent_to_sonarr" }, { approval_state: "approved", seasons_requested: [3] }])
+        finishRead()
         expect(on()).toEqual([2, 3])
         expect(posts()).toHaveLength(1)
         expect(sent.filter((c) => c.url === "http://sonarr/api/v3/series")).toHaveLength(1)
       })
 
-      it.each([["started", true], ["started", false], ["queued", true], ["queued", false]] as const)("gets a season on without another ask when Sonarr takes long to read the show (%s, requested before: %s)", async (status, requested) => {
+      it.each([["started", true], ["started", false], ["queued", true], ["down", true], ["down", false], ["hangs", true]] as const)("says a season isn't on yet when Sonarr takes long to read the show, and gets it when asked again (%s, requested before: %s)", async (status, requested) => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
+        const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const late = new AbortController(); setTimeout(() => late.abort(new Error("late")), ms); return late.signal })
         try {
-          sonarrThatAdds(Array(90).fill(status))
-          if (!requested) onlySeason2Requested()
-          const asked = Promise.all([season(2), season(3)])
-          await vi.advanceTimersByTimeAsync(25_000)
-          expect((await asked)[1]).toMatchObject({ resolved: true, approval_state: "waiting_for_sonarr", note: expect.stringContaining("Season 3 isn't on yet") })
-          expect(on()).toEqual([2])
-          expect(searched(3)).toBe(0)
-          await vi.advanceTimersByTimeAsync(10 * 60_000)
-          expect(on()).toEqual([2, 3])
-          expect(searched(3)).toBe(1)
-        } finally { vi.useRealTimers() }
-      })
-
-      it.each([true, false])("turns a season on again when Sonarr didn't say it was still reading the show, requested before: %s", async (requested) => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
-        try {
-          sonarrThatAdds(["down", "started", "down", "started"])
+          sonarrThatAdds(["started", ...Array(90).fill(status)])
           if (!requested) onlySeason2Requested()
           await season(2)
+          const asked = Promise.all([season(3), season(3)])
+          await vi.advanceTimersByTimeAsync(35_000)
+          const busy = { resolved: false, reason: "sonarr_busy", retryable: true, human_action_required: false, note: expect.stringContaining("nothing was requested") }
+          expect(await asked).toMatchObject([busy, busy])
+          finishRead()
+          await vi.advanceTimersByTimeAsync(2 * 60 * 60_000)
+          expect(on()).toEqual([2])
+          expect(searched(3)).toBe(0)
           expect(await season(3)).toMatchObject({ approval_state: requested ? "sent_to_sonarr" : "approved" })
-          await vi.advanceTimersByTimeAsync(60_000)
           expect(on()).toEqual([2, 3])
-          expect(searched(3)).toBe(2)
-        } finally { vi.useRealTimers() }
+          expect(searched(3)).toBe(1)
+        } finally { timeout.mockRestore(); vi.useRealTimers() }
+      })
+
+      it("turns a season on in a show Sonarr has had for long, though Sonarr doesn't say what it is doing", async () => {
+        info.requests = [request(4, [2])]
+        shown.added = "2020-01-01T00:00:00Z"
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => url.endsWith("/command") && !init.body ? { ok: false, status: 503, text: async () => "busy" } : base(url, init))
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr" })
       })
 
       it("answers both people who ask for the same season at once", async () => {

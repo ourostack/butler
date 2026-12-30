@@ -1611,41 +1611,23 @@ function inTurn(tmdbId, ask) {
   seasonAsks.set(tmdbId, mine)
   return mine.finally(() => { if (seasonAsks.get(tmdbId) === mine) seasonAsks.delete(tmdbId) })
 }
-const requestSeason = (season, media, about) => inTurn(about.tmdb_id, () => askForSeason(season, media, about))
-
-const REFRESH_LOOK = { times: 40, everyMs: 500, laterMs: 5_000, forMs: 60 * 60_000 }
-/** Whether Sonarr is reading this show from its source now, or null when it doesn't say. It saves the seasons as they were when it began, so one turned on meanwhile goes off again. */
+const SONARR_READ = { waitMs: 20_000, everyMs: 1_000, lookMs: 4_000, afterAddingMs: 60 * 60_000 }
+/** Sonarr saves a show's seasons as they were when it began to read the show, so one turned on meanwhile goes off again. The wait is outside the show's turn, so nobody else's ask waits behind it. */
+async function requestSeason(season, media, about) {
+  const until = Date.now() + SONARR_READ.waitMs
+  for (;;) {
+    const got = await inTurn(about.tmdb_id, () => askForSeason(season, media, about))
+    if (got.reason !== "sonarr_busy" || Date.now() >= until) return got
+    while (Date.now() < until && await isRefreshing(got.sonarr_id) !== false) await new Promise((r) => setTimeout(r, SONARR_READ.everyMs))
+    media = (await findExistingRequest(about.tmdb_id, "series", true).catch(() => null))?.media ?? media
+  }
+}
+/** Whether Sonarr is reading this show from its source now, or null when it doesn't say. */
 const isRefreshing = async (id) => {
-  const commands = await sonarr("/command").catch(() => null)
+  const commands = await sonarr("/command", { timeoutMs: SONARR_READ.lookMs }).catch(() => null)
   if (!Array.isArray(commands)) return null
   return commands.some((c) => c.name === "RefreshSeries" && ["queued", "started"].includes(c.status) && (c.body?.seriesIds?.includes(id) || c.body?.seriesId === id))
 }
-
-const seasonsDue = new Set()
-/** Gets a season on once Sonarr has read the show, without anybody asking again: `ask` runs then, and less and less often, for an hour, until it returns true. */
-function onceRead(id, season, ask) {
-  const due = `${id}:${season}`
-  if (seasonsDue.has(due)) return
-  seasonsDue.add(due)
-  const until = Date.now() + REFRESH_LOOK.forMs
-  let wait = REFRESH_LOOK.laterMs
-  // In a call of its own: the one that asked is over by then.
-  const later = () => { setTimeout(() => calls.run(newCall(), look), wait).unref?.() }
-  const look = async () => {
-    const asked = await isRefreshing(id) === false
-    if ((asked && await ask().catch(() => false)) || Date.now() >= until) return seasonsDue.delete(due)
-    if (asked) wait *= 2
-    later()
-  }
-  later()
-}
-/** For a season turned on while Sonarr didn't say whether it was reading the show: turns it on again if that turned it off, and searches if nothing has. */
-const keepOn = (id, season, tmdbId, searched) => onceRead(id, season, () => inTurn(tmdbId, async () => {
-  const on = (await sonarr(`/series/${id}`)).seasons?.find((s) => s.seasonNumber === season)?.monitored
-  if (!on) await turnOn(id, season)
-  if (!on || !searched) await searchSeason(id, season)
-  return true
-}))
 const turnOn = (id, season) => mediaMonitor({ service_id: id, season_numbers: [season], monitored: true }, { andShow: true })
 const searchSeason = (id, season) => sonarr("/command", { method: "POST", body: { name: "SeasonSearch", seriesId: id, seasonNumber: season } })
 
@@ -1696,25 +1678,15 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   // Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as available, as it does when
   // a new season comes out: 2.7.3 then re-saves the request forever. It also leaves a season alone that Sonarr has on already, whatever its episodes say.
   const everyone = media?.status === 5
-  const reading = show ? await isRefreshing(show.id) : false
+  // A show just added is always read first, so then no answer counts as still reading.
+  const reading = show ? await isRefreshing(show.id) ?? Date.now() - Date.parse(show.added) < SONARR_READ.afterAddingMs : false
   if (reading) {
-    // Another season has waited that long for it already.
-    const times = [...seasonsDue].some((due) => due.startsWith(`${show.id}:`)) ? 0 : REFRESH_LOOK.times
-    for (let look = 0; look < times; look += 1) {
-      await new Promise((r) => setTimeout(r, REFRESH_LOOK.everyMs))
-      if (await isRefreshing(show.id) === false) return askForSeason(season, media, { title, year, tmdb_id })
-    }
-    onceRead(show.id, season, async () => {
-      const fresh = await findExistingRequest(tmdb_id, "series", true)
-      const got = await requestSeason(season, fresh?.media, { title, year, tmdb_id })
-      return got.resolved && got.approval_state !== "waiting_for_sonarr"
-    })
-    return { ...answer("waiting_for_sonarr", `Season ${season} isn't on yet: Sonarr is still reading ${title}'s details. It is turned on and searched for by itself once that is done, so nobody has to ask again.`, request), seasons_requested: [season] }
+    return { resolved: false, reason: "sonarr_busy", ...about, ...shelf, sonarr_id: show.id, seasons_asked: [season], retryable: true, human_action_required: false,
+      note: `Season ${season} isn't on yet, and nothing was requested: Sonarr is still reading ${title}'s details, and would turn the season off again. Call this again in a few minutes. Until that says it is on, don't say it is coming.` }
   }
   if (inSonarr && (open.length || everyone || seasonState(media, season) !== null || inSonarr.monitored)) {
     await turnOn(show.id, season)
     const failed = now.missing.length > 0 && await searchSeason(show.id, season).then(() => null, (e) => e.message)
-    if (reading === null) keepOn(show.id, season, tmdb_id, failed === null)
     const next = !now.listed ? "which lists no episodes for it yet" : !now.missing.length ? "and is fetched as it airs" : failed ? `but the search for it didn't start: ${failed}. media_search_now starts one` : "and is being searched for now"
     return { ...answer("sent_to_sonarr", `Season ${season} is turned on in Sonarr, ${next}.`, request), seasons_requested: [season] }
   }
@@ -1755,7 +1727,6 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   const post = (more) => seerr("/request", { method: "POST", body: { mediaType: "tv", mediaId: tmdb_id, seasons: [season], ...more } })
   const created = await post({ is4k: false }).catch((e) => { if (media && /_http_409$/u.test(e.code)) return post({}); throw e })
   if (!created?.id) return nothing(`Jellyseerr made no request${created?.message ? `: ${created.message}` : ""}.`)
-  if (reading === null && created.status === 2) keepOn(show.id, season, tmdb_id, now.missing.length > 0)
   const next = created.status === 1 ? "It waits for approval in Jellyseerr." : show && !inSonarr ? "Sonarr doesn't list this season yet, so nothing is being looked for."
     : show && !now.listed ? "Sonarr lists no episodes for it yet, so nothing is being looked for." : show && !now.missing.length ? "It is fetched as it airs."
     : "The indexer hunt runs next; media_request_status will show whether a release was grabbed."
