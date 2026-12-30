@@ -722,30 +722,25 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(changed).toEqual([])
     })
 
-    it("does not mistake extras alone for a complete show", async () => {
+    it.each([0, 3])("reports an extras-only shelf with %i regular episodes due after a grab", async (total) => {
       shows = [show(1, "Paper Lantern", 1, {
-        statistics: { episodeFileCount: 1, episodeCount: 2 },
-        seasons: [{ seasonNumber: 0, statistics: { episodeFileCount: 1, episodeCount: 2 } }],
-      })]
-      const status = await mod.mediaRequestStatus({ title: "paper lantern" })
-      expect(status.file).toMatchObject({ episodes_on_disk: 0, episodes_total: 0 })
-      expect(status.diagnosis.summary).not.toContain("complete")
-    })
-
-    it("does not call an unknown regular episode total complete", async () => {
-      shows = [show(1, "Paper Lantern", 2, {
-        statistics: { episodeFileCount: 2 },
+        statistics: { episodeFileCount: 1, episodeCount: 2 + total },
         seasons: [{ seasonNumber: 0, statistics: { episodeFileCount: 1, episodeCount: 2 } }],
       })]
       const fetchBefore = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: any) => new URL(url).pathname === "/api/v3/history/series"
         ? json([{ eventType: "grabbed", sourceTitle: "Paper Lantern" }])
         : fetchBefore(url, init))
+      const diagnosis = total === 0
+        ? { stuck_reason: null, likely_fix: null, summary: "Only extras are on the shelf. No regular episodes are due. Nothing is stuck." }
+        : { stuck_reason: "partially_imported", likely_fix: "rescan", summary: "Only extras are on the shelf: 0 of 3 regular episodes are here. The rest still need grabbing." }
       const status = await mod.mediaRequestStatus({ title: "paper lantern" })
-      expect(status.file).toMatchObject({ episodes_on_disk: 1, episodes_total: null })
-      expect(status.diagnosis).toMatchObject({ stuck_reason: "episode_total_unknown", summary: expect.stringContaining("The total is unknown.") })
-      expect(await play({ title: "paper lantern" })).toMatchObject({ playable: true, episodes_on_disk: 1, episodes_total: null })
-      expect(await mod.mediaDiagnoseAndFix({ title: "paper lantern" })).toMatchObject({ action: null, result: "reported" })
+      expect(status.file).toMatchObject({ on_shelf: true, episodes_on_disk: 0, episodes_total: total })
+      expect(status.diagnosis).toMatchObject({ ...diagnosis, summary: expect.stringContaining(diagnosis.summary) })
+      expect(await mod.mediaDiagnoseAndFix({ title: "paper lantern", action: "report_only" })).toMatchObject({ before: { diagnosis } })
+      if (total === 0) {
+        expect(await mod.mediaDiagnoseAndFix({ title: "paper lantern" })).toMatchObject({ action: null, result: "already_on_shelf", before: { diagnosis } })
+      }
       expect(changed).toEqual([])
     })
   })

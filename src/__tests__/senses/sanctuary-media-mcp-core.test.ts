@@ -210,6 +210,15 @@ describe("media MCP — diagnose", () => {
     expect(dx.stuck_reason).toBe("no_search_run_or_no_acceptable_release")
   })
 
+  it.each([0, 3])("keeps problems ahead of an extras-only shelf with %i regular episodes due", (total) => {
+    const result = baseResult({ file: { on_shelf: true, episodes_on_disk: 0, episodes_total: total } })
+    const check = (over: object, chain = healthyChain, entity = { monitored: true }) => diagnose({ result: { ...result, ...over }, chain, entity, kind: "series" })
+    expect(check({ download: { ...result.download, active_downloads: 1 } }).summary).toContain("Downloading now")
+    expect(check({ download: { ...result.download, stalled: true, stalled_items: [{ age_hours: 30, kind: "never_started" }] } }).stuck_reason).toBe("stalled_no_progress")
+    expect(check({}, { healthy: false, problems: [{ message: "Indexers are down." }] }).stuck_reason).toBe("acquisition_chain_down")
+    expect(check({}, healthyChain, { monitored: false }).stuck_reason).toBe("not_monitored")
+  })
+
   it("names a blocked download even when the shelf is full, and hands on the call that can import it", () => {
     const blocked = { queue_id: 4, download_id: "D4", title: "Show.S01E02.1080p", hours_since_added: 7, episode: "S01E02", import_blocked: true, reasons: ["Matched to series by ID."], on_shelf: true }
     const download = { active_downloads: 1, active_items: 1, errors: [], size_left_bytes: 0, size_total_bytes: GB, stalled: false, stalled_items: [], import_blocked: [blocked] }
