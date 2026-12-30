@@ -1213,7 +1213,8 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it.each([
         ["Extreme 4x4", "Extreme 4x4 season 1", 1], ["Copper Vale", "Copper Vale season one", 1], ["Copper Vale", "first season of Copper Vale", 1], ["Copper Vale", "Copper Vale (2019 series) season 1", 1],
-        ["S.W.A.T.", "S.W.A.T. season 1", 1], ["The 100", "The 100 season 1", 1], ["9-1-1", "9-1-1 season 2", 2],
+        ["Copper Vale", "the first season of Copper Vale", 1], ["Copper Vale", "Copper Vale, the first season", 1], ["Copper Vale", "the season 1 of Copper Vale", 1],
+        ["Series 7", "Series 7 season 1", 1], ["Second Season", "Second Season season 1", 1], ["Open Season 2", "Open Season 2 season 1", 1], ["S.W.A.T.", "S.W.A.T. season 1", 1], ["The 100", "The 100 season 1", 1], ["9-1-1", "9-1-1 season 2", 2],
       ] as const)("fills that season of %s for %s", async (name, series, season_number) => {
         shelve("series", [[name, 2019]])
         expect(await mod.mediaFillMissing({ series, season_number })).toMatchObject({ series: name })
@@ -1248,15 +1249,40 @@ describe("media MCP: playing what is on the shelf", () => {
         for (const kind of both) {
           shelve(kind, [["Orbit 2024 (US)", 2019], ["Orbit 2024 UK", 2020]])
           await asks(kind, "Orbit 2024", [11, 12])
+          alsoFound = [outside(kind, 4900, "Orbit 2024")]
+          for (const answer of (await calls(kind, "Orbit 2024")).slice(0, -1)) expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }, { service_id: 12 }, { tmdb_id: 4900 }] })
+          expect((await mod.mediaQueue({ kind, title: "Orbit 2024" })).candidates).toHaveLength(2)
+          down = ["seerr"]
+          await asks(kind, "Orbit 2024", [11, 12])
+          down = []
+          shelve(kind, [["Orbit 2024 (US)", 2019], ["Orbit 2024 UK", 2020], ["Silver Meadow", 2017]])
+          alsoFound = [outside(kind, kind === "series" ? 1013 : 3013, "Orbit 2024")]
+          for (const answer of await calls(kind, "Orbit 2024")) expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }, { service_id: 12 }, { service_id: 13 }] })
           shelve(kind, [["Orbit", 2024]])
-          alsoFound = [outside(kind, 4900, "Orbit 2024 (Australia)")]
-          for (const answer of (await calls(kind, "Orbit 2024")).slice(0, -1)) expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }, { tmdb_id: 4900 }] })
+          for (const country of ["(Australia)", "(the UK)"]) {
+            alsoFound = [outside(kind, 4900, `Orbit 2024 ${country}`)]
+            for (const answer of (await calls(kind, "Orbit 2024")).slice(0, -1)) expect(answer).toMatchObject({ result: "ambiguous", candidates: [{ service_id: 11 }, { tmdb_id: 4900 }] })
+          }
           expect(changed).toEqual([])
           alsoFound = []
         }
       })
 
-      it.each(["(Australia)", "(United Kingdom)", "(the Netherlands)", "Australia", "US", "(Ireland) (GB)"])("Road (1999-2005) asks beside one shelved with %s after it", async (country) => {
+      it.each(["L.A.", "M.D.", "LA", "IT", "Redux"])("Orbit 2024 asks about Orbit 2024 %s, whose ending is no country", async (ending) => {
+        for (const kind of both) {
+          shelve(kind, [[`Orbit 2024 ${ending}`, 2010], ["Orbit", 2015]])
+          await asks(kind, "Orbit 2024", [11, 12])
+        }
+      })
+
+      it.each(["{tmdb-7}", "[tmdb-7]"])("Orbit 2024 is the one tagged %s, not the one with a country", async (tag) => {
+        for (const kind of both) {
+          shelve(kind, [[`Orbit 2024 ${tag}`, 2017], ["Orbit 2024 (UK)", 2019]])
+          await goesOn(kind, "Orbit 2024", 11)
+        }
+      })
+
+      it.each(["(Australia)", "(United Kingdom)", "(the Netherlands)", "Australia", "US", "(Ireland) (GB)", "(the US)", "(The USA)", "(usa)", "us", "u.s.", "(Bosnia)", "(Saint Lucia)", "(Trinidad)", "(Russian Federation)", "(Viet Nam)"])("Road (1999-2005) asks beside one shelved with %s after it", async (country) => {
         for (const kind of both) {
           shelve(kind, [[`Road (1999-2005) ${country}`, 2010], ["Road", 1999]])
           await asks(kind, "Road (1999-2005)", [11, 12])

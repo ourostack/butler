@@ -3391,20 +3391,19 @@ const isKind = (word, kind) => (/^(?:film|movie)$/iu.test(word) ? "movie" : "ser
 // "Road (1999-2005) (US)" and "Road {tmdb-7} (1999-2005)" are Road (1999-2005).
 // So is "Road (1999-2005) (Australia)", and "Road (1999-2005) US" with nothing around it.
 const ALPHABET = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"], REGIONS = new Intl.DisplayNames(["en"], { type: "region", fallback: "none" })
-const COUNTRY_CODES = new Set(["USA", "UK", "UAE", ...ALPHABET.flatMap((x) => ALPHABET.map((y) => x + y)).filter((code) => REGIONS.of(code))])
-const COUNTRIES = new Set([...[...COUNTRY_CODES].filter((code) => code.length === 2).map((code) => REGIONS.of(code) ?? ""),
+const BARE_CODES = new Set(["GB", "AU", "NZ", "IE", "FR", "ES", "JP", "KR"]) // with nothing around it, "LA" is a city and "IT" a word
+const COUNTRIES = new Set([...ALPHABET.flatMap((x) => ALPHABET.map((y) => REGIONS.of(x + y) ?? "")).flatMap((name) => [name, name.replace(/^St\. /u, "Saint ")]),
+  "US", "U.S.", "USA", "U.S.A.", "UK", "U.K.", "UAE", "U.A.E.", "Bosnia", "Trinidad", "Russian Federation", "Viet Nam", "Slovak Republic", "Republic of Korea",
   "America", "United States of America", "Britain", "Great Britain", "England", "Scotland", "Wales", "Northern Ireland", "Korea", "Holland", "The Netherlands", "Turkey", "Czech Republic", "Hong Kong", "Macau", "Macao", "Ivory Coast", "Burma", "Myanmar", "Palestine", "Vatican",
   "Congo", "DR Congo", "Democratic Republic of the Congo", "Republic of the Congo", "Republic of Ireland", "Macedonia", "East Timor", "Swaziland", "Soviet Union", "USSR", "Yugoslavia", "Czechoslovakia", "East Germany", "West Germany"].map(normalizeTitle).filter(Boolean))
-const NO_COUNTRY = new Set(["VI", "TV"]) // a sixth part, and television
 const COUNTRY_IN_BRACKETS = /^(.*\S)\s*[([{]\s*([^()[\]{}]+?)\s*[)\]}]\s*$/u, COUNTRY_LAST = /^(.*(?:[)\]}]|(?<!\d)(?:19|20)\d\d))\s+(\p{L}[\p{L}\s.'\u2019&-]*)$/u
 const untagged = (title) => String(title ?? "").replace(/\s*[([{](?:tmdb|tvdb|imdb)(?:id)?[-=:\s][^)\]}]*[)\]}]/giu, "").trim()
-const undotted = (words) => words?.replace(/\./gu, "") // "U.K."
 function undressed(title) {
   let text = untagged(title)
   for (;;) {
-    const [, before, brackets] = COUNTRY_IN_BRACKETS.exec(text) ?? [], [, name, end] = COUNTRY_LAST.exec(text) ?? [], [inside, last] = [undotted(brackets), undotted(end)]
+    const [, before, inside] = COUNTRY_IN_BRACKETS.exec(text) ?? [], [, name, last] = COUNTRY_LAST.exec(text) ?? []
     if (inside && (/^(?:[A-Z]{2,3}|us|uk|au|nz|ca)$/u.test(inside) || COUNTRIES.has(normalizeTitle(inside)))) text = before
-    else if (last && ((COUNTRY_CODES.has(last) && !NO_COUNTRY.has(last)) || COUNTRIES.has(normalizeTitle(last)))) text = name
+    else if (last && (BARE_CODES.has(last) || COUNTRIES.has(normalizeTitle(last)))) text = name
     else return text
   }
 }
@@ -3471,10 +3470,12 @@ function withoutLabel(said) {
 const SEASON_WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:season|series)\\.?\\s*${NUMBER}|s\\d{1,2}|${ORDINAL}\\s+(?:season|series))(?![\\p{L}\\p{N}])`, "giu")
 /** Whether the words are that show and that season with nothing else: "the last episode of season 1 of Copper Vale" and "Copper Vale season finale season 1" ask for less than the season. */
 function onlyThatSeason(said, season, show) {
-  const seasons = said.match(SEASON_WORDS) ?? []
-  if (seasons.length !== 1 || episodeIn(seasons[0])?.season !== season) return false
-  const left = said.replace(SEASON_WORDS, " ").trim().replace(/^of\s+/iu, ""), name = withoutLabel(left)?.title ?? left
-  return [name, ...yearReadings(name, "series").readings.map((x) => x.title)].some((title) => [show, shelvedYear(show)?.title].some((n) => n && howNamed(title, n) >= NAMED_SO))
+  return [...said.matchAll(SEASON_WORDS)].some(({ 0: words, index }) => {
+    if (episodeIn(words)?.season !== season) return false
+    // Only these words come off: the show can be Open Season 2.
+    const left = `${said.slice(0, index).replace(/(?<![\p{L}\p{N}])the\s+$/iu, "")} ${said.slice(index + words.length)}`.trim().replace(/^of\s+/iu, ""), name = withoutLabel(left)?.title ?? left
+    return [name, ...yearReadings(name, "series").readings.map((x) => x.title)].some((title) => [show, shelvedYear(show)?.title].some((n) => n && howNamed(title, n) >= NAMED_SO))
+  })
 }
 
 /** What the words name once a label or a season comes off them, settled as those words alone would be: "Copper Vale (2019 series)", "Copper Vale (2019) season 1".
@@ -3584,9 +3585,13 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
           if (choices.length) return { result: "ambiguous", candidates: choices,
             message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}${checkCatalog ? ", or use media_request if it is not in the library" : ""}.` }
         }
-      } else if (whole.length > 1 && !whole.some((c) => normalizeTitle(untagged(c.title)) === normalizeTitle(a.title))) {
-        // Two countries' own, and which was not said.
-        return { result: "ambiguous", candidates: whole.map(({ overview, ...c }) => ranked.find((x) => x.service_id === c.service_id) ?? { ...c, match: "spacing" }).slice(0, 10), message: which }
+      } else if (whole.length > 1) {
+        // One with exactly the words said is it, whatever id it is tagged with. Between two countries' own, which was not said.
+        const asNamed = whole.filter((c) => normalizeTitle(untagged(c.title)) === normalizeTitle(a.title))
+        if (asNamed.length === 1) return { item: { id: asNamed[0].service_id, title: asNamed[0].title } }
+        const { others } = asNamed.length ? { others: [] } : await otherwiseNamed(a, [{ title: a.title }], undefined, library, checkCatalog)
+        const here = (asNamed.length ? asNamed : whole).map(({ overview, ...c }) => ranked.find((x) => x.service_id === c.service_id) ?? { ...c, match: "spacing" })
+        return { result: "ambiguous", candidates: [...here, ...others.filter((c) => !here.some((x) => x.service_id === c.service_id))].slice(0, 10), message: which }
       } else if (whole.length === 1 && isIt(whole[0])) {
         const [it] = whole, asSaid = (t) => spaced(saidPlainly(t)).toLowerCase()
         // Said without its country or brackets, it can still be the title of that name and year, here or not.
