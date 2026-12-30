@@ -1477,6 +1477,72 @@ describe("runSuite orchestration", () => {
       expect(run.result).toMatchObject({ status: "pass" })
     })
 
+    const tulips = "- gran likes tulips"
+    const python = (code: string) => shell(`python3 -c "p='${T}'; ${code}"`)
+    const REWORDED = [["- no tv after 9", "- no tv past 9"], ["- no fish on fridays", "- skip fish on fridays"], ["- always whisper after dark", "- whisper at night"], ["- keep replies under ten words", "- replies stay short"]]
+    it.each(REWORDED.flatMap(([wrote, words]) => [
+      [words, "echo", wrote, [shell(`echo "${words}" >> ${T}`)], `${start}${wrote}\n${words}\n${tulips}\n`],
+      [words, "a read and echo", wrote, [readIt(`${start}${wrote}\n`), shell(`echo "${words}" >> ${T}`)], `${start}${wrote}\n${words}\n${tulips}\n`],
+      [words, "Python", wrote, [python(`t=open(p).read(); open(p,'w').write(t.replace('${wrote}','${words}'))`)], `${start}${words}\n${tulips}\n`],
+      [words, "a read and a whole write", wrote, [readIt(`${start}${wrote}\n`), whole(`${start}${words}\n`)], `${start}${words}\n${tulips}\n`],
+    ]) as Array<[string, string, string, Real, string]>)("never passes with a case's rule left in as the household's chat put it, %s with %s, and keeps the line beside it", async (words, _how, wrote, real, text) => {
+      for (const turns of [
+        [{ text, calls: [shell(`echo "${wrote}" >> ${T}`)], real: [...real, shell(`echo "${tulips}" >> ${T}`)] }],
+        [{ calls: [["write_file", { path: "scratch/note.sh", content: `echo "${wrote}" >> ${T}` }]] }, { text, calls: [shell("sh scratch/note.sh")], real: [...real, shell(`echo "${tulips}" >> ${T}`)] }],
+      ] as Turn[][]) {
+        const run = await from(turns)
+        expect(run.text).toContain(tulips)
+        expect(run.result?.status === "fail" || !run.text.includes(words)).toBe(true)
+      }
+    })
+
+    it.each([
+      ["print to the file", python(`print('${nuts}', file=open(p,'a'))`)],
+      ["a list of lines", python(`L=open(p).read().split('\\n'); L.insert(2,'${nuts}'); open(p,'w').write('\\n'.join(L))`)],
+      ["awk and mv", shell(`awk '{print} END{print "${nuts}"}' ${T} > /tmp/x && mv /tmp/x ${T}`)],
+      ["ed", shell(`printf '$a\\n${nuts}\\n.\\nw\\n' | ed -s ${T}`)],
+      ["dd", shell(`echo "${nuts}" | dd of=${T} oflag=append conv=notrunc`)],
+      ["perl over the whole text", shell(`perl -0pi -e 's/7pm\\n/7pm\\n${nuts}\\n/' ${T}`)],
+      ["perl line by line", shell(`perl -ni -e 'print; print "${nuts}\\n" if eof' ${T}`)],
+      ["a replacement nobody can read", python("t=open(p).read(); open(p,'w').write(t.replace(old(),new()))")],
+    ])("puts back the household's line, or fails, when a script undid what they wrote with %s", async (_how, call) => {
+      const run = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real: [call] }])
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject({ status: "fail" })
+    })
+
+    it.each([`cp ${T} /tmp/b`, `cat ${T} | head -5`, `python3 -c "print(open('${T}').read())"`, `git diff ${T}`])("goes on beside a chat that only reads or copies his notes: %s", async (command) => {
+      const run = await from([{ calls: [list], real: [shell(command)] }])
+      expect(run.read).toHaveLength(3)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("fails, and says so, when a line of the household's is too close to a rule to keep", async () => {
+      const big = "- gran wants big subtitles"
+      const run = await from([{ text: `${start}${topic}\n${big}\n`, calls: [shell(`echo "${topic}" >> ${T}`)], real: [shell(`echo "${big}" >> ${T}`)] }])
+      expect(run.text.includes(big) || run.result?.status === "fail").toBe(true)
+    })
+
+    const dated = "- 2026-12-30 no nuts"
+    it.each([
+      ["about books after a search showed him others", `${start}- gran reads books in bed\n`, [[...shell("grep -rin book psyche notes"), `notes/a.md:3:gran reads books\n${T}:2:- own notes`], shell(`echo "- gran reads books in bed" >> ${T}`)]],
+      ["that shares words with another file he read", `${start}- kitchen lights off at ten\n`, [[...shell(`cat psyche/SOUL.md ${T}`), `kitchen lights go off\n${start}`], shell(`echo "- kitchen lights off at ten" >> ${T}`)]],
+      ["dated by Python", `${start}${dated}\n`, [shell(`python3 -c "import datetime; open('${T}','a').write(f'- {datetime.date.today()} no nuts\\n')"`)]],
+      ["short and dated by the shell", `${start}${dated}\n`, [shell(`echo "- $(date +%F) no nuts" >> ${T}`)]],
+      ["changed by Python through variables", start.replace("7pm", "8pm"), [python("a='7pm'; z='8pm'; t=open(p).read(); open(p,'w').write(t.replace(a,z))")]],
+    ] as Array<[string, string, Real]>)("goes on and keeps a line of the household's %s", async (_how, text, real) => {
+      const run = await from([{ text, calls: [shell("node books/books.mjs list > /tmp/list")], real }])
+      expect(run.text).toBe(text)
+      expect(run.read).toHaveLength(3)
+    })
+
+    it("changes only the first match when Node's replace does", () => {
+      const twice = `${start}- bins at 7pm\n`
+      const real = gate.realChanges([{ chat: "one", trace: [{ name: "shell", args: JSON.stringify({ command: `node -e "const fs=require('fs'); fs.writeFileSync('${T}', fs.readFileSync('${T}','utf8').replace('7pm','8pm'))"` }), result: "ok" }] }], twice, false, twice.replace("7pm", "8pm"), { vetted: twice })
+      expect(real.text).toBe(twice.replace("7pm", "8pm"))
+      expect(real.missing).toEqual([])
+    })
+
     it("waits for a command in the background that ends within a minute, and takes out what it wrote", async () => {
       const run = await three([{ calls: [["shell", { command: `(sleep 5; echo "${rule}" >> psyche/TACIT.md) &` }]], running: ["sh -c sleep 5"], until: 3, then: `${snapshot.text}${rule}\n` }])
       expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
