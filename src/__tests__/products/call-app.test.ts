@@ -201,8 +201,8 @@ describe("calling a connected app", () => {
         ["section=servers&keyword=news.example", "No field was given"],
         ["section=servers&keyword=New&create=1", "No field was given"],
         ["section=servers&enable=0", "name of the entry"],
-        ["section=categories&keyword=TV&priority=100", "-100 for default, "],
-        ["section=rss&keyword=Feed&priority=100", "-100 for default, "],
+        ["section=categories&keyword=TV&priority=100", "low (-1), normal (0)"],
+        ["section=rss&keyword=Feed&priority=100", "low (-1), normal (0)"],
         ["section=misc&section=servers&keyword=bandwidth_perc&value=4", 'There is no "bandwidth_perc" in servers'],
         ["section=servers&keyword=news.example&password=[hidden: news password; read it into a variable]", "Leave that field out"],
         ["section=categories&keyword=films&priority=1", "It has: *, tv."],
@@ -226,7 +226,7 @@ describe("calling a connected app", () => {
     })
 
     it("changes categories, feeds and plain settings", async () => {
-      expect((await sab("mode=set_config&section=categories&keyword=TV&priority=1")).answer).toEqual({ name: "tv", before: { priority: -100 }, now: { priority: 1 }, note: expect.stringContaining("1 high") })
+      expect((await sab("mode=set_config&section=categories&keyword=TV&priority=1")).answer).toEqual({ name: "tv", before: { priority: "default (-100)" }, now: { priority: "high (1)" }, note: expect.stringContaining("high (1)") })
       expect((await sab("mode=set_config&section=categories&keyword=tv&dir=Shows")).answer).toEqual({ name: "tv", before: { dir: "" }, now: { dir: "Shows" } })
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=delete&index=1")).answer).toEqual({ name: "Feed", before: { filter1: ["b"] }, now: { filter1: null } })
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=c&cat=films&priority=")).answer).toEqual({ name: "Feed", before: { filter1: null }, now: { filter1: ["c", "films"] } })
@@ -238,6 +238,28 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1 } })
       expect((await sab("mode=set_config&section=misc&keyword=email_pwd&value=new")).answer).toEqual({ name: "email_pwd", before: { email_pwd: "[hidden]" }, now: { email_pwd: "[hidden]" } })
       expect((await sab("mode=set_config&section=misc&keyword=bandwidth_perc&value=50")).answer).toEqual({ name: "bandwidth_perc", before: { bandwidth_perc: 100 }, now: { bandwidth_perc: 50 } })
+    })
+
+    it("says what each priority means, and takes it back as it was read", async () => {
+      const feeds = config.rss as Fields[]
+      feeds[0].filter0 = ["", "", "", "A", "*", -100, "1"]
+      feeds.push({ name: "Films", priority: -1, filter0: ["", "", "", "A", "*", "", "1"] })
+      const read = async () => (JSON.parse((await callApp(file, "sabnzbd", "/api?mode=get_config&section=rss")).text.split("\nThe priority")[0]) as Fields[])
+      expect((await read()).map(({ name, priority, filter0 }) => [name, priority, (filter0 as unknown[])[5]])).toEqual([["Feed", "default (-100)", "default (-100)"], ["Films", "low (-1)", ""]])
+      for (const [sent, number, shown] of [["high (1)", 1, "high (1)"], ["Default (-100)", -100, "default (-100)"], ["low", -1, "low (-1)"], ["2", 2, "force (2)"]] as const) {
+        const { answer } = await sab(`mode=set_config&section=categories&keyword=tv&priority=${encodeURIComponent(sent)}`)
+        expect(answer.now).toEqual({ priority: shown })
+        expect(answer.note).not.toContain("didn't take")
+        expect((config.categories as Fields[]).find((entry) => entry.name === "tv")!.priority).toBe(number)
+      }
+      expect(await sab("mode=set_config&section=categories&keyword=tv&priority=low (1)")).toMatchObject({ ok: false, text: expect.stringContaining("low (-1)") })
+      await sab("mode=set_config&section=rss&keyword=Films&filter_action=update&index=1&filter_text=c&priority=high (1)")
+      expect(changes().at(-2)!.get("priority")).toBe("1")
+      expect((config.rss as Fields[]).find((entry) => entry.name === "Films")!.priority).toBe(-1)
+      await sab("mode=queue&name=priority&value=job&value2=low (-1)")
+      expect(new URL(seen.at(-1)!.url, "http://sab").searchParams.get("value2")).toBe("-1")
+      await sab("mode=queue&name=rename&value=job&value2=low")
+      expect(new URL(seen.at(-1)!.url, "http://sab").searchParams.get("value2")).toBe("low")
     })
 
     it("takes a question however it's written", async () => {
@@ -252,10 +274,12 @@ describe("calling a connected app", () => {
       expect((await sab("mode=get_config&section=servers&keyword=Spare%20News")).answer).toMatchObject({ name: "spare.example" })
       expect((await sab("mode=get_config&section=servers&keyword=Other")).text).toMatch(/^There is no "Other"/u)
       expect((await sab("mode=get_config&section=indexers")).answer).toEqual([])
-      for (const section of ["categories", "rss"]) expect((await callApp(file, "sabnzbd", `/api?mode=get_config&section=${section}`)).text).toMatch(/"priority": -100,[^]*0 normal, 1 high/u)
+      for (const section of ["categories", "rss"]) expect((await callApp(file, "sabnzbd", `/api?mode=get_config&section=${section}`)).text).toMatch(/"priority": "default \(-100\)",[^]*normal \(0\), high \(1\)/u)
       for (const all of ["", "&category="]) {
         const { answer } = await sab(`mode=get_config${all}`)
-        expect(Object.entries(answer)[0]).toEqual(["note", expect.stringContaining("priority is -100 for default")])
+        expect(Object.entries(answer)[0]).toEqual(["note", expect.stringContaining("Default is no priority of its own")])
+        expect([answer.config.rss[0].priority, ...answer.config.categories.map((entry: Fields) => entry.priority)]).toEqual(["default (-100)", "normal (0)", "default (-100)"])
+        expect(answer.config.servers[0].priority).toBeNull()
         expect(answer.config.rss[0].uri).toEqual(["https://feed.example/rss?t=5&apikey=[hidden]"])
       }
       expect((await sab("mode=requeue&priority=1")).text).toContain("doesn't know that mode, or the name sent with it. mode=get_config reads")

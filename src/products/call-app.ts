@@ -27,9 +27,10 @@ const NAMED = ["servers", "categories", "rss", "sorters", "indexers"]
 const LISTS = ["sort_type", "sort_cats"]
 /** What a feed and each of its filters both have. */
 const SHARED = ["cat", "pp", "script", "priority"]
-const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
-/** Without this he read -100 as low, and set 0 when they asked for high. */
-const PRIORITY = "For a category or a feed, priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
+const PRIORITIES = new Map([["-100", "default"], ["-2", "paused"], ["-1", "low"], ["0", "normal"], ["1", "high"], ["2", "force"]])
+const meant = (number: string) => `${PRIORITIES.get(number)} (${number})`
+/** Without this he set 0 when they asked for high. */
+const PRIORITY = `The priority of a category, a feed or a feed's filter is one of ${[...PRIORITIES.keys()].map(meant).join(", ")}. Default is no priority of its own: a feed takes its category's, and a category takes that of *.`
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
@@ -42,12 +43,24 @@ function withoutSecrets(value: unknown): unknown {
   return typeof value === "string" ? value.replace(/([?&](?:api_?key|passkey|password|token|r)=)[^&\s]+/giu, "$1[hidden]").replace(/(:\/\/)[^/\s]*@/gu, "$1[hidden]@") : value
 }
 
+/** An entry of a section as he reads it. With -100 for default he named that as the lowest, also with a note beside it (#412), so each priority says what it means. */
+function readable(value: unknown, section: string): unknown {
+  if (!["categories", "rss"].includes(section)) return withoutSecrets(value)
+  if (Array.isArray(value)) return value.map((entry) => readable(entry, section))
+  const worded = (priority: unknown) => PRIORITIES.has(String(priority)) ? meant(String(priority)) : priority
+  // A filter is a list, with its priority sixth.
+  return withoutSecrets(Object.fromEntries(Object.entries(value as Entry).map(([field, inner]) => [field, field === "priority" ? worded(inner) : /^filter\d+$/u.test(field) && Array.isArray(inner) ? inner.map((item, at) => at === 5 ? worded(item) : item) : inner])))
+}
+
+/** The number SABnzbd takes for a priority, however he writes it: "-1", "low" or "low (-1)". */
+const numbered = (priority: string): string => [...PRIORITIES.keys()].find((number) => [number, PRIORITIES.get(number), meant(number)].includes(priority.trim().toLowerCase())) ?? priority
+
 /** What a change did, as SABnzbd reads now: each field asked for, and any other that changed with it. */
 function changed(name: string, before: Entry, now: Entry, asked: Map<string, string>, section: string): Answer {
   const differs = (field: string) => json(before[field]) !== json(now[field])
   // A removed feed filter is in what was there before, and not in what is there now.
   const fields = Object.keys({ ...before, ...now }).filter((field) => asked.has(field) || differs(field))
-  const pick = (from: Entry) => withoutSecrets(Object.fromEntries(fields.map((field) => [field, from[field] ?? null])))
+  const pick = (from: Entry) => readable(Object.fromEntries(fields.map((field) => [field, from[field] ?? null])), section)
   // SABnzbd drops the spaces around the commas of a list.
   const plain = (value: unknown) => String(value).replace(/\s*,\s*/gu, ",")
   const other = fields.filter((field) => asked.has(field) && !SECRET.test(field) && plain(now[field]) !== plain(asked.get(field)))
@@ -80,11 +93,16 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   // Of a setting's field sent twice, SABnzbd takes the last, so that is the one to check. It takes the first value, and every item of a list.
   if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   const section = asked.get("section")
+  // A server's priority is a plain number. A download's is sent as value2.
+  const urgency = mode === "queue" && asked.get("name") === "priority" ? "value2" : "priority"
+  if (section !== "servers" && asked.has(urgency)) asked.set(urgency, numbered(asked.get(urgency)!))
   if ((mode === "config" && asked.get("name") === "set_apikey") || (mode === "set_config" && asked.getAll("section").includes("misc") && asked.getAll("keyword").includes("api_key"))) return no("Nothing was changed. That is the key you reach SABnzbd with, so a new one would lock you out. They can change it on SABnzbd's own page, and then the saved one here has to be changed too.")
   if (!section || !["get_config", "set_config", "del_config"].includes(mode)) {
     const answer = await ask(asked)
     // All the settings at once hold the categories and feeds too. It comes first, because only the start of a long answer is shown.
-    return answer.body?.config && mode === "get_config" ? { ...answer, text: json({ note: PRIORITY, ...(withoutSecrets(answer.body) as Entry) }) } : answer
+    if (!answer.body?.config || mode !== "get_config") return answer
+    const all = Object.fromEntries(Object.entries(answer.body.config as Entry).map(([name, value]) => [name, readable(value, name)]))
+    return { ...answer, text: json({ note: PRIORITY, ...(withoutSecrets({ ...answer.body, config: all }) as Entry) }) }
   }
 
   const settings = () => ask(new URLSearchParams({ mode: "get_config" }))
@@ -94,7 +112,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const named = NAMED.includes(section), keyword = asked.get("keyword") ?? (named ? asked.get("name") : null)
   const refuse = (why: string) => no(mode === "get_config" ? why : `Nothing was changed. ${why}`)
   if (!named && !(section in config)) return refuse(`SABnzbd has no section "${section}". It has ${[...new Set([...NAMED, ...Object.keys(config)])].join(", ")}.`)
-  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}` })
+  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(readable(value, section))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}` })
   if (!keyword) return mode === "get_config" ? shows(config[section] ?? []) : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
@@ -124,7 +142,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   asked.set("keyword", name)
   if (mode === "del_config") {
     const answer = await ask(asked)
-    return answer.ok ? { ok: true, text: json({ removed: withoutSecrets(found) }) } : answer
+    return answer.ok ? { ok: true, text: json({ removed: readable(found, section) }) } : answer
   }
 
   const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
@@ -133,7 +151,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${found ? ` It has ${Object.keys(found).join(", ")}.` : ""}`)
   // A filter may have no priority of its own.
   const priority = asked.get("priority") ?? "0"
-  if (["categories", "rss"].includes(section) && !PRIORITIES.includes(priority) && !(priority === "" && asked.has("filter_action"))) return refuse(PRIORITY)
+  if (["categories", "rss"].includes(section) && !PRIORITIES.has(priority) && !(priority === "" && asked.has("filter_action"))) return refuse(PRIORITY)
   if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Change one with filter_action=update&index=<its number> and its fields, such as filter_text, all of them, and remove one with filter_action=delete&index=<its number>.")
   // SABnzbd saves "0,1" as one item, and then can't read any of its settings.
   for (const field of LISTS) {
@@ -151,7 +169,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (forFilter.length) await ask(new URLSearchParams({ mode, section, keyword: name, ...Object.fromEntries(forFilter.map((field) => [field, String(found![field])])) }))
   const now = ((await settings()).body?.config as Record<string, Entry[]> | undefined)?.[section]?.find((entry) => entry.name === name)
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
-  return found ? changed(name, found, now, new Map(fields.filter((field) => !forFilter.includes(field)).map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: withoutSecrets(now) }) }
+  return found ? changed(name, found, now, new Map(fields.filter((field) => !forFilter.includes(field)).map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: readable(now, section) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
