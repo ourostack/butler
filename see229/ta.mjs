@@ -32,28 +32,37 @@ const truth = async (n, why) => { await command(sonarr, { name: "RefreshMonitore
   note(`${why} | on the shelf: ${e.hasFile} | Sonarr's queue: ${q.map((r) => `${r.title} ${r.trackedDownloadState} ${r.status}`).join("; ") || "empty"} | in the client: ${t.map((x) => `${x.name} ${x.state} ${Math.round(x.progress * 100)}%`).join("; ") || "nothing"}`); return e.hasFile }
 const settle = async (n, why, tries = 12) => { for (let i = 0; i < tries; i++) { await command(sonarr, { name: "RefreshMonitoredDownloads" }); await sleep(5000); if ((await eps()).find((x) => x.episodeNumber === n).hasFile) break } return truth(n, why) }
 
+// Episode 1: turned down once it is on the shelf, and its torrent then leaves the client. Episode 2: turned down while it downloads, with a second torrent listed too.
+const inClient = async () => (await qbit("/torrents/info")) ?? []
 for (const n of [1, 2]) {
-  const T = `Copper.Lane.S01E0${n}.Chapter.${"AB"[n - 1]}1.1080p.WEB`, A = `${T}.H264-FERN`, B = `${T}.x264-MOSS`, D = `${T}.H264-REED`
+  const T = `Copper.Lane.S01E0${n}.Chapter.${"AB"[n - 1]}1.1080p.WEB`, A = `${T}.H264-FERN`, B = `${T}.x264-MOSS`, D = `${T}.H264-REED`; let size
   await step(`episode ${n}: a copy comes, and somebody turns it down`, async () => {
-    offers.length = 0; await only(n); const size = make(A, 180, 300 + n); offers.push(["5040", A, size]); offer()
-    await fill(); if (!await settle(n, `after the first copy`)) throw new Error("the first copy never reached the shelf")
-    const e = (await eps()).find((x) => x.episodeNumber === n)
-    note(`turned down: ${cut(await ask("media_blocklist", { kind: "series", service_id: show.id, action: "reject_file", episode_ids: [e.id], owner_words: "remove this copy, it is the wrong one" }), 500)}`)
-    await truth(n, "after it was turned down")
+    offers.length = 0; await only(n); size = make(A, 180, 300 + n); offers.push(["5040", A, size]); offer()
+    if (n === 2) await qbit("/app/setPreferences", { json: JSON.stringify({ dl_limit: 20000 }) }).catch(() => null)
+    await fill()
+    if (n === 1) {
+      if (!await settle(n, "after the first copy")) throw new Error("the first copy never reached the shelf")
+      const e = (await eps()).find((x) => x.episodeNumber === n)
+      note(`turned down: ${cut(await ask("media_blocklist", { kind: "series", service_id: show.id, action: "reject_file", episode_ids: [e.id], owner_words: "remove this copy, it is the wrong one" }), 500)}`)
+      for (const t of await inClient()) await qbit("/torrents/delete", { hashes: t.hash, deleteFiles: "true" }); await sleep(3000)
+    } else {
+      await command(sonarr, { name: "RefreshMonitoredDownloads" }); await sleep(4000); const rows = (await sonarr("/queue?pageSize=50")).records
+      note(`turned down while downloading: ${cut(await ask("media_blocklist_stalled", { kind: "series", service_id: show.id, queue_ids: rows.map((r) => r.id), go_ahead: "not that one, remove it", research: false }), 500)}`)
+      await qbit("/app/setPreferences", { json: JSON.stringify({ dl_limit: 0 }) }).catch(() => null)
+    }
+    await truth(n, "after it was turned down, out of the client")
     offers.length = 0; offers.push(["5040", B, size, `http://meta:5055/files/${A}.torrent`])
     if (n === 2) { const s = make(D, 170, 900); offers.push(["5040", D, s]) }
     offer(); note(`now listed: ${offers.map((o) => o[1]).join(", ")} (${B} is the very same torrent)`)
   })
   await step(`episode ${n}: the same torrent under another name`, async () => {
-    await fill(); await settle(n, "a minute after he fetched it", 12)
-    if (n === 1) { const q = (await sonarr("/queue?pageSize=50")).records; if (q.length) note(`still queued: ${cut(q.map((r) => r.statusMessages), 500)}`)
-      await fill(); await truth(n, "after another look")
-      sh("docker", ["restart", "sonarr"]); await until("Sonarr again", () => sonarr("/system/status")); await sleep(15000); await settle(n, "after Sonarr was restarted", 8) }
+    await fill(); await settle(n, "a minute after he looked", 12); await fill(); await settle(n, "after another look", 4)
     const files = (await sonarr(`/episodefile?seriesId=${show.id}`)).map((f) => `${f.relativePath} from ${f.sceneName}`); note(`files on the shelf: ${files.join("; ") || "none"}`)
+    note(`blocklist: ${cut((await sonarr("/blocklist?pageSize=50")).records.map((r) => [r.id, r.sourceTitle]), 500)}`)
   })
   if (n === 1) await step("episode 1: somebody asks for that very copy", async () => {
-    const list = await ask("media_blocklist", { kind: "series", service_id: show.id }), ids = (await sonarr("/blocklist?pageSize=50")).records.map((r) => r.id); note(`blocklist: ${cut((await sonarr("/blocklist?pageSize=50")).records.map((r) => [r.id, r.sourceTitle]), 400)}`)
-    await fill({ retry_blocklisted: "yes, get that very copy", retry_ids: ids }); await settle(1, "after somebody asked for it", 14); await fill(); await settle(1, "and a look later", 6)
+    const r = await fill(), ids = (r.blocklisted_matches ?? []).flatMap((b) => b.blocklist_ids ?? []); note(`offered: ${cut(r.blocklisted_matches, 700)}`)
+    await fill({ retry_blocklisted: "yes, get that very copy", retry_ids: ids }); await settle(1, "after somebody asked for it", 14); await fill(); await settle(1, "and a look later", 4)
   })
 }
 note(`history: ${cut((await sonarr("/history?pageSize=100&sortKey=date&sortDirection=ascending")).records.map((r) => `${r.eventType} ${r.sourceTitle} ${r.downloadId?.slice(0, 6)}`), 3000)}`)
