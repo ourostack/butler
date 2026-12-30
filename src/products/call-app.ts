@@ -138,7 +138,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     asked.delete("value")
   }
   // Of a setting's field sent twice, SABnzbd takes the last, so that is the one to check. It takes the first value, and every item of a list.
-  if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
+  if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "newzbin", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   const section = asked.get("section")
   // A server's priority is a plain number. A download's is sent as value2. Sent twice, the last one counts.
   const urgency = mode === "queue" && asked.get("name") === "priority" ? "value2" : "priority"
@@ -193,8 +193,14 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     return answer.ok ? { ok: true, text: json({ removed: readable(found, section, categoriesOf(config)) }) } : answer
   }
 
+  const action = asked.get("filter_action")
+  if (found && section === "rss" && action !== null) {
+    const filters = Object.keys(found).filter((field) => /^filter\d+$/u.test(field)), index = asked.get("index")
+    // Without a number SABnzbd changes the first filter, and with a wrong one it can change the feed before it refuses.
+    if (!filters.includes(`filter${index}`) && !(action !== "delete" && index === String(filters.length) && asked.get("filter_text"))) return refuse(`Say which filter with &index=<its number>. "${name}" has ${filters.join(", ") || "none"}. A new one takes index=${filters.length} and needs a filter_text.`)
+  }
   // SABnzbd empties each field of a filter that isn't sent, and ignores a change without its text, so the rest is sent as it was.
-  const filter = asked.get("filter_action") === "update" && found?.[`filter${Number(asked.get("index"))}`]
+  const filter = action !== null && action !== "delete" && found?.[`filter${asked.get("index")}`]
   if (Array.isArray(filter)) FILTER_FIELDS.forEach((field, at) => { if (!asked.has(field)) asked.set(field, field === "priority" ? numbered(String(filter[at])) : String(filter[at])) })
 
   const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))

@@ -171,7 +171,7 @@ describe("calling a connected app", () => {
           config[section].push({ ...kept.find((entry) => entry.name === keyword)!, cat: values.cat, priority: values.priority, ...filter })
           return send({ config: {} })
         }
-        for (const list of ["sort_type", "sort_cats", "uri"]) if (list in values) values[list] = query.getAll(list)
+        for (const list of ["sort_type", "sort_cats", "uri", "newzbin"]) if (list in values) values[list] = query.getAll(list)
         if (typeof values.connections === "string") values.connections = 1
         const was = kept.find((entry) => entry.name === keyword) ?? { name: keyword }
         if (broken !== "forgets") config[section].push({ ...was, ...(section === "servers" && { quota: "" }), ...values, ...("password" in values && { password: "****" }) })
@@ -222,6 +222,9 @@ describe("calling a connected app", () => {
         ["section=misc&keyword=api_key&value=new", "lock you out"],
         ["mode=config&name=set_apikey", "lock you out"],
         ["section=rss&keyword=Feed&filter1=c", "replaces all the feed's others"],
+        ...["", "&index=", "&index=filter1", "&index=1.0", "&index=-1", "&index=3"].flatMap((index) => ["update", "delete"].map((action) => [`section=rss&keyword=Feed&filter_action=${action}${index}&priority=low&filter_text=c`, '"Feed" has filter0, filter1. A new one takes index=2'])),
+        ["section=rss&keyword=Feed&filter_action=update&index=2&priority=low", "needs a filter_text"],
+        ["section=rss&keyword=Feed&filter_action=delete&index=2&filter_text=c", "Say which filter"],
         ["section=sorters&keyword=New&create=1&sort_type=films", "only numbers"],
         ["section=misc&keyword=bandwidth_perc", "&value=<new>"],
       ]) {
@@ -243,6 +246,12 @@ describe("calling a connected app", () => {
       config.sorters = [{ name: "Films", sort_type: ["0"], sort_cats: ["tv"] }]
       expect((await sab("mode=set_config&section=sorters&keyword=Films&sort_type=0,1&sort_cats=tv&sort_cats=films")).answer).toEqual({ name: "Films", before: { sort_type: ["0"], sort_cats: ["tv"] }, now: { sort_type: ["0", "1"], sort_cats: ["tv", "films"] } })
       expect((await sab("mode=set_config&section=sorters&keyword=Films&keyword=sort_cats&value=films&value=tv")).answer.now).toEqual({ sort_cats: ["films", "tv"] })
+      for (const sent of ["newzbin=TV > HD&newzbin=Anime*", "keyword=newzbin&value=TV > HD&value=Anime*"]) {
+        ;(config.categories as Fields[]).find((entry) => entry.name === "tv")!.newzbin = []
+        expect((await sab(`mode=set_config&section=categories&keyword=tv&${sent}`)).answer.now).toEqual({ newzbin: ["TV > HD", "Anime*"] })
+      }
+      config.rss = [{ name: "Bare", cat: "", pp: "", script: "", priority: -100 }]
+      expect((await sab("mode=set_config&section=rss&keyword=Bare&filter_action=update&priority=low")).text).toContain('"Bare" has none')
       expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1 } })
       expect((await sab("mode=set_config&section=misc&keyword=email_pwd&value=new")).answer).toEqual({ name: "email_pwd", before: { email_pwd: "[hidden]" }, now: { email_pwd: "[hidden]" } })
       expect((await sab("mode=set_config&section=misc&keyword=bandwidth_perc&value=50")).answer).toEqual({ name: "bandwidth_perc", before: { bandwidth_perc: 100 }, now: { bandwidth_perc: 50 } })
