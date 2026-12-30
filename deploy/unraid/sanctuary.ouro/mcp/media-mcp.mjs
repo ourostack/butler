@@ -3928,8 +3928,8 @@ const formatOf = (name) => BOOK_FORMATS.find((f) => new RegExp(`(?<![\\p{L}\\p{N
 /**
  * The name to give Bookshelf for a copy. It reads "Title by Author (" before any other form and splits at the last "by", so a title with
  * brackets or a "by" of its own comes through whole. An author with a "by" can't be named that way.
- * Its blocklist knows a copy by this name, so the name ends in a mark of the copy's own, made from the guid its indexer gives it: the same
- * copy always gets the same mark, and another copy another. The mark is consonants only, as Bookshelf looks for years and formats in a name.
+ * Its blocklist knows a copy by this name, so the name ends in a mark of the copy's own, made from the guid its indexer gives it: a copy
+ * keeps its mark for as long as its indexer keeps its guid, and another copy gets another. The mark is consonants only, as Bookshelf looks for years and formats in a name.
  */
 function bookCopyName(book, name, guid) {
   const mark = createHash("sha256").update(String(guid)).digest("hex").slice(0, 8).replace(/./gu, (d) => "bcdfghjklmnpqrst"[Number.parseInt(d, 16)])
