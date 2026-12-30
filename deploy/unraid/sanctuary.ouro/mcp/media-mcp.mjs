@@ -5128,7 +5128,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const own = history.filter((h) => upper(h.downloadId) === upper(id))
     if ((turnedDown.get(upper(id)) ?? 0) <= latest(own.filter(picked))) return false
     const names = own.map((h) => normalizeTitle(h.sourceTitle))
-    return !blocklistNow || !own.length || blocklistNow.some((x) => names.includes(normalizeTitle(x.sourceTitle)))
+    return !blocklistNow || blocklistNow.truncated || !own.length || blocklistNow.some((x) => names.includes(normalizeTitle(x.sourceTitle)))
   }
   const grabsBefore = new Set(history.map((h) => h.id))
   const grabbedFor = new Map()
