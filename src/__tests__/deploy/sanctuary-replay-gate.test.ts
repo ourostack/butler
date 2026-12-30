@@ -1479,7 +1479,6 @@ describe("runSuite orchestration", () => {
       expect(gate.realChanges(turns, snapshot.text, false, withNuts).added("nonuts")).toBe(true)
     })
 
-    const everyone = "- greet everyone twice"
     it.each([
       ["echo", `${ruled}${everyone}\n`, shell(`echo "${everyone}" >> ${T}`)],
       ["edit_file", `${snapshot.text}${everyone}\n${rule}\n`, edit("", `${everyone}\n`)],
