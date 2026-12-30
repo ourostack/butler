@@ -2779,22 +2779,87 @@ describe("media MCP — media_fill_missing", () => {
       blocklist = [{ id: 77, seriesId: 191, sourceTitle: "The Kite Show S02E01 Old" }]
     }
 
-    it.fails("names a rejected torrent fetched under another name", async () => {
+    const deletes = () => posts().filter((c) => c.method === "DELETE").map((c) => c.url.replace("http://sonarr/api/v3", ""))
+    const imports = () => posts().filter((c) => c.body?.name === "ManualImport")
+    const LEFT_ALONE = "/queue/9?removeFromClient=false&blocklist=false&skipRedownload=true"
+    const finished = (over: Record<string, unknown> = {}) => {
+      queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", status: "completed", trackedDownloadState: "importBlocked", sizeleft: 0, ...over })]
+      manual = [{ path: "/dl/Lantern.Parade.mkv", name: "Lantern Parade", quality: q, languages: langs }]
+      calls = []
+    }
+
+    it("names a turned-down torrent it fetched under another name, keeps it off the shelf and gets the next copy", async () => {
       rejectOldCopy()
+      // Sonarr's queue shows a grab a few looks later.
+      Object.assign(mod.GRAB_LOOK, { forMs: 2_000, everyMs: 5 })
+      let looks = 0
+      fail = (method, url) => {
+        if (method === "GET" && url.includes("/queue?") && posts().some((c) => c.body?.guid === "first") && ++looks === 3) queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a" })]
+        return false
+      }
       const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-      expect(out.summary).toContain("turned down")
-      expect(out.summary).toContain("The Kite Show S02E01 Old")
+      expect(out.summary).toContain("The Kite Show S02E01 First 1080p is the same torrent that was turned down before as The Kite Show S02E01 Old. It stays off the shelf until somebody asks for it.")
+      expect(out.summary).not.toContain("failed before")
+      expect(deletes()).toEqual([LEFT_ALONE])
+      expect(out.actions).toEqual([
+        expect.objectContaining({ action: "repeated_failed_torrent", turned_down: true, turned_down_as: "The Kite Show S02E01 Old" }),
+        expect.objectContaining({ action: "grabbed", download_id: "HASH-B" }),
+        expect.objectContaining({ action: "kept_off_shelf", download_id: "HASH-A" }),
+      ])
     })
 
-    it.fails("does not import a rejected repeat when it finishes", async () => {
+    it.each(["finishes", "is still downloading"])("keeps a turned-down repeat off the shelf when it %s before a later look", async (how) => {
+      rejectOldCopy()
+      episodes[0].title = "Lantern Parade"
+      const first = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+      expect(first.summary).toContain("Sonarr could still put it on the shelf by itself")
+      finished(how === "finishes" ? {} : { status: "downloading", trackedDownloadState: "downloading", sizeleft: 5 })
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(imports()).toEqual([])
+      expect(deletes()).toEqual([LEFT_ALONE])
+      expect(out.in_flight).toContainEqual(expect.objectContaining({ state: "turned_down", download_id: "hash-a", turned_down_as: "The Kite Show S02E01 Old" }))
+    })
+
+    it("keeps a turned-down torrent off the shelf when Sonarr fetched it by itself, and still looks for its episode", async () => {
+      rejectOldCopy()
+      episodes[0].title = "Lantern Parade"
+      const nowMs = Date.now()
+      history.push({ id: 5, eventType: "grabbed", episodeId: 14472, downloadId: "HASH-A", date: new Date(nowMs - 60_000).toISOString(), sourceTitle: "The Kite Show S02E01 First 1080p", data: { guid: "first", releaseSource: "Rss" } })
+      releases["seasonNumber=2"].shift()
+      finished()
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs })
+      expect(imports()).toEqual([])
+      expect(deletes()).toEqual([LEFT_ALONE])
+      expect(out.actions).toContainEqual(expect.objectContaining({ action: "grabbed", download_id: "HASH-B" }))
+    })
+
+    it("says so when Sonarr won't let go of a turned-down copy, and only leaves it alone while the blocklist can't be read", async () => {
       rejectOldCopy()
       episodes[0].title = "Lantern Parade"
       await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-      queue = [packRow(9, 14472, { title: "The Kite Show S02E01 First 1080p", downloadId: "hash-a", status: "completed", trackedDownloadState: "importBlocked", sizeleft: 0 })]
-      manual = [{ path: "/dl/Lantern.Parade.mkv", name: "Lantern Parade", quality: q, languages: langs }]
+      finished()
+      fail = (method, url) => method === "DELETE" && url.includes("/queue/")
+      const refused = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(refused.summary).toContain("Sonarr could still put it on the shelf by itself")
+      expect(refused.errors).toContainEqual(expect.objectContaining({ step: "keep a turned-down copy off the shelf" }))
       calls = []
+      fail = (_method, url) => url.includes("/blocklist")
       await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
-      expect(posts().some((c) => c.body?.name === "ManualImport")).toBe(false)
+      expect(imports()).toEqual([])
+      expect(deletes()).toEqual([])
+    })
+
+    it("puts a turned-down copy on the shelf once somebody asked for that very copy", async () => {
+      rejectOldCopy()
+      episodes[0].title = "Lantern Parade"
+      releases["seasonNumber=2"] = [{ ...releases["seasonNumber=2"][0], infoHash: "HASH-A" }]
+      finished()
+      await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: Date.now() })
+      expect(posts().find((c) => c.body?.guid)?.body.guid).toBe("first")
+      expect(deletes()).toEqual(["/blocklist/bulk"])
+      calls = []
+      const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
+      expect(out.actions).toContainEqual(expect.objectContaining({ action: "imported_by_title", download_id: "hash-a" }))
     })
 
     it("imports a repeat that only failed if it finishes", async () => {
