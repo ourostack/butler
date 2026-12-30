@@ -1342,10 +1342,44 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(changed).toEqual([])
       })
 
-      it.each(["a Copper Lane", "an Copper Lane", "the Copper Lane", "Copper", "Copper Lane"])("%s still plays a shelf title", async (title) => {
-        films.push(film(20, "Copper Lane", true))
-        requests.push(longer(20, "Copper Lane", "movie", 3020))
-        expect(await play({ title })).toMatchObject({ playable: true, title: "Copper Lane" })
+      it.each([
+        ["a Copper Lane", "Copper Lane"], ["an Copper Lane", "Copper Lane"], ["the Copper Lane", "Copper Lane"],
+        ["Copper", "Copper Lane"], ["Copper Lane", "Copper Lane"], ["a Vive la Fra", "Vive la Fra"], ["a Harbour", "Harbour"],
+      ])("%s still plays a shelf title", async (title, onShelf) => {
+        films.push(film(20, onShelf, true))
+        requests.push(longer(20, onShelf, "movie", 3020))
+        expect(await play({ title })).toMatchObject({ playable: true, title: onShelf })
+      })
+
+      it.each(["a Toy Story", "my Brass Heron", "the Spider-Wren"])("%s asks when the alternate lookup fails", async (title) => {
+        const real = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const u = new URL(url)
+          return u.host === "seerr" && u.pathname.endsWith("/search") && u.searchParams.get("query") !== title ? json({}, 503) : real(url, init)
+        })
+        expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false })
+      })
+
+      it("a title's own article is retained when both full names are on the shelf", async () => {
+        films = [film(20, "A Copper Lane", true), film(21, "Copper Lane", true)]
+        expect(await play({ title: "A Copper Lane" })).toMatchObject({ playable: true, title: "A Copper Lane" })
+      })
+
+      it("a title's own article isn't discarded when only the article-less title is here", async () => {
+        films = [film(20, "Copper Lane", true)]
+        requests = [longer(20, "Copper Lane", "movie", 3020)]
+        alsoFound = [{ id: 97, mediaType: "movie", title: "A Copper Lane" }]
+        expect(await play({ title: "A Copper Lane" })).toMatchObject({ playable: false, reason: "which_title" })
+        expect(await mod.mediaRequestStatus({ title: "A Copper Lane" })).toMatchObject({ found: false })
+      })
+
+      it("another alphabet's letters still distinguish titles with the same number", async () => {
+        films = [film(20, "Сестра 2", true)]
+        requests = [longer(20, "Сестра 2", "movie", 3020)]
+        alsoFound = [{ id: 97, mediaType: "movie", title: "Брат 2" }]
+        expect(await play({ title: "a Брат 2" })).toMatchObject({ playable: false })
+        expect(await mod.mediaRequestStatus({ title: "a Брат 2" })).toMatchObject({ found: false })
       })
 
       it.each(pairs)("%s plays by its exact name when both titles are here; %s keeps its full name", async (title, longerTitle) => {

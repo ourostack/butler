@@ -1949,6 +1949,27 @@ async function chainHealth() {
 const datedNames = (title) => allShorter(title).filter((x) => x.year && !x.episode)
 const releasedIn = (r) => Number(String(r.releaseDate ?? r.firstAirDate ?? "").slice(0, 4))
 
+// Keep the spelling as well as the words: a strict search needs "The Finale" and "Spider-Wren".
+function titleReadings(title, stripKind = true) {
+  const plain = (t) => t.replace(/[^\p{L}\p{M}\p{N}'\u2019]+/gu, " ").replace(/(?<![\p{L}\p{M}\p{N}])['\u2019]+|['\u2019]+(?![\p{L}\p{M}\p{N}])/gu, "").trim()
+  const names = new Set([String(title ?? "").trim(), plain(String(title ?? ""))])
+  for (const name of [...names]) {
+    let text = name
+    for (let n = 0; n < 3; n += 1) {
+      text = text.replace(/^(?:the|an?|that|this|my|our)\s+(?=\S)/iu, "")
+      names.add(text)
+    }
+    if (stripKind) names.add(text.replace(/\s+(?:movie|film)$/iu, ""))
+  }
+  return [...names].filter((n) => n && !NO_TITLE.test(normalizeTitle(n)))
+}
+const titleIdentity = (title) => normalizeTitle(title).replace(/^(?:(?:the|an?)\s+)+/u, "")
+const otherTitleLetters = (title) => String(title ?? "").normalize("NFKD").toLowerCase().replace(/[^\p{L}]|\p{ASCII}/gu, "")
+const namedTitle = (asked, name) => titleReadings(asked).some((t) => {
+  const [a, b] = [titleIdentity(t), titleIdentity(bareTitle(name))]
+  return a && b && otherTitleLetters(t) === otherTitleLetters(name) && (a === b || a.replace(/\s+/gu, "") === b.replace(/\s+/gu, ""))
+})
+
 // Jellyseerr finds nothing once a year is in the words, so the title is looked up without it too. `guesses` are what only comes close.
 async function searchRequests(title, kind, waitMs) {
   const ask = async (query, timeoutMs = waitMs) => (await seerr("/search", { query: { query, page: 1 }, timeoutMs }))?.results ?? []
@@ -1956,15 +1977,15 @@ async function searchRequests(title, kind, waitMs) {
   const results = await ask(title, SHORTER_SEARCH_MS).catch((e) => { if (e.code !== "jellyseerr_http_400" || !dated.length) throw e; return [] })
   const added = new Set(), guesses = new Set(), names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
   // "Blade Runner 2049" is a name of its own.
-  if (names.length && !yearSetApart(title) && results.some((r) => normalizeTitle(r.title ?? r.name) === normalizeTitle(title))) return { results, added, guesses, missed: null }
+  if (names.length && !yearSetApart(title) && results.some((r) => ["movie", "tv"].includes(r.mediaType) && (!kind || kind === kindOfResult(r)) && normalizeTitle(r.title ?? r.name) === normalizeTitle(title))) return { results, added, guesses, missed: null }
   // "Vive.la" and "the Vive la" can miss what "Vive la" finds, and then a longer title here would be taken for it.
   // Only a title of that very name counts, because a search for the bare words can find anything.
-  const plain = (t) => t.replace(/[^\p{L}\p{M}\p{N}'\u2019]+/gu, " ").replace(/(?<![\p{L}\p{M}\p{N}])['\u2019]+|['\u2019]+(?![\p{L}\p{M}\p{N}])/gu, "").trim()
-  // Without its own letters, "Брат 2" and "Сестра 2" are both just "2".
-  const otherLetters = (t) => t.normalize("NFKD").toLowerCase().replace(/[^\p{L}]|\p{ASCII}/gu, "")
   const isIt = (r) => (r.mediaType === "movie" || r.mediaType === "tv") && (!kind || kind === (r.mediaType === "tv" ? "series" : "movie"))
-    && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && otherLetters(n) === otherLetters(title) && (bareTitle(n) === bareTitle(title) || (unspaced(n) && unspaced(n) === unspaced(title))))
-  const barer = (t) => [plain(t), plain(t).replace(/^the /iu, "")].filter((n) => n && n !== t.trim())
+    && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && namedTitle(title, n))
+  const barer = (t) => {
+    const readings = titleReadings(t), bare = titleIdentity(readings.at(-1) ?? "")
+    return [...new Set([...readings, ...(["the", "a", "an"].map((article) => bare && `${article} ${bare}`))])].filter((n) => n && n !== t.trim())
+  }
   const again = yearSetApart(title) || results.some(isIt) ? [] : [...new Set(barer(title))]
   const others = names.flatMap(barer)
   let missed = null, unlooked = null
@@ -2066,8 +2087,10 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       return !names.length || names.some((n) => readings.some((t) => matchKind(t, n) || unspaced(t) === unspaced(n)))
     }
     // When a title has the very name they gave, one that only comes close isn't the one: "Vive la" is a film, and Vive la Fra another.
-    const isNamed = (names) => names.some((n) => normalizeTitle(n) === normalizeTitle(a.title) || (unspaced(n) && unspaced(n) === unspaced(a.title)))
-    const veryName = results.filter((r) => ["movie", "tv"].includes(r.mediaType) && ofKind(r) && (isNamed(namesOf(r)) || (year && called(r) && (releasedIn(r) === year || (!ownNumber && sameYear(releasedIn(r), year))))))
+    const isNamed = (names) => names.some((n) => namedTitle(a.title, n))
+    const named = results.filter((r) => ["movie", "tv"].includes(r.mediaType) && ofKind(r))
+    const wholeName = named.filter((r) => [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && otherTitleLetters(n) === otherTitleLetters(a.title) && normalizeTitle(n) === normalizeTitle(a.title)))
+    const veryName = wholeName.length ? wholeName : named.filter((r) => isNamed([r.title, r.name, r.originalTitle, r.originalName].filter(Boolean)) || (year && called(r) && (releasedIn(r) === year || (!ownNumber && sameYear(releasedIn(r), year)))))
     passed.veryName = veryName.map((r) => ({ kind: r.mediaType === "tv" ? "series" : "movie", title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id }))
     passed.catalogue = veryName.length ? [] : catalogueOf([{ title: a.title }, ...dated.filter((x) => !x.unsure)].map((x) => ({ ...x, results })), a.kind, [])
     const close = once(async () => (await matches().catch(() => [])).filter((c) => c.match !== "subject"))
@@ -2125,7 +2148,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y))) {
       const kind = kindOf(pick)
       // One of another year may not be theirs, and saying it's requested would be wrong, so they are asked.
-      const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (called(pick) && await showToo()) || (veryName.length && !veryName.includes(pick)) || (unlooked && !called(pick) && !isNamed(namesOf(pick))) ? "request" : null
+      const unsure = rank(pick) === OTHER_YEAR ? "other_year" : guesses.has(pick) || (called(pick) && await showToo()) || (veryName.length && !veryName.includes(pick)) || (unlooked && !called(pick) && !isNamed(spelledAs(pick))) ? "request" : null
       const guessed = !unsure && fits(pick) && loose(spelledAs(pick)) && !(await slipFor(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c)))
       // "Oats" fits nothing word by word, so a request its search gives may not be the closest.
       const nearly = unsure || fits(pick) || (await close()).length ? [] : await nearest()
@@ -2151,7 +2174,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const best = (await titled().catch(() => [])).find((c) => c.tmdb_id && c.match !== "subject" && spelled(c))
     // With other requests set aside, a close name alone doesn't make this the one.
     // Nor does it when the look for a title of that very name failed.
-    const itsName = (c) => (!veryName.length && (!unlooked || c.match === "exact")) || isNamed([bareTitle(c.title)]) || passed.veryName.some((v) => sameTmdb(v, c))
+    const itsName = (c) => (!veryName.length && (!unlooked || c.match === "exact")) || isNamed([c.title]) || passed.veryName.some((v) => sameTmdb(v, c))
     if (best && itsName(best) && (best.match === "exact" || passed.every((p) => sameTmdb(p, best)))) {
       const found = await findExistingRequest(best.tmdb_id, best.kind, false, SHORTER_SEARCH_MS)
       const isBest = (c) => sameTmdb(c, best) || (!c.tmdb_id && c.kind === best.kind && bareTitle(c.title) === bareTitle(best.title))
@@ -3202,7 +3225,19 @@ async function libraryMatches(a, { library, titled, notes }) {
     const plain = /^(.*[^\s(])[\s(]*((?:19|20)\d\d)\)?\s*$/u.exec(a.title) // "Copper Lane-2025"
     const { title: base, year } = (YEAR_AFTER.test(String(a.title).replace(/[\s?!]+$/u, "")) && shorterTitles(a.title).find((x) => x.year && !x.episode)) || (plain ? { title: plain[1], year: Number(plain[2]) } : {})
     const judged = async (found, fits) => { notes.push(...(found.notes ?? [])); return found.map((c) => ({ ...c, match: fits(c) ? "exact" : c.match === "exact" ? "other_year" : c.match })) }
-    const found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
+    let found = await judged(await titled(), (c) => bareTitle(c.title) === normalizeTitle(a.title))
+    if (!found.some((c) => c.match === "exact")) {
+      const known = once(() => searchRequests(a.title, a.kind).then(({ results }) => results, () => []))
+      for (const title of titleReadings(a.title, false).filter((t) => t !== a.title)) {
+        const more = await findLibraryCandidates(title, a.kind, await library(), { askJellyfin: !silentJellyfin(notes) })
+        const exact = more.filter((c) => c.match === "exact" && namedTitle(a.title, c.title))
+        if (!exact.length) continue
+        const other = (await known()).some((r) => ["movie", "tv"].includes(r.mediaType) && (!a.kind || a.kind === kindOfResult(r))
+          && [r.title, r.name, r.originalTitle, r.originalName].some((n) => n && namedTitle(a.title, n))
+          && !exact.some((c) => c.kind === kindOfResult(r) && c.tmdb_id === r.id))
+        if (!other) { notes.push(...(more.notes ?? [])); found = more.filter((c) => c.match !== "exact" || exact.includes(c)); break }
+      }
+    }
     const itself = found.some((c) => c.match === "exact"), brackets = yearSetApart(a.title)
     if (itself && !brackets) return found
     const dated = base ? await titledYear(base, year) : []
