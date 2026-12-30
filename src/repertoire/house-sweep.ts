@@ -39,6 +39,8 @@ export const REMIND_DAYS = 7
 export const STALL_FIX_DAYS = 7
 export const STALE_MISSING_DAYS = 180
 export const LIST_CAP = 8
+/** Where Sonarr keeps a show's extras: interviews, shorts, behind the scenes. */
+const EXTRAS_SEASON = 0
 /** The longest a finding's line may be. */
 const SUMMARY_MAX = 220
 const HOUR_MS = 3_600_000
@@ -151,14 +153,14 @@ export const recallSweep = (agentRoot: string, scope: "live" | "replay"): Rememb
 
 /**
  * When the only right copy of an episode is on the blocklist, media_fill_missing leaves it for the owner and writes ids
- * and a seeder count here (media-mcp.mjs, saveChoices). The file is untrusted like the rest of the bundle's state: it
+ * and counts here (media-mcp.mjs, saveChoices). The file is untrusted like the rest of the bundle's state: it
  * only says where to look, and every word of the finding is read back from Sonarr.
  */
-interface BlockedChoice { seriesId: number; at: number; blocklistIds: number[]; seeders: number; episodeIds: number[] }
+interface BlockedChoice { seriesId: number; at: number; blocklistIds: number[]; seeders: number; fetched: number; episodeIds: number[] }
 const ids = (value: unknown): number[] => list(value).filter((id): id is number => Number.isSafeInteger(id) && (id as number) > 0).slice(0, 100)
 export function readBlockedChoices(agentRoot: string): BlockedChoice[] {
   return Object.entries(readJson(path.join(agentRoot, "state", "media", "blocklisted-choices.json"))).flatMap(([key, value]) => list(value).map(dict).flatMap((entry) => {
-    const choice = { seriesId: Number(key), at: num(entry.at) ?? 0, blocklistIds: ids(entry.blocklist_ids), seeders: num(entry.seeders) ?? 0, episodeIds: ids(entry.episode_ids) }
+    const choice = { seriesId: Number(key), at: num(entry.at) ?? 0, blocklistIds: ids(entry.blocklist_ids), seeders: num(entry.seeders) ?? 0, fetched: num(entry.fetched) ?? 0, episodeIds: ids(entry.episode_ids) }
     return Number.isSafeInteger(choice.seriesId) && choice.seriesId > 0 && choice.at > 0 && choice.seeders > 0 && choice.blocklistIds.length > 0 && choice.episodeIds.length > 0 ? [choice] : []
   }))
 }
@@ -300,7 +302,8 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const queueId = num(item.id)
     if (queueId === null) continue
     const subjectId = subjectOf(service, item)
-    if (subjectId !== null) inFlight.add(subjectId)
+    // An extra on its way says nothing about the show's missing episodes.
+    if (subjectId !== null && item.seasonNumber !== EXTRAS_SEASON) inFlight.add(subjectId)
     const key = `${service}:${queueId}`
     const left = num(item.sizeleft) ?? 0
     const previous = dict(progress[key])
@@ -326,6 +329,8 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const firstId = Math.min(...rows.map((row) => num(row.id)!))
     const release = clip(text(item.title), 80)
     const refs = { service, queueId: firstId }
+    const extra = rows.every((row) => row.seasonNumber === EXTRAS_SEASON)
+    const called = extra ? `an extra for ${name}` : name
     if (importBlocked) {
       const id = `imports:${service}:${firstId}`
       if (subjectId === null) {
@@ -333,17 +338,20 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
         continue
       }
       const shelf = shelfOf(rows, service, onShelf)
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`), why: shelf.words.endsWith("already there") ? "Adding it was refused because of the copy that is there, or a fault in this one. Which to keep is your choice." : service === "sonarr" && text(item.downloadId) ? "Sonarr refused it. I can try to add it by hand anyway, or leave it out: that is your choice." : `${service === "sonarr" ? "Sonarr" : "Radarr"} refused it, and I can't add it by hand. Whether to add it there yourself or drop it is your choice.` })
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${called} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`), why: shelf.words.endsWith("already there") ? "Adding it was refused because of the copy that is there, or a fault in this one. Which to keep is your choice." : service === "sonarr" && text(item.downloadId) ? "It was refused. I can try to add it by hand anyway, or leave it out: that is your choice." : "It was refused, and I can't add it by hand. Whether to add it yourself or drop it is your choice." })
       continue
     }
     const id = `downloads:${service}:${firstId}`
+    // Nobody waits for an extra, so one is cleared once it is given up on and says nothing before. Sonarr's new search is for
+    // the whole show, so it would fetch other extras.
+    if (extra && nowMs - Date.parse(since) <= STALL_FIX_DAYS * DAY_MS) continue
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
-    const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
+    const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId], ...(extra ? { research: false } : {}) }, note: `blocklists the dead release and ${extra ? "doesn't search again" : "searches again"}; never pass go_ahead${LOOK_AGAIN}` }
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
       why: "I replace it myself only when it's surely dead and there's another copy to get. Throwing it away before that needs your go-ahead.",
-      summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
+      summary: `the download of ${called} is stuck at ${percent}% (${release}): ${problem}`,
     })
   }
   const [app, kind] = service === "sonarr" ? ["Sonarr", "show"] : ["Radarr", "film"]
@@ -355,17 +363,18 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     findings.push({ id, area: "imports", severity: "warn", next: "owner", refs: unmatched[0]!.refs, summary: `${unmatched.length} finished downloads can't be added to the library, because ${app} can't match them to a ${kind} it has: ${named} and ${unmatched.length - UNMATCHED_NAMED} more`, fingerprint: fingerprintOf(id, unmatched.map((one) => one.id).sort().join()), why: `${app} found no ${kind} of yours that they fit, and I don't guess. Only you know what they are and whether you want them.` })
   }
 
-  // Monitored but missing, and not already on its way.
+  // Monitored but missing, and not already on its way. A missing extra is nothing to tell the owner, and media_fill_missing
+  // doesn't look for extras either.
   const cutoff = nowMs - MISSING_GRACE_DAYS * DAY_MS
-  const missingBySubject = new Map<number, { name: string; count: number; oldest: number; oldestRegular: number }>()
+  const missingBySubject = new Map<number, { name: string; count: number; oldest: number }>()
   for (const row of records(missingPayload)) {
-    if (service === "radarr" && row.isAvailable === false) continue
+    if (service === "radarr" ? row.isAvailable === false : row.seasonNumber === EXTRAS_SEASON) continue
     const subjectId = service === "sonarr" ? num(row.seriesId) : num(row.id)
     const stamp = Date.parse(text(service === "sonarr" ? row.airDateUtc : row.added))
     if (subjectId === null || inFlight.has(subjectId) || row.monitored === false || !Number.isFinite(stamp) || stamp > cutoff) continue
     const name = (service === "sonarr" ? text(dict(row.series).title) : text(row.title)) || "an unknown title"
     const seen = missingBySubject.get(subjectId)
-    missingBySubject.set(subjectId, { name, count: (seen?.count ?? 0) + 1, oldest: Math.min(seen?.oldest ?? stamp, stamp), oldestRegular: Math.min(seen?.oldestRegular ?? Infinity, row.seasonNumber === 0 ? Infinity : stamp) })
+    missingBySubject.set(subjectId, { name, count: (seen?.count ?? 0) + 1, oldest: Math.min(seen?.oldest ?? stamp, stamp) })
   }
   // Failed downloads Sonarr or Radarr recorded recently (the queue row is gone, the episode or movie may still be missing).
   const wantedFilms = new Set(records(missingPayload).filter((row) => row.monitored !== false && row.isAvailable !== false).map((row) => num(row.id)))
@@ -386,7 +395,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (eventId === null || !Number.isFinite(when) || nowMs - when > FAILED_HISTORY_DAYS * DAY_MS) continue
     const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
     if (subjectId !== null && inFlight.has(subjectId)) continue
-    if (testDownloads.has(lower(event.downloadId))) continue
+    if (testDownloads.has(lower(event.downloadId)) || dict(event.episode).seasonNumber === EXTRAS_SEASON) continue
     // Another grab came after this one's own, so it was replaced: a stalled download is failed just after its replacement
     // is grabbed, so the failure's own time would not show that. While the replacement sat in the queue the failure was
     // only hidden, and it came back as news once the queue emptied. How the later grab went is what counts, and it has its
@@ -418,9 +427,9 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const id = `missing:${service}:${subjectId}`
     const series = service === "sonarr"
     const days = Math.floor((nowMs - entry.oldest) / DAY_MS)
-    // Extras alone are never the owner's question. Whether he still wants the rest is a new one once it has been missing this
-    // long, so what he heard before that doesn't count as told.
-    const askFrom = entry.oldestRegular + STALE_MISSING_DAYS * DAY_MS
+    // Whether he still wants it is a new question once it has been missing this long, so what he heard before that doesn't
+    // count as told.
+    const askFrom = entry.oldest + STALE_MISSING_DAYS * DAY_MS
     const ask = nowMs > askFrom
     const told = ledger[id]
     findings.push({
@@ -458,9 +467,12 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
       const id = `choice:sonarr:${seriesId}:${Math.min(...wanted.map((episode) => num(episode.id)!))}`
       const ruledOut = Math.max(...blocklist.filter((row) => row === entry || list(row.episodeIds).some((one) => wanted.some((episode) => episode.id === one))).map((row) => num(row.id) ?? 0))
       const name = clip(text(dict(wanted[0]!.series).title) || "A show", 50)
+      const times = choice.fetched === 1 ? "once" : choice.fetched === 2 ? "twice" : `${choice.fetched} times`
+      const line = (copy: string): string => `${name} S${pad(wanted[0]!.seasonNumber)}E${pad(wanted[0]!.episodeNumber)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}: the only right copy ${choice.fetched > 0 ? `was fetched ${times} before and isn't on the shelf` : "is one that was ruled out before"}, ${copy} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`
       findings.push({
         id, area: "missing", severity: "warn", next: "owner",
-        summary: `${name} S${pad(wanted[0]!.seasonNumber)}E${pad(wanted[0]!.episodeNumber)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}: the only right copy is one that was ruled out before, ${clip(safe(text(entry.sourceTitle)), 80)} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`,
+        // The copy's name gives way first, so the question at the end is never cut off.
+        summary: line(clip(safe(text(entry.sourceTitle)), Math.min(80, SUMMARY_MAX - line("").length))),
         fingerprint: fingerprintOf(id, `${wanted.map((episode) => num(episode.id)).join(",")}:${ruledOut}`),
         why: "I found no other copy that fits, and I don't fetch a ruled-out one again unless you allow it.",
       })
@@ -817,7 +829,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
         arrGet(service, creds, sonarr ? "/queue?pageSize=1000&includeSeries=true&includeUnknownSeriesItems=true" : "/queue?pageSize=1000&includeMovie=true&includeUnknownMovieItems=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
-        arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
+        arrGet(service, creds, `/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending${sonarr ? "&includeEpisode=true" : ""}`, fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
       ])
       const tests = testDownloadIds(grabsPayload)
