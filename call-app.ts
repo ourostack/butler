@@ -30,7 +30,7 @@ const SHARED = ["cat", "pp", "script", "priority"]
 const PRIORITIES = new Map([["-100", "default"], ["-2", "paused"], ["-1", "low"], ["0", "normal"], ["1", "high"], ["2", "force"]])
 const meant = (number: string) => `${PRIORITIES.get(number)} (${number})`
 /** Without this he set 0 when they asked for high. Default stays out of the order, or he takes it for the lowest. Without the last sentence he set 0 when they asked for default. */
-const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send the word or the number. To put one back to default, send priority=default: normal is a priority of its own, so it is not the same, even where default comes to normal.`
+const PRIORITY = `A priority is, from the lowest up: ${["-1", "0", "1", "2"].map(meant).join(", ")}. Or it is ${meant("-2")}, which holds the download. "default" is not a priority but the lack of one, so compare by what default comes to. To change one, send &keyword=NAME&priority=low, or another of these words. To put one back to default, send &keyword=NAME&priority=default: normal is a priority of its own, so it is not the same, even where default comes to normal.`
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
@@ -125,6 +125,13 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const create = asked.get("create") === "1"
   asked.delete("create")
   const mode = String(asked.get("mode"))
+  // He mixes the two ways to change a setting: keyword=<entry>&keyword=<field>&value=<new>. An entry has no field called value, so it can only mean this.
+  const [entry, field, ...more] = asked.getAll("keyword")
+  if (mode === "set_config" && NAMED.includes(String(asked.getAll("section").at(-1))) && field && !more.length && asked.has("value")) {
+    asked.set("keyword", entry)
+    asked.set(field, asked.getAll("value").at(-1)!)
+    asked.delete("value")
+  }
   // Of a setting's field sent twice, SABnzbd takes the last, so that is the one to check. It takes the first value, and every item of a list.
   if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   const section = asked.get("section")
