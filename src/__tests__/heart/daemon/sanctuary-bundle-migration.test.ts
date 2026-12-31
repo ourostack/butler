@@ -86,6 +86,7 @@ import {
   commitSanctuaryPackageManagedBundle,
   ensureSanctuaryPackageManagedBundle,
   inspectSanctuaryPackageManagedBundle,
+  managedFilesThatDiffer,
   inspectSanctuaryPackageManagedBundleRollback,
   migrateSanctuaryPackageManagedBundle,
   rollbackSanctuaryPackageManagedBundle,
@@ -235,6 +236,22 @@ describe("Sanctuary package-managed bundle migration", () => {
       ...JSON.parse(fs.readFileSync(path.join(packageRoot, "bundle-meta.json"), "utf8")), operatorNote: "keep",
     })
     expect(migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot }).managedFilesUpdated).toBe(0)
+  })
+
+  it("names the release's files that are no longer as it installed them, and how", () => {
+    const packageRoot = makePackageRoot(), agentRoot = makeRoot("butler-live")
+    expect(managedFilesThatDiffer({ packageRoot, agentRoot })).toEqual(SANCTUARY_PACKAGE_MANAGED_FILES.map((file) => ({ file, was: "missing" })))
+    migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot })
+    expect(managedFilesThatDiffer({ packageRoot, agentRoot })).toEqual([])
+    fs.appendFileSync(path.join(agentRoot, "mcp/media-mcp.mjs"), "// an edit of his own\n")
+    fs.chmodSync(path.join(agentRoot, "tool-profiles.json"), 0o644)
+    fs.rmSync(path.join(agentRoot, "habits/sanctuary-health.md"))
+    fs.rmSync(path.join(agentRoot, "provider-readiness.json"))
+    fs.symlinkSync(path.join(packageRoot, "provider-readiness.json"), path.join(agentRoot, "provider-readiness.json"))
+    expect(managedFilesThatDiffer({ packageRoot, agentRoot })).toEqual([
+      { file: "provider-readiness.json", was: "unreadable" }, { file: "tool-profiles.json", was: "given other permissions" },
+      { file: "mcp/media-mcp.mjs", was: "changed" }, { file: "habits/sanctuary-health.md", was: "missing" },
+    ])
   })
 
   it("updates only package-managed files and bundle versions while preserving live policy bytes", () => {

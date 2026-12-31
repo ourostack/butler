@@ -12,6 +12,9 @@ const harness = vi.hoisted(() => ({ root: "/opt/ouro" }))
 
 const started = vi.hoisted(() => ({ read: vi.fn() }))
 
+const noted = vi.hoisted(() => ({ check: vi.fn() }))
+vi.mock("../../../heart/daemon/butler-restarts", () => ({ noteHealthCheck: noted.check }))
+
 const packageManagement = vi.hoisted(() => ({
   resolve: vi.fn(),
   inspect: vi.fn(),
@@ -58,6 +61,7 @@ function run(argv = ["node", "healthcheck", "--package-managed-agent", "sanctuar
 
 describe("container healthcheck", () => {
   beforeEach(() => {
+    noted.check.mockReset()
     homedir.mockReset().mockReturnValue("/home/ouro")
     statSync.mockReset().mockReturnValue({ mtimeMs: NOW - 1_000 })
     readFileSync.mockReset().mockReturnValue(JSON.stringify(healthyState()))
@@ -116,6 +120,8 @@ describe("container healthcheck", () => {
   ])("fails closed when %s", (reason, action) => {
     expect(action).toThrow(expect.objectContaining({ message: reason, code: reason === "missing agent" ? "missing-agent" : "unhealthy" }))
     expect(process.exitCode).toBe(1)
+    // The host restarts him over it, so the reason is kept.
+    expect(noted.check.mock.calls).toEqual([[reason, NOW]])
   })
 
   it.each([
@@ -145,7 +151,7 @@ describe("container healthcheck", () => {
   it.each([
     ["invalid package-managed Sanctuary activation", () => packageManagement.resolve.mockReturnValue({ kind: "inactive" })],
     ["invalid package-managed Sanctuary activation", () => packageManagement.resolve.mockReturnValue({ kind: "invalid", failure: new Error("bounded") })],
-    ["package-managed Sanctuary bundle is not ready", () => packageManagement.inspect.mockReturnValue({ ok: true, data: { runtimePackageVersion: "0.1.0-alpha.798", packagedBundleVersion: "0.1.0-alpha.798", liveBundleVersion: "old", parity: "mismatch", mismatchCodes: ["managed_file_content"], journalState: "absent", ready: false, repair: { actor: "human-required", action: "restart_from_verified_release" } } })],
+    ["package-managed Sanctuary bundle is not ready", () => packageManagement.inspect.mockReturnValue({ ok: true, data: { runtimePackageVersion: "0.1.0-alpha.798", packagedBundleVersion: "0.1.0-alpha.798", liveBundleVersion: "old", parity: "mismatch", mismatchCodes: ["managed_file_content"], journalState: "rollback", ready: false, repair: { actor: "human-required", action: "run_verified_update_recovery" } } })],
     ["package-managed Sanctuary bundle is not ready", () => packageManagement.inspect.mockReturnValue({ ok: true, data: { runtimePackageVersion: "0.1.0-alpha.798", packagedBundleVersion: "0.1.0-alpha.798", liveBundleVersion: "0.1.0-alpha.798", parity: "exact", mismatchCodes: [], journalState: "committing", ready: false, repair: { actor: "human-required", action: "run_verified_update_recovery" } } })],
     ["package-managed Sanctuary bundle is not ready", () => packageManagement.inspect.mockReturnValue({ ok: false, error: { code: "invalid_journal", message: "Sanctuary update recovery is required", degraded: true, repair: { actor: "human-required", action: "run_verified_update_recovery" } } })],
     ["package-managed Sanctuary inspection unavailable", () => packageManagement.inspect.mockImplementation(() => { throw new Error("raw path") })],
@@ -164,6 +170,14 @@ describe("container healthcheck", () => {
     expect(packageManagement.resolve).toHaveBeenCalledWith(expect.objectContaining({ mode: "production", argv, managedAgents: ["sanctuary"] }))
     expect(packageManagement.inspect).not.toHaveBeenCalled()
     expect(execFileSync).not.toHaveBeenCalled()
+  })
+
+  // #480: failing over it had the host restart him about 90 seconds after the edit, in the middle of his turn.
+  it("stays healthy when he has edited a file his release installs", () => {
+    packageManagement.inspect.mockReturnValue({ ok: true, data: { runtimePackageVersion: "0.1.0-alpha.798", packagedBundleVersion: "0.1.0-alpha.798", liveBundleVersion: "0.1.0-alpha.798", parity: "mismatch", mismatchCodes: ["managed_file_content"], journalState: "absent", ready: false, repair: { actor: "human-required", action: "restart_from_verified_release" } } })
+    expect(() => run()).not.toThrow()
+    expect(process.exitCode).toBeUndefined()
+    expect(noted.check.mock.calls).toEqual([[null, NOW]])
   })
 
   it("accepts exact parity with a preserved rollback journal", () => {

@@ -6,6 +6,7 @@ import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { getAgentBundlesRoot, getRepoRoot } from "@ouro.bot/cli/heart/identity"
 import { butlerPackageRoot, butlerPackageVersion } from "../../products/butler-package"
 import { hasManagedAgentProcess, hasManagedSupercronicProcess, hasManagedTelegramProcess } from "@ouro.bot/cli/heart/daemon/container-runtime"
+import { noteHealthCheck } from "./butler-restarts"
 import { inspectSanctuaryPackageManagedBundle } from "./sanctuary-bundle-migration"
 import { resolveSanctuaryPackageManagementActivation } from "./sanctuary-package-management"
 import { failureCodeLine } from "@ouro.bot/cli/heart/daemon/cli-commands/failure-code"
@@ -15,7 +16,8 @@ import { telegramStarted } from "../../products/telegram-started"
 /** How long his Telegram must have lasted since it first asked for messages, so one that dies on them isn't running. Those that kept crashing in #158 lasted under one second. */
 const TELEGRAM_STEADY_MS = 10_000
 
-function fail(reason: string): never {
+function failed(reason: string, at: number): never {
+  noteHealthCheck(reason, at)
   emitNervesEvent({ level: "error", component: "daemon", event: "daemon.container_healthcheck_error", message: "container healthcheck failed", meta: { reason } })
   process.exitCode = 1
   throw Object.assign(new Error(reason), { code: reason === "missing agent" ? "missing-agent" : "unhealthy" })
@@ -24,6 +26,8 @@ function fail(reason: string): never {
 export function runContainerHealthcheck(options: { argv?: string[]; now?: () => number } = {}): void {
   const argv = options.argv ?? process.argv
   const now = options.now ?? Date.now
+  const checkedAt = now()
+  const fail: (reason: string) => never = (reason) => failed(reason, checkedAt)
   const index = argv.indexOf("--agent")
   const given = index >= 0 ? argv[index + 1] : undefined
   const agent = isButlerAgent(given) ? butlerOnDisk(getAgentBundlesRoot(), fs.existsSync) ?? undefined : given
@@ -36,7 +40,10 @@ export function runContainerHealthcheck(options: { argv?: string[]; now?: () => 
   } catch {
     fail("package-managed Sanctuary inspection unavailable")
   }
-  if (!installState.ok || !installState.data.ready) fail("package-managed Sanctuary bundle is not ready")
+  // A start only goes on with the release's own files, so a difference now is an edit made since. The next start puts them back;
+  // failing over it would have the host restart him in the middle of his turn. An unfinished update still fails.
+  const edited = installState.ok && installState.data.parity === "mismatch" && installState.data.journalState === "absent"
+  if (!installState.ok || !(installState.data.ready || edited)) fail("package-managed Sanctuary bundle is not ready")
   const healthPath = path.join(os.homedir(), ".ouro-cli", "daemon-health.json")
   let stat: fs.Stats
   let health: Record<string, unknown>
@@ -44,7 +51,6 @@ export function runContainerHealthcheck(options: { argv?: string[]; now?: () => 
     stat = fs.statSync(healthPath)
     health = JSON.parse(fs.readFileSync(healthPath, "utf8")) as Record<string, unknown>
   } catch { fail("health state unavailable") }
-  const checkedAt = now()
   if (checkedAt - stat.mtimeMs > 90_000 || stat.mtimeMs > checkedAt + 1_000) fail("health state stale")
   if (health.pid !== 1 || !fs.existsSync("/proc/1")) fail("daemon is not PID 1")
   if (health.status !== "healthy" && health.status !== "partial") fail("daemon status is not ready")
@@ -67,6 +73,7 @@ export function runContainerHealthcheck(options: { argv?: string[]; now?: () => 
   // A negative time means the clock was set back since, not that he only just started.
   if (telegram.pid !== started?.pid || (steadyFor >= 0 && steadyFor < TELEGRAM_STEADY_MS)) fail("managed Telegram sense has not finished starting")
   if (!hasManagedSupercronicProcess(processArguments, agent)) fail("managed Supercronic scheduler is not running exactly once")
+  noteHealthCheck(null, checkedAt)
   emitNervesEvent({ component: "daemon", event: "daemon.container_healthcheck_end", message: "container healthcheck passed", meta: { agent } })
 }
 

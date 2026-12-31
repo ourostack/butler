@@ -648,6 +648,20 @@ export function inspectSanctuaryPackageManagedBundle(input: { packageRoot: strin
   }
 }
 
+export interface ManagedFileDifference { file: string; was: "changed" | "missing" | "given other permissions" | "unreadable" }
+
+/** Which of the files the release installs are no longer as it installed them. The next start puts them back. */
+export function managedFilesThatDiffer(input: { packageRoot: string; agentRoot: string }): ManagedFileDifference[] {
+  return SANCTUARY_PACKAGE_MANAGED_FILES.flatMap((file): ManagedFileDifference[] => {
+    try {
+      const stat = inspectRelativeFile(input.agentRoot, file, "invalid_live_bundle")
+      if (!stat) return [{ file, was: "missing" }]
+      if (!fs.readFileSync(path.join(input.agentRoot, file)).equals(fs.readFileSync(path.join(input.packageRoot, file)))) return [{ file, was: "changed" }]
+      return (stat.mode & 0o777) === 0o600 ? [] : [{ file, was: "given other permissions" }]
+    } catch { return [{ file, was: "unreadable" }] }
+  })
+}
+
 export function ensureSanctuaryPackageManagedBundle(
   input: { packageRoot: string; agentRoot: string; runtimePackageVersion: string },
   deps: { inspect?: typeof inspectSanctuaryPackageManagedBundle; migrate?: typeof migrateSanctuaryPackageManagedBundle; commit?: typeof commitSanctuaryPackageManagedBundle; seed?: typeof seedSanctuaryPsycheIfAbsent } = {},

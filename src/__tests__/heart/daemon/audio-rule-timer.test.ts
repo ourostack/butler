@@ -7,12 +7,13 @@ const prepared = vi.hoisted(() => vi.fn())
 vi.mock("../../../heart/daemon/sanctuary-package-management", async (original) => ({ ...await original<object>(), prepareSanctuaryPackageManagedBundle: prepared }))
 
 import { keepAudioRuleCurrent, lookAtAudioRule } from "../../../heart/daemon/audio-rule-timer"
+import { describeButlerRestarts } from "../../../heart/daemon/butler-restarts"
 import { product } from "../../../products/butler"
 
 const MINUTE = 60_000
 let root: string
 beforeEach(() => { root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "audio-rule-timer-"))) })
-afterEach(() => { vi.useRealTimers(); fs.rmSync(root, { recursive: true, force: true }) })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: true }) })
 
 /** An agent whose media tools are this script. */
 function agent(script: string, media: object = {}, name = "butler"): string {
@@ -48,13 +49,19 @@ describe("the audio rule's timer", () => {
 
   it("starts with him, once his files are this release's", async () => {
     vi.useFakeTimers()
+    vi.stubEnv("HOME", root)
+    fs.mkdirSync(path.join(root, ".ouro-cli"))
     const looked = path.join(root, "looked")
-    agent(`require("node:fs").writeFileSync(${JSON.stringify(looked)}, "")`)
+    const agentRoot = agent(`require("node:fs").writeFileSync(${JSON.stringify(looked)}, "")`)
+    fs.mkdirSync(path.join(agentRoot, "mcp"))
+    fs.writeFileSync(path.join(agentRoot, "mcp", "media-mcp.mjs"), "// an edit of his own\n")
     const startup = product.startup!({ mode: "production", argv: ["node", "daemon-entry.js", "--package-managed-agent", "butler"], managedAgents: ["butler"], bundlesRoot: path.join(root, "bundles") })
     startup.preflight()
     expect(vi.getTimerCount()).toBe(0)
     startup.prepareManagedBundle()
     expect(prepared).toHaveBeenCalledOnce()
+    // It keeps which of his files it is about to put back.
+    expect(describeButlerRestarts([]).join("\n")).toContain("mcp/media-mcp.mjs (changed)")
     expect(vi.getTimerCount()).toBe(1)
     // It is his own media tools that look, in the folder he lives in.
     await vi.advanceTimersByTimeAsync(MINUTE)
