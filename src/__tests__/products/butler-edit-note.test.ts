@@ -66,7 +66,8 @@ const passes = (): boolean => {
 const names = (list: string | undefined): string[] => [...(list ?? "").matchAll(/([^\s,]+) \(/gu)].map((match) => match[1]!)
 const toMend = (note: string): string[] => names(/keeping what they hold: (.*?\))\./u.exec(note)?.[1])
 const toChmod = (note: string): string[] => names(/(?:^| )chmod 600: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
-const toAside = (note: string): string[] => names(/or move them aside: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
+const toAside = (note: string): string[] => names(/Move these aside: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
+const toReal = (note: string): string[] => names(/with the content they have now: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
 const toReplace = (note: string): string[] => names(/chmod it 600: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
 let moved = 0
 /** Does what the note says and nothing else, or all of it but one step. */
@@ -83,6 +84,11 @@ const follow = (note: string, except?: string): void => {
     fs.chmodSync(folder, 0o700)
   }
   for (const file of toChmod(note)) if (file !== except) fs.chmodSync(at(file), 0o600)
+  for (const file of toReal(note)) {
+    const content = fs.readFileSync(at(file))
+    aside(at(file))
+    fs.writeFileSync(at(file), content, { mode: 0o600 })
+  }
   for (const file of toAside(note)) aside(at(file))
   for (const file of toReplace(note)) {
     if (file === except) continue
@@ -90,6 +96,19 @@ const follow = (note: string, except?: string): void => {
     fs.copyFileSync(path.join(RELEASE, file), at(file))
     fs.chmodSync(at(file), 0o600)
   }
+}
+
+/** The install's own files that an update rewrites, because they name his home's other path. */
+const REWRITTEN = ["agent.json", "state/replay-client/provision.json", "state/attachments/recent.json", "skills/films.md", "house/HOUSE.md"]
+const REWRITTEN_FOLDERS = ["skills", "house", "state", "state/replay-client", "state/attachments"]
+const rewriteOnHold = (): void => {
+  for (const folder of REWRITTEN_FOLDERS) fs.mkdirSync(at(folder))
+  for (const file of REWRITTEN) fs.writeFileSync(at(file), JSON.stringify({ at: "/home/ouro/AgentBundles/sanctuary.ouro", file }))
+}
+const link = (item: string): void => {
+  const to = path.join(home, `mine-${item.replace(/\//gu, "-")}`)
+  fs.renameSync(at(item), to)
+  fs.symlinkSync(to, at(item))
 }
 
 describe("what the Butler is told when he edits one of his release's files (#480)", () => {
@@ -104,7 +123,7 @@ describe("what the Butler is told when he edits one of his release's files (#480
   }
   const clear = (): void => {
     vi.unstubAllEnvs()
-    for (const folder of ["", "mcp", "habits", "awaiting", "product"]) if (fs.lstatSync(at(folder), { throwIfNoEntry: false })?.isDirectory()) fs.chmodSync(at(folder), 0o700)
+    for (const folder of ["", "mcp", "habits", "awaiting", "product", ...REWRITTEN_FOLDERS]) if (fs.lstatSync(at(folder), { throwIfNoEntry: false })?.isDirectory()) fs.chmodSync(at(folder), 0o700)
     fs.rmSync(home, { recursive: true, force: true })
   }
   beforeEach(newHome)
@@ -113,7 +132,7 @@ describe("what the Butler is told when he edits one of his release's files (#480
   it("says whose the file is, that the change won't last and where a lasting fix goes", () => {
     const note = told(() => edit(TOOL, "\n// mine"))
     expect(note).toContain(`No longer as your release installed: ${TOOL} (changed).`)
-    expect(note).toContain(`The release's files are in ${RELEASE}. You only ever start with those, so a change to them won't last.`)
+    expect(note).toContain(`The release's files are in ${RELEASE}. You only ever start with the release's files, so a change to them won't last.`)
     expect(note).toContain("use report_failure, or open an issue at https://github.com/ourostack/butler/issues")
     expect(note).toContain("That page is public: leave out names, titles and anything else about this house")
     expect(note).not.toContain("health check")
@@ -162,10 +181,10 @@ describe("what the Butler is told when he edits one of his release's files (#480
         const why = `${what}, note ${round + 1}: ${note}`
         expect(round, why).toBeLessThan(5)
         expect(note.length, why).toBeLessThanOrEqual(1_000)
-        if (note.includes("report_failure")) expect(note, why).toMatch(/That page is public: leave out names, titles and anything else about this house\.$/u)
+        if (note.includes("https://github.com")) expect(note, why).toMatch(/That page is public: leave out names, titles and anything else about this house\.$/u)
         expect(note.includes("Your health check fails now"), why).toBe(!passes())
         expect(note, why).not.toContain("sanctuary_get_install_state")
-        expect([...toMend(note), ...toChmod(note), ...toAside(note), ...toReplace(note)].length > 0, why).toBe(!passes())
+        expect([...toMend(note), ...toChmod(note), ...toReal(note), ...toAside(note), ...toReplace(note)].length > 0, why).toBe(!passes())
         if (passes()) break
         const said = note
         note = told(() => follow(said))
@@ -249,22 +268,40 @@ describe("what the Butler is told when he edits one of his release's files (#480
         for (const file of [TOOL, META]) put(file, "a folder")
         for (const [folder, mode] of [["product", 0], ["mcp", 0o500], ["", 0o500]] as const) fs.chmodSync(at(folder), mode)
       })!
-      if (!held) for (const file of edited) expect(first).toContain(`${file} (changed)`)
+      for (const file of [...edited, TOOL, META]) expect(first).toContain(file)
+      expect(first).toContain("You only ever start with the release's files")
       settle(first, "every file")
     })
 
-    it.each(["agent.json", "skills/films.md"])("and when %s, which the update rewrote, or its folder becomes a link", (file) => {
-      const other = `/home/ouro/AgentBundles/${path.basename(agentRoot) === "butler.ouro" ? "sanctuary" : "butler"}.ouro`
-      for (const linked of [file, path.dirname(file)].filter((item) => item !== ".")) {
+    it.each([["his folders are closed for writing", false], ["so are those of the files an update rewrote, which are links", true]])("and names every file the call changed when %s", (what, more) => {
+      rewriteOnHold()
+      if (held) hold()
+      const first = told(() => {
+        for (const file of SANCTUARY_PACKAGE_MANAGED_FILES) edit(file, "\n")
+        put(META, "a folder")
+        if (more) {
+          REWRITTEN.forEach(link)
+          for (const folder of [...REWRITTEN_FOLDERS].reverse()) fs.chmodSync(at(folder), 0o500)
+        }
+        for (const folder of ["mcp", "habits", "awaiting", ""]) fs.chmodSync(at(folder), 0o500)
+      })!
+      for (const file of [...SANCTUARY_PACKAGE_MANAGED_FILES, META]) expect(first).toContain(file)
+      settle(first, what)
+    })
+
+    it.each(REWRITTEN)("and when %s, which the update rewrote, or a folder above it becomes a link, keeping what he had", (file) => {
+      for (let linked = file; linked !== "."; linked = path.dirname(linked)) {
         for (const missing of [false, true]) {
           clear(); newHome()
-          fs.mkdirSync(at("skills"))
-          fs.writeFileSync(at(file), JSON.stringify({ at: other }))
+          rewriteOnHold()
           if (held) hold()
           expect(told(() => edit(file, "\n"))).toBeUndefined()
-          const change = (): void => { fs.renameSync(at(linked), path.join(home, "mine")); fs.symlinkSync(path.join(home, "mine"), at(linked)); if (missing) put(TOOL, "missing") }
+          const had = fs.readFileSync(at(file), "utf8")
+          const change = (): void => { link(linked); if (missing) put(TOOL, "missing") }
           if (!held && !missing) { expect(told(change)).toBeUndefined(); expect(passes()).toBe(true); continue }
-          expect(toAside(check(change, linked, true))).toEqual(held ? [linked] : [])
+          const note = check(change, linked, true)
+          expect([toReal(note), toMend(note), toAside(note)]).toEqual([held && linked === file ? [file] : [], held && linked !== file ? [linked] : [], []])
+          expect(fs.readFileSync(at(file), "utf8")).toBe(had)
         }
       }
     })
@@ -370,6 +407,20 @@ describe("what the Butler is told when he edits one of his release's files (#480
     expect(toMend(note)).toEqual(["product"])
     follow(note)
     expect(passes()).toBe(true)
+  })
+
+  it.each<[string, string, number]>([["his home", "", 0o600], ["his home", "", 0], ["the update's record", SANCTUARY_BUNDLE_ROLLBACK_FILE, 0]])("names what a held update minds once %s can be read again", (_what, closed, mode) => {
+    for (const linked of ["agent.json", "skills"]) {
+      clear(); newHome()
+      rewriteOnHold()
+      hold()
+      const first = told(() => { link(linked); fs.chmodSync(at(closed), mode) })!
+      const second = told(() => follow(first))!
+      expect([...toReal(second), ...toMend(second)]).toEqual([linked])
+      expect(first + second).not.toContain("sanctuary_get_install_state")
+      expect(told(() => follow(second))).toBeUndefined()
+      expect(passes()).toBe(true)
+    }
   })
 
   it("says that something else is wrong when the update's record is damaged", () => {

@@ -17,9 +17,10 @@ const RECORDS: readonly string[] = [SANCTUARY_BUNDLE_ROLLBACK_FILE, SANCTUARY_BU
 const LONGEST = 1_000
 
 /** `closed`: what is in it can't be read. `unseen`: a folder on the way has to be mended before anyone can tell. */
-interface Wrong { how: "folder" | "aside" | "closed" | "content" | "permissions" | "replace" | "unseen"; wrong: string }
+interface Wrong { how: "folder" | "aside" | "closed" | "content" | "permissions" | "real" | "replace" | "unseen"; wrong: string }
 
 const permissions = (stat: fs.Stats): string => (stat.mode & 0o777).toString(8).padStart(4, "0")
+const parent = (relative: string): string => relative.includes("/") ? path.dirname(relative) : ""
 const lstat = (file: string): fs.Stats | undefined => {
   try { return fs.lstatSync(file) } catch { return undefined }
 }
@@ -103,7 +104,7 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean, reco
   for (const file of recorded) {
     const steps = file.split("/").map((_, index, all) => all.slice(0, index + 1).join("/"))
     const bad = steps.find((step) => { const stat = lstat(path.join(agentRoot, step)); return stat && !(step === file ? stat.isFile() : stat.isDirectory()) })
-    if (bad && !found.has(bad)) note(bad, () => ({ how: "aside", wrong: lstat(path.join(agentRoot, bad))!.isSymbolicLink() ? "a link" : bad === file ? "not a file" : "not a folder" }))
+    if (bad && !found.has(bad)) note(bad, () => ({ how: bad !== file ? "folder" : (SANCTUARY_RETIRED_FILES as readonly string[]).includes(file) ? "aside" : "real", wrong: lstat(path.join(agentRoot, bad))!.isSymbolicLink() ? "a link" : bad === file ? "not a file" : "not a folder" }))
   }
   for (const record of RECORDS) {
     note(record, () => {
@@ -121,11 +122,10 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean, reco
  */
 export function releaseFileNote(agentRoot: string): (() => string | undefined) | undefined {
   if (!startsWithReleaseFiles()) return undefined
-  const recorded = recordedFiles(agentRoot)
-  const marks = () => new Map([...FOLDERS, ...COMPARED, ...recorded, ...RECORDS].map((item) => [item, mark(agentRoot, item)]))
-  const before = marks()
+  const marks = (recorded: string[]) => new Map([...FOLDERS, ...COMPARED, ...recorded, ...RECORDS].map((item) => [item, mark(agentRoot, item)]))
+  const before = marks(recordedFiles(agentRoot))
   return () => {
-    const at = Date.now(), after = marks()
+    const at = Date.now(), recorded = recordedFiles(agentRoot), after = marks(recorded)
     const touched = [...after.keys()].filter((item) => before.get(item) !== after.get(item))
     if (!touched.length) return undefined
     const packageRoot = path.join(butlerPackageRoot(), "deploy", "unraid", "sanctuary.ouro")
@@ -141,44 +141,50 @@ export function releaseFileNote(agentRoot: string): (() => string | undefined) |
     // Without an update, the check lets an edited file be. With one, or in bundle-meta.json, it lets nothing be.
     const fails = (item: string): boolean => how(item) === "content" || how(item) === "permissions" ? held || item === META : how(item) !== "unseen"
     const failing = passes ? [] : [...wrong.keys()].filter(fails)
-    const harmless = changed.filter((item) => !failing.includes(item) && how(item) !== "unseen")
     const chmod = failing.filter((item) => how(item) === "permissions" || how(item) === "closed")
     const replace = failing.filter((item) => how(item) === "replace" || how(item) === "content")
     const aside = failing.filter((item) => how(item) === "aside")
+    const real = failing.filter((item) => how(item) === "real")
     // A thing can only be moved or put where there is a folder he can write in.
     const open = (relative: string): void => {
       const folder = path.join(agentRoot, relative), stat = lstat(folder)
       if (!can(folder, fs.constants.W_OK)) wrong.set(relative, { how: "folder", wrong: stat ? `permissions ${permissions(stat)}` : "missing" })
     }
-    for (const file of [...replace, ...aside]) open(file.includes("/") ? path.dirname(file) : "")
-    if (FOLDERS.some((folder) => folder && ["a link", "not a folder", "missing"].includes(wrong.get(folder)?.wrong ?? ""))) open("")
+    for (const file of [...replace, ...aside, ...real]) open(parent(file))
+    for (const [folder, found] of [...wrong]) if (folder && found.how === "folder" && !found.wrong.startsWith("permissions")) open(parent(folder))
     const folders = passes ? [] : [...new Set([...FOLDERS, ...wrong.keys()])].filter((folder) => how(folder) === "folder")
-    const elsewhere = !passes && (!failing.length || has(SANCTUARY_BUNDLE_COMMITTING_FILE) || (!inspected.ok && inspected.error.code === "invalid_journal" && !folders.length && !aside.length && !chmod.some((item) => RECORDS.includes(item))))
+    const elsewhere = !passes && (!failing.length || has(SANCTUARY_BUNDLE_COMMITTING_FILE) || (!inspected.ok && inspected.error.code === "invalid_journal" && !folders.length && !aside.length && !real.length && !chmod.some((item) => RECORDS.includes(item))))
 
-    /** Names at most `most` things for each step. With none, only the folders, which come first anyway: mending those brings the next note. */
-    const say = (most: number): string => {
+    /**
+     * Names at most `most` things for each step. With none, only the folders, which come first anyway: mending those brings the next
+     * note. Every file the call changed is named whatever `most` is, because no later note does that.
+     */
+    const say = (most: number, brief = false): string => {
       const listed = (items: string[], limit = items.length): string => items.slice(0, limit).map((item) => `${item || agentRoot} (${wrong.get(item)!.wrong})`).join(", ") + (items.length > limit ? `, and ${items.length - limit} more` : "")
       const step = (words: string, items: string[]): string[] => items.length && most ? [`${words}: ${listed(items, most)}.`] : []
-      const left = [chmod, aside, replace].some((items) => items.length > most)
+      const left = [chmod, real, aside, replace].some((items) => items.length > most)
+      const shown = [chmod, replace].flatMap((items) => items.slice(0, most))
+      const unnamed = changed.filter((item) => how(item) !== "unseen" && !shown.includes(item))
       return [
-        ...(harmless.length ? [`No longer as your release installed: ${listed(harmless)}.`] : []),
+        ...(unnamed.length ? [`No longer as your release installed: ${brief ? unnamed.join(", ") : listed(unnamed)}.`] : []),
         ...(passes ? [] : ["Your health check fails now, so you'd be restarted, and that may not mend it."]),
         ...(failing.length ? ["Put this right now."] : []),
         ...(folders.length ? [`First make these real folders with chmod 700, keeping what they hold: ${listed(folders)}.`] : []),
         ...step("chmod 600", chmod),
-        ...step("Make these real files or folders again, or move them aside", aside),
+        ...step("Make these real files again, with the content they have now", real),
+        ...step("Move these aside", aside),
         ...step("Move what's there aside, copy the release's file in and chmod it 600", replace),
         ...(elsewhere ? [`Something else fails it${failing.length ? " too" : ""}: see sanctuary_get_install_state.`] : []),
         ...(left || (!passes && !inspected.ok && !elsewhere) ? ["If more is wrong, the result of the call that does this says so."] : []),
         ...(most && (changed.length || replace.length) ? [`The release's files are in ${packageRoot}.`] : []),
-        ...(changed.length ? ["You only ever start with those, so a change to them won't last."] : []),
+        ...(changed.length ? ["You only ever start with the release's files, so a change to them won't last."] : []),
         ...(changed.some((item) => how(item) === "content" || how(item) === "replace")
-          ? ["A lasting fix goes into the release: use report_failure, or open an issue at https://github.com/ourostack/butler/issues. That page is public: leave out names, titles and anything else about this house."]
+          ? [brief ? "A lasting fix goes into the release: use report_failure." : "A lasting fix goes into the release: use report_failure, or open an issue at https://github.com/ourostack/butler/issues. That page is public: leave out names, titles and anything else about this house."]
           : []),
       ].join(" ")
     }
     let most = COMPARED.length + RECORDS.length
     while (most > 0 && say(most).length > LONGEST) most -= 1
-    return say(most)
+    return say(most, say(most).length > LONGEST)
   }
 }
