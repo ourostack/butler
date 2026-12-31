@@ -150,7 +150,7 @@ describe("the move to v2", () => {
     put(bundle, "awaiting/own.md", waiting({ condition: "his own thing", cadence: "1h" }))
     put(bundle, "awaiting/asked.md", waiting({ condition: "the owner's thing", cadence: "1h", filed_for_friend_id: "owner-1" }))
     await toV2(where, depsFor(bundle))
-    expect(read("habits/own-watch.md")).toContain("(sense `a2a`, conversation `did:key:z6MkfakeHelper`)")
+    expect(read("habits/own-watch.md")).toContain("tell the owner's own agent with `send_message` (sense `a2a`, conversation `did:key:z6MkfakeHelper`), who passes on what the owner needs. If that can't be delivered, tell Robin with `send_message` (sense `telegram`, conversation `4242`) instead")
     expect(read("habits/asked-watch.md")).toContain("(sense `telegram`, conversation `4242`)")
   })
 

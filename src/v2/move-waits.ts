@@ -3,7 +3,7 @@ import * as path from "node:path"
 import { parseAwaitFile, renderAwaitFile, type AwaitFile } from "@ouro.bot/cli/heart/awaiting/await-parser"
 import { filesIn, isoSeconds, objectOf, oneLine, readJson, textOf, writeJson, writeText, type Json, type MovePlaces } from "./move-home"
 import { isOwner, type NotCarried, type Person } from "./move-people"
-import { noticesTo, type NoticesTo } from "./notices"
+import { noticesTo, sendThere, type NoticesTo } from "./notices"
 
 /** The daily house care, which each release brings and which never ends. */
 const HOUSE_CARE = "house-care-sweep"
@@ -13,7 +13,7 @@ const MOVED_FROM = "moved_from"
 
 export interface Wait { name: string; as: "habit" | "task"; id: string }
 export interface Waits { waits: Wait[]; notCarried: NotCarried[]; often: string[] }
-interface Asked { who: string; chat?: { sense: string; conversation: string }; trust: string; by: string }
+interface Asked { who: string; chat?: { sense: string; conversation: string }; trust: string; by: string; first?: NoticesTo & { instead: string } }
 
 const UNITS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 }
 /** How far apart v1 looks, in ms, or null when this is no rhythm v1 runs (parseCadenceToMs in src/heart/daemon/cadence.ts). */
@@ -30,16 +30,18 @@ function askedBy(wait: AwaitFile, people: Person[], first: NoticesTo | null): As
   if (!person) return null
   const did = textOf(objectOf(objectOf(person.record.agentMeta).a2a).did)
   const conversation = person.telegram[0]
-  return {
-    who: !named && first ? first.name : person.name,
-    // What nobody asked for goes where the owner has his notices go.
-    chat: !named && first ? { sense: first.sense, conversation: first.conversation } : conversation ? { sense: "telegram", conversation } : did ? { sense: "a2a", conversation: did } : undefined,
+  const asked: Asked = {
+    who: person.name,
+    chat: conversation ? { sense: "telegram", conversation } : did ? { sense: "a2a", conversation: did } : undefined,
     trust: textOf(person.record.trustLevel) || "stranger",
     by: named ? `${person.name} (friend_id: ${textOf(person.record.id)})` : "",
   }
+  // What nobody asked for goes where the owner has his notices go.
+  return named || !first ? asked : { ...asked, chat: { sense: first.sense, conversation: first.conversation }, first: { ...first, instead: tell(asked) } }
 }
 
-const tell = ({ who, chat }: Asked): string => chat ? `tell ${who} with \`send_message\` (sense \`${chat.sense}\`, conversation \`${chat.conversation}\`)` : `tell ${who} when you next can`
+const tell = ({ who, chat, first }: Asked): string =>
+  first ? `tell ${sendThere(first, first.instead)}` : chat ? `tell ${who} with \`send_message\` (sense \`${chat.sense}\`, conversation \`${chat.conversation}\`)` : `tell ${who} when you next can`
 
 function history(state: Json): string {
   const checked = textOf(state.last_checked)
