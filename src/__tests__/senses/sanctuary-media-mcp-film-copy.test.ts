@@ -199,6 +199,7 @@ describe("media MCP: a film copy Radarr can't match", () => {
 
   it("says how to get a copy that Radarr turned down for being on its blocklist", async () => {
     turnDown = ["Release is blocklisted"]
+    await look()
     const grab = await take(FERN)
     expect(grab).toMatchObject({ result: "rejected_by_radarr" })
     expect(grab.message).toContain("turned_down_words")
