@@ -275,7 +275,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const now = await entryNow()
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
   if (found) return changed(name, found, now, new Map(fields.filter((field) => asked.has(field)).map((field) => [field, asked.getAll(field).join()])), section)
-  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own. Its one filter, 0, accepts everything. To download only certain titles, change it with filter_action=update&index=0&filter_text=<them>. To keep some out, by title, size, age or episode, leave it and add one before it with filter_action=add&new_index=0&filter_type=<type>&filter_text=<what>.${now.enable ? "" : OFF}` }) }) }
+  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own.${SHARED.some((field) => asked.has(field)) ? ` If they said cat, pp, script or priority only of a filter, take it off the feed again with cat=&pp=&script=&priority=-100 and no filter_action.` : ""} Its one filter, 0, accepts everything. To download only certain titles, change it with filter_action=update&index=0&filter_text=<them>. To keep some out, by title, size, age or episode, leave it and add one before it with filter_action=add&new_index=0&filter_type=<type>&filter_text=<what>.${now.enable ? "" : OFF}` }) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */

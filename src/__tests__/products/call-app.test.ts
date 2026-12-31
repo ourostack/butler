@@ -428,7 +428,7 @@ describe("calling a connected app", () => {
         expect(answer).toEqual({ added: made(), note: expect.stringMatching(/on the filter only.*are the default ones\.$/u) })
         remove()
       }
-      expect((await create("cat=films&priority=1")).answer).toEqual({ added: made(), note: expect.stringMatching(/the feed's own\. Its one filter, 0, accepts everything\. .*index=0&filter_text=.* The feed is off/u) })
+      expect((await create("cat=films&priority=1")).answer).toEqual({ added: made(), note: expect.stringMatching(/the feed's own\. If they said cat.* only of a filter, take it off the feed again with cat=&pp=&script=&priority=-100 .*Its one filter, 0, accepts everything\. .*index=0&filter_text=.* The feed is off/u) })
       expect(made()).toMatchObject({ cat: "films", priority: 1, enable: 0, filter0: ["", "", "", "A", "*", -100, "1"] })
       remove()
       expect((await create("filter_action=add&filter_text=c")).answer.note).toContain("The feed is off")
