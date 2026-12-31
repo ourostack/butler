@@ -98,6 +98,98 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await mod.mediaRequestStatus({ request_id: "jellyseerr:404", tmdb_id: 3002 })).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
   })
 
+  describe("a title's original name with its own id (#413)", () => {
+    type Title = { name: string; original: string; id: number; kind: "movie" | "series"; year: number }
+    const TITLES: Title[] = [
+      { name: "Money Heist", original: "La casa de papel", id: 71446, kind: "series", year: 2017 },
+      { name: "Spirited Away", original: "千と千尋の神隠し", id: 129, kind: "movie", year: 2001 },
+      { name: "Come and See", original: "Иди и смотри", id: 25237, kind: "movie", year: 1985 },
+      { name: "Attack on Titan", original: "進撃の巨人", id: 1429, kind: "series", year: 2013 },
+      { name: "Breaking Bad", original: "Breaking Bad", id: 1396, kind: "series", year: 2008 },
+    ]
+    const [heist] = TITLES
+    const typeOf = (t: Title) => (t.kind === "series" ? "tv" : "movie")
+    const inLibrary = () => {
+      shows = TITLES.filter((t) => t.kind === "series").map((t, n) => show(n + 1, t.name, 2, { tmdbId: t.id, year: t.year }))
+      films = TITLES.filter((t) => t.kind === "movie").map((t, n) => film(n + 1, t.name, true, { tmdbId: t.id, year: t.year }))
+    }
+    let answersDetails: boolean
+    beforeEach(() => {
+      answersDetails = true
+      requests = TITLES.map((t, n) => ({ id: 11 + n, type: typeOf(t), title: t.name, status: 2, media: { tmdbId: t.id } }))
+      alsoFound = [{ id: 345514, mediaType: "tv", name: "La casa de papel", originalName: "La casa de papel", firstAirDate: "2017-12-20" }]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        const [, type, id] = /^http:\/\/seerr\/api\/v1\/(tv|movie)\/(\d+)/u.exec(url) ?? []
+        if (!type) return answers(url, init)
+        fetched.push(url)
+        const at = TITLES.findIndex((t) => typeOf(t) === type && String(t.id) === id), t = TITLES[at]
+        if (!t || !answersDetails || down.includes("seerr")) return json({}, 500)
+        const names = type === "tv" ? { name: t.name, originalName: t.original, firstAirDate: `${t.year}-05-02` } : { title: t.name, originalTitle: t.original, releaseDate: `${t.year}-05-02` }
+        const asked = requests.filter((r) => r.id === 11 + at)
+        return json({ ...names, mediaInfo: { ...asked[0]?.media, tmdbId: t.id, requests: asked.map((r) => ({ id: r.id, status: 2 })) } })
+      })
+    })
+    // Every way these tools have of saying that the title and the id don't go together.
+    const doubted = (said: any) => /which_title|which_kind|Ask which|The title given with it was/u.test(JSON.stringify(said))
+    const askAll = async (a: Record<string, unknown>) => ({
+      status: doubted(await mod.mediaRequestStatus(a)),
+      play: doubted(await play(a)),
+      look: doubted(await mod.mediaDiagnoseAndFix({ ...a, action: "report_only" })),
+      repair: doubted(await mod.mediaDiagnoseAndFix(a)),
+    })
+    const NONE = { status: false, play: false, look: false, repair: false }
+    const ALL = { status: true, play: true, look: true, repair: true }
+    const waysToName = (t: Title) => [{ tmdb_id: t.id, kind: t.kind }, { tmdb_id: t.id }, { request_id: `jellyseerr:${11 + TITLES.indexOf(t)}` }]
+
+    it.each(TITLES)("no note and no question for $original with $name's id", async (t) => {
+      for (const here of [false, true]) {
+        if (here) inLibrary()
+        for (const by of waysToName(t)) for (const title of [t.original, `${t.original} (${t.year})`, t.name, `${t.name} (${t.year})`]) {
+          expect(await askAll({ ...by, title }), `${JSON.stringify(by)} ${title}, in the library: ${here}`).toEqual(NONE)
+        }
+      }
+    })
+
+    it.each(TITLES)("another title's name with $name's id still gets one from each", async (t) => {
+      const other = TITLES[(TITLES.indexOf(t) + 1) % TITLES.length]
+      inLibrary()
+      for (const by of [{ tmdb_id: t.id, kind: t.kind }, { request_id: `jellyseerr:${11 + TITLES.indexOf(t)}` }]) for (const title of new Set([other.name, other.original])) {
+        expect(await askAll({ ...by, title }), `${JSON.stringify(by)} ${title}`).toEqual(ALL)
+      }
+      expect(changed).toEqual([])
+    })
+
+    it("plays the one the id is for while the other of that name is on the shelf too", async () => {
+      inLibrary()
+      shows.push(show(9, "La casa de papel", 2, { tmdbId: 345514, year: 2017 }))
+      for (const by of waysToName(heist)) expect(await play({ ...by, title: heist.original })).toMatchObject({ playable: true, title: "Money Heist", tmdb_id: heist.id })
+      shows = shows.filter((s) => s.tmdbId !== heist.id)
+      expect(await play({ tmdb_id: heist.id, kind: "series", title: heist.original })).toMatchObject({ playable: false, title: "Money Heist", reason: "not_on_shelf" })
+    })
+
+    it("reads an episode after the original name", async () => {
+      inLibrary()
+      for (const title of ["La casa de papel S01E02", "S01E02 of La casa de papel"]) {
+        expect(await askAll({ tmdb_id: heist.id, kind: "series", title }), title).toEqual(NONE)
+        expect(await mod.mediaRequestStatus({ tmdb_id: heist.id, kind: "series", title }), title).toHaveProperty("episode_asked")
+      }
+    })
+
+    it("still plays a copy Jellyfin has under the original name without its number", async () => {
+      onJellyfin = [inJellyfin("j1", "Series", heist.original, undefined, 2, heist.year)]
+      expect(await play({ tmdb_id: heist.id, title: heist.original })).toMatchObject({ playable: true, title: heist.original })
+    })
+
+    it("still answers, with the note, when Jellyseerr can't say what the original name is", async () => {
+      inLibrary()
+      answersDetails = false
+      expect(await play({ tmdb_id: heist.id, kind: "series", title: heist.original })).toMatchObject({ playable: true, title: "Money Heist" })
+      expect(await mod.mediaDiagnoseAndFix({ tmdb_id: heist.id, kind: "series", title: "Breaking Bad" })).toMatchObject({ result: "which_title" })
+      expect(changed).toEqual([])
+    })
+  })
+
   describe("a request id with a number, when Jellyseerr is asked what the request is for (#399)", () => {
     it.each([404, 503])("a request that can't be found (%s) leaves the number to decide what is played", async (status) => {
       films = [film(5, "Grey Heron", false), film(2, "Tin Compass", true)]

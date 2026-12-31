@@ -3049,6 +3049,27 @@ const saidOfNumber = (tmdb_id, kinds = ["series", "movie"]) => Promise.all(kinds
     [state]: found?.hasRequest ? { kind, title: found.media.title ?? null, ...(year ? { year } : {}), tmdb_id, match: "request", request_state: state } : null }
 })))
 
+// The title given with a number can be what that title was first called, "La casa de papel" for Money Heist. From there on it
+// goes by the name it has now, so every check below treats both the same. When it fits both the film and the show of that
+// number, or Jellyseerr doesn't say, the title stays as given.
+const NAMED_NOW = Symbol("the title given has been compared with what the number's title was first called")
+async function byItsNameNow(a, library) {
+  if (!a.title || NAMED_NOW in a) return a
+  const read = a[READ], tmdb_id = read?.media?.tmdbId ?? a.tmdb_id, kind = read ? (read.type === "tv" ? "series" : "movie") : a.kind
+  if (!tmdb_id || onlyEpisode(a.title)) return a
+  const known = { ...a, [NAMED_NOW]: true }
+  if ((await library().catch(() => [])).some((c) => c.tmdb_id === tmdb_id && (!kind || c.kind === kind) && sameName(a.title, c.title))) return known
+  const said = await saidOfNumber(tmdb_id, kind ? [kind] : undefined)
+  if (said.some((x) => x.detail === undefined)) return known
+  const texts = [a.title, ...allShorter(a.title).filter((x) => !x.unsure && x.title && a.title.includes(x.title)).map((x) => x.title)]
+  const called = said.filter((x) => x.detail).map((x) => {
+    const now = x.detail.title ?? x.detail.name, first = x.detail.originalTitle ?? x.detail.originalName
+    return { now, isNow: texts.some((t) => now && sameName(t, now)), text: texts.find((t) => now && first && sameName(t, first, true)) }
+  })
+  const [one, ...more] = called.filter((x) => x.isNow || x.text)
+  return !one || one.isNow || more.length ? known : { ...known, title: a.title.replace(one.text, () => one.now) }
+}
+
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
 export const mediaRequestStatus = (a, how = {}) => waitingOnce(() => withTitleSearches(() => noticing(() => requestStatus(a, how))), { reuse: true })
 // What else was given can lead to the very request that couldn't be looked up, and then it is known what the id is for.
@@ -3074,6 +3095,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     const found = await requestStatus(a, { language, readOnce, titled, requestedOnly })
     return { ...found, ...(found.searched ? { searched: { ...found.searched, request_id } } : {}), ...(byRequest.unread ? { notes: [...(found.notes ?? []), requestUnread], request_unread: true } : {}) }
   }
+  a = await byItsNameNow(a, readOnce)
   const again = requestedOnly ? null : await byIdWithEpisode(a, (b) => mediaRequestStatus(b, { language, readOnce }), readOnce)
   if (again?.film) {
     const { first } = outages.getStore()
@@ -3697,7 +3719,9 @@ export async function mediaDiagnoseAndFix(a) {
   }
   // What was silent before the change isn't waited for again after it. A slow app gets all its time: what it doesn't say can stop a fix.
   const kept = newWaits({ ms: FIX_READS_WITHIN_MS, questionMs: TIMEOUT_MS, nextMs: Infinity, silentMs: TIMEOUT_MS }), patiently = (work) => waits.run(kept, work)
-  const before = await patiently(() => mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false, readOnce }))
+  const { title: named } = await patiently(async () => byItsNameNow(withRequest(a, await readRequest(a)), readOnce))
+  a = { ...a, title: named }
+  const before = await patiently(() => mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind, [NAMED_NOW]: true }, { language: false, readOnce }))
   kept.until = startedAt + FIX_WITHIN_MS
   // The number and the title disagree, whoever answered: they have to say which, and then this can go ahead.
   if (!before.found && before.reason === "which_title") return { result: "which_title", before, after: null, message: `Nothing was changed. ${before.note}`,
@@ -4023,6 +4047,15 @@ async function maybeTheirShow(a, film) {
 const cannotTellWhich = (notes = []) => ({ playable: false, reason: "not_on_shelf", diagnosis: MAY_BE_REQUESTED, human_action_required: false, next: null,
   notes: [...new Set([...notes.filter(aboutRequests), "requests_unavailable: Jellyseerr couldn't be asked whether this number is the show they named."])] })
 async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
+  const now = await byItsNameNow(a, readOnce)
+  if (now.title !== a.title) {
+    const played = await playOrResolve(now, { readOnce, unread })
+    if (played.playable) return played
+    // Jellyfin can have a copy under the first name, without its number.
+    const asGiven = await playOrResolve({ ...a, [NAMED_NOW]: true }, { readOnce, unread })
+    return asGiven.playable ? asGiven : played
+  }
+  a = now
   const again = await byIdWithEpisode(a, (b) => mediaPlayOrResolve(b, { readOnce, unread }), readOnce, { whichOther: true })
   if (again?.film && await maybeTheirShow(a, again.film)) return cannotTellWhich(again.film.notes)
   if (again?.film) {
