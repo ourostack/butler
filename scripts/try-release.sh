@@ -40,7 +40,7 @@ FROM $1
 USER root
 COPY stamp-version.mjs /tmp/
 RUN node /tmp/stamp-version.mjs $2 && rm /tmp/stamp-version.mjs
-${3:+RUN echo 'throw new Error("made not to start")' > $entry}
+${3:+RUN echo 'process.exit(1)' > $entry}
 USER 10001:10001
 DOCKER
   echo "$REPO:$2" >> "$T/made"

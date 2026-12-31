@@ -49,14 +49,24 @@ He does look after downloads by himself: if you [connect Sonarr or Radarr](https
 
 ## Updates
 
-When newer versions have been out for a few days, he says so in his daily note, at most once a week. Ask him what they change. To update him, open the Unraid terminal, download the installer again and run it with `--update`:
+Unless he updates himself, he says so in his daily note when newer versions have been out for a few days, at most once a week. Ask him what they change. To update him, open the Unraid terminal, download the installer again and run it with `--update`:
 
 ```bash
 curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
 bash /tmp/ouro-butler-install.sh --update
 ```
 
-It moves him to the newest [release](https://github.com/ourostack/butler/releases), and puts the old one back if the new one doesn't start. `--uninstall` removes him, and asks before it deletes what he has learned.
+It moves him to the newest [release](https://github.com/ourostack/butler/releases), and puts the old one back if the new one doesn't start.
+
+He can also do this himself. It's off until you switch it on, and `off` stops it again:
+
+```bash
+bash /tmp/ouro-butler-install.sh --auto-update on
+```
+
+Then he looks every six hours, installs only releases that have passed an install and an update on GitHub's machines, and waits until nobody is talking to him. If one doesn't start, he goes back, skips it and tells you in his daily note. [How it works](https://github.com/ourostack/butler/blob/main/deploy/unraid/INSTALL.md#automatic-updates).
+
+`--uninstall` removes him, and asks before it deletes what he has learned.
 
 ## Build him
 

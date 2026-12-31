@@ -90,6 +90,24 @@ It moves the Butler to the newest [release](https://github.com/ourostack/butler/
 
 A Butler that was installed from `ghcr.io/ourostack/ouroboros-butler` moves here the same way. To go back to that image, choose 0.1.0-alpha.2679 or newer; earlier ones don't know this one. That uses the tool the update left on your server: `node /mnt/user/appdata/ouro-butler/installer/sanctuary-butler-upgrade.mjs`.
 
+### Automatic updates
+
+He can move to newer releases by himself. This is off until you switch it on:
+
+```bash
+curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
+bash /tmp/ouro-butler-install.sh --auto-update on
+```
+
+`--auto-update off` switches it off again. If the installer says the release he runs can't update itself yet, run it with `--update` first.
+
+- **When:** he looks every six hours. An update downloads up to a gigabyte and takes him away for a few minutes, so it waits while he is busy, and until nobody has written to him for ten minutes.
+- **What:** the newest release that GitHub's machines have installed, updated to and talked to. Those machines aren't Unraid servers, and they use stand-ins for Telegram and the model, so a release can still go wrong on yours.
+- **If it doesn't start:** the old release comes back, as with an update by hand. He doesn't try that one again, and goes on to the next.
+- **What you hear:** nothing while it works. He tells you in his daily note when an update failed, and again if none has worked for three days though newer ones are out. If he isn't running after a failed update, Unraid shows a notification.
+
+What it looked at and did, and when, is in `/mnt/user/appdata/ouro-butler/trust/sanctuary/auto-update.json`. He can read that file too, so you can ask him.
+
 ## Known limits of the alpha
 
 - Unraid only, version 7.2 or newer. No docker compose or other hosts yet.
