@@ -1783,6 +1783,7 @@ async function findExistingRequest(tmdbId, kind, includeUnrequested = false, tim
           // A film has only the countries that made it, and several can't tell two films apart.
           countries: detail.originCountry ?? (detail.productionCountries?.length === 1 ? [detail.productionCountries[0].iso_3166_1] : []) } : {}) },
       hasRequest: requests.length > 0,
+      declined: requests.length > 0 && requests.every((x) => x.status === 3),
     }
   }
   if (silent) throw silent // no answer is not "no request"
@@ -3001,11 +3002,14 @@ async function whichOfNumber(a, request, { library, titled, language, readOnce }
   const about = (kind) => said.find((x) => x.kind === kind), two = new Set(both.map((c) => c.kind)).size > 1
   const fitting = both.filter((c) => fitsNumber(a.title, c, about(c.kind).detail))
   if (two && fitting.length === 1) return { answer: await mediaRequestStatus({ ...a, kind: fitting[0].kind }, { language, readOnce }) }
+  // A request that was turned down doesn't make the number two titles. It's meant when the title given is its own.
+  const down = said.filter((x) => x.declined && !both.some((c) => c.kind === x.kind)), theirs = a.title && !fitting.length ? down.filter((x) => fitsNumber(a.title, x.declined, x.detail)) : []
+  if (theirs.length === 1) return { answer: await mediaRequestStatus({ ...a, kind: theirs[0].kind }, { language, readOnce }) }
   const [one] = both, other = one?.kind === "series" ? "movie" : "series"
-  if (!two && one?.match === "request" && !request) return { answer: await mediaRequestStatus({ ...a, kind: one.kind }, { language, readOnce }) }
+  if (!two && one && !theirs.length && (request ? down.some((x) => x.kind === (request.type === "tv" ? "series" : "movie")) && request.media?.tmdbId === a.tmdb_id : one.match === "request")) return { answer: await mediaRequestStatus({ ...a, kind: one.kind }, { language, readOnce }) }
   // The library that couldn't be read may have the other kind under this number.
   const misnamed = Boolean(a.title) && !fitting.length
-  const alone = !two && Boolean(one) && shelf.unread.includes(other) && (misnamed || (!a.title && !request && tracked.length > 0))
+  const alone = !two && Boolean(one) && !theirs.length && (shelf.unread.includes(other) || (misnamed && silentJellyfin(notes))) && (misnamed || (!a.title && !request && tracked.length > 0))
   notes.push(...shelf.notes)
   const { first, failed, listed } = outages.getStore()
   // It refuses a number it has no title of that kind for, which isn't silence unless its search has one.
@@ -3031,7 +3035,7 @@ const fitsNumber = (asked, c, detail) => [c.title, detail?.originalTitle ?? deta
 const saidOfNumber = (tmdb_id, kinds = ["series", "movie"]) => Promise.all(kinds.map((kind) => outages.run(noOutages(), async () => {
   const found = await findExistingRequest(tmdb_id, kind, false, SHORTER_SEARCH_MS).catch(() => null), { title, year } = found?.media ?? {}
   return { kind, detail: heardAbout({ kind, tmdb_id }), error: outages.getStore().first,
-    requested: found?.hasRequest ? { kind, title: title ?? null, ...(year ? { year } : {}), tmdb_id, match: "request" } : null }
+    [found?.declined ? "declined" : "requested"]: found?.hasRequest ? { kind, title: title ?? null, ...(year ? { year } : {}), tmdb_id, match: "request" } : null }
 })))
 
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
@@ -3041,7 +3045,9 @@ async function whatRequestIs(a) {
   const said = await readRequest(a)
   if (!said.unread) return said
   const { request_id, ...rest } = a, { tmdb_id: _, ...byTitle } = rest
-  for (const asked of a.title && a.tmdb_id ? [rest, byTitle] : [rest]) {
+  // The number can be a film's and a show's, and then each is looked at for this request.
+  const each = a.tmdb_id && !a.kind ? ["series", "movie"].map((kind) => ({ tmdb_id: a.tmdb_id, kind })) : []
+  for (const asked of [rest, ...each, ...(a.title && a.tmdb_id ? [byTitle] : [])]) {
     const found = (await noticing(() => requestStatus(asked, { language: false })).catch(() => null))?.request
     if (!isRequest(request_id, found?.id)) continue
     return { request: { id: Number(found.id.replace(/^jellyseerr:/, "")), type: found.kind === "series" ? "tv" : "movie", createdAt: found.submitted_at,
@@ -4022,15 +4028,24 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   const titled = once(async () => findLibraryCandidates(a.title, a.kind, await library()))
   const matches = a.request_id ? [] : await libraryMatches(a, { library, titled, notes })
   // Somebody may have requested the other kind under this number, and then it's as much theirs. A name that fits settles it.
+  const ofNumber = (k) => matches.find((m) => m.kind === k && m.tmdb_id === a.tmdb_id)
+  let sure = a.title && a.tmdb_id && !a.kind ? matches.find((m) => m.match === "exact" && m.tmdb_id === a.tmdb_id)?.kind : undefined
   if (a.tmdb_id && !a.kind && !a.request_id && !a.jellyfin_id && !matches.some((m) => a.title && m.match === "exact")) {
-    const kinds = ["series", "movie"].filter((k) => !matches.some((m) => m.kind === k && m.tmdb_id === a.tmdb_id))
-    const said = kinds.length ? await saidOfNumber(a.tmdb_id, kinds) : [], theirs = said.filter((x) => x.requested)
-    const fits = a.title ? theirs.filter((x) => fitsNumber(a.title, x.requested, x.detail)) : []
-    if (fits.length === 1) return mediaPlayOrResolve({ ...a, kind: fits[0].kind }, { readOnce, unread })
-    if (theirs.length + 2 - kinds.length > 1) matches.push(...theirs.map((x) => ({ ...x.requested, match: a.title ? "id_only" : "exact", request_state: "requested" })))
+    const here = ["series", "movie"].filter(ofNumber), kinds = ["series", "movie"].filter((k) => a.title || !here.includes(k))
+    const said = kinds.length ? await saidOfNumber(a.tmdb_id, kinds) : [], others = said.filter((x) => !here.includes(x.kind)), theirs = others.filter((x) => x.requested)
+    const fits = a.title ? said.filter((x) => { const c = ofNumber(x.kind) ?? x.requested ?? x.declined; return c && fitsNumber(a.title, c, x.detail) }) : []
+    const live = [...here, ...theirs.map((x) => x.kind)]
+    const fit = fits.filter((x) => live.includes(x.kind)), [meant] = fit.length ? fit : fits
+    if ((fit.length || fits.length) === 1) return mediaPlayOrResolve({ ...a, kind: meant.kind, ...(here.includes(meant.kind) ? { title: undefined } : {}) }, { readOnce, unread })
+    if (live.length > 1) matches.push(...theirs.map((x) => ({ ...x.requested, match: a.title ? "id_only" : "exact", request_state: "requested" })))
+    else if (live.length && others.some((x) => x.declined)) [sure] = live
+    const other = live[0] === "series" ? "movie" : "series"
+    if (a.title && !fits.length && live.length === 1 && ((await library()).unread.includes(other) || silentJellyfin(notes))) {
+      return whichTitle([...matches, ...theirs.map((x) => ({ ...x.requested, request_state: "requested" }))], [...new Set([...notes, ...(await library()).notes])])
+    }
     const named = a.names_episode && !onlyEpisode(a.names_episode) && matches.some((m) => fitsNumber(a.names_episode, m))
-    const late = kinds.length === 1 && !named && said[0].detail === undefined && said[0].error
-    if (late) notes.push(`requests_unavailable: Jellyseerr couldn't be asked whether this number is a ${kinds[0] === "series" ? "show" : "film"}'s too (${late.message}).`)
+    const late = here.length === 1 && !named && others[0].detail === undefined && others[0].error
+    if (late) notes.push(`requests_unavailable: Jellyseerr couldn't be asked whether this number is a ${others[0].kind === "series" ? "show" : "film"}'s too (${late.message}).`)
   }
   const exact = matches.filter((m) => m.match === "exact")
   if (a.tmdb_id && !a.kind && !a.jellyfin_id) {
@@ -4086,7 +4101,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   if (a.tmdb_id && a.title && !exact.length && near.length) { // the id and the title disagree
     return whichTitle([...near, ...matches.filter((m) => m.match === "id_only" && !near.includes(m))], notes)
   }
-  asked = await mediaRequestStatus(a, { titled, readOnce, requestedOnly: true }).catch((e) => {
+  asked = await mediaRequestStatus(sure ? { ...a, kind: sure } : a, { titled, readOnce, requestedOnly: true }).catch((e) => {
     if (a.request_id && !a.title && !a.tmdb_id) throw e
     notes.push(`requests_unavailable: ${e.message}`)
     return { found: false }
