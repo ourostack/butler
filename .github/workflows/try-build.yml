@@ -6,8 +6,6 @@ on:
   pull_request:
     paths: ["deploy/unraid/auto-update.mjs", "deploy/unraid/install.sh", "deploy/unraid/sanctuary-butler-upgrade.mjs", "scripts/try-release.sh", "scripts/try-release/**", ".github/workflows/try-build.yml"]
   workflow_dispatch:
-  push:
-    branches: [slugger/keeps-himself-up-to-date] # TEMPORARY
 
 concurrency:
   group: try-build-${{ github.event.pull_request.number || github.ref }}
