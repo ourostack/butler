@@ -165,7 +165,12 @@ describe("media MCP: playing what is on the shelf", () => {
       shows.push(show(9, "La casa de papel", 2, { tmdbId: 345514, year: 2017 }))
       for (const by of waysToName(heist)) expect(await play({ ...by, title: heist.original })).toMatchObject({ playable: true, title: "Money Heist", tmdb_id: heist.id })
       shows = shows.filter((s) => s.tmdbId !== heist.id)
-      expect(await play({ tmdb_id: heist.id, kind: "series", title: heist.original })).toMatchObject({ playable: false, title: "Money Heist", reason: "not_on_shelf" })
+      for (const by of waysToName(heist)) {
+        expect(await play({ ...by, title: heist.original }), JSON.stringify(by)).toMatchObject({ playable: false, title: "Money Heist", reason: "not_on_shelf" })
+        expect(await askAll({ ...by, title: heist.original }), JSON.stringify(by)).toEqual(NONE)
+      }
+      requests = requests.filter((r) => r.media.tmdbId !== heist.id)
+      expect(await play({ tmdb_id: heist.id, kind: "series", title: heist.original })).toMatchObject({ playable: false, reason: "which_title" })
     })
 
     it("reads an episode after the original name", async () => {

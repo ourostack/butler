@@ -4148,7 +4148,12 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   }
 
   const near = matches.filter((m) => m.match !== "exact" && onShelf(m))
-  if (a.tmdb_id && a.title && !exact.length && near.length) { // the id and the title disagree
+  // Requested, not here yet and given by what it was first called: what is here under that very name is another title.
+  const firstNamed = async () => {
+    const own = a.kind && await outages.run(noOutages(), () => findExistingRequest(a.tmdb_id, a.kind, true, SHORTER_SEARCH_MS).catch(() => null))
+    return own?.hasRequest && !own.declined && givenItsFirstName(a.title, { kind: a.kind, title: own.media.title, tmdb_id: a.tmdb_id }, [own.media.year])
+  }
+  if (a.tmdb_id && a.title && !exact.length && near.length && !(await firstNamed())) { // the id and the title disagree
     return whichTitle([...near, ...matches.filter((m) => m.match === "id_only" && !near.includes(m))], notes)
   }
   asked = await mediaRequestStatus(sure ? { ...a, kind: sure } : a, { titled, readOnce, requestedOnly: true }).catch((e) => {
