@@ -494,6 +494,8 @@ describe("media MCP: playing what is on the shelf", () => {
               expect(all.status).toMatchObject({ found: true, request: { tmdb_id: wanted } })
               expect(all.playing).toMatchObject({ playable: false, tmdb_id: wanted })
               for (const answer of [all.status, all.playing]) expect(answer.other_library_matches_note).toContain("ask which")
+              if (title === "Amber Wharf") expect(await mod.mediaDiagnoseAndFix({ title })).toMatchObject({ result: "which_title" })
+              expect(changed).toEqual([])
             }
           }
           films = []; onJellyfin = []
