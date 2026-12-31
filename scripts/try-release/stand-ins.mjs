@@ -101,7 +101,8 @@ function answerOnV2(body) {
 
   const [, news, result] = JOB_NEWS.exec(asked) ?? []
   if (result !== undefined) {
-    if (results.length || news === "has gone quiet") return rest()
+    // A job that waits for a yes has put its question in the chat already.
+    if (results.length || news === "has gone quiet" || result.includes("it waits for approval")) return rest()
     return use("send_message", { ...JSON.parse(/exactly these arguments, plus `text`: (\{.*\})/.exec(asked)[1]), text: result })
   }
   const [, finding, chat] = HOUSE_NEWS.exec(asked) ?? []
@@ -119,7 +120,9 @@ function answerOnV2(body) {
   if (unwatch) return results.length ? text(`Unwatch ${unwatch}: ${done}`) : use("media_monitor", { service_id: 7, episode_ids: [71], monitored: false })
   if (!inJob) {
     if (results.length) return text(`I'm on it: ${done}`)
-    return use("hand_off", { job: `Do what they ask: ${asked}`, done_when: "It is done, and the result says what the tool answered.", words: asked, part_of: "Nothing covers it; I looked at my open tasks.", answer_to: JSON.parse(/^reply_to: (\{.*\})$/m.exec(words(messages[at].content))[1]) })
+    const address = /^reply_to: (\{.*\})$/m.exec(words(messages[at].content))?.[1]
+    if (!address) return rest()
+    return use("hand_off", { job: `Do what they ask: ${asked}`, done_when: "It is done, and the result says what the tool answered.", words: asked, part_of: "Nothing covers it; I looked at my open tasks.", answer_to: JSON.parse(address) })
   }
   if (restart) return results.length ? text(`Restart ${restart}: ${done}`) : use("unraid_restart_container_with_approval", { container: "lamp" })
   if (uptime) return results.length ? text(`Uptime ${uptime}: ${done}`) : use("sanctuary_host_execute", { targetHost: "server", targetResource: "how long the server has been up", command: { kind: "executable", executable: "/usr/bin/uptime", arguments: ["-p"] }, workingDirectoryProfile: "host.root.v1", environmentProfile: "host.clean.v1", timeoutMs: 30_000 })
@@ -139,7 +142,7 @@ async function modelAndUnraid(req, res) {
   if (req.method !== "POST") return json(res, { data: ["claude-opus-5-5", "claude-sonnet-5-5"].map((id) => ({ type: "model", id, name: id, display_name: id, vendor: "Anthropic", model_picker_enabled: true, supported_endpoints: ["/v1/messages"], capabilities: { type: "chat", family: id, limits: { max_context_window_tokens: 200_000, max_output_tokens: 32_000, max_prompt_tokens: 160_000 }, supports: { tool_calls: true, streaming: true, vision: true } } })) })
   const names = new Set((body.tools ?? []).map((tool) => tool.name))
   const id = ++turn, said = names.has("send_message") && !names.has("settle") ? answerOnV2(body) : answer(body), block = said.type === "text" ? said : { ...said, id: `toolu_${id}` }
-  console.log(new Date().toISOString(), "model", JSON.stringify(said).slice(0, 200), "after", lastTold(body).slice(-300), "with", names.size, "tools", said.text?.startsWith("There is no") ? [...names].join(" ") : "")
+  console.log(new Date().toISOString(), "model", JSON.stringify(said).slice(0, 900), "after", lastTold(body).slice(-900), "with", names.size, "tools", said.text?.startsWith("There is no") ? [...names].join(" ") : "")
   const whole = { id: `msg_${id}`, type: "message", role: "assistant", model: body.model, content: [block], stop_reason: said.type === "text" ? "end_turn" : "tool_use", stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } }
   if (!body.stream) return json(res, whole)
   res.writeHead(200, { "Content-Type": "text/event-stream" })
