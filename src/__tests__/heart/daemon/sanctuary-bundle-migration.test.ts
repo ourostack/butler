@@ -275,6 +275,7 @@ describe("Sanctuary package-managed bundle migration", () => {
     expect(describeButlerRestarts(managedFilesThatDiffer({ packageRoot, agentRoot }), edited())).toEqual([
       `- last start: 2026-12-31T06:04:00.000Z, on ${version}; nothing recorded here says why`,
       "  - release files that had been edited before it: tool-profiles.json (given other permissions), mcp/media-mcp.mjs (changed); a start that gets through puts the release's copy back",
+      `- earlier start: 2026-12-31T06:03:00.000Z, on ${version}; nothing recorded here says why`,
     ])
     fs.rmSync(path.join(agentRoot, "habits/sanctuary-health.md"))
     expect(edited()).toBe(false)
