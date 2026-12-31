@@ -182,7 +182,7 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     f.push(words(0, "a real one"))
     const second = await f.bridge()
     await sense.poll(second, 5)
-    await expect(sense.poll(second)).resolves.toEqual([])
+    await expect(sense.poll(second, 1)).resolves.toEqual([])
     expect(sense.state.got).toEqual(["a test", "a real one"])
     expect(f.gateway.poll()).toBeNull()
   })
