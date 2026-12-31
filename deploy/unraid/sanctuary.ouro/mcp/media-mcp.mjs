@@ -855,9 +855,9 @@ function titlesWithin(query, items) {
   const special = (w) => ABOUT_EPISODES.has(w) || CODE.test(w) || w === "reunion"
   // Three letters are too few for a changed one, since Elm isn't Elk. Two swapped are a slip, "Ekl", unless that's a word too: "sci-fi shows" aren't CSI.
   const swapped = (q, t) => q.length === 3 && !/^(?:sci|art|rat|act|cat|own|won|two|tow|era|ear|spa|sap|asp|apt|pat|opt|pot|its|sit|nay|bra|bar|arm|ram|air|leg|gel|use|sue|aim|ian|ina|may|amy)$/u.test(q) && t.length === 3 && [...q].sort().join("") === [...t].sort().join("")
-  const possessives = new Set([...query.matchAll(/(?<![\p{L}\p{N}])[\p{L}\p{N}]+['\u2019\u2018\u02BC\u2032\u0060\u00B4]s(?![\p{L}\p{N}])/giu)].map((m) => normalizeTitle(query.slice(0, m.index) + m[0]).split(" ").length - 1))
+  const possessives = new Set([...query.matchAll(/(?<![\p{L}\p{N}\p{M}])[\p{L}\p{N}\p{M}]+['\u2019\u2018\u02BC\u2032\u0060\u00B4]s(?![\p{L}\p{N}\p{M}])/giu)].map((m) => normalizeTitle(query.slice(0, m.index) + m[0]).split(" ").length - 1))
   // "Elk's Christmas special" is Elk's, where only episode words follow. "Bob's Burgers special", "last week's episode" and "Tom's episode of Elk" aren't Bob's, Week's or Tom's.
-  const owners = new Set([...query.replace(COPY_LAST, "").matchAll(/(?<![\p{L}\p{N}])(?=([\p{L}\p{N}]{3,})['\u2019\u2018\u02BC\u2032\u0060\u00B4]s\s+(.+)$)/giu)].filter(([, , rest]) => {
+  const owners = new Set([...query.replace(COPY_LAST, "").matchAll(/(?<![\p{L}\p{N}\p{M}])(?=([\p{L}\p{N}\p{M}]{3,})['\u2019\u2018\u02BC\u2032\u0060\u00B4]s\s+(.+)$)/giu)].filter(([, , rest]) => {
     const next = normalizeTitle(rest).split(" "), n = next.findIndex((w, i) => !AROUND.has(w) && !HOLIDAY.has(w) && !A_YEAR_WORD.test(w) && !(w === "day" && HOLIDAY.has(next[i - 1])))
     return special(next[n]) && (!["of", "from", "called", "named"].includes(next[n + 1]) || (/^(?:of|from)$/u.test(next[n + 1]) && A_YEAR_WORD.test(next[n + 2] ?? "") && next.length === n + 3))
   }).map((m) => normalizeTitle(m[1])).filter((w) => !EVERYDAY.has(w) && !/^(?:let|today|tonight|yesterday|tomorrow|day|night|week|weekend|month|year)$/u.test(w)))

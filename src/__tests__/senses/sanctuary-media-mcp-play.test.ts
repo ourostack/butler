@@ -2789,13 +2789,13 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(changed).toEqual([])
       })
 
-      it.each(["Lark's Diner Christmas special", "Lark’s Diner season 1", "the Lark`s Diner season 1", "Lark'S favourite Elk episode"])("does not mistake %s for the possessive owner (#432)", async (query) => {
+      it.each(["Lark's Diner Christmas special", "Lark’s Diner season 1", "the Lark`s Diner season 1", "Lark'S favourite Elk episode", "La\u0301rk's Diner Christmas special"])("does not mistake %s for the possessive owner (#432)", async (query) => {
         shows = [show(1, "Lark", 2)]; seerrNeedsWords = true
         expect((await mod.mediaSearch({ query })).library_matches).toEqual([])
         expect(await play({ title: query })).toMatchObject({ playable: false, reason: "not_on_shelf" })
       })
 
-      it.each(["Lark's Christmas special", "Lark’s season 1", "Lark`s Christmas special", "Lark'S Christmas special", "Larks Christmas special"])("still finds the short title in %s (#432)", async (query) => {
+      it.each(["Lark's Christmas special", "Lark’s season 1", "Lark`s Christmas special", "Lark'S Christmas special", "Larks Christmas special", "La\u0301rk's Christmas special"])("still finds the short title in %s (#432)", async (query) => {
         shows = [show(1, "Lark", 2)]; seerrNeedsWords = true
         expect((await mod.mediaSearch({ query })).library_matches).toEqual([expect.objectContaining({ title: "Lark" })])
         expect(await play({ title: query })).toMatchObject({ playable: false, reason: "which_title", candidates: [expect.objectContaining({ title: "Lark" })] })
