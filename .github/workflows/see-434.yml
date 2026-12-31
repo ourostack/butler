@@ -1,0 +1,64 @@
+# Throwaway check of released fixes, for issues 434 and 435. Not for merging. Every name and key is made up.
+name: see-434
+on: { push: { branches: [probe/see-434] } }
+permissions: { contents: read, packages: read }
+jobs:
+  talk:
+    name: ${{ matrix.q }} on alpha.${{ matrix.v }}, take ${{ matrix.take }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include:
+          - { q: FO, v: "fix", take: 1 }
+          - { q: FO, v: "fix", take: 2 }
+          - { q: FO, v: "fix", take: 3 }
+          - { q: FB, v: "fix", take: 1 }
+          - { q: FB, v: "fix", take: 2 }
+          - { q: FB, v: "fix", take: 3 }
+          - { q: WO, v: "fix", take: 1 }
+          - { q: WO, v: "fix", take: 2 }
+          - { q: WO, v: "fix", take: 3 }
+          - { q: NF, v: "fix", take: 1 }
+          - { q: NF, v: "fix", take: 2 }
+          - { q: NF, v: "fix", take: 3 }
+          - { q: NW, v: "fix", take: 1 }
+          - { q: NW, v: "fix", take: 2 }
+          - { q: NW, v: "fix", take: 3 }
+          - { q: NU, v: "fix", take: 1 }
+          - { q: NU, v: "fix", take: 2 }
+          - { q: NU, v: "fix", take: 3 }
+          - { q: NB, v: "fix", take: 1 }
+          - { q: NB, v: "fix", take: 2 }
+          - { q: NB, v: "fix", take: 3 }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: see383/model.sh unsloth/Qwen3.6-35B-A3B-GGUF a483e9e6cbd595906af30beda3187c2663a1118c Qwen3.6-35B-A3B-UD-IQ2_M.gguf 2be7ef1ed7e1af8b10d3829102cf9a6c2bd5ddb64d675b4ece23a60799403d43 --reasoning-budget 500 --cache-ram 1500 --checkpoint-min-step 512 --temp 0.6 --top-p 0.95 --top-k 20
+      - run: |
+          I=ghcr.io/ourostack/butler:0.2.0-alpha.${{ matrix.v }}; see383/pull.sh ghcr.io/ourostack/butler:0.2.0-alpha.247
+          if [ "${{ matrix.v }}" = fix ]; then
+            mkdir /tmp/b; (cd /tmp/b && npm init -y >/dev/null && npm i --silent typescript@5)
+            for n in call-app; do node -e 'const t=require("/tmp/b/node_modules/typescript"),f=require("fs"),n=process.argv[1];f.writeFileSync(`/tmp/b/${n}.js`,t.transpileModule(f.readFileSync(`${n}.ts`,"utf8"),{compilerOptions:{module:"commonjs",target:"es2022",esModuleInterop:true}}).outputText)' $n; done
+            printf 'FROM ghcr.io/ourostack/butler:0.2.0-alpha.247\nUSER root\nRUN test -f /opt/ouro/dist/products/call-app.js\nCOPY --chmod=0644 call-app.js /opt/ouro/dist/products/\n' > /tmp/b/Dockerfile
+            docker build -q -t $I /tmp/b
+          fi
+          docker run --rm --entrypoint sh $I -c 'grep -c "function asMeant" /opt/ouro/dist/products/call-app.js'
+          { docker image inspect --format 'digest: {{.Id}} {{.RepoDigests}}' $I; docker run --rm --entrypoint sh $I -c 'grep -m1 "\"version\"" /opt/ouro/package.json'; } | tee /srv/see/out/which-copy.txt
+          see383/up.sh sonarr radarr sab unmanic
+          node see383/unmanic.mjs
+        env: { GITHUB_TOKEN: "${{ github.token }}" }
+      - run: |
+          sudo install -d -m 0777 /srv/brain /brain; sudo mount --bind /srv/brain /brain
+          nohup node see383/bridge.mjs > /srv/brain/bridge.txt 2>&1 &
+          sleep 2; curl -sS http://127.0.0.1:8787/health
+      - run: sudo -E env "PATH=$PATH" node see383/talk.mjs ${{ matrix.v }} ${{ matrix.q }} ${{ matrix.take }}
+      - if: always()
+        run: sudo cp -r /srv/see/res /srv/see/out/; sudo cp /srv/brain/log.ndjson /srv/see/out/ || true; sudo chmod -R a+rX /srv/see/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "talk-${{ matrix.q }}-${{ matrix.v }}-${{ matrix.take }}", path: /srv/see/out }

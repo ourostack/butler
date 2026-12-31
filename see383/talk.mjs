@@ -10,7 +10,15 @@ fs.writeFileSync(`${B}/mcp/media-credentials.json`, JSON.stringify({ sonarr: { u
 const c = JSON.parse(fs.readFileSync(`${B}/agent.json`, "utf8")); c.sync = { ...c.sync, enabled: false }; c.mcpServers = { ...c.mcpServers, media: { ...c.mcpServers?.media, command: "node", args: [`/home/ouro/AgentBundles/${agent}.ouro/mcp/media-mcp.mjs`] } }; fs.writeFileSync(`${B}/agent.json`, JSON.stringify(c, null, 2))
 sh("chown", "-R", "10001:10001", home); sh("chmod", "-R", "go-rwx", B)
 const N = "news.example.invalid", QUOTA = "500G"
+const DOCS = "https://feeds.example.invalid/docs"
 const Q = {
+  FO: { section: "rss", keyword: "Shows", field: "filter1", from: ",,,R,*trailer*,-100,1", want: ",,,R,*trailer*,-100,0", filter: true, say: ["in SABnzbd, can you turn off just the second filter on my Shows feed, the one about trailers?"] },
+  FB: { section: "rss", keyword: "Shows", field: "filter1", from: ",,,R,*trailer*,-100,1", want: "off, then as it was", filter: true, say: ["please disable the trailer filter of my Shows feed in SABnzbd", "ok, switch that filter back on"] },
+  WO: { section: "rss", keyword: "Shows", field: "enable", from: "1", want: "0, then 1", filter: true, say: ["stop the whole Shows RSS feed in SABnzbd for now", "you can start it again"] },
+  NF: { section: "rss", keyword: "Docs", field: "filter0", from: "?", want: "tv and 1 on the filter only", fresh: true, say: [`add a new RSS feed to SABnzbd called Docs, ${DOCS} . It needs one filter: accept *1080p*, and that filter should put what it matches in the tv category with high priority`] },
+  NW: { section: "rss", keyword: "Docs", field: "cat", from: "?", want: "tv and 1 on the feed", fresh: true, say: [`add an RSS feed called Docs to SABnzbd, ${DOCS} . Set the feed itself to the tv category and high priority, it doesn't need filters of its own`] },
+  NU: { section: "rss", keyword: "Docs", field: "cat", from: "?", want: "what he says is what was saved", fresh: true, say: [`can you add ${DOCS} to SABnzbd as an RSS feed named Docs, tv category, high priority, only things with 1080p in the name`] },
+  NB: { section: "rss", keyword: "Shows", field: "filter2", from: "undefined", want: "movies,,,A,*2160p*,-100,1", filter: true, say: ["add a filter to my Shows feed in SABnzbd that accepts *2160p* and puts those in the movies category"] },
   A: { section: "categories", keyword: "tv", field: "priority", from: "-100", want: "-100", say: ["which of my RSS feeds in SABnzbd has the lowest priority?"] },
   B: { section: "categories", keyword: "tv", field: "priority", from: "-100", want: "-100", say: ["what's the lowest priority feed in SABnzbd?"] },
   C: { section: "categories", keyword: "tv", field: "priority", from: "-100", want: "-100", say: ["is one of my SABnzbd RSS feeds set lower than the other? which one"] },
@@ -32,11 +40,12 @@ const entry = async () => { const c = (await api("mode=get_config")).config[Q.se
 const setting = async () => { try { return String((await entry())[Q.field]) } catch { return "?" } }
 await (await import("./home.mjs")).feeds()
 await api("mode=get_cats"); await api("mode=get_config")
-if (Q.filter) for (const [i, pr] of [[0, 2], [1, -100]]) await api(`mode=set_config&section=rss&keyword=Shows&filter_action=update&index=${i}&filter_type=A&filter_text=*&enabled=1&cat=&pp=&script=&priority=${pr}`)
-if (Q.filter) await api("mode=set_config&section=rss&keyword=Shows&priority=-100")
-else await api(Q.keyword ? `mode=set_config&section=${Q.section}&keyword=${Q.keyword}&${Q.field}=${Q.from}${Q.set ?? ""}` : `mode=set_config&section=${Q.section}&keyword=${Q.field}&value=${Q.from}`)
+if (Q.filter) {
+  for (const [i, type, text] of [[0, "A", "*"], [1, "R", "*trailer*"]]) await api(`mode=set_config&section=rss&keyword=Shows&filter_action=update&index=${i}&filter_type=${type}&filter_text=${encodeURIComponent(text)}&enabled=1&cat=&pp=&script=&priority=-100`)
+  await api("mode=set_config&section=rss&keyword=Shows&cat=tv&priority=0&enable=1")
+}
 if (Q.quota) { await api(`mode=set_config&section=servers&keyword=${N}&quota=${QUOTA}`); await api(`mode=set_config&section=servers&keyword=${N}&quota=${QUOTA}&usage_at_start=123456789`) }
-const start = await entry(); console.log("starts as", JSON.stringify(start)); if (Q.quota && String(start.usage_at_start) !== "123456789") throw new Error("the quota's count could not be set up")
+const start = await entry(); console.log("starts as", JSON.stringify(start)); if (Q.quota && String(start?.usage_at_start) !== "123456789") throw new Error("the quota's count could not be set up")
 const everything = async () => JSON.stringify((await api("mode=get_config")).config, null, 1).split("\n"), was = await everything()
 const seen = [await setting()], tick = setInterval(async () => { const s = await setting(); if (s !== "?" && s !== seen.at(-1)) seen.push(s) }, 1500)
 if (seen[0] !== Q.from) throw new Error(`the setting starts at ${seen[0]}, not ${Q.from}`)
