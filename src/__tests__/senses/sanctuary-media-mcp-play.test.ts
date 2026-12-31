@@ -128,6 +128,37 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(fixed).toContain("Red Kettle")
     })
 
+    const unreadId = (also = "none") => {
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/request/99") || url.endsWith(also) ? Promise.resolve(json({}, 503)) : answers(url, init))
+    }
+    it("a request nobody can look up leaves the same answer as without its id", async () => {
+      shows = [show(1, "Paper Lantern", 3)]; films = [film(2, "Tin Compass", true)]
+      requests = [{ id: 8, type: "movie", status: 2, title: "Tin Compass", media: { tmdbId: 3002, externalServiceId: 2 } }]
+      onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
+      unreadId()
+      for (const by of [{ tmdb_id: 3010 }, { tmdb_id: 3010, kind: "movie" }, { tmdb_id: 3010, title: "Tin Compass" }, { tmdb_id: 3010, title: "Red Kettle" }, { tmdb_id: 3002 }, { jellyfin_id: "j2" }, { jellyfin_id: "j2", tmdb_id: 1001 }]) {
+        const at = JSON.stringify(by), without = await play(by), played = await play({ ...by, request_id: "99" })
+        expect([played.playable, played.reason, played.title], at).toEqual([without.playable, without.reason, without.title])
+        expect(JSON.stringify(played.notes), at).toContain("the request id given")
+        if (by.jellyfin_id && !by.tmdb_id) continue // the status isn't asked by Jellyfin's id
+        const known = await mod.mediaRequestStatus({ ...by, jellyfin_id: undefined }), status = await mod.mediaRequestStatus({ ...by, jellyfin_id: undefined, request_id: "99" })
+        const names = (x: any) => [x.request?.title, ...(x.library_matches ?? []).map((m: any) => m.title)]
+        expect(names(status), at).toEqual(names(known))
+        expect(JSON.stringify(status), at).toContain("the request id given")
+        expect(JSON.stringify(status), at).not.toMatch(/never_requested|nobody has requested/iu)
+      }
+      expect(JSON.stringify(await mod.mediaRequestStatus({ request_id: "99", tmdb_id: 3010 }))).toContain("Red Kettle")
+      expect(await play({ request_id: "99", jellyfin_id: "j2" })).toMatchObject({ playable: true, title: "Red Kettle" })
+    })
+
+    it("a title isn't played for a number nobody could look up either", async () => {
+      films = [film(2, "Tin Compass", true)]
+      requests = [{ id: 8, type: "movie", status: 2, title: "Tin Compass", media: { tmdbId: 3002, externalServiceId: 2 } }]
+      unreadId("/movie/3020")
+      expect(await play({ request_id: "99", tmdb_id: 3020, kind: "movie", title: "Tin Compass" })).toMatchObject({ playable: false, reason: "which_title" })
+    })
+
     it("a gone request with a title Jellyfin has by its own id is no reason to request it", async () => {
       onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
       expect(await play({ request_id: "404", jellyfin_id: "j2" })).toMatchObject({ playable: true, title: "Red Kettle" })
@@ -165,7 +196,7 @@ describe("media MCP: playing what is on the shelf", () => {
     const unread = "couldn't be asked about the request id given"
     it("answers by what else was given when the request can't be looked up, says so, and changes nothing on its word", async () => {
       request = 503
-      for (const title of [undefined, "Tin Compass", "Paper Lantern"]) {
+      for (const title of [undefined, "Tin Compass"]) {
         const asked = { request_id: "jellyseerr:9", tmdb_id: 3002, ...(title ? { title } : {}) }
         const status = await mod.mediaRequestStatus(asked), played = await play(asked), fixed = await fix(asked)
         expect(status, title).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
@@ -175,6 +206,17 @@ describe("media MCP: playing what is on the shelf", () => {
       }
       expect(changed).toEqual([])
       expect(await fix({ kind: "movie", tmdb_id: 3002 })).toMatchObject({ action: "rescan", title: "Tin Compass" })
+    })
+
+    it("goes by the request, not the number, when the title leads to that very one", async () => {
+      requests = requests.map((r) => ({ ...r, createdAt: "2026-12-01T00:00:00.000Z" }))
+      const asked = { request_id: "9", tmdb_id: 3002, title: "Paper Lantern" }
+      const healthy = [await mod.mediaRequestStatus(asked), await play(asked)]
+      request = 503
+      expect([await mod.mediaRequestStatus(asked), await play(asked)]).toEqual(healthy)
+      expect(healthy).toMatchObject([{ request: { id: "jellyseerr:9", title: "Paper Lantern" } }, { playable: true, title: "Paper Lantern" }])
+      expect(await fix(asked)).toMatchObject({ title: "Paper Lantern" })
+      expect(changed.filter((c) => c.includes("radarr"))).toEqual([])
     })
 
     it("never says there's no such request when it couldn't be looked up", async () => {

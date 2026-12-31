@@ -44,7 +44,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       if (host === "jellyfin") {
         if (at !== "/Items") return json([])
         const words = (searchParams.get("searchTerm") ?? "").toLowerCase()
-        return json({ Items: onJellyfin.filter((j) => (searchParams.has("Ids") ? j.Id === searchParams.get("Ids") : j.Name.toLowerCase().includes(words))) })
+        return json({ Items: onJellyfin.filter((j) => (searchParams.has("ParentId") ? j.ParentId === searchParams.get("ParentId") : searchParams.has("Ids") ? j.Id === searchParams.get("Ids") : j.Name.toLowerCase().includes(words))) })
       }
       if (host === "jellyseerr") {
         if (at === "/search") return json({ results: found })
@@ -503,6 +503,34 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
 
   it("a title nobody has can still be requested when everything answers", async () => {
     expect(await mod.mediaPlayOrResolve({ title: "Copper Lane" })).toMatchObject({ playable: false, next: "media_request" })
+  })
+
+  describe("a show that is here with only its TVDB number (#451)", () => {
+    beforeEach(() => {
+      shows = []; onJellyfin = [{ Id: "j8", Type: "Series", Name: "Le Vent", ProductionYear: 2024, ProviderIds: { Tvdb: "7000" } }, { Id: "e1", ParentId: "j8", Type: "Episode", Name: "Pilot", Path: "/media/tv/Le Vent/1.mkv" }]
+      pages = { "sonarr /series/lookup": [{ title: "Kite Wars: The Deep Wind", tmdbId: 4005, tvdbId: 7000, year: 2024 }] }
+      found = [{ id: 4005, mediaType: "tv", name: "Kite Wars: The Deep Wind", firstAirDate: "2024-01-01" }]
+    })
+    const asks = [{ kind: "series", tmdb_id: 4005 }, { kind: "series", tmdb_id: 4005, title: "Kite Wars: The Deep Wind" }, { kind: "series", tmdb_id: 4005, request_id: "404" }]
+
+    it.each([0, 5500, 7000, 9500])("is found when Jellyseerr takes %s ms a reply", async (ms) => {
+      takes = (host) => (host === "jellyseerr" ? ms : 0)
+      for (const ask of asks) {
+        expect((await timed(() => mod.mediaPlayOrResolve(ask))).answer, JSON.stringify(ask)).toMatchObject({ playable: true, title: "Le Vent" })
+        expect((await timed(() => mod.mediaRequestStatus(ask))).text, JSON.stringify(ask)).toContain("Le Vent")
+      }
+    }, 60_000)
+
+    it("isn't said to be missing when Jellyseerr never answers", async () => {
+      hangs = (host) => host === "jellyseerr"; takes = () => 1500
+      for (const ask of asks) for (const tool of ["mediaPlayOrResolve", "mediaRequestStatus"]) {
+        const { answer, took, text } = await timed(() => mod[tool](ask))
+        expect(took, `${tool} ${JSON.stringify(ask)}`).toBeLessThan(33_000)
+        expect(answer.reason, text).not.toBe("not_on_shelf")
+        expect(text).toContain("it may be here under another one")
+        expect(text).not.toMatch(TELLS_TO_REQUEST)
+      }
+    }, 60_000)
   })
 
   it.each([true, false])("waits once when a film's number comes with an episode (its file is here: %s)", async (here) => {
