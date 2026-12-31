@@ -2371,15 +2371,27 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(posts()).toEqual([])
       })
 
-      it("asks Jellyseerr for what is missing of a season that only Jellyfin has, when Jellyseerr doesn't know the season is here", async () => {
-        sonarrThatAdds([])
+      it("leaves the show to Jellyseerr when only Jellyfin has part of a season and Jellyseerr takes a request for it", async () => {
+        series.pop()
         onlyJellyfin([1], ["2024-01-01", "2024-01-01"])
         Object.assign(info, { seasons: states(), requests: [] })
-        episodes = of(2, [true, false]).map((e) => ({ ...e, monitored: false }))
-        expect(await season(2)).toMatchObject({ approval_state: "approved", shelf_state: "partly_available", seasons_requested: [2], note: expect.stringContaining("1 of its 2 aired episodes is on the shelf, and the indexer hunt for the other 1 runs next") })
-        expect(posts()).toEqual([{ mediaType: "tv", mediaId: 700, seasons: [2], is4k: false }])
-        expect(on()).toEqual([]) // Jellyseerr turns season 2 on and looks for what is missing of what is on
-        expect(toSonarr().map(([url]) => url)).toEqual(["/series"])
+        expect(await season(2)).toMatchObject({ approval_state: "approved", shelf_state: "partly_available", seasons_requested: [2], season_asked: "Season 2 of Tin Compass: 1 of 2 aired episodes are on the shelf, by Jellyseerr's list.", note: expect.stringContaining("The indexer hunt runs next") })
+        expect(sent.map((c) => c.body)).toEqual([{ mediaType: "tv", mediaId: 700, seasons: [2], is4k: false }])
+      })
+
+      it("keeps the request in the answer when Sonarr can't say what it has of a show it was just given", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
+        try {
+          info.requests = [request(4, [2])]
+          shown.added = new Date().toISOString()
+          episodesDown = true
+          const asked = season(2)
+          await vi.advanceTimersByTimeAsync(35_000)
+          expect(await asked).toMatchObject({ resolved: false, reason: "sonarr_busy", retryable: true, request_id: "jellyseerr:4", jellyseerr_status: "approved", note: expect.stringContaining("couldn't be asked for its episodes") })
+          expect(sent).toEqual([])
+          episodesDown = false
+          expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", request_id: "jellyseerr:4" })
+        } finally { vi.useRealTimers() }
       })
 
       it("leaves a season alone that only Jellyfin has when it is all here as far as it has aired", async () => {
