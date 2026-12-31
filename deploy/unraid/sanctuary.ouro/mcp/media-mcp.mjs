@@ -170,11 +170,11 @@ const noticing = (work) => (outages.getStore() ? work() : outages.run({ first: n
 // the titles its searches gave, what it said about each number, and what it left unanswered. It refuses a number it doesn't
 // have with a 500, so that alone isn't silence.
 const seerrSaid = keptFor("seerrSaid")
-const keepingSeerr = (work) => (seerrSaid.getStore() ? work() : seerrSaid.run({ titles: new Map(), numbers: new Map(), unsearched: new Set(), failed: new Map(), silent: null }, work))
+const keepingSeerr = (work) => (seerrSaid.getStore() ? work() : seerrSaid.run({ titles: new Map(), numbers: new Map(), searched: new Set(), unsearched: new Set(), skipped: new Set(), failed: new Map(), silent: null }, work))
 const unanswered = (said, path, opts, e) => {
   if (!said || /_http_40[04]$/u.test(e.code ?? "") || /^\/request\/\d+$/u.test(path)) return // an old request says nothing about a title
   const number = /^\/(?:tv|movie)\/\d+$/u.test(path)
-  if (path === "/search") said.unsearched.add(opts.query?.query)
+  if (path === "/search" && !said.searched.has(opts.query?.query)) said.unsearched.add(opts.query?.query)
   if (number) said.failed.set(path, e)
   if (!number || !/_http_500$/u.test(e.code ?? "")) said.silent ??= e
 }
@@ -183,6 +183,7 @@ const seerr = async (path, opts = {}) => {
   const heard = onlyAsks(opts) ? outages.getStore() : null, said = seerrSaid.getStore()
   if (heard?.late) {
     unanswered(said, path, opts, heard.late)
+    if (path === "/search") said?.skipped.add(opts.query?.query) // never sent, so it may still be answered
     throw heard.late
   }
   const number = /^\/(?:tv|movie)\/\d+$/u.test(path)
@@ -190,6 +191,10 @@ const seerr = async (path, opts = {}) => {
     const answer = await req(SEERR.url, `/api/v1${path}`, { key: SEERR.apiKey, ...opts })
     if (number) heard?.byNumber.set(path, answer ?? {})
     if (number) said?.numbers.set(path, answer ?? {})
+    if (path === "/search") {
+      said?.searched.add(opts.query?.query)
+      said?.unsearched.delete(opts.query?.query)
+    }
     if (path === "/search") for (const r of answer?.results ?? []) {
       heard?.listed.add(`/${r.mediaType}/${r.id}`)
       said?.titles.set(`/${r.mediaType}/${r.id}`, r)
@@ -3579,12 +3584,16 @@ const numbersOf = ({ kind, tmdb_id }) => (kind && kind !== "any" ? [kind] : ["mo
 async function requestKnown(a, notes, unread) {
   const said = seerrSaid.getStore()
   if (unread && !a.title && !a.tmdb_id) return { state: "unknown" } // the old request was all there was to go by
-  // One such note is enough for an answer, so with the old request's there, a later silence may have none of its own.
-  if (!notes.some((n) => n !== unread && aboutRequests(n)) && !(unread && said.silent)) return { state: "unrequested", settled: Boolean(unread) }
+  const noted = notes.some((n) => n !== unread && aboutRequests(n))
   if (!a.tmdb_id) {
+    const lookedAgain = a.title ? await searchBarest(a.title) : false
+    // One such note is enough for an answer, so with the old request's there, a later silence may have none of its own.
+    if (!noted && !lookedAgain && !(unread && said.silent)) return { state: "unrequested", settled: Boolean(unread) }
     const found = a.title ? await requestsNamed(a) : null
     return found ?? (said.silent || said.failed.size ? { state: "unknown" } : { state: "unrequested", settled: true })
   }
+  if (!noted && !(unread && said.silent && !numbersOf(a).some((p) => said.numbers.has(p)))) return { state: "unrequested", settled: Boolean(unread) }
+  if (a.title && said.skipped.has(a.title) && !said.searched.has(a.title)) await searchTitle(a.title)
   const paths = numbersOf(a), listed = paths.filter((p) => said.titles.has(p))
   // Its search gives a title without any record of its own when nobody has requested it.
   if (a.title && listed.length && !said.unsearched.has(a.title) && listed.every((p) => !said.titles.get(p).mediaInfo)) return { state: "unrequested", settled: true }
@@ -3592,13 +3601,28 @@ async function requestKnown(a, notes, unread) {
   if (!refused) return { state: "unknown" }
   const found = a.title ? await requestsNamed({ title: a.title }) : null
   if (!found) return { state: "unknown", refused }
-  const names = found.titles.slice(0, 3).map((t) => `"${t.title}" as the ${t.kind === "series" ? "show" : "film"} with tmdb_id ${t.tmdb_id}`).join(", and ")
+  const names = found.named.slice(0, 3).map((t) => `"${t.title}" as the ${t.kind === "series" ? "show" : "film"} with tmdb_id ${t.tmdb_id}`).join(", and ")
   return { ...found, note: `Jellyseerr has no ${a.kind === "series" ? "show" : a.kind === "movie" ? "film" : "title"} under the number ${a.tmdb_id}. Its search gives ${names}. Use that number and kind.` }
+}
+const searchTitle = (query) => seerr("/search", { query: { query, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).catch(() => null)
+/** Every way of reading the words, the fullest name first, so "Open Season 2" is that film before it is a season of Open. */
+function readingsOf(title) {
+  const said = [{ title }, ...[...allShorter(title), ...spokenTitles(title)].filter((x) => x.title).sort((x, y) => y.title.length - x.title.length)]
+  const barer = said.flatMap((x) => titleReadings(x.title).filter((t) => t !== x.title).map((t) => ({ ...x, title: t }))).sort((x, y) => y.title.length - x.title.length)
+  return [...said, ...barer]
+}
+/** Only so many readings are searched for. A search for the barest one shows any of them, so it is asked before saying nobody
+ *  requested the title: "Spider-Wren" in "play the Spider-Wren film from 2019". */
+async function searchBarest(title) {
+  const { searched, unsearched, silent } = seerrSaid.getStore()
+  const [barest] = readingsOf(title).map((x) => x.title).sort((x, y) => readingWeight(x) - readingWeight(y) || titleIdentity(x).length - titleIdentity(y).length || x.length - y.length)
+  if (silent || searched.has(barest) || unsearched.has(barest)) return false
+  await searchTitle(barest)
+  return true
 }
 async function requestsNamed({ title, kind }) {
   const { titles, numbers, unsearched, failed } = seerrSaid.getStore()
-  // The fullest name comes first, so "Open Season 2" is that film before it is a season of Open.
-  const readings = [{ title }, ...[...allShorter(title), ...spokenTitles(title)].filter((x) => x.title).sort((x, y) => y.title.length - x.title.length)]
+  const readings = readingsOf(title)
   for (const x of readings) {
     const year = x.year ?? yearInBrackets(x.title), only = kind && kind !== "any" ? kind : x.kind ?? (x.episode ? "series" : null)
     const named = [...titles].filter(([, r]) => ["movie", "tv"].includes(r.mediaType) && (!only || only === kindOfResult(r)) && namesOf(r).includes(bareTitle(x.title)) && (!year || yearFits({ kind: kindOfResult(r), year: releasedIn(r) }, year)))
@@ -3608,8 +3632,8 @@ async function requestsNamed({ title, kind }) {
     await Promise.all(named.filter(([path, r]) => r.mediaInfo && !numbers.has(path) && !failed.has(path)).map(([, r]) => findExistingRequest(r.id, kindOfResult(r), false, SHORTER_SEARCH_MS).catch(() => null)))
     const about = (list) => list.map(([, r]) => ({ kind: kindOfResult(r), title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id }))
     const requested = named.filter(([path]) => numbers.get(path)?.mediaInfo?.requests?.length)
-    if (requested.length) return { state: "requested", settled: true, titles: about(requested).map((t) => ({ ...t, match: "request" })) }
-    return named.every(([path, r]) => !r.mediaInfo || numbers.has(path)) ? { state: "unrequested", settled: true, titles: about(named) } : null
+    if (requested.length) return { state: "requested", settled: true, titles: about(requested).map((t) => ({ ...t, match: "request" })), named: about(named) }
+    return named.every(([path, r]) => !r.mediaInfo || numbers.has(path)) ? { state: "unrequested", settled: true, titles: about(named), named: about(named) } : null
   }
   return null
 }

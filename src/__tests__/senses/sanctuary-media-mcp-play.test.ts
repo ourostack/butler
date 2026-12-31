@@ -2912,18 +2912,63 @@ describe("media MCP: playing what is on the shelf", () => {
       }
     })
 
+    const late = (what: string) => {
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => {
+        const { host, pathname } = new URL(url)
+        return host === "seerr" && pathname === `/api/v1${what}` ? Promise.reject(Object.assign(new Error("timeout"), { name: "TimeoutError" })) : answers(url, init)
+      })
+    }
+
+    it.each([[503, {}], [503, { kind: "movie" }], ["late", {}], ["late", { kind: "movie" }]])("an old request id that couldn't be read doesn't hide what was said about the number, with the search failing (%s, %j)", async (how, by) => {
+      const ask = { title: "Harbour Lights", tmdb_id: 4, request_id: "9", ...by }
+      failing({ at: "/request/9" })
+      if (how === "late") late("/search")
+      else failing({ search: "Harbour Lights" })
+      expect(await play(ask)).toMatchObject({ next: "media_request", notes: expect.arrayContaining([expect.stringContaining("the request id given")]) })
+      failing({ at: "/movie/4" })
+      failing({ at: "/tv/4" })
+      expect(await play(ask)).toMatchObject({ next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
+    })
+
+    it.each(["play the Spider-Wren film from 2019", "please play the Spider-Wren film from 2019", "can we watch the Spider-Wren movie from 2019"])("%s is looked up by its bare name before he says nobody requested it", async (title) => {
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        const { host, pathname, searchParams } = new URL(url), found = await answers(url, init)
+        if (host !== "seerr" || !pathname.endsWith("/search")) return found
+        const { results } = await found.json()
+        return json({ results: results.filter((x: any) => String(x.title ?? x.name).toLowerCase().includes((searchParams.get("query") ?? "").toLowerCase())) })
+      })
+      alsoFound = [hit(4, "Spider-Wren", { releaseDate: "2019-05-01" })]
+      const found = await play({ title })
+      expect(found).toMatchObject(toRequest)
+      expect(saysUnknown(found)).toBeNull()
+      alsoFound = []
+      requests = [{ ...requested(4, "Spider-Wren"), releaseDate: "2019-05-01" }]
+      expect(await play({ title })).toMatchObject({ reason: "which_title", candidates: [{ tmdb_id: 4, match: "request" }] })
+    })
+
     describe("with a number", () => {
       const lost = (id: number, status: number) => { failing({ at: `/movie/${id}` }, status); failing({ at: `/tv/${id}` }, 500) }
 
-      it.each([[503, {}], [503, { kind: "movie" }], [500, {}], [500, { kind: "movie" }]])("goes by the search's word on that number when it answers %i for its details (%j)", async (status, by) => {
+      it.each([[503, {}], [503, { kind: "movie" }], [500, {}], [500, { kind: "movie" }], ["late", {}], ["late", { kind: "movie" }]])("goes by the search's word on that number when its details come to %s (%j)", async (status, by) => {
         const ask = { title: "Harbour Lights", tmdb_id: 4, ...by }
         alsoFound = [hit(4, "Harbour Lights")]
-        lost(4, status)
+        if (typeof status === "number") lost(4, status)
+        else for (const at of ["/movie/4", "/tv/4"]) late(at)
         expect(await play(ask)).toMatchObject(toRequest)
         requests = [requested(6, "Harbour Lights")]
         expect(await play(ask)).toMatchObject(toRequest)
         alsoFound = [hit(4, "Harbour Lights", known)]
         expect(await play(ask)).toMatchObject({ next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
+      })
+
+      it("one it refuses is said with every title of that name", async () => {
+        alsoFound = [hit(4, "Harbour Lights", { releaseDate: "2019-05-01" })]
+        requests = [{ ...requested(6, "Harbour Lights"), releaseDate: "1999-05-01" }]
+        for (const at of ["/movie/77", "/tv/77"]) failing({ at }, 500)
+        const { notes } = await play({ title: "Harbour Lights", tmdb_id: 77 })
+        for (const id of [4, 6]) expect(notes).toEqual([expect.stringContaining(`tmdb_id ${id}`)])
       })
 
       it("another title of that name says nothing about a number that went unanswered", async () => {
