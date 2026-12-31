@@ -170,7 +170,7 @@ const noticing = (work) => (outages.getStore() ? work() : outages.run({ first: n
 // that or to a question, shows an app is there. One that gives none is given up on, all of them at the same time, and nothing
 // more is asked of it in this answer. An app that is there but slow gets its time, question by question.
 const waits = keptFor("waits")
-const GREET_AFTER_MS = 3000, QUESTION_MS = 24_000, NEXT_QUESTION_MS = 10_000
+const GREET_AFTER_MS = 1000, QUESTION_MS = 24_000, NEXT_QUESTION_MS = 10_000, LATE_IN_A_ROW = 3
 // Jellyfin's own questions are short, but disks that were asleep can take this long.
 const SILENT_AFTER_MS = 22_000, JELLYFIN_SILENT_AFTER_MS = 9000
 const newWaits = ({ ms = 110_000, questionMs } = {}) => ({ until: Date.now() + ms, questionMs, greeted: false, apps: new Map() })
@@ -180,16 +180,15 @@ const isTimeout = (e) => /: timeout$/u.test(e.message)
 
 function appWaits(kept, service) {
   if (kept.apps.has(service)) return kept.apps.get(service)
-  const app = { late: new Map(), heard: false, gone: null, waiting: new Set(), firstLateAt: Infinity }
-  const silent = setTimeout(() => app.giveUp(), service === "jellyfin" ? JELLYFIN_SILENT_AFTER_MS : SILENT_AFTER_MS)
-  silent.unref?.()
-  app.known = new Promise((done) => { app.settle = () => { clearTimeout(silent); done() } })
+  const app = { late: new Map(), heard: false, gone: null, waiting: new Set(), lateInARow: 0, lateAt: -Infinity }
+  app.known = new Promise((done) => { app.settle = done })
   app.hears = () => { app.heard = true; app.settle() }
   app.giveUp = () => {
     app.gone ??= new ServiceError(`${service}_unreachable`, `${service} did not respond: timeout`)
     app.settle()
     for (const end of app.waiting) end(app.gone)
   }
+  AbortSignal.timeout(service === "jellyfin" ? JELLYFIN_SILENT_AFTER_MS : SILENT_AFTER_MS).addEventListener("abort", () => { if (!app.heard) app.giveUp() })
   kept.apps.set(service, app)
   return app
 }
@@ -218,20 +217,21 @@ async function inPatience(base, path, { wholeList = false, ...opts }) {
   if (before && before.ms >= timeoutMs) throw before.error
   let end
   const ended = new Promise((_, no) => { end = no })
-  const greet = setTimeout(greetAll, GREET_AFTER_MS, kept), began = Date.now()
+  const greet = setTimeout(() => greetAll(kept), GREET_AFTER_MS), began = Date.now()
   app.waiting.add(end)
   try {
     const answer = await Promise.race([reqNow(base, path, { ...opts, timeoutMs }), ended])
     app.hears()
+    app.lateInARow = 0
     return answer
   } catch (e) {
     if (app.gone) throw app.gone
     if (!isTimeout(e)) app.hears()
     else {
       app.late.set(question, { error: e, ms: timeoutMs })
-      // Late over one question is slow; late again, over another asked after that, is as good as silent.
-      if (began >= app.firstLateAt && !before) app.giveUp()
-      app.firstLateAt = Math.min(app.firstLateAt, Date.now())
+      // One or two slow pages is slow. Late three times, each asked after the last, with no answer between, is as good as silent.
+      if (began >= app.lateAt && !before) { app.lateInARow += 1; app.lateAt = Date.now() }
+      if (app.lateInARow === LATE_IN_A_ROW) app.giveUp()
     }
     throw e
   } finally { clearTimeout(greet); app.waiting.delete(end) }
@@ -2890,14 +2890,6 @@ async function trackedAs(a, titled, notes, library) {
 const asRequest = (c) => ({ type: c.kind === "series" ? "tv" : "movie", media: { tmdbId: c.tmdb_id, tvdbId: c.tvdb_id, externalServiceId: c.service_id } })
 
 // Every stage of one title. `request` is Jellyseerr's, or the same shape with no id for a title Sonarr or Radarr has that nobody requested.
-// Jellyseerr takes no second request for a film it still has one for, and for a show it takes them season by season.
-function noLongerThere({ id, kind }, app) {
-  const again = kind === "series" ? "media_request with season_number puts it back, once for each season they want." : !id ? "media_request asks for it again."
-    : "Jellyseerr still has the old request and takes no new one beside it, so somebody who manages Jellyseerr has to remove that one there first. Then media_request asks for it again."
-  const needsHand = kind === "movie" && Boolean(id)
-  return { stuck_stage: "request", stuck_reason: "removed_from_library", likely_fix: null, human_action_required: needsHand, next: needsHand ? null : "media_request",
-           summary: `${app} no longer has it: it was taken out after it was requested, so nothing is looking for it. If they still want it, ${again}` }
-}
 async function statusOf(request, { language = true, byTitle = null } = {}) {
   const kind = request.type === "tv" ? "series" : "movie"
   const media = request.media ?? {}
@@ -2921,22 +2913,19 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   if (media.title) result.request.title = media.title // Sonarr's or Radarr's own name replaces it
 
   const app = kind === "series" ? "Sonarr" : "Radarr"
-  let entity = null, queueRecs = [], history = [], historyUnread = null, removed = false
+  let entity = null, queueRecs = [], history = [], historyUnread = null, refused = false
   const noHistory = (e) => { historyUnread = `${app}'s history couldn't be read (${e.message}).`; return [] }
   // Jellyseerr learns a show's number in Sonarr only at a scan, so one that was taken out and added again has a new number, or none yet.
   const byTvdb = async () => (media.tvdbId ? (await sonarr("/series")).find((show) => show.tvdbId === media.tvdbId) : undefined)
-  // Its number is gone, so either it was added again under a new one, or the app no longer has it.
-  const underNewNumber = async (e) => {
-    if (!/_http_404$/u.test(e.code)) throw e
-    const again = kind === "series" ? await byTvdb() : media.tmdbId ? (await radarr("/movie")).find((m) => m.tmdbId === media.tmdbId) : undefined
-    svcId = result.request[kind === "series" ? "sonarr_id" : "radarr_id"] = again?.id ?? null
-    if (!again) { removed = true; result.request.shelf_state = "not_on_shelf" }
-    return again ?? null
-  }
   try {
     if (kind === "series" && !svcId) svcId = result.request.sonarr_id = (await byTvdb())?.id ?? null
     if (kind === "series" && svcId) {
-      entity = await sonarr(`/series/${svcId}`).catch(underNewNumber)
+      entity = await sonarr(`/series/${svcId}`).catch(async (e) => {
+        const again = /_http_404$/u.test(e.code) && await byTvdb()
+        if (!again) throw e
+        svcId = result.request.sonarr_id = again.id
+        return again
+      })
     }
     if (kind === "series" && entity) {
       ;[queueRecs, history] = await Promise.all([itemQueue(kind, svcId), sonarr("/history/series", { query: { seriesId: svcId } }).catch(noHistory)])
@@ -2948,7 +2937,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
                       size_bytes: entity.statistics?.sizeOnDisk ?? 0,
                       path: entity.path ?? null }
     }
-    if (kind === "movie" && svcId) entity = await radarr(`/movie/${svcId}`).catch(underNewNumber)
+    if (kind === "movie" && svcId) entity = await radarr(`/movie/${svcId}`)
     if (kind === "movie" && entity) {
       ;[queueRecs, history] = await Promise.all([itemQueue(kind, svcId), radarr("/history/movie", { query: { movieId: svcId } }).catch(noHistory)])
       result.request.title = entity.title
@@ -2960,6 +2949,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
     }
   } catch (e) {
     result.chain_error = e.message
+    refused = /_http_404$/u.test(e.code ?? "") // it answered, and doesn't have that number
     if (kind === "series" && !svcId) result.request.shelf_state = "unknown_library_unreadable"
   }
 
@@ -2979,8 +2969,8 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
 
   const chain = await chainHealth(kind)
   result.chain = chain
-  result.diagnosis = result.chain_error ? { stuck_stage: null, stuck_reason: "library_unreadable", likely_fix: null, human_action_required: chain.healthy === false,
-    summary: `${app} couldn't be read (${result.chain_error}), so how far this has come isn't known. It may be here already; ask again when ${app} answers.${chain.healthy === false ? ` Nothing new can download either: ${chain.problems.map((p) => p.message).join(" ")}` : ""}` } : removed ? noLongerThere(result.request, app) : diagnose({ result, chain, entity, kind })
+  result.diagnosis = result.chain_error && !refused ? { stuck_stage: null, stuck_reason: "library_unreadable", likely_fix: null, human_action_required: chain.healthy === false,
+    summary: `${app} couldn't be read (${result.chain_error}), so how far this has come isn't known. It may be here already; ask again when ${app} answers.${chain.healthy === false ? ` Nothing new can download either: ${chain.problems.map((p) => p.message).join(" ")}` : ""}` } : diagnose({ result, chain, entity, kind })
   const titleMatches = byTitle?.().catch(() => [])
   if (language && result.file?.on_shelf) {
     const starts = await startsIn(kind, entity)
@@ -3249,10 +3239,6 @@ export async function mediaDiagnoseAndFix(a) {
 
 async function fixTitle(a, before, startedAt, patiently) {
   const unread = before.notes ? { notes: before.notes } : {} // the part of the library that didn't answer
-  if (before.diagnosis?.stuck_reason === "removed_from_library" && a.action !== "report_only") {
-    const { summary, next, human_action_required } = before.diagnosis
-    return { action: null, result: "removed_from_library", before, after: null, message: `Nothing was changed. ${summary}`, next, human_action_required, human_action_reason: human_action_required ? summary : null }
-  }
   if (a.action === undefined && before.request.kind === "series" && before.diagnosis?.stuck_reason === null &&
       before.file?.on_shelf && before.file.episodes_on_disk >= before.file.episodes_total) {
     return { action: null, result: "already_on_shelf", before, after: null, human_action_required: false, human_action_reason: null }
@@ -3288,7 +3274,10 @@ async function fixTitle(a, before, startedAt, patiently) {
              before: { diagnosis: before.diagnosis }, ...unread, human_action_required: false, human_action_reason: null }
   }
 
-  const early = await patiently(() => notOutYet(kind, svcId))
+  let silent = null
+  const early = await patiently(() => notOutYet(kind, svcId, (e) => { silent = e; return null }))
+  if (silent) return { action, dry_run: false, result: "library_unreadable", before, after: null, next: null, human_action_required: false, human_action_reason: null,
+                       message: `Nothing was changed. Radarr couldn't say whether this film is out yet (${silent.message}), and a search before then only finds fakes and cinema recordings. Try again when Radarr answers.` }
   const tooBig = action === "rescan" && kind === "movie" && !early ? await filmOverLimit(svcId) : null
   if (tooBig) return { action, dry_run: false, result: "only_over_size_limit", only_over_size_limit: tooBig, before: { diagnosis: before.diagnosis }, ...unread, human_action_required: false, human_action_reason: null }
   let commanded = null
@@ -3652,7 +3641,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   const nothing = !status && !matches.length, silent = nothing && (unheard() || asked.diagnosis?.stuck_reason === "lookup_unreadable")
   return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
            diagnosis: status?.diagnosis ?? (couldNotCheck ? null : asked.diagnosis ?? null), human_action_required: false,
-           next: couldNotCheck ? null : status?.diagnosis?.stuck_reason === "removed_from_library" ? status.diagnosis.next : status?.request.id ? "media_diagnose_and_fix" : !nothing ? "media_search_now" : silent ? null : "media_request" }
+           next: couldNotCheck ? null : status?.request.id ? "media_diagnose_and_fix" : !nothing ? "media_search_now" : silent ? null : "media_request" }
 
   // Jellyseerr knows a title's other names and what was requested, so without it nobody can say to request one.
   function unheard() {
@@ -4421,9 +4410,9 @@ export async function mediaQueue(a) {
 
 // Radarr treats a search started over its API as a person's own and skips Minimum Availability for it. For a film still
 // only in cinemas every match is a fake or a cinema recording, so each search here asks first (2026-12-22: Harbour: Midnight).
-async function notOutYet(kind, serviceId) {
+async function notOutYet(kind, serviceId, unreadable = () => null) { // unreadable: carry on as if it is out
   if (kind !== "movie") return null
-  const m = await radarr(`/movie/${serviceId}`).catch(() => null) // unreadable: carry on as if it is out
+  const m = await radarr(`/movie/${serviceId}`).catch(unreadable)
   if (m?.isAvailable !== false) return null
   const day = (d) => (typeof d === "string" ? d.slice(0, 10) : null)
   const digital = day(m.digitalRelease)

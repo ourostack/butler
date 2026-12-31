@@ -60,7 +60,7 @@ describe("media MCP: playing what is on the shelf", () => {
       if (at === "/episode") return json(episodes)
       if (at === "/series") return json(shows)
       if (at === "/movie") return json(films)
-      if (at.startsWith("/series/")) return json(shows.find((s) => at === `/series/${s.id}`))
+      if (at.startsWith("/series/") && at !== "/series/lookup") return json(shows.find((s) => at === `/series/${s.id}`))
       if (at.startsWith("/movie/") && at !== "/movie/lookup") return json(films.find((f) => at === `/movie/${f.id}`))
       return json([])
     })
