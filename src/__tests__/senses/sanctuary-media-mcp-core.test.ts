@@ -1725,6 +1725,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       let state = 2
       const base = globalThis.fetch
       vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+        if ((init.method ?? "GET") !== "GET") throw new Error(`Unexpected write: ${init.method} ${url}`)
         const media = { status: 5, tmdbId: 8201, externalServiceId: 812 }
         const request = { id: 9, status: state, type: "movie", media }
         if (url.startsWith("http://seerr") && url.includes("/movie/8201")) return json({ title: film.title, mediaInfo: { ...media, requests: [request] } })
