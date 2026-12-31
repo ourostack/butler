@@ -198,7 +198,7 @@ export async function startTelegramBridge(options: {
     const sending = texts.get(key) ?? forward("sendMessage", body)
     texts.set(key, sending)
     const answer = await sending
-    if (response.destroyed) setTimeout(() => texts.delete(key), RETRY_FINDS_ANSWER_MS).unref()
+    if (response.destroyed) setTimeout(texts.delete.bind(texts, key), RETRY_FINDS_ANSWER_MS).unref()
     else texts.delete(key)
     return answer
   }
