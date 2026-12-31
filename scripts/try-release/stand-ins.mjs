@@ -43,7 +43,8 @@ let edits = 0
 function replay(body) {
   if (lastTold(body).includes("still holding something from an earlier")) return null
   const from = (body.messages ?? []).findLastIndex((m) => m.role === "user" && /Do the long job/.test(JSON.stringify(m.content)))
-  if (from < 0) return null
+  const asked = JSON.stringify((body.messages ?? []).filter((m) => m.role === "user"))
+  if (from < 0 || asked.lastIndexOf("Are you there") > asked.lastIndexOf("Do the long job")) return null
   const list = body.tools ?? [], names = new Set(list.map((t) => t.name)); if (!names.has("settle")) return null
   const since = body.messages.slice(from), blocks = since.flatMap((m) => Array.isArray(m.content) ? m.content : [])
   const uses = blocks.filter((b) => b.type === "tool_use"), did = (n) => uses.filter((b) => b.name === n)
