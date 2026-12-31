@@ -25,7 +25,7 @@ import { readFailureReport, listFailureReports } from "@harness/heart/failure-re
 import { rememberSweep } from "../../repertoire/house-sweep"
 import { createHouse } from "../../v2/house"
 import type { McpCall, McpTurn } from "../../v2/mcp-stdio"
-import { createHouseTools, installState, startToolsServer } from "../../v2/tools-server"
+import { createHouseTools, startToolsServer } from "../../v2/tools-server"
 import { useButlerProduct } from "../test-helpers/butler-product"
 import { machineConfig, makeBundle, OWNER_CHAT, startFakeUnraid, writeOwner, type FakeUnraid } from "../test-helpers/v2-house"
 
@@ -92,9 +92,7 @@ describe("his tools on v2", () => {
   })
 
   it("say which release and engine run, also without the vault", async () => {
-    expect((await read("sanctuary_get_install_state")).data).toMatchObject({ runtimePackageVersion: expect.any(String) as string, engine: expect.stringContaining("Ouroboros v2") as string })
-    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ ouroEngine: "v2-2.0.7" }))
-    expect(JSON.parse(installState(root))).toMatchObject({ data: { engine: "Ouroboros v2-2.0.7" } })
+    expect((await read("sanctuary_get_install_state")).data).toMatchObject({ runtimePackageVersion: expect.any(String) as string, engine: expect.stringMatching(/^Ouroboros v2-\d/u) as string })
   })
 
   it("recover by themselves once the vault can be read, and read it again after a key was refused", async () => {

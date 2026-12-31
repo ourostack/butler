@@ -51,13 +51,13 @@ const V1_WORDS: [string, string][] = [
 ]
 
 /** What runs. v1's answer compares his bundle with the release, and on v2 the move has changed it on purpose. */
-export function installState(packageRoot = butlerPackageRoot()): string {
-  const { ouroEngine } = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8")) as { ouroEngine?: string }
+function installState(): string {
+  const { ouroEngine } = JSON.parse(fs.readFileSync(path.join(butlerPackageRoot(), "package.json"), "utf8")) as { ouroEngine: string }
   return JSON.stringify({
     ok: true,
     data: {
       runtimePackageVersion: butlerPackageVersion(),
-      engine: ouroEngine ? `Ouroboros ${ouroEngine}` : "Ouroboros v2; this release doesn't say which version",
+      engine: `Ouroboros ${ouroEngine}`,
       note: "The release brings the engine and these tools together. On this engine your bundle's files are your own, so there is no copy in the release to compare them with. house_sweep says under `butler` whether a newer release is out.",
     },
   })
