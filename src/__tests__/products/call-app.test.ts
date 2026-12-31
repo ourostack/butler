@@ -242,6 +242,7 @@ describe("calling a connected app", () => {
         ["section=rss&keyword=Docs&keyword=uri&value=https://a.example/r&keyword=enable&value=1&create=1", "sent once, and each field goes as &<field>=<new>. To make a feed with its filter"],
         ["section=rss&keyword=NAME%3DDocs&uri=https://a.example/r&create=1", "keyword is only the entry's name"],
         ["section=categories&keyword=name%3Dtv&priority=1&create=1", "keyword is only the entry's name"],
+        ["section=servers&keyword=Docs&host=feeds.example.invalid", "add &create=1. These are news servers; an RSS feed is in section=rss."],
         ["section=rss&keyword=Docs&uri=https://a.example/r", "a new one, add &create=1. To make a feed with its filter"],
         ["section=servers&keyword=news.example&name=Backup%20News", "displayname is the name it is shown by"],
         ["section=rss&keyword=Feed&filter_action=delete&index=1&enabled=0", "would remove the filter"],

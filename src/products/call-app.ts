@@ -209,7 +209,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const found = entries.find((entry) => entry.name === wanted) ?? (shown.length === 1 ? shown[0] : undefined)
   if (!found && !(create && mode === "set_config")) {
     const there = entries.map((entry) => `${entry.name}${entry.displayname && entry.displayname !== entry.name ? ` (shown as "${entry.displayname}")` : ""}`)
-    return refuse(`There is no "${keyword}" in ${section}. It has: ${there.join(", ") || "nothing"}.${mode === "set_config" ? ` Only if they asked for a new one, add &create=1.${section === "rss" ? ` ${ONE_CALL} ${FILTERS}` : ""}` : ""}`)
+    return refuse(`There is no "${keyword}" in ${section}. It has: ${there.join(", ") || "nothing"}.${mode === "set_config" ? ` Only if they asked for a new one, add &create=1.${section === "rss" ? ` ${ONE_CALL} ${FILTERS}` : section === "servers" ? " These are news servers; an RSS feed is in section=rss." : ""}` : ""}`)
   }
   if (mode === "get_config") return shows(found)
   if (found && create && section === "rss") return refuse(`There is a feed "${wanted}" already. Give the new one another name, or leave out create to change that one.`)
