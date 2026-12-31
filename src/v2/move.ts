@@ -6,7 +6,7 @@ import { writeSanctuaryGitExclude } from "../heart/daemon/sanctuary-bundle-migra
 import { historyFor, saidOnV1, saidOnV2, together, writeChatNotes, writeHistory, type Said } from "./move-chat"
 import { filesIn, isObject, listOf, objectOf, oneLine, placesOf, readJson, readOwnJson, textOf, writeJson, writeText, type Json, type MoveHome, type MovePlaces } from "./move-home"
 import { a2aAddress, introduceTo, keepA2AKey, listPeers, readPeople, talksToAgents, withdraw, type NotCarried } from "./move-people"
-import { carryWaits, restHealthHabit, returnWaits, writeTask, type Wait } from "./move-waits"
+import { carryWaits, restoreHealthHabit, returnWaits, withHealthHabitCancelled, writeTask, type Wait } from "./move-waits"
 
 // Moves an existing Butler's home to the v2 engine and back. Nothing else may be running on that home: both are called while
 // his container is stopped, or first thing in a new one. Each may be run again, also after one that was cut off anywhere: the
@@ -150,7 +150,7 @@ function importArc(places: MovePlaces, deps: MoveDeps): NotCarried[] {
   for (const entry of fs.readdirSync(arc, { recursive: true, withFileTypes: true })) if (entry.name === ".mutation") fs.rmSync(path.join(entry.parentPath, entry.name), { recursive: true, force: true })
   // The starter bundle's word about the folder. v2 would report it as a record it can't read.
   fs.rmSync(path.join(arc, "README.md"), { force: true })
-  const said = objectOf(objectOf(JSON.parse(mustRun(deps, "ouro-v2", ["migrate-arc", "--bundle", places.bundle, "--json"]))).data)
+  const said = objectOf(objectOf(JSON.parse(withHealthHabitCancelled(places, () => mustRun(deps, "ouro-v2", ["migrate-arc", "--bundle", places.bundle, "--json"])))).data)
   return (Array.isArray(said.quarantined) ? said.quarantined : []).map((file) => ({ what: String(file), why: "v2 can't read it; a copy is in state/quarantine" }))
 }
 
@@ -213,7 +213,6 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   step("chat", null)
   fs.mkdirSync(path.join(places.bundle, "arc"), { recursive: true })
   const { waits, notCarried, often } = carryWaits(places, people, now)
-  restHealthHabit(places)
   const left = [...unread, ...peers.notCarried, ...notCarried]
   // Only when something needs him: it costs one turn.
   if (left.length > 0 || often.length > 0) writeTask(places, "after-the-move", "You moved to a new engine", "You run on a new engine now. Read `desk/_record/notes/moved-to-the-new-engine.md`: it says what came with you, what didn't, and what looks too often. Settle what you can by yourself. Tell your owner only what needs them, in one short message, or `rest`.", now, now)
@@ -311,7 +310,8 @@ export async function backToV1(where: MoveHome, deps: MoveDeps): Promise<MoveRec
   save({ state: "to-v1", at: since })
   step("record", undefined)
   step("keep", keepFromV2(places, since, now.toISOString()))
-  step("waits", returnWaits(places, now))
+  returnWaits(places, now)
+  step("waits", restoreHealthHabit(places))
   const { people } = readPeople(places.bundle)
   step("people", withdraw(people))
   const before = fs.existsSync(path.join(places.before, "agent.json")) ? readJson(path.join(places.before, "agent.json")) : null

@@ -478,7 +478,7 @@ echo "$staged, then $IMAGE"`], { encoding: "utf8" })
   ])("moves him to a release from before the v2 engine with %s", (_label, packageJson, count) => {
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), "butler-leave-v2-"))
     const tool = fs.readFileSync(path.join(ROOT, "deploy/unraid/sanctuary-butler-upgrade.mjs"), "utf8")
-    fs.writeFileSync(path.join(stage, "new"), tool.replaceAll("putBundleBackOnV1", "unknown"))
+    fs.writeFileSync(path.join(stage, "new"), tool.replaceAll("putBundleBackOnV1", "beforeTheV2Engine"))
     fs.writeFileSync(path.join(stage, "running"), tool)
     const start = source.indexOf('  stage_from_image "${UPGRADE_FILES[@]}"\n')
     const result = spawnSync("bash", ["-c", `set -euo pipefail
@@ -486,7 +486,7 @@ IMAGE=new CONTAINER=c STAGE="${stage}" AUTHORITY="${stage}"
 docker() { if test "$1" = run; then echo '${packageJson}'; else echo running; fi; }
 stage_from_image() { cp "$STAGE/$IMAGE" "$STAGE/sanctuary-butler-upgrade.mjs"; }
 ${between("UPGRADE_FILES=(", "UPGRADE=(node")}${source.slice(start, source.indexOf("  # The live checks", start))}
-grep -c unknown "$STAGE/sanctuary-butler-upgrade.mjs" | sed 's/[1-9][0-9]*/1/'`], { encoding: "utf8" })
+grep -c beforeTheV2Engine "$STAGE/sanctuary-butler-upgrade.mjs" | sed 's/[1-9][0-9]*/1/'`], { encoding: "utf8" })
     fs.rmSync(stage, { recursive: true, force: true })
     expect(result.stdout.trim(), result.stderr).toBe(count)
   })

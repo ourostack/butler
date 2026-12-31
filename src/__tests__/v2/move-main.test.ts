@@ -15,7 +15,7 @@ let failed: string
 const run = (...argv: string[]) => { said = ""; failed = ""; return runMove(argv, (text) => { said += text }, (text) => { failed += text }, depsFor(path.join(home, "AgentBundles/butler.ouro"))) }
 beforeEach(() => {
   home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "butler-move-main-")))
-  vi.spyOn(os, "homedir").mockReturnValue(home)
+  vi.stubEnv("HOME", home)
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); refresh.mockReset(); fs.rmSync(home, { recursive: true, force: true }) })
 

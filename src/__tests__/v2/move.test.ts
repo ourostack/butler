@@ -80,6 +80,7 @@ describe("the move to v2", () => {
     expect(history[1].content).toEqual([{ type: "text", text: "It is, in the made-up folder." }])
     expect(history[2].content[0].text).toBe("The made-up disk is well.")
     expect(json(`state/session-ids/${sessionFileStem(`telegram:${OWNER}`)}.json`)).toEqual({ session_id: `telegram:${OWNER}` })
+    expect(fs.statSync(path.join(bundle, "desk/_record/notes/telegram-history/2026-12-28-owner-1.md")).mtime.toISOString()).toBe("2026-12-28T08:00:00.000Z")
     expect(read("desk/_record/notes/telegram-history/2026-12-28-owner-1.md")).toContain("08:00 Me: Hello, I have just moved in.")
     expect(read("desk/_record/notes/telegram-history/2026-12-29-owner-1.md")).toContain("08:00 Robin: Is the made-up film in?")
     // Somebody he only ever wrote to has no chat to go on in, and what he wrote is still found.
@@ -152,10 +153,23 @@ describe("the move to v2", () => {
     expect(read("habits/own-watch.md")).toContain("tell your owner when you next can")
   })
 
-  it("keeps v2 from running the house check, and leaves its file as the release installed it", async () => {
+  it("has v2 take the house check in as ended, and leaves its file as the release installed it", async () => {
+    const packaged = fs.readFileSync(path.join(PACKAGE, "habits/sanctuary-health.md"), "utf8")
+    let imported = ""
+    const stopped = depsFor(bundle, { run: (command, args) => {
+      if (command === "ouro-v2") { imported = read("habits/sanctuary-health.md"); throw new Error("stopped") }
+      return depsFor(bundle).run(command, args)
+    } })
+    await expect(toV2(where, stopped)).rejects.toThrow("stopped")
+    expect(imported).toMatch(/^---\nstatus: cancelled\ntitle: /u)
+    expect(imported).not.toContain("status: active")
+    expect(read("habits/sanctuary-health.md")).toBe(packaged)
+    // Killed, it could put nothing back itself.
+    put(bundle, "habits/sanctuary-health.md", imported)
+    await backToV1(where, depsFor(bundle))
+    expect(read("habits/sanctuary-health.md")).toBe(packaged)
     await toV2(where, depsFor(bundle))
-    expect(json("arc/habits/sanctuary-health.json")).toMatchObject({ id: "sanctuary-health", status: "cancelled" })
-    expect(read("habits/sanctuary-health.md")).toBe(fs.readFileSync(path.join(PACKAGE, "habits/sanctuary-health.md"), "utf8"))
+    expect(read("habits/sanctuary-health.md")).toBe(packaged)
   })
 
   it("puts his A2A key where v2 finds it with no keychain, closed to others, and never says it", async () => {

@@ -1574,7 +1574,7 @@ describe("the bundle's git exclude", () => {
 
   it("lists the backup's excludes, MCP credentials, every package-managed file and the release's bookkeeping", () => {
     const KEY_FILES = ["**/deploy_key*", "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*"]
-    expect(SANCTUARY_GIT_EXCLUDES).toEqual([...BACKUP_LIST.slice(0, 5), ...KEY_FILES, ...BACKUP_LIST.slice(5), "mcp/*credentials*", ...SANCTUARY_PACKAGE_MANAGED_FILES, ...SANCTUARY_RETIRED_FILES, "bundle-meta.json", ".sanctuary-package-managed-rollback.json*", ".psyche-seed.*", "psyche/.release-marker*", "*.tmp", "*.tmp-*", "*.tmp.*", "*.lock", "*.lock.reclaim", "*.turn.lock-*", ".locks/"])
+    expect(SANCTUARY_GIT_EXCLUDES).toEqual([...BACKUP_LIST.slice(0, 5), ...KEY_FILES, ...BACKUP_LIST.slice(5), "mcp/*credentials*", ...SANCTUARY_PACKAGE_MANAGED_FILES, ...SANCTUARY_RETIRED_FILES, "bundle-meta.json", ".sanctuary-package-managed-rollback.json*", ".psyche-seed.*", "psyche/.release-marker*", "desk/_record/notes/telegram-history/", "*.tmp", "*.tmp-*", "*.tmp.*", "*.lock", "*.lock.reclaim", "*.turn.lock-*", ".locks/"])
     expect(sanctuaryGitExcludeText()).toBe(`${SANCTUARY_GIT_EXCLUDES.join("\n")}\n`)
   })
 

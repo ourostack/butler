@@ -59,8 +59,6 @@ export const SANCTUARY_GIT_EXCLUDES: readonly string[] = [
   "books/fonts/",
   "mcp/*.pre-*",
   "books/hey/",
-  // His Telegram chats as notes, which the move to the v2 engine writes for his search. Chats stay on the server, as in state/.
-  "desk/_record/notes/telegram-history/",
   "**/__pycache__/",
   "mcp/*credentials*",
   ...SANCTUARY_PACKAGE_MANAGED_FILES,
@@ -70,6 +68,8 @@ export const SANCTUARY_GIT_EXCLUDES: readonly string[] = [
   `${PSYCHE_SEED_STAGE_PREFIX}*`,
   // The upgrade's release marker and its staged copy, planted in psyche/ for the length of a gated ship.
   "psyche/.release-marker*",
+  // His Telegram chats as notes, which the move to the v2 engine writes for his search. Chats stay on the server, as in state/.
+  "desk/_record/notes/telegram-history/",
   // Transient files the runtime and the replay gate write inside the bundle: atomic-write temps and lock files.
   "*.tmp",
   "*.tmp-*",

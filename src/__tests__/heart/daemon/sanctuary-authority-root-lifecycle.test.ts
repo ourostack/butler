@@ -1819,6 +1819,7 @@ describe("in-place authority upgrade", () => {
     it("puts his files back with the v2 image before the release he came from starts, once he is stopped", async () => {
       const f = await watched([digest("next-image")])
       butlerImages.add(digest("next-image"))
+      f.renameReady()
       try {
         await f.lifecycle.upgrade({ ...next, holdCommit: true })
         f.isOnV2()

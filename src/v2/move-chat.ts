@@ -99,7 +99,10 @@ export function writeHistory(bundle: string, chat: string, history: Json[]): voi
 export function writeChatNotes(places: MovePlaces, { record, name }: Person, said: Said[]): void {
   const days = Map.groupBy(said, ({ at }) => at.slice(0, 10))
   for (const [day, lines] of days) {
-    writeText(path.join(places.chatNotes, `${day}-${textOf(record.id).replace(/[^A-Za-z0-9_-]/gu, "_")}.md`),
-      `# Telegram with ${name}, ${day} (times are UTC)\n\n${lines.map(({ at, from, words }) => `${at.slice(11, 16)} ${from === "them" ? name : "Me"}: ${words}`).join("\n\n")}\n`)
+    const file = path.join(places.chatNotes, `${day}-${textOf(record.id).replace(/[^A-Za-z0-9_-]/gu, "_")}.md`)
+    writeText(file, `# Telegram with ${name}, ${day} (times are UTC)\n\n${lines.map(({ at, from, words }) => `${at.slice(11, 16)} ${from === "them" ? name : "Me"}: ${words}`).join("\n\n")}\n`)
+    // His search dates what it finds by this.
+    const last = new Date(lines.at(-1)!.at)
+    fs.utimesSync(file, last, last)
   }
 }

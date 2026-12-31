@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { openDatabase } from "@ouro.bot/cli/heart/sqlite"
+import { SANCTUARY_PACKAGE_MANAGED_FILES } from "../../heart/daemon/sanctuary-bundle-migration"
 import type { MoveDeps, Ran } from "../../v2/move"
 
 const PACKAGED = path.resolve(__dirname, "../../../deploy/unraid/sanctuary.ouro")
@@ -39,6 +40,8 @@ export const waiting = (fields: Record<string, string>, body = "Look at the made
 export function makeHome(home: string): string {
   const bundle = path.join(home, "AgentBundles", `${AGENT}.ouro`)
   fs.cpSync(PACKAGED, bundle, { recursive: true })
+  // A release installs its files closed to others, and v1 checks that.
+  for (const file of [...SANCTUARY_PACKAGE_MANAGED_FILES, "bundle-meta.json"]) fs.chmodSync(path.join(bundle, file), 0o600)
   const settings = JSON.parse(fs.readFileSync(path.join(bundle, "agent.json"), "utf8"))
   put(bundle, "agent.json", { ...settings, senses: { ...settings.senses, a2a: { enabled: true } }, vault: { email: "butler@butler.invalid", serverUrl: "http://127.0.0.1:8743" }, mcpServers: { media: { command: "node", args: ["media.mjs"] } } })
   put(bundle, "psyche/TACIT.md", "The household likes short answers.\n")

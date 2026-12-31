@@ -7,7 +7,7 @@ import { isOwner, type NotCarried, type Person } from "./move-people"
 /** The daily house care, which each release brings and which never ends. */
 const HOUSE_CARE = "house-care-sweep"
 /** The house check, which v1 runs every 15 minutes with no model. On v2 a habit is always a model turn, and the house runner makes this check. */
-const HEALTH = "sanctuary-health"
+const HEALTH_FILE = "habits/sanctuary-health.md"
 const MOVED_FROM = "moved_from"
 
 export interface Wait { name: string; as: "habit" | "task"; id: string }
@@ -138,13 +138,21 @@ export function carryWaits(places: MovePlaces, people: Person[], now: Date): Wai
 
 /**
  * Keeps v2 from running the house check as a model turn, and leaves its file as each release installs it, for v1. v2 never takes a
- * habit up again that its store has as cancelled, whatever the file says (`sync_habits` in engine/crates/ouro-arc/src/habits.rs).
+ * habit up again that its store has as cancelled, whatever the file says later (`sync_habits` in engine/crates/ouro-arc/src/habits.rs),
+ * and the import is what puts the habit in the store. So the file says cancelled just while `importing` runs. The text to put back
+ * comes from the backup, so a stop in between loses nothing.
  */
-export function restHealthHabit(places: MovePlaces): void {
-  if (!fs.existsSync(path.join(places.bundle, "habits", `${HEALTH}.md`))) return
-  writeJson(path.join(places.bundle, "arc", "habits", `${HEALTH}.json`), {
-    id: HEALTH, file: `${HEALTH}.md`, source: `habits/${HEALTH}.md`, title: "House check (made without a model by the house runner)", cadence: null, lastRun: null, status: "cancelled", frontmatter: { status: "cancelled" }, body: "",
-  })
+export function withHealthHabitCancelled<T>(places: MovePlaces, importing: () => T): T {
+  const file = path.join(places.bundle, HEALTH_FILE)
+  if (!fs.existsSync(file)) return importing()
+  const text = fs.readFileSync(path.join(places.before, HEALTH_FILE), "utf8")
+  writeText(file, text.replace(/^status:.*\n/mu, "").replace(/^---\n/u, "---\nstatus: cancelled\n"))
+  try { return importing() } finally { writeText(file, text) }
+}
+/** For a move that was stopped while the import ran. */
+export function restoreHealthHabit(places: MovePlaces): void {
+  const saved = path.join(places.before, HEALTH_FILE)
+  if (fs.existsSync(saved)) writeText(path.join(places.bundle, HEALTH_FILE), fs.readFileSync(saved, "utf8"))
 }
 
 /** Takes the habits the move made away again. One he ended on v2 ends on v1 too: its wait is filed as done. */
