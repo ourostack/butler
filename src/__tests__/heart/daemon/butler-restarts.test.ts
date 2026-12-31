@@ -144,6 +144,11 @@ describe("what the Butler can read about his restarts", () => {
     expect(lines[5]).toContain("the start before it was on 1.0.0")
   })
 
+  it("writes nothing about edits while there are none", () => {
+    noteEditedFiles([], T)
+    expect(fs.existsSync(path.join(home, ".ouro-cli", "butler-edited-files.json"))).toBe(false)
+  })
+
   it("names the release's files that differ now, and what comes of it", () => {
     expect(describeButlerRestarts([mcp], true).join("\n")).toContain("- release files that differ from the release's copy now: mcp/media-mcp.mjs (changed); you run with them as they are, so a broken one stays broken, until your next start or update")
     expect(describeButlerRestarts([{ ...mcp, was: "missing" }], false).join("\n")).toContain("mcp/media-mcp.mjs (missing); the health check fails over this, so the server restarts you")
