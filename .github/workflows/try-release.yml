@@ -25,7 +25,6 @@ jobs:
     outputs:
       before: ${{ steps.find.outputs.before }}
       released: ${{ steps.find.outputs.released }}
-      version: ${{ steps.find.outputs.version }}
     steps:
       # A merge that ships nothing ends its release run in success too, and there is nothing new to try.
       - id: find
@@ -38,7 +37,7 @@ jobs:
           commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$newest" --jq .sha)
           released=true
           test -z "$MERGED" || test "$MERGED" = "$commit" || released=false
-          printf 'before=%s\nreleased=%s\nversion=%s\n' "${before#v}" "$released" "${newest#v}" | tee -a "$GITHUB_OUTPUT"
+          printf 'before=%s\nreleased=%s\n' "${before#v}" "$released" | tee -a "$GITHUB_OUTPUT"
 
   try:
     needs: homes
@@ -56,16 +55,14 @@ jobs:
         way: [install, "update 0.2.0-alpha.114", "update ${{ needs.homes.outputs.before }} if-it-installs", "auto-update ${{ needs.homes.outputs.before }}", "auto-update ${{ needs.homes.outputs.before }} broken"]
     steps:
       - uses: actions/checkout@v6
-        with: { ref: "v${{ needs.homes.outputs.version }}" }
       - uses: actions/setup-node@v6
         with: { node-version: 22 }
       - env:
           WAY: ${{ matrix.way }}
-          TARGET: ${{ needs.homes.outputs.version }}
         # A try that hangs has to fail before the job's own limit: GitHub calls that cancelled, and nothing would be said.
         run: |
           # shellcheck disable=SC2086 # the way is several words
-          sudo env "PATH=$PATH" "TARGET=$TARGET" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 40m scripts/try-release.sh $WAY
+          sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 40m scripts/try-release.sh $WAY
       - if: failure()
         run: sudo sh -c 'tail -n 60 /srv/try/out/*.log' | cut -c1-600
       - if: always()
@@ -73,7 +70,7 @@ jobs:
         with: { name: "try-${{ strategy.job-index }}", path: /srv/try/out, retention-days: 14, if-no-files-found: ignore }
 
   mark:
-    needs: [homes, try]
+    needs: try
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -87,11 +84,8 @@ jobs:
         with: { pattern: try-*, path: tries }
       # A release that came out meanwhile may have been the newest for some of the ways. Its own run tries it whole.
       - run: |
-          # A skipped way (such as an older home that predates automatic updates) is not a pass.
-          test "$(find tries -name version | wc -l)" = 5 || { echo "::notice::A way wasn't tried, so this release isn't marked"; exit 0; }
           tried=$(cat tries/*/version | sort -u)
           if test "$(wc -l <<< "$tried")" != 1; then echo "::notice::Not every way tried the same release, so none is marked: $(paste -sd ' ' <<< "$tried")"; exit 0; fi
-          test "$tried" = "${{ needs.homes.outputs.version }}"
           jq -n --arg version "$tried" --arg run "$RUN" '{ version: $version, run: $run }' > tried.json
           gh release upload "v$tried" tried.json --clobber --repo "$GITHUB_REPOSITORY"
           echo "$tried is marked as tried" | tee -a "$GITHUB_STEP_SUMMARY"

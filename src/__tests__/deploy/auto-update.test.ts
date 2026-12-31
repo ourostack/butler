@@ -186,11 +186,13 @@ describe("what it works from", () => {
   })
 
   it("waits for ten quiet minutes and for his turns to end", () => {
-    const now = 100 * HOUR
-    expect(badMoment({ now, telegram: now - 599_999, turns: () => 0 })).toBe("somebody wrote to him in the last ten minutes")
-    expect(badMoment({ now, telegram: now - 600_000, turns: () => 1 })).toBe("he is in the middle of something")
-    expect(badMoment({ now, telegram: null, turns: () => 0 })).toBeNull()
-    expect(badMoment({ now, telegram: null, turns: () => null })).toBe("his turns could not be read")
+    const now = 100 * HOUR, healthy = true
+    expect(badMoment({ now, healthy, telegram: now - 599_999, turns: () => 0 })).toBe("somebody wrote to him in the last ten minutes")
+    expect(badMoment({ now, healthy, telegram: now - 600_000, turns: () => 1 })).toBe("he is in the middle of something")
+    expect(badMoment({ now, healthy, telegram: null, turns: () => 0 })).toBeNull()
+    // Not being able to tell is a reason to wait, except when he is down: the next release may be what mends him.
+    expect(badMoment({ now, healthy, telegram: null, turns: () => null })).toBe("he can't say whether he is in the middle of something")
+    expect(badMoment({ now, healthy: false, telegram: null, turns: () => null })).toBeNull()
   })
 
   it("reads his turns from the v2 engine only where that is what runs him", () => {

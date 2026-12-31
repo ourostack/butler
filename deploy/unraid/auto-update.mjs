@@ -173,13 +173,13 @@ function chatsOnV1() {
 }
 /**
  * Why this is a bad moment for him, or null. The root service writes its Telegram file when a message comes in, and when he
- * has dealt with one, so its time says when somebody last wrote. When his turns can't be read, he isn't well enough to be
- * interrupted, and the root service still lets an answer finish before it stops him.
+ * has dealt with one, so its time says when somebody last wrote. A Butler who isn't well can't say what he is doing, and
+ * waiting for him to say it would keep the release that mends him away.
  */
-export function badMoment({ now, telegram, turns }) {
+export function badMoment({ now, telegram, healthy, turns }) {
   if (telegram !== null && now - telegram < QUIET) return "somebody wrote to him in the last ten minutes"
-  const running = turns()
-  return running === null ? "his turns could not be read" : running > 0 ? "he is in the middle of something" : null
+  const running = healthy ? turns() : 0
+  return running === null ? "he can't say whether he is in the middle of something" : running > 0 ? "he is in the middle of something" : null
 }
 
 /** From what the installer printed: the lines that say why it stopped. */
@@ -230,8 +230,8 @@ export function realHost({ releases = process.env.OURO_BUTLER_RELEASES ?? RELEAS
     busy() {
       const file = join(JSON.parse(readFileSync(`${ROOT}/active.json`, "utf8")).agentRoot, "authority", "telegram-state.json")
       // The image may carry both engines, but only one runs him. A broken v2 status must not fall back to v1's empty chats.
-      const entrypoint = JSON.parse(inspect(CONTAINER, "{{json .Config.Entrypoint}}"))
-      return badMoment({ now: Date.now(), telegram: existsSync(file) ? statSync(file).mtimeMs : null,
+      const entrypoint = JSON.parse(inspect(CONTAINER, "{{json .Config.Entrypoint}}") ?? "[]")
+      return badMoment({ now: Date.now(), healthy: live()?.healthy, telegram: existsSync(file) ? statSync(file).mtimeMs : null,
         turns: () => entrypoint.some((arg) => /\/v2\//u.test(arg)) ? turnsOnV2() : chatsOnV1() })
     },
     async download(version) {

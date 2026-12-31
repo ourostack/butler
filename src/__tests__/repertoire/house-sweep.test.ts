@@ -1132,10 +1132,11 @@ describe("a newer Butler", () => {
     it("tells once that an update failed, however many fail after it", async () => {
       const failed = [{ version: "0.2.0-alpha.101", why: "he didn't start." }]
       const first = await updates({ behind: since(7), failed })
-      expect(own(first)).toMatchObject({ next: "owner", alreadyReported: false, summary: "I tried to update myself to 0.2.0-alpha.101, but it didn't work, so I'm still on 0.2.0-alpha.99", why: expect.stringContaining("What went wrong: he didn't start.") })
+      expect(own(first)).toMatchObject({ next: "owner", alreadyReported: false, summary: "I tried to update myself to 0.2.0-alpha.101, but it didn't work, so I'm still on 0.2.0-alpha.99", why: expect.stringContaining("The server put me back as I was.") })
       writeLedger(root, { "butler:own-update": { fingerprint: own(first)!.fingerprint, reportedAt: iso(0) } })
       expect(own(await updates({ behind: since(7), failed: [...failed, { version: "0.2.0-alpha.102", why: "again." }] }))).toMatchObject({ alreadyReported: true })
-      expect(own(await updates({ behind: since(72), failed }))).toMatchObject({ alreadyReported: false, severity: "warn", summary: expect.stringContaining("none of my automatic updates has worked since"), why: expect.stringContaining("The last look said: Waiting.") })
+      expect(own(await updates({ behind: since(72), failed }))).toMatchObject({ alreadyReported: false, severity: "warn", summary: expect.stringContaining("none of my automatic updates has worked since"), why: expect.stringContaining("Tried and put back: 0.2.0-alpha.101.") })
+      expect(own(await updates({ behind: since(72) }))!.why).toContain("The last look said: Waiting.")
     })
     it("doesn't repeat what the server had to say while he was down, and is quiet while all is well", async () => {
       expect(own(await updates({ behind: since(7), failed: [{ version: "0.2.0-alpha.101", why: "x", told: true }] }))).toBeUndefined()

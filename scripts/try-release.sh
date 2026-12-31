@@ -111,7 +111,8 @@ if test -n "$BUILT"; then
 fi
 if test "$WAY" != install; then
   echo "== a home on $FROM"
-  test "$HOW" != if-it-installs || OLD_ONE=yes
+  # The release before the newest may be a broken one, and that says nothing about the newest.
+  test "$HOW" != if-it-installs && test "$WAY" != auto-update || OLD_ONE=yes
   download "$T/old.sh" "$RELEASES/download/v$FROM/install.sh"
   run "$T/old.sh" --version "$FROM"
   test "$(running)" = "$FROM" || fail "he runs $(running), not $FROM"
@@ -120,7 +121,7 @@ if test "$WAY" != install; then
 fi
 
 echo "== the guide's own command"
-BEFORE=${TARGET:-$(newest)}
+BEFORE=$(newest)
 download /tmp/ouro-butler-install.sh "$SITE"
 if test "$WAY" = auto-update; then
   if test ! -f /mnt/user/appdata/ouro-authority/package/deploy/unraid/auto-update.mjs; then

@@ -762,13 +762,13 @@ function ownUpdateFinding(kept: Dict, nowMs: number): Omit<Finding, "alreadyRepo
   const behind = dict(kept.behind), since = text(behind.since)
   if (!since) return []
   const finding = (kind: string, severity: FindingSeverity, summary: string, why: string) => [{ id: OWN_UPDATE_FINDING, area: "butler" as const, severity, next: "owner" as const, summary, fingerprint: fingerprintOf(OWN_UPDATE_FINDING, `${kind}:${since}`), why: safe(clip(why, 600)) }]
-  const last = dict(list(kept.log).at(-1))
+  const failures = list(kept.failed).map(dict)
   if (nowMs - Date.parse(since) >= RELEASE_GRACE_DAYS * DAY_MS) {
-    return finding("stuck", "warn", `I'm still on ${text(behind.on)}: newer versions are out, but none of my automatic updates has worked since ${since.slice(0, 10)}`, `The last look said: ${text(last.said)} I keep trying. To update me by hand: ${HOW_TO_UPDATE}`)
+    return finding("stuck", "warn", `I'm still on ${text(behind.on)}: newer versions are out, but none of my automatic updates has worked since ${since.slice(0, 10)}`, `${failures.length ? `Tried and put back: ${failures.map((one) => text(one.version)).join(", ")}.` : `The last look said: ${text(dict(list(kept.log).at(-1)).said)}`} I keep trying. To update me by hand: ${HOW_TO_UPDATE}`)
   }
   // One the server had to tell the owner about, because I wasn't running, isn't told again.
-  const failed = list(kept.failed).map(dict).filter((one) => one.told !== true).at(-1)
-  return failed ? finding("failed", "info", `I tried to update myself to ${text(failed.version)}, but it didn't work, so I'm still on ${text(behind.on)}`, `What went wrong: ${text(failed.why)} I skip that version and try the next one, so you don't have to do anything.`) : []
+  const failed = failures.filter((one) => one.told !== true).at(-1)
+  return failed ? finding("failed", "info", `I tried to update myself to ${text(failed.version)}, but it didn't work, so I'm still on ${text(behind.on)}`, "The server put me back as I was. I skip that version and try the next one, so you don't have to do anything. Ask me if you want the details.") : []
 }
 
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
