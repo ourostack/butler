@@ -123,7 +123,7 @@ describe("what the Butler is told when he edits one of his release's files (#480
   }
   const clear = (): void => {
     vi.unstubAllEnvs()
-    for (const folder of ["", "mcp", "habits", "awaiting", "product", ...REWRITTEN_FOLDERS]) if (fs.lstatSync(at(folder), { throwIfNoEntry: false })?.isDirectory()) fs.chmodSync(at(folder), 0o700)
+    for (const folder of ["", "mcp", "habits", "awaiting", "product", ...REWRITTEN_FOLDERS]) if (fs.existsSync(at(folder)) && fs.lstatSync(at(folder)).isDirectory()) fs.chmodSync(at(folder), 0o700)
     fs.rmSync(home, { recursive: true, force: true })
   }
   beforeEach(newHome)
