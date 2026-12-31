@@ -2333,6 +2333,61 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(sent).toEqual([])
       })
 
+      /** Jellyfin has these episodes of season 2, and Jellyseerr lists the season with these air dates. */
+      const onlyJellyfin = (here: number[], dates: string[]) => {
+        jellyfinItems = here.map((n) => ({ Id: `j${n}`, Name: "Tin Compass", Type: "Series", ProviderIds: { Tmdb: "700" }, Path: `/x${n}.mkv`, ParentIndexNumber: 2, IndexNumber: n }))
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => url === "http://seerr/api/v1/tv/700/season/2" ? json({ episodes: dates.map((airDate, n) => ({ episodeNumber: n + 1, seasonNumber: 2, airDate })) }) : base(url, init))
+      }
+
+      it.each([
+        ["Jellyseerr holds it to be here", [], [true, false], ["started"]],
+        ["it was requested and approved", [request(4, [2])], [true, false], []],
+        ["Sonarr can't see the file that is here", [], [false, false], []],
+        ["Sonarr hasn't begun to read the show", [], [true, false], []],
+      ] as const)("looks for what is missing of a season that only Jellyfin has: %s", async (what, requests, files, looks) => {
+        sonarrThatAdds([...looks])
+        onlyJellyfin([1], ["2024-01-01", "2024-01-01", "2999-01-01"])
+        Object.assign(info, { seasons: states([2, 5]), requests })
+        const listed = of(2, [...files]).map((e) => ({ ...e, monitored: false }))
+        episodes = what.includes("begun") ? [] : listed
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          const answer = await base(url, init)
+          if (url.startsWith("http://sonarr/api/v3/episode?")) episodes = listed
+          return answer
+        })
+        expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", shelf_state: "partly_available", seasons_requested: [2], note: "Season 2 is turned on in Sonarr. 1 of its 2 aired episodes is on the shelf, and 1 is being searched for now." })
+        const given = toSonarr().filter(([url]) => url === "/series")
+        expect(given).toEqual([["/series", expect.objectContaining({ tvdbId: 7000, seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber, monitored: false })), addOptions: expect.objectContaining({ searchForMissingEpisodes: false }) })]])
+        expect(on()).toEqual([2])
+        expect(toSonarr().filter(([url]) => url === "/command")).toEqual([["/command", { name: "EpisodeSearch", episodeIds: [202] }]])
+        expect(toSonarr().some(([url, body]) => url === "/episode/monitor" && body.monitored === false && body.episodeIds.includes(201))).toBe(!files[0])
+        expect(posts()).toEqual([])
+      })
+
+      it("leaves a season alone that only Jellyfin has when it is all here as far as it has aired", async () => {
+        series.pop()
+        onlyJellyfin([1, 2], ["2024-01-01", "2024-01-01", "2999-01-01"])
+        info.seasons = states([2, 5])
+        expect(await season(2)).toMatchObject({ approval_state: "already_available", shelf_state: "available", season_asked: "Season 2 of Tin Compass (2021): 2 of 2 aired episodes are on the shelf, by Jellyseerr's list.", note: `Season 2 is already here as far as it has aired. ${none}` })
+        expect(sent).toEqual([])
+      })
+
+      it("doesn't give Sonarr a show for a season that waits for approval, was turned down, or whose settings can't be read", async () => {
+        series.pop()
+        onlyJellyfin([1], ["2024-01-01", "2024-01-01"])
+        info.seasons = states([2, 5])
+        info.requests = [request(4, [2], 1)]
+        expect(await season(2)).toMatchObject({ approval_state: "already_requested", shelf_state: "partly_available", note: expect.stringContaining("waits for approval") })
+        info.requests = [request(4, [2], 3)]
+        expect(await season(2)).toMatchObject({ approval_state: "already_requested", note: expect.stringContaining("was turned down") })
+        info.requests = []
+        settings = []
+        expect(await season(2)).toMatchObject({ resolved: false, reason: "nothing_to_request", shelf_state: "partly_available", human_action_reason: expect.stringContaining("Part of season 2 is missing, and Sonarr doesn't have the show.") })
+        expect(sent).toEqual([])
+      })
+
       it("goes by Sonarr's seasons too when Jellyseerr numbers the show another way", async () => {
         series.pop()
         lookedUp = [1, 2, 3, 4]
