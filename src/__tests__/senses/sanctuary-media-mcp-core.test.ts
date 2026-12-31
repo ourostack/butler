@@ -745,13 +745,15 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         ["the named episode hasn't aired, but another of its pack has", () => [row(1), row(2)], [episode(1, inDays(25)), episode(2, inDays(-1))], 71, false],
         ["the named episode of that pack has aired", () => [row(1), row(2)], [episode(1, inDays(25)), episode(2, inDays(-1))], 72, true],
         ["the named episode hasn't aired, but the one Sonarr matched has", () => [row(2)], [episode(1, inDays(25)), episode(2, inDays(-1))], 71, false],
+        ["the named episode has aired, but the one Sonarr matched hasn't", () => [row(1)], [episode(1, inDays(25)), episode(2, inDays(-5))], 72, true],
+        ["neither the named episode nor the one Sonarr matched has aired", () => [row(1)], [episode(1, inDays(25)), episode(2, inDays(9))], 72, false],
         ["the one Sonarr matched has aired", () => [row(2)], [episode(1, inDays(25)), episode(2, inDays(-1))], 72, true],
       ])("is added by hand as a sample only when the episode named has aired: %s", async (_why, rows, episodes, named, added) => {
         queues.sonarr = rows()
         sonarrHas(episodes, [readme])
         const out = await mod.mediaManualImport({ mode: "import", service_id: 7, download_id: "UNAIRED", files: [{ path: readme.path, episode_ids: [named] }] })
         expect(changes()).toEqual(added ? [expect.objectContaining({ body: expect.objectContaining({ name: "ManualImport" }) })] : [])
-        if (!added) expect(out.result).toBe("may_be_fake")
+        if (!added) expect(["may_be_fake", "fake_release"]).toContain(out.result)
       })
 
       it("is added by hand early when it is full-length, and a sample beside it isn't", async () => {
