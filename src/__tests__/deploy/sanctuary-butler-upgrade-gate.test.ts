@@ -40,6 +40,14 @@ describe("which release's lifecycle begins an upgrade (#165)", () => {
   ])("is %s", (_label, incoming, installed, folder) => {
     expect(begins(incoming, installed)).toMatch(new RegExp(`/ouro-authority/${folder}/dist/heart/daemon/sanctuary-authority-root-lifecycle\\.js$`, "u"))
   })
+  it.each([
+    ["the running one's, when it is on v2 and the new one can't put his files back", "{\"ouroEngine\":\"v2-2.0.1\"}", "package"],
+    ["the new one's, when he isn't on v2", "{}", "incoming-package"],
+    ["the new one's, when the running one doesn't say", "", "incoming-package"],
+  ])("is %s", (_label, installedPackage, folder) => {
+    const begins = upgrade.beginningLifecycle((file: string) => file.endsWith("/package/package.json") ? installedPackage : file.includes("/incoming-package/") ? "sanctuaryUpgradeTransaction" : goesBack)
+    expect(begins).toMatch(new RegExp(`/ouro-authority/${folder}/dist/`, "u"))
+  })
   it("is the one the upgrade runs", () => {
     expect(source).toContain('[beginningLifecycle(), "upgrade", id, image(version)')
   })

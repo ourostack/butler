@@ -95,6 +95,33 @@ jobs:
         with: { pattern: blob-*, path: .vitest-reports, merge-multiple: true }
       - run: npx vitest run --merge-reports --coverage
 
+  # The move of a made-up home to a released v2 engine and back, with that engine's own word on what it finds.
+  moved-home:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - id: harness
+        run: echo "version=$(node -p 'require("./package.json").dependencies["@ouro.bot/cli"]')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: ourostack/ouroboros
+          ref: v${{ steps.harness.outputs.version }}
+          path: .harness
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            .harness/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+        working-directory: .harness
+      - run: scripts/try-move.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -120,8 +147,8 @@ jobs:
   # The one check main requires, so a job can be added or split without changing the repository's settings.
   tests:
     if: always()
-    needs: [build, shard, coverage, image]
+    needs: [build, shard, coverage, moved-home, image]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.build.result }}/${{ needs.shard.result }}/${{ needs.coverage.result }}/${{ needs.image.result }}" = success/success/success/success
+      - run: test "${{ needs.build.result }}/${{ needs.shard.result }}/${{ needs.coverage.result }}/${{ needs.moved-home.result }}/${{ needs.image.result }}" = success/success/success/success/success

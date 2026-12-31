@@ -1794,6 +1794,78 @@ describe("in-place authority upgrade", () => {
     expect(g.resident).toMatchObject({ image: digest("new-image"), running: true })
   })
 
+  describe("leaving a release on the v2 engine", () => {
+    const runtimePath = "/mnt/user/appdata/ouro-butler/runtime/.ouro-cli"
+    /** The images on v2, and every one-off container the lifecycle ran, with how the Butler and the bundle stood then. */
+    const watched = async (onV2: string[]) => {
+      const f = await upgradeFixture()
+      const runs: { image: string; what: string; running: boolean; bundleOps: string[]; args: string[] }[] = []
+      const failing = { moves: 0 }
+      const original = host.exec.getMockImplementation()!
+      host.exec.mockImplementation((file: string, args: string[], options?: { input?: string }) => {
+        const moves = args.indexOf("/opt/ouro/dist/v2/move-main.js")
+        if (file !== "/usr/bin/docker" || args[0] !== "run" || !(moves > 0 || args.at(-1) === "/opt/ouro/package.json")) return original(file, args, options)
+        if (moves < 0) return JSON.stringify(onV2.includes(args.at(-2)!) ? { ouroEngine: "v2-2.0.1" } : {})
+        runs.push({ image: args[moves - 1]!, what: args.at(-1)!, running: f.resident.running, bundleOps: [...f.bundleOps], args })
+        if (failing.moves > 0 && failing.moves-- > 0) throw new Error("no space left on device")
+        fs.rmSync(f.p(`${bundle}/state/ouro.db`), { force: true })
+        return "{}"
+      })
+      const isOnV2 = () => f.write(`${bundle}/state/ouro.db`, "v2's")
+      return { ...f, runs, moves: failing, isOnV2 }
+    }
+    const next = { targetImageId: digest("next-image"), imageReference: nextReference }
+
+    it("puts his files back with the v2 image before the release he came from starts, once he is stopped", async () => {
+      const f = await watched([digest("next-image")])
+      butlerImages.add(digest("next-image"))
+      try {
+        await f.lifecycle.upgrade({ ...next, holdCommit: true })
+        f.isOnV2()
+        await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
+        expect(f.runs).toHaveLength(1)
+        expect(f.runs[0]).toMatchObject({ image: digest("next-image"), what: "back-to-v1", running: false, bundleOps: ["migrate"] })
+        expect(f.runs[0]!.args).toEqual(expect.arrayContaining(["10001:10001", "--network=none", `${runtimePath}:/home/ouro/.ouro-cli:rw`, `type=bind,src=${bundle},dst=/home/ouro/AgentBundles/butler.ouro`]))
+        expect(f.resident).toMatchObject({ image: digest("new-image"), running: true })
+      } finally { butlerImages.clear() }
+    })
+
+    it("keeps the rollback for another try when they can't be put back, and never starts the earlier release on them", async () => {
+      const f = await watched([digest("next-image")])
+      await f.lifecycle.upgrade({ ...next, holdCommit: true })
+      f.isOnV2()
+      f.moves.moves = 1
+      await expect(f.lifecycleFor().rollbackUpgrade()).rejects.toThrow("no space left")
+      expect(f.resident.running).toBe(false)
+      await expect(f.lifecycleFor().boot()).resolves.toBe(true)
+      expect(f.resident).toMatchObject({ image: digest("new-image"), running: true })
+    })
+
+    it.each([
+      ["a move that was cut off", (f: { write: (name: string, value: unknown) => void }) => f.write(`${runtimePath}/v2/move.json`, { state: "to-v2" })],
+      ["v2's mark in the bundle", (f: { write: (name: string, value: unknown) => void }) => f.write(`${bundle}/bundle-meta.json`, { engine: "rust-v2" })],
+    ])("knows his files are v2's by %s, and puts them back on the way to an earlier release", async (_by, mark) => {
+      const f = await watched([digest("new-image")])
+      mark(f)
+      await f.lifecycle.upgrade(next)
+      expect(f.runs.map(({ image, running, bundleOps }) => ({ image, running, bundleOps }))).toEqual([{ image: digest("new-image"), running: false, bundleOps: [] }])
+    })
+
+    it.each([
+      ["both releases are on v2", [digest("new-image"), digest("next-image")], true],
+      ["neither release is, so none has the program", [], true],
+      ["his files are v1's, and asks Docker nothing", [digest("next-image")], false],
+    ])("leaves his files alone when %s", async (_why, onV2, moved) => {
+      const f = await watched(onV2)
+      f.write(`${runtimePath}/v2/move.json`, { state: "v1" })
+      if (moved) f.isOnV2()
+      await f.lifecycle.upgrade({ ...next, holdCommit: true })
+      await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
+      expect(f.runs).toEqual([])
+      if (!moved) expect(host.exec.mock.calls.filter(([, args]) => (args as string[]).at(-1) === "/opt/ouro/package.json")).toEqual([])
+    })
+  })
+
   it("moves the installed authority to the new package and image, keeping its epoch, token and cursor", async () => {
     const f = await upgradeFixture()
     const before = f.snapshot()

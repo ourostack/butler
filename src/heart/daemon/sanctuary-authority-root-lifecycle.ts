@@ -1056,7 +1056,7 @@ export class SanctuaryAuthorityRootLifecycle {
    */
   #putBundleBackOnV1(leaving: string, starting: string): void {
     const bundle = this.#hostBundle()
-    const read = (file: string): Record<string, unknown> => { try { return JSON.parse(fs.readFileSync(this.#p(file), "utf8")) ?? {} } catch { return {} } }
+    const read = (file: string): Record<string, unknown> => { try { return Object(JSON.parse(fs.readFileSync(this.#p(file), "utf8"))) } catch { return {} } }
     const moved = ![undefined, "v1"].includes(read(`${RUNTIME}/v2/move.json`).state as string | undefined)
     if (!moved && read(`${bundle}/bundle-meta.json`).engine !== "rust-v2" && !fs.existsSync(this.#p(`${bundle}/state/ouro.db`))) return
     if (this.#imageOnV2(starting) || !this.#imageOnV2(leaving)) return
