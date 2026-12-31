@@ -83,8 +83,10 @@ function effect(feed: Entry, asked: URLSearchParams): string {
   const at = Number(asked.get("new_index") ?? asked.get("index"))
   const all = filters.findIndex((filter) => filter[3] === "A" && on(filter) && /^(?:\*+|re:\.\*)$/u.test(String(filter[4]).trim()))
   if (asked.get("filter_action") === "delete" || !on(filters[at])) return ""
-  if (!accepts(filters[at]) && !filters.slice(at + 1).some((filter) => on(filter) && accepts(filter))) return `Filter ${at} has no effect: the first filter that fits a title decides, and none after this one accepts anything. Tell them. To let it keep things out, move it before every other with filter_action=update&index=${at}&new_index=0.`
-  if (all < 0 || all >= at) return ""
+  if (all < 0 || all >= at) {
+    if (accepts(filters[at]) || filters.slice(at + 1).some((filter) => on(filter) && accepts(filter))) return ""
+    return `Filter ${at} has no effect: the first filter that fits a title decides, and none after this one accepts anything. Tell them. To let it keep things out, move it before every other with filter_action=update&index=${at}&new_index=0.`
+  }
   const move = (to: number) => `filter_action=update&index=${at}&new_index=${to}`
   const how = /^[AS]$/u.test(String(filters[at][3])) ? `If only what filter ${at} accepts should download, switch ${all} off with filter_action=update&index=${all}&enabled=0. If everything else should too, move it before that one with ${move(all)}.` : `To let it keep things out, move it before every other with ${move(0)}, and leave ${all} on.`
   return `Filter ${at} has no effect: filter ${all} comes before it and accepts everything, so the feed still downloads everything. Tell them. ${how}`
@@ -272,7 +274,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     }
     if (wrong.length) return no(`${answer.ok ? "" : `${answer.text} `}SABnzbd may have given the feed "${name}" what was meant for its filter, and it couldn't be put back. ${shouldBe(wrong)}${now ? `, and now it has ${wrong.map((field) => `${field}=${String(now![field])}`).join("&")}` : ""}. Read the feed, and send those without filter_action. Tell them if that fails too.`)
     if (!answer.ok) return no(`${answer.text} The feed's own settings are as they were. Read the feed before you say what became of the filter.`)
-    if (found) return changed(name, found, now!, new Map(), section, effect(now!, asked))
+    const both = shared.filter((field) => fields.includes(field) && String(now![field]) === asked.get(field) && asked.get(field) !== String(NEW_FEED[field]))
+    const twice = both.length ? `The whole feed has ${both.map((field) => `${field}=${asked.get(field)}`).join("&")} too. If they said that only of this filter, take it off the feed now, without filter_action: ${both.map((field) => `${field}=${NEW_FEED[field]}`).join("&")}. ` : ""
+    if (found) return changed(name, found, now!, new Map(), section, `${twice}${effect(now!, asked)}`.trim())
     return { ok: true, text: json({ added: withoutSecrets(now), note: `What was sent is on the filter only. The feed's own category, processing, script and priority are the default ones. ${effect(now!, asked)}${now!.enable ? "" : OFF}`.trim() }) }
   }
   const answer = await ask(asked)
