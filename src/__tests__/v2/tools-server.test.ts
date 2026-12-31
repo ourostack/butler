@@ -67,7 +67,9 @@ describe("his tools on v2", () => {
     const asks = listed.filter(({ annotations }) => annotations.destructiveHint && !annotations.readOnlyHint).map(({ name }) => name)
     expect(asks.sort()).toEqual(["sanctuary_resume_download_queue", "unraid_restart_container_with_approval"])
     expect(listed.filter(({ name }) => /^(?:unraid|sanctuary)_(?:get|list|check|search)/u.test(name)).every(({ annotations }) => annotations.readOnlyHint)).toBe(true)
-    expect(listed.flatMap(({ name, _meta }) => (_meta ? [[name, _meta["ouro.bot/needs-family"]]] : []))).toEqual([["steward_policy_manage", ["key"]], ["sanctuary_host_execute", true]])
+    expect(listed.flatMap(({ name, _meta }) => (_meta?.["ouro.bot/needs-family"] ? [[name, _meta["ouro.bot/needs-family"]]] : []))).toEqual([["steward_policy_manage", ["key"]], ["sanctuary_host_execute", true]])
+    // Without this the engine never says that the owner asked, and his own request counts as the Butler's idea.
+    expect(listed.filter(({ _meta }) => _meta?.["ouro.bot/wants-turn"] !== true)).toEqual([])
     // An app connected after the engine listed the tools can still be called.
     const callApp = listed.find(({ name }) => name === "call_app")!
     expect(callApp.description).toContain("sonarr at http://127.0.0.1:9")
