@@ -575,7 +575,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
         const said = await play({ title: `${words}Harbour Lights S01E02`, tmdb_id: 5 }), by = `${JSON.stringify(known)} ${what}: ${JSON.stringify(said)}`
         expect(JSON.stringify(said), by).not.toContain("Misty")
         expect(said, by).toMatchObject({ next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
-        const status = await mod.mediaRequestStatus({ title: `${words}Harbour Lights S01E02`, tmdb_id: 5 })
+        const status = (await timed(() => mod.mediaRequestStatus({ title: `${words}Harbour Lights S01E02`, tmdb_id: 5 }))).answer
         if (status.reason === "which_title") expect(status.note, by).toContain("The show they named may have this number too")
       }
     }, 120_000)
