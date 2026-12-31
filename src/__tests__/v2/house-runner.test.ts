@@ -157,6 +157,8 @@ describe("what the house runner finds", () => {
     const record = { ...finding("x"), source: "somewhere", summary: null, evidence: [], eventId: "thing:1", receivedAt: "2026-12-31T18:01:00.000Z" }
     expect(newsMessage([record], null)).toContain("- New: thing:1 (somewhere, 2026-12-31T18:01:00.000Z)")
     expect(newsMessage([record], null)).toContain("Write to the owner with send_message")
+    const first = { name: "Helper", sense: "a2a" as const, conversation: "did:key:z6MkfakeHelper" }
+    expect(newsMessage([record], "4242", first)).toContain("Write to Helper with `send_message` (sense `a2a`, conversation `did:key:z6MkfakeHelper`), who passes on what the owner needs. If that can't be delivered, write to the owner (telegram:4242) instead, and say first that Helper can't be reached. Do so only if there is something the owner needs")
   })
 })
 
