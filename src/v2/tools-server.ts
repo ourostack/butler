@@ -149,6 +149,8 @@ export function createHouseTools(house: House): Pick<McpHandlers, "list" | "call
       // v1's own dispatcher checks the arguments, and hides every key saved for his apps in what comes back.
       const outcome = await executeTool(call.name, call.args as Record<string, string>, { agentName, agentRoot, toolSelection: selection, selectCurrentTools: () => selection } as unknown as ToolContext, async () => {
         if (annotations.destructiveHint && !engineAsks(agentRoot)) throw new Error(withCode("Nothing ran: this needs the owner's yes, and your engine isn't set to ask for it (mcpServers.butler in your agent.json has no requireApproval). Tell the owner.", "approval-not-set-up"))
+        // In a chat with another agent the engine's question goes to that agent, and its yes isn't the owner's.
+        if (annotations.destructiveHint && call.turn?.session.startsWith("a2a:")) throw new Error(withCode("Nothing ran: this needs the owner's yes, which can't come from another agent's chat. Tell the owner in their own chat with you what is wanted and why, and do it from there once they agree.", "owner-request-required"))
         return tool.run(call)
       })
       const text = V1_WORDS.reduce((words, [then, now]) => words.replaceAll(then, now), outcome.text)

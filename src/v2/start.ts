@@ -10,7 +10,7 @@ import { prepareSanctuaryPackageManagedBundle, resolveSanctuaryPackageManagement
 import { notInstalledMessage } from "../products/butler-not-installed"
 import { butlerPackageRoot, butlerPackageVersion } from "../products/butler-package"
 import { askDaemon } from "./daemon-client"
-import { MODEL_ANSWERED_FILE } from "./health-check"
+import { modelAnswered, modelAnsweredFile } from "./health-check"
 import { keepRunning, runCommand, until, type Command, type Kept, type Runner } from "./keep-running"
 
 export interface StartDeps extends Runner {
@@ -20,7 +20,6 @@ export interface StartDeps extends Runner {
   output(command: Command): Promise<string>
   /** Asks the daemon of this bundle. */
   ask: typeof askDaemon
-  modelAnsweredFile: string
 }
 
 export interface Started {
@@ -34,6 +33,8 @@ export interface Started {
 const ENGINE_STOPS_WITHIN_MS = 6_000
 const REST_STOPS_WITHIN_MS = 2_000
 const LONGEST_PROBE_PAUSE_MS = 60_000
+/** One short question gets its answer or an error within seconds. After two minutes it hangs, and nothing would ask again. */
+const PROBE_HANGS_MS = 120_000
 
 const program = (name: string): string => path.join(__dirname, name)
 
@@ -61,14 +62,15 @@ function a2aCommand(agent: string, bundle: string): Command | null {
 }
 const senseArguments = (bundle: string, sense: string): string[] => ["--sense-socket", path.join(bundle, "state", "sense.sock"), "--token-file", path.join(bundle, "state", "sense-tokens", `${sense}.token`)]
 
-/** Asks his model one line until it answers, and notes that it did: the engine itself only finds out when somebody writes. */
+/** Asks his model one line until it answers, once for each release, and notes that it did: the engine itself only finds out when somebody writes. */
 async function proveModel(bundle: string, deps: StartDeps, stopped: () => boolean): Promise<void> {
+  if (modelAnswered(deps.home)) return
   for (let pause = 5_000; !stopped(); pause = Math.min(pause * 2, LONGEST_PROBE_PAUSE_MS)) {
     const report = await deps.output(["ouro-v2", "doctor", "--probe", "--json", "--bundle", bundle])
     let why = "the engine gave no report."
     try {
       const { probe, lines } = JSON.parse(report).data as { probe: { lanes: { lane: string; answered_ms: number | null }[] }; lines: { ok: boolean; says: string }[] }
-      if (probe.lanes.some(({ lane, answered_ms }) => lane === "outward" && answered_ms !== null)) return fs.writeFileSync(deps.modelAnsweredFile, new Date(deps.now()).toISOString())
+      if (probe.lanes.some(({ lane, answered_ms }) => lane === "outward" && answered_ms !== null)) return fs.writeFileSync(modelAnsweredFile(deps.home), butlerPackageVersion())
       why = lines.filter(({ ok, says }) => !ok && /model|credential|vault/iu.test(says)).map(({ says }) => says).join(" ")
     } catch { /* said below */ }
     deps.say(`his model hasn't answered a test question yet: ${why} Asking again in ${pause / 1_000} s`)
@@ -87,10 +89,13 @@ export async function startButler(deps: StartDeps): Promise<Started> {
 
   const bundle = path.join(bundlesRoot, `${agent}.ouro`)
   keepMachineId(deps.home)
-  fs.rmSync(deps.modelAnsweredFile, { force: true })
   try { installReleaseFiles(agent, bundlesRoot, deps) } catch (error) { deps.say((error as Error).message); return refuse(1) }
   const moved = await deps.run(["node", program("move-main.js"), "to-v2"]).ended
-  if (moved.code !== 0) { deps.say(`his files couldn't be moved to the new engine (${moved.how}), so he isn't started`); return refuse(1) }
+  if (moved.code !== 0) {
+    // One that failed has said why, and that has to stay the last error in his log. One that was killed couldn't.
+    if (moved.code !== 1) deps.say(`his files couldn't be moved to the new engine (${moved.how}), so he isn't started`)
+    return refuse(1)
+  }
 
   // It names a process of an earlier container, and here another one may have that number.
   fs.rmSync(path.join(bundle, "state", "daemon.json"), { force: true })
@@ -132,7 +137,7 @@ export async function startButler(deps: StartDeps): Promise<Started> {
   const stop = (): Promise<void> => (stopping ??= stopAll())
   const ended = engine.ended.then(async ({ code, how }) => {
     const asked = stopping !== null
-    if (!asked) deps.say(`the engine ended (${how}), so his container ends and the server starts it again`)
+    if (!asked) deps.say(`the engine ended (${how}), so his container ends and the server starts it again. What the engine said is above this in his log`)
     await stop()
     return asked ? 0 : code || 1
   })
@@ -145,10 +150,10 @@ if (require.main === module) {
   const env = { ...process.env, OURO_VAULT_UNLOCK_STORE: process.env.OURO_VAULT_UNLOCK_STORE || "plaintext-file" }
   Object.assign(process.env, env)
   void startButler({
-    home: os.homedir(), argv: process.argv, ask: askDaemon, modelAnsweredFile: MODEL_ANSWERED_FILE,
+    home: os.homedir(), argv: process.argv, ask: askDaemon,
     run: (command) => runCommand(command, env),
     // doctor exits with an error when it finds anything at all, so only what it prints counts.
-    output: ([file, ...args]) => new Promise((resolve) => { execFile(file, args, { env, maxBuffer: 64 * 1024 * 1024 }, (_error, stdout) => resolve(stdout)) }),
+    output: ([file, ...args]) => new Promise((resolve) => { execFile(file, args, { env, maxBuffer: 64 * 1024 * 1024, timeout: PROBE_HANGS_MS, killSignal: "SIGKILL" }, (_error, stdout) => resolve(stdout)) }),
     sleep: (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds) }),
     now: Date.now,
     // An install or update that fails says his last error, and finds it by this word (`#residentError` in sanctuary-authority-root-lifecycle.ts).

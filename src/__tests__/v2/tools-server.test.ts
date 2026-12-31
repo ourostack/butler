@@ -216,6 +216,14 @@ describe("a restart", () => {
   })
 })
 
+describe("a yes", () => {
+  it("never comes from another agent's chat", async () => {
+    const { isError, text } = await use("unraid_restart_container_with_approval", { container: "shelf" }, { turn: PEER })
+    expect(isError).toBe(true)
+    expect(text).toContain("can't come from another agent's chat")
+  })
+})
+
 describe("the digest", () => {
   const finding = { id: "disk:array", fingerprint: "f1", summary: "The disks are nearly full", why: "I looked for what to clear. What may go is your choice." }
   const another = { id: "parity:age", fingerprint: "f2", summary: "The last disk check is old", why: "It takes a day. When is your choice." }

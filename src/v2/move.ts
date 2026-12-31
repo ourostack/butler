@@ -89,7 +89,10 @@ export function settingsForV2(config: Json): Json {
 
 /** Whether his folder has the place `sync` would push it to. A new home has none until its owner gives it one. */
 function hasRemote({ bundle }: MovePlaces, deps: MoveDeps, { sync }: Json): boolean {
-  return fs.existsSync(path.join(bundle, ".git")) && deps.run("git", ["-C", bundle, "remote"]).stdout.split("\n").includes(textOf(objectOf(sync).remote) || "origin")
+  if (!fs.existsSync(path.join(bundle, ".git"))) return false
+  const { status, stdout } = deps.run("git", ["-C", bundle, "remote"])
+  // When git fails nobody knows, and a backup that works must not be switched off for that.
+  return status !== 0 || stdout.split("\n").includes(textOf(objectOf(sync).remote) || "origin")
 }
 const withSync = (config: Json, enabled: boolean): Json => ({ ...config, sync: { ...objectOf(config.sync), enabled } })
 

@@ -266,6 +266,15 @@ describe("the move to v2", () => {
       expect(json("agent.json").sync).toEqual({ enabled: true, branch: "main" })
     })
 
+    it("keeps going up when git can't say for a moment where to", async () => {
+      git("init", "-q", "-b", "main")
+      git("remote", "add", "origin", "git@github.invalid:made-up/butler.git")
+      await toV2(where, depsFor(bundle))
+      const deps = depsFor(bundle)
+      await toV2(where, { ...deps, run: (file, args) => (args.at(-1) === "remote" ? { status: null, stdout: "", stderr: "no more processes" } : deps.run(file, args)) })
+      expect(json("agent.json").sync.enabled).toBe(true)
+    })
+
     it("is pushed from the next start once its owner gives it a place, and stays off when he says so", async () => {
       await toV2(where, depsFor(bundle))
       git("init", "-q", "-b", "main")

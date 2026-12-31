@@ -2,6 +2,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { modelAnswered, modelAnsweredFile } from "../../v2/health-check"
 import { startButler, type StartDeps, type Started } from "../../v2/start"
 import type { Command } from "../../v2/keep-running"
 import { fakeRunner } from "./fake-runner"
@@ -29,7 +30,7 @@ function parts(reports = [ANSWERED]) {
   const pauses: number[] = []
   const engine = { answers: true }
   const deps: StartDeps = {
-    ...fake.runner, home, argv: ARGV, modelAnsweredFile: path.join(home, "answered"),
+    ...fake.runner, home, argv: ARGV,
     // Real pauses, but short, so everything that waits lets the rest go on.
     sleep: (milliseconds) => { pauses.push(milliseconds); return new Promise((resolve) => setTimeout(resolve, Math.min(milliseconds / 1_000, 10))) },
     output: async (command) => { asked.push(command); return reports.length > 1 ? reports.shift()! : reports[0]! },
@@ -115,10 +116,11 @@ describe("starting the Butler on the v2 engine", () => {
   it("notes that his model answered, once it has", async () => {
     const silent = JSON.stringify({ data: { lines: [{ ok: true, says: "his vault opens" }, { ok: false, says: "the model is away." }, { ok: false, says: "no backup" }], probe: { lanes: [{ lane: "inner", answered_ms: 5 }, { lane: "outward", answered_ms: null }] } } })
     const { deps, asked, said, pauses, start } = parts(["not a report", silent, silent, silent, silent, silent, ANSWERED])
-    fs.writeFileSync(deps.modelAnsweredFile, "from an earlier start")
+    fs.mkdirSync(path.dirname(modelAnsweredFile(home)), { recursive: true })
+    fs.writeFileSync(modelAnsweredFile(home), "an earlier release")
     const { stop } = await start()
-    expect(fs.existsSync(deps.modelAnsweredFile)).toBe(false)
-    await vi.waitFor(() => { expect(fs.existsSync(deps.modelAnsweredFile)).toBe(true) })
+    expect(modelAnswered(home)).toBe(false)
+    await vi.waitFor(() => { expect(modelAnswered(home)).toBe(true) })
     expect(asked).toHaveLength(7)
     expect(asked[0]).toEqual(["ouro-v2", "doctor", "--probe", "--json", "--bundle", bundle])
     expect(said.filter((line) => line.startsWith("his model hasn't answered"))).toHaveLength(6)
@@ -126,6 +128,12 @@ describe("starting the Butler on the v2 engine", () => {
     expect(said).toContain("his model hasn't answered a test question yet: the model is away. Asking again in 10 s")
     expect(pauses.filter((pause) => pause >= 5_000)).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000])
     stop()
+
+    // Once is enough for a release.
+    const again = parts([ANSWERED])
+    const second = await again.start()
+    expect(again.asked).toEqual([])
+    second.stop()
   })
 
   it("stops the engine first, then the rest, and ends well", async () => {
@@ -147,7 +155,7 @@ describe("starting the Butler on the v2 engine", () => {
     const { ended } = await start()
     ;(await started("ouro-v2")).end("it broke", code)
     expect(await ended).toBe(expected)
-    expect(said).toContain("the engine ended (it broke), so his container ends and the server starts it again")
+    expect(said).toContain("the engine ended (it broke), so his container ends and the server starts it again. What the engine said is above this in his log")
   })
 
   it("doesn't start him when his files can't be moved or installed, or aren't there", async () => {
@@ -157,7 +165,13 @@ describe("starting the Butler on the v2 engine", () => {
     const { ended, stop } = await starting
     stop()
     expect(await ended).toBe(1)
-    expect(failed.said).toEqual(["his files couldn't be moved to the new engine (exit code 1), so he isn't started"])
+    // The move has said why itself.
+    expect(failed.said).toEqual([])
+    const killed = parts()
+    const cut = startButler(killed.deps)
+    ;(await killed.started("move-main.js")).end("killed by SIGKILL", null)
+    expect(await (await cut).ended).toBe(1)
+    expect(killed.said).toEqual(["his files couldn't be moved to the new engine (killed by SIGKILL), so he isn't started"])
 
     const refused = async (says: string, argv = ARGV) => {
       const { deps, said, runs } = parts()
