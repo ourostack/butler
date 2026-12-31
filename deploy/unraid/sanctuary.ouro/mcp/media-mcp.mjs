@@ -11,7 +11,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks"
 import { execFile } from "node:child_process"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { createHash, randomUUID } from "node:crypto"
@@ -125,7 +125,7 @@ async function ask(base, path, opts, notDone) {
   if (!res.ok) {
     if (res.status < 500) notDone()
     const text = await res.text().catch(() => "")
-    throw new ServiceError(`${serviceOf(base)}_http_${res.status}`, `${serviceOf(base)} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`)
+    throw Object.assign(new ServiceError(`${serviceOf(base)}_http_${res.status}`, `${serviceOf(base)} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`), { body: text })
   }
   if (res.status === 204) return null
   // Sonarr/Radarr answer some DELETEs with 200 and an empty body; that is success, not a parse failure.
@@ -1757,13 +1757,17 @@ async function seasonsMissing(show) {
  * and stays "available" or "processing" after somebody deletes the files or turns the season off.
  */
 const seasonAsks = new Map()
-// Each of his channels runs its own copy of this server, so the turn is a file they all see. One whose holder hangs or died is not waited for.
-const SHOW_TURN = { waitMs: 30_000, everyMs: 250, staleMs: 90_000 }
+// Each of his channels runs its own copy of this server, so the turn is a file they all see. Whoever has it keeps the file new,
+// so one left by a process that died is soon free, and a slow one is never taken over. Null when it didn't come free in time.
+export const SHOW_TURN = { waitMs: 60_000, everyMs: 250, beatMs: 5_000, staleMs: 30_000 }
 async function acrossProcesses(tmdbId, ask) {
-  const lock = () => { try { return takeLock(besideAudit(`season-ask-${Number(tmdbId)}.lock`), SHOW_TURN.staleMs) } catch { return () => {} } }
+  const path = besideAudit(`season-ask-${Number(tmdbId)}.lock`)
+  const lock = () => { try { return takeLock(path, SHOW_TURN.staleMs) } catch { return () => {} } }
   let unlock = lock()
   for (const until = Date.now() + SHOW_TURN.waitMs; !unlock && Date.now() < until; unlock = lock()) await new Promise((r) => setTimeout(r, SHOW_TURN.everyMs))
-  try { return await ask() } finally { unlock?.() }
+  if (!unlock) return null
+  const beat = setInterval(() => { try { utimesSync(path, new Date(), new Date()) } catch { /* there is no file to keep */ } }, SHOW_TURN.beatMs)
+  try { return await ask() } finally { clearInterval(beat); unlock() }
 }
 // One ask at a time for a show: two that both find it gone would both add it, and Sonarr refuses the second.
 function inTurn(tmdbId, ask) {
@@ -1780,7 +1784,8 @@ async function requestSeason(season, media, about) {
     const { sent, ...answer } = await inTurn(about.tmdb_id, async () => {
       const got = await askForSeason(season, media, about)
       return got.sending ? { ...got, sent: await reachedSonarr(season, media, about) } : got
-    })
+    }) ?? { resolved: false, reason: "show_busy", ...about, seasons_asked: [season], retryable: true, human_action_required: false,
+      note: `Nothing was requested for season ${season}: another request for ${about.title} is still being sent, and two at once can undo each other. Call this again in a few minutes. Until that says it is on or being searched for, don't say it is coming.` }
     const { sending, ...rest } = answer, got = again && rest.resolved ? { ...rest, duplicate_of: null } : rest
     if (sending && sent !== "on") {
       const unseen = { ...got, note: `${got.note} ${sent === "off" ? `But season ${season} isn't on in Sonarr yet` : sent === "absent" ? `But Sonarr doesn't have ${about.title} yet` : `Whether it reached Sonarr couldn't be read`}. Call this again in a few minutes; until that says it is on or being searched for, don't say it is coming.` }
@@ -6053,11 +6058,13 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const isNamed = (ids) => (ids ?? []).some((id) => named.has(id))
   const mayTakeBack = (b, ids) => (named.size ? isNamed(ids) : !b.past.turnedDown)
   const blockedLeft = new Map()
+  let unlisted = []
   const uncovered = (b) => b.ids.some((id) => !covers(id))
   const blocked = [...blockedMatches.values()]
-  if (blocked.some((b) => named.size || uncovered(b))) {
+  if (named.size || blocked.some(uncovered)) {
     const entries = blocklistNow ?? (await attempt("read blocklist", () => itemBlocklist("series", seriesId))) ?? []
     const idsOf = (b) => entries.filter((x) => b.names.has(normalizeTitle(x.sourceTitle))).map((x) => x.id)
+    unlisted = entries.filter((x) => named.has(x.id) && !blocked.some((b) => b.names.has(normalizeTitle(x.sourceTitle))))
     // The copy somebody named is the one they get, also when another would do.
     for (const { b, ids } of blocked.map((b) => ({ b, ids: idsOf(b), only: uncovered(b) })).filter((x) => x.only || (ownerRetry && isNamed(x.ids)))) {
       blockedLeft.set(b.raw.guid, { b, blocklist_ids: ids })
@@ -6097,6 +6104,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     if (!setting) research ??= "Sonarr's setting to look for another copy after a failed download couldn't be changed first, so it may fetch another one by itself."
     else if (setting.paused && !setting.restored) research = "Sonarr no longer looks for another copy by itself after a failed download, for any show: that setting was turned off for a moment and couldn't be turned on again. It is \"Redownload Failed\" in Sonarr's download client settings."
     const entries = await attempt("read blocklist", () => itemBlocklist("series", seriesId))
+    c.markUnread = !entries
     if (!entries) return
     const idsFor = (names) => entries.filter((x) => names?.has(normalizeTitle(x.sourceTitle))).map((x) => x.id)
     for (const x of candidates.values()) if (x.blocklistIds) x.blocklistIds = idsFor(x.names)
@@ -6227,23 +6235,34 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const known = new Set((shelf ?? []).map((h) => h.id))
     return !looked || (await seriesHistory(seriesId, "downloadFolderImported").catch(() => [])).some((h) => upper(h.downloadId) === key && !known.has(h.id))
   }
-  // What Sonarr's refusal says about the torrent. qBittorrent turns away one it already has, and Sonarr reports that as "Failed to
-  // connect", so there Sonarr's own test of its clients tells the two apart.
+  // What Sonarr's refusal says about the torrent. qBittorrent turns away one it already has without saying so, and Sonarr then
+  // reports a failed connection or a torrent that couldn't be added. Sonarr's own test of that client tells the first from an outage.
   const readRefusal = async (e, c) => {
     if (/_(?:no_reply|reply_cut_short)$/u.test(e.code ?? "")) return { kind: "unknown", said: e.message }
     const said = (/"message":\s*"((?:[^"\\]|\\.)*)/u.exec(e.message)?.[1] ?? e.message).replace(/\\[\s\S]*$/u, "").replace(/[\s.]+$/u, "")
     if (/already (?:in session|exist|added)|duplicate torrent/iu.test(e.message)) return { kind: "in_client", said }
     if (e.code === "sonarr_http_409") return { kind: "indexer", said }
-    if (!/(?:failed|unable) to connect|authenticat|log ?in/iu.test(said)) return { kind: "other", said }
-    if (!/^Failed to connect to qBittorrent/u.test(said) || ![...torrentsOf(c)].some((k) => grabbedFor.has(k))) return { kind: "client_down", said }
-    const tests = await sonarr("/downloadclient/testall", { method: "POST" }).catch(() => null)
-    return { kind: Array.isArray(tests) && tests.length && tests.every((x) => x.isValid) ? "in_client" : "client_down", said }
+    const unreached = /(?:failed|unable) to connect|authenticat|log ?in/iu.test(said)
+    if (!unreached && !/failed to add torrent/iu.test(said)) return { kind: "other", said }
+    const mayHaveIt = [...torrentsOf(c)].some((k) => grabbedFor.has(k))
+    if (!mayHaveIt || (unreached && !(/to qBittorrent/iu.test(said) && await clientWorks("QBittorrent")))) return { kind: "client_down", said }
+    return { kind: "maybe_in_client", said }
   }
+  // Sonarr answers 400 when any of its clients fails, with a result for each.
+  const clientWorks = async (implementation) => {
+    const [clients, tests] = await Promise.all([sonarr("/downloadclient").catch(() => null),
+      sonarr("/downloadclient/testall", { method: "POST" }).catch((e) => { try { return JSON.parse(e.body) } catch { return null } })])
+    if (!Array.isArray(clients) || !Array.isArray(tests)) return false
+    const own = clients.filter((x) => x.enable && x.implementation === implementation)
+    return own.length > 0 && own.every((x) => tests.some((t) => t.id === x.id && t.isValid))
+  }
+  const ONCE_GONE = "It can be fetched again only once that torrent is gone from there, and this tool doesn't remove it. If none of your other tools reaches the download client, say so plainly and offer another copy. Never remove it unless the asker says to, and never send anybody to remove it by hand."
   const whyRefused = ({ kind, said }, why) => ({
-    in_client: `Its torrent is still in the download client, which doesn't take the same one twice, and ${why}. It can be fetched again only once that torrent is gone from there, and no tool here can remove it: say so plainly and offer another copy. Never send anybody to remove it by hand.`,
+    in_client: `Its torrent is still in the download client, which doesn't take the same one twice, and ${why}. ${ONCE_GONE}`,
+    maybe_in_client: `The download client didn't take it (Sonarr says: ${said}), most likely because it still has this torrent, and ${why}. If so: ${ONCE_GONE}`,
     client_down: `Sonarr couldn't hand it to the download client: ${said}. That is about the client, not about this copy.`,
     indexer: `Sonarr couldn't get it from the indexer: ${said}, and ${why}. The link there may be dead, or the download client may still have its torrent; Sonarr doesn't say which.`,
-    unknown: `Sonarr didn't answer (${said}), and its history doesn't show the download, so whether it is being fetched isn't known.`,
+    unknown: `Sonarr didn't answer (${said}), and no download of it has been seen, so whether it is being fetched isn't known. Look again in a few minutes before anything else is fetched for this.`,
     other: `Sonarr couldn't fetch it again: ${said}.`,
   })[kind]
   // Each copy is reported once, under whichever of its listings was tried last.
@@ -6322,10 +6341,13 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         // A download that did start would end if its torrent were marked now.
         if (isLifted(c) && refusal.kind !== "unknown") await markAgain(c)
         if (["client_down", "unknown", "other"].includes(refusal.kind)) errors.push({ step: `grab ${c.raw.title}`, error: refusal.error.code ?? "failed", message: refusal.error.message })
-        couldNot(c, ids, whyRefused(refusal, back.why(ids)))
+        couldNot(c, ids, whyRefused(refusal, back.why(ids)), /in_client$/u.test(refusal.kind) ? { in_client: true } : {})
+        // It may be on its way, so nothing else is fetched for these now.
+        if (refusal.kind === "unknown") ids.forEach((id) => remaining.delete(id))
       }
     }
     if (!res) continue
+    if (!fresh(c)) forget(c)
     attempts += 1
     const { id: downloadId, grab } = await grabId(c.raw.guid)
     const key = String(downloadId ?? "").toUpperCase()
@@ -6394,9 +6416,15 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   for (const [x, c] of triedFor) {
     if (!notBack.includes(x) || !c.blocklistIds) continue
+    if (c.markUnread) { x.why += " Whether it is on the blocklist again couldn't be read."; continue }
     const marked = isMarked(c)
     if (!marked) noteLift(c)
     Object.assign(x, { still_on_blocklist: marked, ...(c.past?.turnedDown ? { turned_down: marked } : {}) })
+  }
+  // Whoever named a copy hears that it is gone, also when another was fetched.
+  for (const x of unlisted) {
+    const instead = actions.filter((y) => y.action === "grabbed" && (!x.episodeIds?.length || x.episodeIds.some((id) => byId.has(id) && y.episodes.includes(sxe(byId.get(id))))))
+    if (instead.length) notBack.push({ title: x.sourceTitle ?? null, episodes: [...new Set(instead.flatMap((y) => y.episodes))], why: "It wasn't among the copies this look could fetch.", still_on_blocklist: true, fetched_instead: instead.map((y) => y.title).join("; ") })
   }
   // For an episode that was just fetched, a blocklisted copy is no longer the only one.
   for (const [guid, { b }] of blockedLeft) {
@@ -6499,8 +6527,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     ? "Some steps failed (listed in errors); calling media_fill_missing again retries them."
     : incomplete
     ? "Time ran out before every episode was handled; calling media_fill_missing again continues from the ones listed as deferred or unsearched."
-    : notBack.some((x) => x.waits_for_sonarr_restart)
-      ? "What could be requested is requested."
+    : notBack.some((x) => x.waits_for_sonarr_restart || x.in_client)
+      ? `What could be requested is requested.${notBack.some((x) => x.in_client) ? " Calling this again for a copy whose torrent is still in the download client changes nothing." : ""}`
     : timing.length
       ? "Calling media_fill_missing again in 30 minutes to 6 hours swaps in the seeded copy if the download still hasn't moved; an await_condition watch can bring this back."
     : stuck.length || notFound.length
