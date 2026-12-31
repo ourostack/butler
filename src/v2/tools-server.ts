@@ -136,7 +136,8 @@ export function createHouseTools(house: House): Pick<McpHandlers, "list" | "call
   return {
     list: () => toolsOf(house).map(({ definition: { tool, ax }, annotations, family }): McpTool => ({
       name: tool.function.name, description: `${tool.function.description} ${ax.when}`, inputSchema: tool.function.parameters!, annotations,
-      ...(family ? { _meta: { "ouro.bot/needs-family": family } } : {}),
+      // The engine says whose turn a call comes from only to a tool that asks. This program passes it on to nobody.
+      _meta: { "ouro.bot/wants-turn": true, ...(family ? { "ouro.bot/needs-family": family } : {}) },
     })),
     call: async (call) => {
       const tool = toolsOf(house).find(({ definition }) => definition.tool.function.name === call.name)
