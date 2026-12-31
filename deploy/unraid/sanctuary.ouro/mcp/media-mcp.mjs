@@ -1503,7 +1503,7 @@ async function searchFor(a) {
   if (library && resolution) {
     const names = [{ title: a.query }, ...datedNames(a.query).filter((x) => !x.unsure), ...(asked.title === a.query ? [] : [asked])]
     const catalogue = catalogueOf(names.map(({ title, year = null, episode = false }) => ({ title, year, episode, results: [...raw, ...more] })), kind, [])
-    const fitting = { catalogue, guess: catalogue.length ? null : firstGiven(a.query, raw, kind, asked.year) }
+    const fitting = { lookups: resolution.lookup_candidates, catalogue, guess: catalogue.length ? null : firstGiven(a.query, raw, kind, asked.year) }
     const told = [...(resolution.notes ?? []), ...(library.notes ?? [])], before = told.length, left = []
     // With the very title found, the answer doesn't wait for what only Jellyfin's whole list has.
     const found = onShelf === undefined && resolution.library_matches.some((c) => c.match === "exact")
@@ -1514,7 +1514,10 @@ async function searchFor(a) {
     // Whatever else matched, a result isn't called missing when Jellyfin has it.
     if (raw.concat(more).some((r) => ["movie", "tv"].includes(r.mediaType) && !shelfItem(r, [...library, ...resolution.library_matches], library.unread).on_shelf)) {
       const late = !silentJellyfin(told) && !(read && (onShelf !== undefined || await shelfReadBriefly(library)))
-      if (late) { unread = true; told.push("Jellyfin was too slow to say what else it has, so an item whose on_shelf is null may be here under another name.") } else there = (await allHere(library, told)).filter(shelved)
+      if (late) { unread = true; told.push("Jellyfin was too slow to say what else it has, so an item whose on_shelf is null may be here under another name.") } else {
+        there = (await allHere(library, told)).filter(shelved)
+        await numberShows(raw.concat(more).filter((r) => r.mediaType === "tv").map((r) => ({ ...shelfItem(r, null), from: { result: r } })), there, told, resolution.lookup_candidates)
+      }
     }
     aside.push(...told.slice(before), ...(guessed ? [guessed] : []), ...moreFit(left))
   } else if (resolution) resolution.library_matches = tenOf(resolution.library_matches)
@@ -1526,7 +1529,7 @@ async function searchFor(a) {
     const isIt = (x, m) => isCatalogued({ ...shelfItem(x, null), from: { result: x } }, m), mine = there.filter((m) => isIt(r, m))
     // One in Jellyfin with neither number nor year can be any of the titles of that name.
     const sure = mine.some((m) => m.tmdb_id || m.tvdb_id || m.year || [...raw, ...again].filter((x) => isIt(x, m)).length === 1)
-    return sure ? { ...item, on_shelf: true, shelf_state: "available" } : mine.length || (unread && item.shelf_state === "not_on_shelf") ? { ...item, on_shelf: null, shelf_state: "unknown_library_unreadable" } : item
+    return sure ? { ...item, on_shelf: true, shelf_state: "available" } : mine.length || ((unread || numberedBySonarr.get(r) === null) && item.shelf_state === "not_on_shelf") ? { ...item, on_shelf: null, shelf_state: "unknown_library_unreadable" } : item
   })
   if (kind !== "any") items = items.filter((i) => i.kind === kind)
   if (a.year_range) {
@@ -2684,12 +2687,37 @@ function catalogueOf(steps, kind, here) {
   }
   return []
 }
+// The TVDB number Sonarr gives for a show Jellyseerr names none for (#451), by Jellyseerr's result. Null when Sonarr couldn't be asked.
+const numberedBySonarr = new WeakMap()
+const tvdbOf = (c) => c.from.result.mediaInfo?.tvdbId ?? numberedBySonarr.get(c.from.result)
+const SHOWS_TO_NUMBER = 5
+/** Numbers the shows that aren't found and could be one that is here with only its TVDB number. `lookups` is what Sonarr said already. */
+async function numberShows(candidates, there, notes, lookups = []) {
+  const bare = there.filter((m) => m.kind === "series" && m.tvdb_id && !m.tmdb_id)
+  const unsure = bare.length ? candidates.filter((c) => c.kind === "series" && c.tmdb_id && tvdbOf(c) === undefined && bare.some((m) => sameYear(c.year, m.year)) && !there.some((m) => isCatalogued(c, m))) : []
+  const asked = []
+  for (const c of unsure) {
+    const said = lookups.find((x) => x.kind === "series" && x.tmdb_id === c.tmdb_id && x.tvdb_id)
+    if (said) numberedBySonarr.set(c.from.result, said.tvdb_id)
+    else if (asked.length < SHOWS_TO_NUMBER) asked.push(c)
+    else numberedBySonarr.set(c.from.result, null)
+  }
+  let silent = null
+  await Promise.all(asked.map(async (c) => {
+    try {
+      const found = await sonarr("/series/lookup", { query: { term: c.title } })
+      numberedBySonarr.set(c.from.result, (Array.isArray(found) ? found : []).find((s) => s.tmdbId === c.tmdb_id)?.tvdbId ?? 0)
+    } catch (e) { silent = e; numberedBySonarr.set(c.from.result, null) }
+  }))
+  const note = silent && `library_unavailable: Sonarr couldn't say which shows these are (${silent.message}), so one that isn't found may be here under another name.`
+  if (note && !notes.includes(note)) notes.push(note)
+}
 // By id where both have one, and otherwise by name and year: Jellyfin doesn't always know a film's number, nor Sonarr a show's.
 function isCatalogued(c, m) {
-  const { mediaInfo } = c.from.result
   if (c.kind !== m.kind) return false
   if (c.tmdb_id && m.tmdb_id) return c.tmdb_id === m.tmdb_id
-  if (mediaInfo?.tvdbId && m.tvdb_id) return mediaInfo.tvdbId === m.tvdb_id
+  const tvdb = tvdbOf(c)
+  if (tvdb && m.tvdb_id) return tvdb === m.tvdb_id
   return namesOf(c.from.result).includes(bareTitle(m.title)) && sameYear(c.year, m.year)
 }
 const wholeShelf = (library) => jellyfinShelf(library, async () => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, wholeList: true, query: { IncludeItemTypes: "Series,Movie", Recursive: true, Fields: "ProviderIds" } }))?.Items ?? [])
@@ -2723,8 +2751,9 @@ async function catalogueAside(passed, offered, library, notes) {
   let guessed = null, maybe = null
   if (!beside.length && !guess) return { here, elsewhere, missing, known, guessed, maybe }
   const there = await allHere(library, notes)
+  await numberShows(guess ? [guess] : beside, there, notes, passed.lookups)
   for (const c of guess ? [guess] : beside) {
-    const found = there.find((m) => isCatalogued(c, m))
+    const it = there.find((m) => isCatalogued(c, m)), found = it && !it.tmdb_id && it.tvdb_id && it.tvdb_id === tvdbOf(c) ? { ...it, tmdb_id: c.tmdb_id } : it
     if (found) {
       known.push(c)
       if (guess) {
@@ -2741,7 +2770,7 @@ const ofItsOwn = (missing) => missing.slice(0, 3).map(({ kind, title, year, tmdb
 /** What the lists don't show when more fit than they hold. */
 const moreFit = (all, left = all.filter((c) => c.match !== "subject")) => (left.length ? [`${left.length} more title${left.length === 1 ? "" : "s"} here fit${left.length === 1 ? "s" : ""} these words and ${left.length === 1 ? "isn't" : "aren't"} listed. More of the title narrows it down.`] : [])
 /** Without the ones that are one of `known`, which are here. */
-const notKnown = (candidates, known) => candidates.filter((x) => !known.some((c) => c.kind === x.kind && ((x.tmdb_id && x.tmdb_id === c.tmdb_id) || (x.tvdb_id && x.tvdb_id === c.from.result.mediaInfo?.tvdbId))))
+const notKnown = (candidates, known) => candidates.filter((x) => !known.some((c) => c.kind === x.kind && ((x.tmdb_id && x.tmdb_id === c.tmdb_id) || (x.tvdb_id && x.tvdb_id === tvdbOf(c)))))
 const withOtherNames = (offered, passed) => offered.map((m) => {
   if (m.also_called) return m
   const c = [...(passed?.catalogue ?? []), ...(passed?.quiet ?? [])].find((x) => isCatalogued(x, m) && !hasWords(x.from.title, m.title))
@@ -2955,6 +2984,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     const alone = !resolution?.library_matches.length // then it can still be here under another name
     if (resolution && !(alone && (requestedOnly || a.tmdb_id)) && !resolution.library_matches.some((c) => c.match === "exact")) {
       const told = [...notes, ...(resolution.notes ?? []), ...((await library()).notes ?? [])], before = told.length
+      passed.lookups = resolution.lookup_candidates
       const { here, elsewhere, missing, known, guessed } = await catalogueAside(passed, alone ? [] : resolution.library_matches, await library(), told)
       nowhere = missing
       if (guessed) asides.push(guessed)
@@ -3856,6 +3886,7 @@ async function libraryMatches(a, { library, titled, notes }) {
         if (twin) Object.assign(twin, { in_jellyfin: true, jellyfin_id: item.jellyfin_id })
         else ids.push(item)
       }
+      if (a.kind === "series" && !ids.length) ids.push(...await byItsTvdbNumber())
     }
     // TMDB numbers films and shows apart, so one id can be both: without a kind, a title given too has to fit.
     const named = a.title && !a.kind ? ids.filter((c) => matchKind(a.title, c.title)) : ids
@@ -3864,6 +3895,17 @@ async function libraryMatches(a, { library, titled, notes }) {
       .map((c) => (c.match === "exact" && c.tmdb_id && c.tmdb_id !== a.tmdb_id ? { ...c, match: "title_only" } : c))
   }
   return a.title ? byTitle() : []
+
+  // A show that is here with only its TVDB number.
+  async function byItsTvdbNumber() {
+    const there = await allHere(await library(), notes)
+    if (!there.some((m) => m.kind === "series" && m.tvdb_id && !m.tmdb_id)) return []
+    const media = (await findExistingRequest(a.tmdb_id, "series", true).catch(() => null))?.media
+    if (!media?.title) return []
+    const c = { kind: "series", title: media.title, year: media.year, tmdb_id: a.tmdb_id, from: { result: { name: media.title, originalName: media.originalTitle, mediaInfo: { tvdbId: media.tvdbId } } } }
+    await numberShows([c], there, notes)
+    return there.filter((m) => m.tvdb_id && m.tvdb_id === tvdbOf(c)).slice(0, 1).map((m) => ({ ...m, tmdb_id: a.tmdb_id, match: "exact" }))
+  }
 
   // People write the year after a title, with or without brackets. Some titles end in one of their own, so that is tried first.
   async function byTitle() {

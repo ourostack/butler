@@ -470,6 +470,53 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
+      describe("a show here with only its TVDB number, which Jellyseerr doesn't name (#451)", () => {
+        const deepWind = { id: 4005, mediaType: "tv", name: "Kite Wars: The Deep Wind", firstAirDate: "2024-01-01" }
+        let lookup: () => any
+        beforeEach(() => {
+          shows = []
+          finds([deepWind])
+          onJellyfin = [{ ...inJellyfin("j8", "Series", "Le Vent", undefined, 2, 2024), ProviderIds: { Tvdb: "7000" } } as any]
+          lookup = () => json([{ title: deepWind.name, tmdbId: 4005, tvdbId: 7000, year: 2024 }])
+          const answers = globalThis.fetch
+          vi.stubGlobal("fetch", async (url: string, init: any) => {
+            const { pathname } = new URL(url)
+            return pathname === "/api/v3/series/lookup" ? lookup() : pathname === "/api/v1/tv/4005" ? json({ id: 4005, name: deepWind.name, firstAirDate: "2024-01-01" }) : answers(url, init)
+          })
+        })
+
+        it.each(["Kite Wars: The Deep Wind", "Kite Wars"])("every tool says %s is here, and gives both names", async (title) => {
+          const all = await inEach(title)
+          for (const list of here(all)) expect(list).toEqual([expect.objectContaining({ title: "Le Vent", also_called: deepWind.name, tmdb_id: 4005 })])
+          expect(all.search.items).toEqual([expect.objectContaining({ tmdb_id: 4005, on_shelf: true })])
+          expect(JSON.stringify(all)).not.toMatch(NOT_HERE)
+          expect(all.status.diagnosis.stuck_reason).toBeNull()
+        })
+
+        it("and the number they hand on then plays it", async () => {
+          expect(await play({ kind: "series", tmdb_id: 4005 })).toMatchObject({ playable: true, title: "Le Vent", episodes_on_disk: 2 })
+          expect(await mod.mediaRequestStatus({ kind: "series", tmdb_id: 4005 })).toMatchObject({ reason: "only_in_jellyfin", library_matches: [{ title: "Le Vent" }] })
+        })
+
+        it("one with neither number in common is still missing", async () => {
+          lookup = () => json([{ title: deepWind.name, tmdbId: 4005, tvdbId: 7001, year: 2024 }])
+          const all = await inEach(deepWind.name)
+          for (const list of here(all)) expect(list ?? []).toEqual([])
+          expect(all.search.items).toEqual([expect.objectContaining({ on_shelf: false })])
+          expect(all.status.diagnosis.stuck_reason).toBe("never_requested")
+          expect(all.playing).toMatchObject({ reason: "not_on_shelf", next: "media_request" })
+        })
+
+        it("isn't called missing when Sonarr can't look", async () => {
+          lookup = () => json({}, 503)
+          const all = await inEach(deepWind.name)
+          expect(all.search.items).toEqual([expect.objectContaining({ on_shelf: null })])
+          expect(all.status.diagnosis.stuck_reason).toBe("library_unreadable")
+          expect(all.playing).toMatchObject({ playable: false, reason: "unknown_library_unreadable", next: null })
+          expect(JSON.stringify(all)).not.toMatch(NOT_HERE)
+        })
+      })
+
       it.each(LE_VENT)("offers what has the words beside a title of the very name that is nowhere, kept by %s", async (_, keep) => {
         shows = []
         alsoFound = [catalogued(5100, "Kite", { releaseDate: "2001-01-01" }), longWind]
