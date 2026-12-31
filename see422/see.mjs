@@ -87,7 +87,12 @@ await seerr(`/settings/sonarr/${made.id}`, "PUT", { ...server, tagRequests: fals
 
 say("\n######## #422, a show only Jellyfin has")
 await clear(); await sonarr(`/series/${h.show.id}?deleteFiles=false`, "DELETE"); await until("Breaking Bad gone", async () => !(await sonarr("/series")).some((s) => s.id === h.show.id)); await rescan(5)
-for (const again of ["", ", asked again at once"]) {
+for (const again of ["", ", asked again at once", ", and Jellyseerr knows nothing about it"]) {
+  if (again.includes("nothing")) {
+    for (const q of (await sonarr("/queue?pageSize=100")).records) await sonarr(`/queue/${q.id}?removeFromClient=true&blocklist=false&skipRedownload=true`, "DELETE").catch(() => {})
+    await sleep(5000); const s = (await sonarr("/series")).find((x) => x.tvdbId === 81189); await sonarr(`/series/${s.id}?deleteFiles=false`, "DELETE"); await until("gone again", async () => !(await sonarr("/series")).some((x) => x.tvdbId === 81189))
+    const m = (await seerr("/tv/1396")).mediaInfo; if (m) await seerr(`/media/${m.id}`, "DELETE"); say(`\nJellyseerr now says of the show: ${JSON.stringify((await seerr("/tv/1396")).mediaInfo ?? null)}`)
+  }
   const since = await newest(), t0 = Date.now(), r = await ask("media_request", { tmdb_id: 1396, kind: "series", title: "Breaking Bad", season_number: 1 }).catch((e) => ({ threw: e.message })), took = Date.now() - t0; await sleep(30_000)
   const s = (await sonarr("/series")).find((x) => x.tvdbId === 81189), eps = s ? (await sonarr(`/episode?seriesId=${s.id}`)) : []
   const cmds = (await sonarr("/command")).filter((c) => c.id > since && /Search/u.test(c.name)).map((c) => `${c.name} ${(c.body.episodeIds ?? []).map((id) => { const e = eps.find((x) => x.id === id); return e ? `S${e.seasonNumber}E${e.episodeNumber}` : id })}`)
