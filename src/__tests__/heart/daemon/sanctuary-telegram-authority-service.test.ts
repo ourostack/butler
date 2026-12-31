@@ -346,6 +346,39 @@ describe("Sanctuary Telegram authority service", () => {
     })).rejects.toThrow(/root-owned/u)
   })
 
+  it("puts one ask to the owner once, however often it comes, and keeps its key from any other", async () => {
+    const f = fixture()
+    const polled = await f.service.dispatch("telegram.poll", {}) as any
+    const proposal = hostProposal(authorityArtifactDigest(polled.observation.domain, polled.observation.payload))
+    const requestKey = "a".repeat(64)
+    const ask = (params: Record<string, unknown>, service = f.service) => service.dispatch("host.approval", params) as Promise<any>
+    const cards = () => vi.mocked(f.api.request).mock.calls.filter(([method]) => method === "sendMessage").length
+    for (const bad of [7, "", "A".repeat(64), "a".repeat(63)]) await expect(ask({ proposal, requestKey: bad })).rejects.toThrow(/invalid/u)
+    expect(cards()).toBe(0)
+
+    vi.mocked(f.api.request).mockResolvedValueOnce({ message_id: 501 } as never)
+    const first = await ask({ proposal, requestKey })
+    // A lost answer, and a restart of root: the same card comes back, whatever has become of the owner's message.
+    vi.spyOn(f.gateway, "ownerObservation").mockReturnValue(null)
+    const restarted = new SanctuaryTelegramAuthorityService({ api: f.api, gateway: f.gateway, hostAuthority: f.hostAuthority, hostExecutor: f.hostExecutor })
+    await expect(ask({ proposal, requestKey })).resolves.toEqual(first)
+    await expect(ask({ proposal, requestKey }, restarted)).resolves.toEqual(first)
+    await expect(ask({ proposal: { ...proposal, timeoutMs: 1_000 }, requestKey })).rejects.toThrow(/already used/u)
+    // Another key opens nothing without the owner's message.
+    await expect(ask({ proposal, requestKey: "b".repeat(64) })).rejects.toThrow(/not root-authorized/u)
+    expect(cards()).toBe(1)
+  })
+
+  it("never sends a second card for an ask whose first one may have arrived without becoming valid", async () => {
+    const f = fixture()
+    const polled = await f.service.dispatch("telegram.poll", {}) as any
+    const params = { proposal: hostProposal(authorityArtifactDigest(polled.observation.domain, polled.observation.payload)), requestKey: "a".repeat(64) }
+    vi.mocked(f.api.request).mockRejectedValueOnce(new TelegramApiError("The operation was aborted due to timeout"))
+    await expect(f.service.dispatch("host.approval", params)).rejects.toThrow(/timeout/u)
+    await expect(f.service.dispatch("host.approval", params)).rejects.toThrow(/already used/u)
+    expect(vi.mocked(f.api.request).mock.calls.filter(([method]) => method === "sendMessage")).toHaveLength(1)
+  })
+
   it("translates an exact root-observed host callback into one byte-stable signed decision", async () => {
     const f = fixture()
     const polled = await f.service.dispatch("telegram.poll", {}) as any

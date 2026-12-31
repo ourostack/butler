@@ -422,8 +422,13 @@ export class SanctuaryTelegramAuthorityService {
     }
     if (method === "host.approval") {
       if (!this.#hostAuthority || !this.#hostReady()) throw new Error("Sanctuary host authority is unavailable")
-      if (!exactKeys(params, ["proposal"])) throw new Error("Sanctuary host approval params are invalid")
-      const prepared = this.#hostAuthority.prepare(params.proposal as HostProposalRequestV1)
+      const { requestKey } = params
+      if (!exactKeys(params, requestKey === undefined ? ["proposal"] : ["proposal", "requestKey"]) || (requestKey !== undefined && typeof requestKey !== "string")) {
+        throw new Error("Sanctuary host approval params are invalid")
+      }
+      const earlier = requestKey === undefined ? null : this.#hostAuthority.registered(requestKey, params.proposal as HostProposalRequestV1)
+      if (earlier) return earlier
+      const prepared = this.#hostAuthority.prepare(params.proposal as HostProposalRequestV1, requestKey)
       try {
         const sent = await this.#api.request("sendMessage", {
           chat_id: this.#gateway.identity().ownerChatId,

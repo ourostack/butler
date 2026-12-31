@@ -39,10 +39,15 @@ export interface HostCommandAnswer {
 interface HostCommandRecord {
   /** What was asked under this key, so another command can't borrow its outcome. */
   requestDigest: string
-  registration: RootHostRegistration
+  /** Exactly what root is asked. It is on disk before root hears it, so the same ask can be repeated after a lost answer. */
+  proposal: HostProposalRequestV1
+  askedAt: number
+  registration?: RootHostRegistration
   answer?: HostCommandAnswer
 }
 
+// Root takes the owner's message for five minutes, so an ask it hasn't heard by then can't become a card any more.
+const ASK_LASTS_MS = 300_000
 // The root service's own limits: a yes can be used for two minutes, and a command may take up to 15.
 const YES_LASTS_MS = 120_000
 const DEFAULT_TIMEOUT_MS = 60_000
@@ -167,8 +172,12 @@ export function createHostCommands(options: {
   const load = (): Record<string, HostCommandRecord> => existsSync(options.filePath)
     ? JSON.parse(readFileSync(options.filePath, "utf8")) as Record<string, HostCommandRecord> : {}
   const save = (key: string, record: HostCommandRecord): void => {
-    const kept = Object.entries(load()).filter(([, old]) => now() - Date.parse(old.registration.expiresAt) < KEEP_MS)
+    const kept = Object.entries(load()).filter(([, old]) => now() - old.askedAt < KEEP_MS)
     writeJsonAtomicSync(options.filePath, { ...Object.fromEntries(kept), [key]: record })
+  }
+  const forget = (key: string): void => {
+    const { [key]: _gone, ...others } = load()
+    writeJsonAtomicSync(options.filePath, others)
   }
   const pause = (): Promise<void> => new Promise((resolve) => {
     const timer = setTimeout(resolve, lookAgainMs)
@@ -177,7 +186,25 @@ export function createHostCommands(options: {
 
   /** Follows one card to its end. Every step can be repeated, so whatever fails is simply tried again. */
   async function follow(key: string, record: HostCommandRecord): Promise<HostCommandAnswer> {
-    const { registration } = record
+    let { registration } = record
+    while (!registration) {
+      try {
+        if (!await answered(port.refresh())) throw new Error("the root service isn't healthy")
+        registration = await answered(port.registerOnce(record.proposal, digest(key)))
+        record = { ...record, registration }
+        save(key, record)
+      } catch (error) {
+        // An answer from root itself is final. Anything else may be a lost answer to a card that is up, so the same ask goes again.
+        if (/^(?:request_failed|telegram_)/u.test(String((error as { code?: unknown }).code))) {
+          forget(key)
+          return { key, decision: "unavailable", ran: false, message: "Root didn't put the question to the owner. Nothing ran. If a card shows up all the same, a yes on it does nothing. Ask again in five minutes, with a new key." }
+        }
+        if (stopped || now() >= record.askedAt + ASK_LASTS_MS) {
+          return { key, decision: "unavailable", ran: false, message: "The root service didn't answer, so it isn't known if the owner has been asked. Nothing ran. Ask again with the same key: that goes on with the same card if there is one, and never puts up a second." }
+        }
+        await pause()
+      }
+    }
     const settle = (answer: HostCommandAnswer): HostCommandAnswer => {
       save(key, { ...record, answer })
       return answer
@@ -243,16 +270,10 @@ export function createHostCommands(options: {
         if (!await answered(port.refresh()).catch(() => false)) return unavailable("The root service isn't answering, so the owner can't be asked.")
         const owner = port.ownerMessage()
         if (!owner) return { key, decision: "no_recent_owner_message", ran: false, message: "The owner hasn't written in the last five minutes, so root won't ask them. Nothing ran. Tell them what you want to run, and ask again once they have answered." }
-        let opened: HostCommandRecord
-        try {
-          const registration = await answered(port.register(proposalFor(request, port.pins.expectedTargetHost, {
-            digest: owner.observationDigest, updateId: owner.updateId, userId: owner.userId, chatId: owner.chatId, messageId: owner.messageId!,
-          })))
-          opened = { requestDigest, registration }
-          save(key, opened)
-        } catch {
-          return unavailable("The question didn't get to the owner properly. If they see a card all the same, or an earlier one is still open, a yes on it does nothing, and it runs out by itself within five minutes. Ask again after that.")
-        }
+        const opened = { requestDigest, askedAt: now(), proposal: proposalFor(request, port.pins.expectedTargetHost, {
+          digest: owner.observationDigest, updateId: owner.updateId, userId: owner.userId, chatId: owner.chatId, messageId: owner.messageId!,
+        }) }
+        save(key, opened)
         return follow(key, opened)
       })
     },

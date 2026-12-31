@@ -64,7 +64,17 @@ async function house() {
   const server = createSanctuaryTelegramAuthorityServer({ socketPath, dispatch: (method, params, inLine) => service.dispatch(method, params, inLine) })
   await server.listen()
   cleanUp.push(() => server.close())
-  const connect = () => createSanctuaryTelegramAuthorityTransport(new SocketSanctuaryTelegramAuthorityClient(socketPath), {
+  /** Methods whose next answer gets lost after root has done the work. */
+  const lost = new Set<string>()
+  const client = () => {
+    const socket = new SocketSanctuaryTelegramAuthorityClient(socketPath)
+    return { close: () => socket.close(), async request(method: string, params: Record<string, unknown>) {
+      const result = await socket.request(method, params)
+      if (lost.delete(method)) throw new Error("frontend socket closed")
+      return result
+    } }
+  }
+  const connect = () => createSanctuaryTelegramAuthorityTransport(client(), {
     expectedTargetHost: "sanctuary", expectedBotId: "123456", expectedOwnerUserId: "42", expectedOwnerChatId: "42", expectedKeyId: "issuer-1", expectedPublicKeyDigest: publicKeyDigest, publicKey: keys.publicKey,
   }, { ownerMessageOutlivesSettlement: true })
   const home = path.join(root, "home")
@@ -95,7 +105,7 @@ async function house() {
       return result as TelegramUpdate[]
     } }
   }
-  return { gateway, api, sent, refusals, execute, server, connect, files, bridge, sense, push: (...more: TelegramUpdate[]) => { updates.push(...more); arrived() } }
+  return { lost, gateway, api, sent, refusals, execute, server, connect, files, bridge, sense, push: (...more: TelegramUpdate[]) => { updates.push(...more); arrived() } }
 }
 
 describe("the bridge between the v2 Telegram sense and the root service", () => {
@@ -350,6 +360,30 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     f.push({ update_id: 9, callback_query: { id: "tap-9", from: { id: 42 }, message: { message_id: 3, chat: { id: 42 } }, data: "ouro:g:1:2" } })
     await expect(sense.poll(bridge, 5)).resolves.toMatchObject([{ callback_query: { data: "ouro:g:1:2" } }])
     await expect(bridge.hostCommand("{not json")).resolves.toMatchObject({ ok: false, error_code: 400 })
+  })
+
+  it("keeps to one card and one run when root's answer to the ask is lost and the bridge restarts", async () => {
+    const f = await house()
+    const first = await f.bridge()
+    const sense = f.sense()
+    f.push(words(7, "clear the made-up cache"))
+    await sense.poll(first, 5)
+    await sense.poll(first)
+    const cards = () => f.sent.filter(({ method, body }) => method === "sendMessage" && body.text.includes("OURO ROOT HOST APPROVAL"))
+    f.lost.add("host.approval")
+    const command = { key: "cache-2", command: "id -u" }
+    void first.hostCommand(command).catch(() => undefined)
+    await vi.waitFor(() => expect(f.lost.size + (1 - cards().length)).toBe(0))
+    await first.stop()
+
+    const second = await f.bridge()
+    const answer = second.hostCommand(command)
+    const messageId = 500 + f.sent.indexOf(cards()[0]!) + 1
+    f.push({ update_id: 8, callback_query: { id: "tap-8", from: { id: 42 }, message: { message_id: messageId, chat: { id: 42 } }, data: cards()[0]!.body.reply_markup.inline_keyboard[0][0].callback_data } })
+    for (let index = 0; index < 5; index += 1) await expect(sense.poll(second, 0.2)).resolves.toEqual([])
+    await expect(answer).resolves.toMatchObject({ decision: "approved", ran: true, stdout: "0\n" })
+    expect(cards()).toHaveLength(1)
+    expect(f.execute).toHaveBeenCalledOnce()
   })
 
   it("keeps a tap to itself when root's claim on it doesn't check out", async () => {

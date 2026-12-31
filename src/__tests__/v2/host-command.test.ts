@@ -25,7 +25,7 @@ function fixture(statuses: unknown[] = [receipt()], filePath?: string) {
     pins: { expectedTargetHost: "sanctuary" },
     refresh: vi.fn(async () => true),
     ownerMessage: vi.fn(() => ({ observationDigest: `sha256:${"a".repeat(64)}`, updateId: 10, userId: "42", chatId: "42", messageId: "110" }) as unknown),
-    register: vi.fn(async (proposal: any) => ({
+    registerOnce: vi.fn(async (proposal: any, _requestKey: string) => ({
       registrationId: `hostreg-${++count}`, telegramMessageId: 500 + count, expiresAt: new Date(clock + 300_000).toISOString(),
       registration: { payload: { timeoutMs: proposal.timeoutMs, ownerUpdateId: 10, ownerChatId: "42", ownerMessageId: "110" } },
     })),
@@ -48,11 +48,11 @@ describe("a command on the server, with the owner's yes", () => {
       key: "ask-1", decision: "approved", ran: true, exitCode: 0, signal: null, timedOut: false, stdout: "0\n", stderr: "", outputCut: false, verified: null,
       message: "The owner said yes and it ran without an error.",
     })
-    expect(f.port.register).toHaveBeenCalledWith({
+    expect(f.port.registerOnce).toHaveBeenCalledWith({
       targetHost: "sanctuary", targetResource: "host (why: \"disk\" is full - tres)", command: request.command,
       workingDirectoryProfile: "host.root.v1", environmentProfile: "host.clean.v1", timeoutMs: 60_000, verification: null,
       ownerObservation: { digest: `sha256:${"a".repeat(64)}`, updateId: 10, userId: "42", chatId: "42", messageId: "110" },
-    })
+    }, expect.stringMatching(/^[a-f0-9]{64}$/u))
     expect(f.port.execute).toHaveBeenCalledExactlyOnceWith({
       registrationId: "hostreg-1", residentFriendId: "owner", relationshipProfileId: "sanctuary-owner", relationshipProfileVersion: 1,
       requestId: "telegram-update:10", sessionKey: "telegram:42", sessionEventId: "telegram-message:110",
@@ -62,8 +62,8 @@ describe("a command on the server, with the owner's yes", () => {
     // Another process, such as the bridge after a restart, gives it too.
     const again = fixture([receipt()], f.filePath)
     await expect(again.commands.ask({ ...request, reason: "“disk” is full — très" })).resolves.toEqual(answer)
-    expect(f.port.register).toHaveBeenCalledOnce()
-    expect(again.port.register).not.toHaveBeenCalled()
+    expect(f.port.registerOnce).toHaveBeenCalledOnce()
+    expect(again.port.registerOnce).not.toHaveBeenCalled()
     expect(fs.statSync(f.filePath).mode & 0o777).toBe(0o600)
     // The key can't lend its outcome to another command.
     await expect(again.commands.ask({ ...request, command: "reboot" })).resolves.toMatchObject({ decision: "invalid", ran: false, message: expect.stringContaining("already used") })
@@ -73,18 +73,18 @@ describe("a command on the server, with the owner's yes", () => {
     const f = fixture([{ state: "committed" }])
     const first = f.commands.ask(request)
     const second = f.commands.ask(request)
-    await vi.waitFor(() => expect(f.port.register).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(f.port.registerOnce).toHaveBeenCalledOnce())
     await expect(f.commands.ask({ command: "df -h  \nuptime\n" })).resolves.toMatchObject({ decision: "busy", ran: false, key: expect.stringMatching(/^[0-9a-f-]{36}$/u) })
     await expect(f.commands.ask({ ...request, timeoutMs: 5_000 })).resolves.toMatchObject({ decision: "invalid" })
     f.port.status.mockResolvedValue({ state: "denied" })
     f.commands.wake()
     await expect(first).resolves.toMatchObject({ decision: "denied", ran: false })
     expect(await second).toEqual(await first)
-    expect(f.port.register).toHaveBeenCalledOnce()
+    expect(f.port.registerOnce).toHaveBeenCalledOnce()
     expect(f.port.execute).not.toHaveBeenCalled()
     // With that one done, shell lines go as a script, without the trailing spaces root refuses.
     await f.commands.ask({ command: "df -h  \nuptime\n", timeoutMs: 5_000 })
-    expect(f.port.register.mock.lastCall![0]).toMatchObject({ targetResource: "host", timeoutMs: 5_000, command: { kind: "script", interpreter: "/bin/sh", arguments: [], script: "df -h\nuptime\n" } })
+    expect(f.port.registerOnce.mock.lastCall![0]).toMatchObject({ targetResource: "host", timeoutMs: 5_000, command: { kind: "script", interpreter: "/bin/sh", arguments: [], script: "df -h\nuptime\n" } })
   })
 
   it.each([
@@ -104,7 +104,7 @@ describe("a command on the server, with the owner's yes", () => {
     const f = fixture([receipt(patch)])
     const verification = { path: "/boot/config/made-up.cfg", expectedStateDigest: `sha256:${"b".repeat(64)}` }
     await expect(f.commands.ask({ ...request, verification })).resolves.toMatchObject({ decision: "approved", ...expected })
-    expect(f.port.register.mock.lastCall![0]).toMatchObject({ targetResource: verification.path, verification: { profile: "file.digest.v1", expectedStateDigest: verification.expectedStateDigest } })
+    expect(f.port.registerOnce.mock.lastCall![0]).toMatchObject({ targetResource: verification.path, verification: { profile: "file.digest.v1", expectedStateDigest: verification.expectedStateDigest } })
   })
 
   it("asks nothing, and keeps nothing, when the ask can't reach the owner", async () => {
@@ -113,12 +113,12 @@ describe("a command on the server, with the owner's yes", () => {
     await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "unavailable", ran: false })
     f.port.ownerMessage.mockReturnValueOnce(null)
     await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "no_recent_owner_message", ran: false })
-    f.port.register.mockRejectedValueOnce(new Error("refused"))
+    f.port.registerOnce.mockRejectedValueOnce(Object.assign(new Error("refused"), { code: "request_failed" }))
     await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "unavailable", ran: false, message: expect.stringContaining("a yes on it does nothing") })
     for (const bad of [null, "id", {}, { command: "" }, { command: { kind: "executable", executable: "id", arguments: [] } }, { ...request, reason: 4 }, { ...request, timeoutMs: 1 }, { ...request, timeout: 5 }]) {
       await expect(f.commands.ask(bad)).resolves.toMatchObject({ decision: "invalid", ran: false })
     }
-    expect(fs.existsSync(f.filePath)).toBe(false)
+    expect(JSON.parse(fs.readFileSync(f.filePath, "utf8"))).toEqual({})
     await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "approved" })
   })
 
@@ -127,6 +127,27 @@ describe("a command on the server, with the owner's yes", () => {
     f.port.execute.mockRejectedValueOnce(new Error("socket closed"))
     await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "approved", ran: true })
     expect(f.port.execute.mock.calls[0]).toEqual(f.port.execute.mock.calls[1])
+  })
+
+  it("repeats exactly the same ask when root's answer to it is lost, also later and after a restart", async () => {
+    const f = fixture()
+    f.port.registerOnce.mockRejectedValueOnce(new Error("frontend socket closed"))
+    f.port.refresh.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "approved", ran: true })
+    expect(f.port.registerOnce).toHaveBeenCalledTimes(2)
+    expect(f.port.registerOnce.mock.calls[1]).toEqual(f.port.registerOnce.mock.calls[0])
+
+    const away = fixture()
+    away.port.registerOnce.mockRejectedValue(new Error("frontend socket closed"))
+    const cut = away.commands.ask(request)
+    await vi.waitFor(() => expect(away.port.registerOnce).toHaveBeenCalled())
+    away.later(300_000)
+    await expect(cut).resolves.toMatchObject({ decision: "unavailable", ran: false, message: expect.stringContaining("never puts up a second") })
+    // The owner's message is long gone, and a new one mustn't change what is asked.
+    const back = fixture([receipt()], away.filePath)
+    back.port.ownerMessage.mockReturnValue(null)
+    await expect(back.commands.ask(request)).resolves.toMatchObject({ decision: "approved", ran: true })
+    expect(back.port.registerOnce.mock.calls).toEqual([away.port.registerOnce.mock.calls[0]])
   })
 
   it("says what is uncertain, and looks again when asked with the same key", async () => {
@@ -163,7 +184,7 @@ describe("a command on the server, with the owner's yes", () => {
     after.commands.resume()
     await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(after.filePath, "utf8"))["ask-1"].answer).toMatchObject({ ran: true }))
     expect(after.port.execute).toHaveBeenCalledOnce()
-    expect(after.port.register).not.toHaveBeenCalled()
+    expect(after.port.registerOnce).not.toHaveBeenCalled()
     after.commands.resume()
     expect(after.port.status).toHaveBeenCalledTimes(2)
     after.later(8 * 24 * 60 * 60 * 1_000)
