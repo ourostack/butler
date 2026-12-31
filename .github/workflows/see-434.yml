@@ -11,14 +11,14 @@ jobs:
       max-parallel: 10
       matrix:
         include:
-          - { q: NF, v: "fix", take: 14 }
-          - { q: NF, v: "fix", take: 15 }
-          - { q: NF, v: "fix", take: 16 }
-          - { q: NF, v: "fix", take: 17 }
-          - { q: NF, v: "fix", take: 18 }
-          - { q: NF, v: "fix", take: 19 }
-          - { q: NU, v: "fix", take: 20 }
-          - { q: NU, v: "fix", take: 21 }
+          - { q: NF, v: "fix", take: 22 }
+          - { q: NF, v: "fix", take: 23 }
+          - { q: NF, v: "fix", take: 24 }
+          - { q: NF, v: "fix", take: 25 }
+          - { q: NF, v: "fix", take: 26 }
+          - { q: NF, v: "fix", take: 27 }
+          - { q: NW, v: "fix", take: 28 }
+          - { q: NW, v: "fix", take: 29 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
