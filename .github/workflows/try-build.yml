@@ -49,14 +49,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 0.2.0-alpha.279 is one of the last releases on the engine before v2, and 0.2.0-alpha.114 the oldest home an owner can have.
+        # 0.2.0-alpha.279 and .287 are from the engine before v2, and .287 can also update itself. 0.2.0-alpha.114 is the oldest home an owner can have.
         way:
           - install
           - update 0.2.0-alpha.279
           - update 0.2.0-alpha.114
           - update 0.2.0-alpha.90001
-          - auto-update 0.2.0-alpha.279
-          - auto-update 0.2.0-alpha.279 broken
+          - auto-update 0.2.0-alpha.287
+          - auto-update 0.2.0-alpha.287 broken
+          - update 0.2.0-alpha.85 if-it-installs
           - auto-update 0.2.0-alpha.90001
           - auto-update 0.2.0-alpha.90001 broken
     steps:
