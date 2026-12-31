@@ -2658,8 +2658,18 @@ async function catalogueAside(passed, offered, library, notes, asked = {}) {
 }
 /** Whether a request for what they asked for could have been missed. */
 const theirsUnread = (a) => Boolean(seerrSaid.getStore()?.silent || outages.getStore()?.silent || (a.tmdb_id && numbersOf(a).every((path) => outages.getStore()?.unread.has(path) || seerrSaid.getStore()?.failed.has(path))))
-const ofItsOwn = (missing) => missing.slice(0, 3).map(({ kind, title, year, tmdb_id, from }) =>
-  `"${title}" is a ${kind === "series" ? "show" : "film"} of its own (${year ? `${year}, ` : ""}tmdb_id ${tmdb_id}), and it isn't on the shelf. ${from?.result.mediaInfo && numberUnread({ kind, tmdb_id }) ? "Whether it's already requested can be told when Jellyseerr answers." : "If that's the one they mean, media_request gets it."}`)
+/** Whether a title its search gave is requested, or null when that couldn't be read. Without a record of its own, nobody has asked for it. */
+async function isRequested(c) {
+  if (!c.from?.result.mediaInfo) return false
+  const heard = () => heardAbout(c) ?? seerrSaid.getStore()?.numbers.get(numberPath(c))
+  if (!heard() && !numberUnread(c)) await seerr(numberPath(c), { timeoutMs: SHORTER_SEARCH_MS }).catch(() => null)
+  return heard() ? Boolean(heard().mediaInfo?.requests?.length) : null
+}
+const ofItsOwn = (missing) => Promise.all(missing.slice(0, 3).map(async (c) => {
+  const { kind, title, year, tmdb_id } = c, requested = await isRequested(c)
+  return `"${title}" is a ${kind === "series" ? "show" : "film"} of its own (${year ? `${year}, ` : ""}tmdb_id ${tmdb_id}), and it isn't on the shelf. ${requested ? "It's already requested: media_request_status with this number and kind says how far it is."
+    : requested === null ? "Whether it's already requested can be told when Jellyseerr answers." : "If that's the one they mean, media_request gets it."}`
+}))
 /** What the lists don't show when more fit than they hold. */
 const moreFit = (all, left = all.filter((c) => c.match !== "subject")) => (left.length ? [`${left.length} more title${left.length === 1 ? "" : "s"} here fit${left.length === 1 ? "s" : ""} these words and ${left.length === 1 ? "isn't" : "aren't"} listed. More of the title narrows it down.`] : [])
 /** Without the ones that are one of `known`, which are here. */
@@ -2857,7 +2867,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       said.push(`Jellyseerr has this number as the ${only.kind === "series" ? "show" : "film"} "${only.title}", and nobody has requested it.${misfit(only) ? ` The title given with it was "${a.title}".` : ""}`)
     }
     if (!requestedOnly) said.push(...asides, ...moreFit(left))
-    if (!requestedOnly && some && !silentLibrary && !unreadPart && !said.some((n) => n.startsWith("library_unavailable"))) said.push(...ofItsOwn(nowhere))
+    if (!requestedOnly && some && !silentLibrary && !unreadPart && !said.some((n) => n.startsWith("library_unavailable"))) said.push(...await ofItsOwn(nowhere))
     return { found: false, reason: silent ? "requests_unavailable" : "no_matching_request", ...(requestedOnly ? { passed } : {}), ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
              ...(resolution ? { library_matches: resolution.library_matches, lookup_candidates: resolution.lookup_candidates } : {}),
@@ -3584,7 +3594,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   const whichWith = async (offered, withEpisode = false, requested = []) => {
     const { here, elsewhere, missing, guessed, maybe } = await catalogueAside(asked.passed, offered, await library(), notes, a), left = []
     const all = withHere(withOtherNames(tenOf(offered, [...(asked.passed ?? []), ...requested], left), asked.passed), [...here, ...(maybe ? [maybe] : [])], left)
-    notes.push(...(guessed ? [guessed] : []), ...moreFit(left), ...(partUnread(notes) ? [] : ofItsOwn(missing)))
+    notes.push(...(guessed ? [guessed] : []), ...moreFit(left), ...(partUnread(notes) ? [] : await ofItsOwn(missing)))
     return whichTitle(all, notes, withEpisode, elsewhere, all.length)
   }
   const sameTitle = (m) => m.kind === asked.request.kind && ((m.tmdb_id && m.tmdb_id === asked.request.tmdb_id) || (m.service_id && m.service_id === (asked.request.sonarr_id ?? asked.request.radarr_id)))

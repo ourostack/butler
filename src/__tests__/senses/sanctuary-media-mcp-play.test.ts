@@ -3302,6 +3302,24 @@ describe("media MCP: playing what is on the shelf", () => {
       for (const said of [status, played]) expect(said.includes("media_request gets it")).toBe(gets)
     })
 
+    it("never says media_request gets a title that is requested, or that nobody could look up", async () => {
+      films = [film(1, "Harbour Light", true)]
+      requests = [{ ...requested(4, "Harbour Lights"), releaseDate: "2019-05-01" }]
+      const about = async (ask: object) => ((await mod.mediaRequestStatus(ask)).notes ?? []).filter((n: string) => n.includes("of its own"))
+      expect(await about({ title: "Harbour Lights", tmdb_id: 77 })).toEqual([expect.stringMatching(/tmdb_id 4\).*It's already requested/u)])
+      const older = { ...requested(6, "Harbour Lights"), releaseDate: "1999-05-01" }
+      requests.push(older)
+      failing({ at: "/movie/4" })
+      const both = await about({ title: "Harbour Lights" })
+      expect(both).toHaveLength(2)
+      expect(both.join()).not.toContain("media_request gets it")
+      requests.pop()
+      alsoFound = [hit(6, "Harbour Lights", { releaseDate: "1999-05-01" })]
+      const one = await about({ title: "Harbour Lights" })
+      expect(one.find((n: string) => n.includes("tmdb_id 6)"))).toContain("media_request gets it")
+      expect(one.find((n: string) => n.includes("tmdb_id 4)"))).toContain("when Jellyseerr answers")
+    })
+
     it.each([[200, true], [503, false], [500, false]])("says media_request gets what they asked for only when that number could be checked (%s)", async (status, gets) => {
       films = [{ ...film(1, "Paper Lantern", true), tmdbId: 5 }]
       alsoFound = [hit(5, "Paper Lantern", known)]
