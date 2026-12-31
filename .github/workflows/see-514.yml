@@ -1,0 +1,32 @@
+# Throwaway check for issue 514. Not for merging. Made-up films and files.
+name: see-514
+on: { push: { branches: [probe/see-514] } }
+permissions: { contents: read }
+jobs:
+  look:
+    name: "${{ matrix.fix }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { fix: [released, changed, changed-unreadable] } }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - run: bash see229/up.sh 276 radarr qbit prowlarr
+      - if: matrix.fix != 'released'
+        run: |
+          git fetch -q --depth 1 origin copilot/film-turned-down-stays-off
+          git show FETCH_HEAD:deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs | sudo tee /srv/see/bundle/mcp/media-mcp.mjs >/dev/null
+          git log -1 --format='with the change at %H' FETCH_HEAD | tee -a /srv/see/out/which-copy.txt
+      # The Butler doesn't know Prowlarr here, so he can't look a listing up before he fetches it.
+      - if: matrix.fix == 'changed-unreadable'
+        run: sudo sed -i 's/"prowlarr":{[^}]*},//' /srv/see/bundle/mcp/media-credentials.json && ! sudo grep -q prowlarr /srv/see/bundle/mcp/media-credentials.json
+      - timeout-minutes: 35
+        run: |
+          set -o pipefail
+          sudo -E env "PATH=$PATH" node see229/film-ta.mjs 2>&1 | tee /srv/see/out/look.txt
+      - if: always()
+        run: for c in radarr extra prowlarr; do docker logs $c > /srv/see/out/$c.log 2>&1 || true; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.fix }}", path: /srv/see/out }
