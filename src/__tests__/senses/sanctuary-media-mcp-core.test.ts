@@ -5461,8 +5461,61 @@ describe("media MCP — media_fill_missing", () => {
           expect(out.could_not_take_back[0]).toMatchObject({ turned_down: true, waits_for_sonarr_restart: true, why: expect.stringContaining("until Sonarr restarts") })
           expect(out.next_step).toContain("unraid_restart_container")
           expect(out.actions).toEqual([])
-          // That grab was the fill's own, so it doesn't undo the refusal.
-          expect((await fill()).blocklisted_matches[0]).toMatchObject({ turned_down: true })
+        })
+
+        describe("and waits for that restart", () => {
+          const other = "The Kite Show [Season 2] (2020) [WEB DL 720p]"
+          let started: number
+          const waits = async () => {
+            turnedDown([])
+            commandEnd = "completed"
+            downloadIds["g-2020"] = HASH
+            releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: other, seeders: 90 })
+            started = Date.now() - 3_600_000
+            const base = (globalThis as any).fetch
+            vi.stubGlobal("fetch", async (url: string, init: any = {}) => (url.endsWith("/system/status") ? json({ startTime: new Date(started).toISOString() }) : base(url, init)))
+            await fill(yes)
+            calls = []
+          }
+          afterEach(() => { vi.useRealTimers() })
+
+          it("keeps its episodes, so no second copy is fetched for them", async () => {
+            await waits()
+            const out = await fill()
+            expect(grabs()).toEqual([])
+            expect(out.in_flight).toEqual([expect.objectContaining({ title: name, state: "waits_for_sonarr_restart", episodes: s2 })])
+            expect(out.summary).toContain("waits for Sonarr to restart, so nothing else is fetched for S02E01")
+            expect(out.next_step).toContain("unraid_restart_container")
+            // A second yes for it is for what already waits.
+            const again = await fill(yes)
+            expect(grabs()).toEqual([])
+            expect(again.next_step).not.toContain("No copy listed now has the id")
+          })
+
+          it("gives them up once it is turned down again", async () => {
+            await waits()
+            audited({ at: new Date(Date.now() + 1000).toISOString(), action: "turned_down", download_ids: [HASH] })
+            await fill()
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
+          })
+
+          it("gives them up when Sonarr has restarted and still doesn't list it a few minutes later", async () => {
+            await waits()
+            started = Date.now() + 1000
+            await fill()
+            expect(grabs()).toEqual([])
+            vi.useFakeTimers({ toFake: ["Date"] })
+            vi.setSystemTime(started + 6 * 60_000)
+            await fill()
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
+          })
+
+          it("gives them up when somebody names another copy for them", async () => {
+            await waits()
+            blocklist.push({ id: 79, seriesId: 191, sourceTitle: other, episodeIds: [...all] })
+            await fill({ retry_blocklisted: "take the smaller one instead", retry_ids: [79] })
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
+          })
         })
 
         it("reaches the shelf after that restart, because somebody asked for it", async () => {
