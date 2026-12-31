@@ -1825,7 +1825,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   if (look.on_shelf && !now?.listed && !lacking && !justAdded) return answer("already_available", `Season ${season} is on the shelf, and Sonarr ${now ? "doesn't list its episodes" : "couldn't be asked"}, so whether all of it is here isn't known. Nothing new was requested.`, request)
   if (request?.status === 1) return requested(", and waits for approval in Jellyseerr.")
   if (!watched && asked.length && asked.every((r) => r.status === 3)) return answer("already_requested", `A request for season ${season} was turned down. Nothing new was requested.`, asked.at(-1))
-  if (!now) {
+  if (!now && !justAdded) {
     if (request) return requested(", and Sonarr couldn't be asked how far it is. Nothing new was requested.")
     return nothing(`Sonarr couldn't be asked whether season ${season} is here, and has to answer before it can be requested.`)
   }
@@ -1861,10 +1861,10 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   }
   // A season that is on stays on through a read, but a show just added has no files in Sonarr until its folder is read. It is always read first, so then no answer counts as still reading.
   const isOn = Boolean(show?.monitored && inSonarr?.monitored)
-  const reading = show && (!isOn || (justAdded && now.missing.length)) ? await isRefreshing(show.id) : false
-  const unlisted = justAdded && look.on_shelf && !now.listed
+  const reading = show && (!isOn || (justAdded && now?.missing.length)) ? await isRefreshing(show.id) : false
+  const unlisted = justAdded && (!now || (look.on_shelf && !now.listed))
   if ((reading ?? justAdded) || unlisted) {
-    const unread = `${reading || unlisted ? `Sonarr is still reading ${title}'s details and folder` : `Sonarr was given ${title} less than an hour ago and couldn't be asked whether it is still reading its details and folder`}`
+    const unread = `${reading || (unlisted && now) ? `Sonarr is still reading ${title}'s details and folder` : `Sonarr was given ${title} less than an hour ago and couldn't be asked whether it is still reading its details and folder`}`
     return { resolved: false, reason: "sonarr_busy", ...about, ...shelf, ...(justAdded ? { shelf_state: "unknown_library_unreadable", season_asked: `How much of season ${season} of ${title} is here isn't known until Sonarr has read the show's folder.` } : {}),
       sonarr_id: show.id, seasons_asked: [season], retryable: true, human_action_required: false,
       note: isOn ? `Season ${season} is on, and nothing was searched for: ${unread}, so what is missing isn't known yet. Call this again in a few minutes.`
