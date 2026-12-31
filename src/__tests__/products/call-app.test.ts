@@ -54,7 +54,7 @@ describe("calling a connected app", () => {
     const url = await listen((request, response) => {
       if (request.url === "/api/v3/indexer/schema") response.end(JSON.stringify(entries))
       else if (request.method === "PUT") response.end(request.body)
-      else response.end(JSON.stringify(request.url?.startsWith("/api/v3/indexer/") ? entries[1] : entries))
+      else response.end(JSON.stringify(request.url === "/api/v3/indexer/2" ? entries[1] : entries))
     })
     save({ [app]: { url, apiKey: "hush" } })
     const read = async (where: string) => JSON.parse((await callApp(file, app, where)).text)
