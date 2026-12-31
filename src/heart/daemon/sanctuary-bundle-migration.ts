@@ -29,7 +29,7 @@ const PSYCHE_SEED_STAGE_NAME = /^\.psyche-seed\.[A-Za-z0-9]{6}$/u
 const STARTER_PSYCHE_NAMES: ReadonlySet<string> = new Set(SANCTUARY_STARTER_PSYCHE_FILES.map((relative) => path.basename(relative)))
 
 export const SANCTUARY_BUNDLE_ROLLBACK_FILE = ".sanctuary-package-managed-rollback.json"
-const SANCTUARY_BUNDLE_COMMITTING_FILE = `${SANCTUARY_BUNDLE_ROLLBACK_FILE}.committing`
+export const SANCTUARY_BUNDLE_COMMITTING_FILE = `${SANCTUARY_BUNDLE_ROLLBACK_FILE}.committing`
 
 /**
  * What sync never commits from the Butler's bundle. The first block is the hourly host backup's own list, copied from

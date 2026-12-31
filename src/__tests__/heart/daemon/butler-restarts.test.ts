@@ -108,6 +108,29 @@ describe("what the Butler can read about his restarts", () => {
     expect(fs.readdirSync(path.join(home, ".ouro-cli")).filter((name) => name.startsWith("butler-edits-by-call"))).toEqual([`butler-edits-by-call.${T + 5 * CHECK}.${process.pid}.json`])
   })
 
+  it("goes by a check that looked later, even when his first call writes after it", () => {
+    start(T)
+    noteEditedFiles([], T + 2)
+    noteEditByCall([mcp], T + 1)
+    start(T + CHECK, "1.0.1")
+    expect(said().split("\n")[1]).not.toContain("edited before it")
+  })
+
+  it("isn't misled by a look from before the clock was set back", () => {
+    const now = Date.now(), hour = 3_600_000
+    start(now - hour)
+    noteEditByCall([mcp], now + hour)
+    noteEditByCall([], now)
+    noteEditedFiles([], now + 1)
+    start(now + 2, "1.0.1")
+    expect(said().split("\n").slice(0, 2).join()).not.toContain("edited before it")
+    noteEditByCall([], now + hour)
+    noteEditedFiles([], now + hour)
+    noteEditByCall([mcp], now + 3)
+    start(now + 4, "1.0.2")
+    expect(said().split("\n").slice(0, 2).join()).toContain("edited before it: mcp/media-mcp.mjs (changed)")
+  })
+
   it("keeps a call's edit while a health check is writing", () => {
     start(T)
     fs.writeFileSync(path.join(home, ".ouro-cli", "butler-edited-files.json.tmp"), "half")

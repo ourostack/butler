@@ -1,122 +1,145 @@
-import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { noteEditByCall, startsWithReleaseFiles } from "../heart/daemon/butler-restarts"
-import { BUNDLE_META_VERSION_FIELDS, inspectSanctuaryPackageManagedBundle, inspectSanctuaryPackageManagedBundleRollback, managedFilesThatDiffer, onlyEditedSinceStart, SANCTUARY_PACKAGE_MANAGED_FILES } from "../heart/daemon/sanctuary-bundle-migration"
+import { BUNDLE_META_VERSION_FIELDS, inspectSanctuaryPackageManagedBundle, managedFilesThatDiffer, onlyEditedSinceStart, SANCTUARY_BUNDLE_COMMITTING_FILE, SANCTUARY_BUNDLE_ROLLBACK_FILE, SANCTUARY_PACKAGE_MANAGED_FILES, SANCTUARY_RETIRED_FILES } from "../heart/daemon/sanctuary-bundle-migration"
 import { butlerPackageRoot, butlerPackageVersion } from "./butler-package"
 
 const META = "bundle-meta.json"
 /** What the health check compares with the release. Of `bundle-meta.json` that is only its version fields and permissions. */
 const COMPARED: readonly string[] = [...SANCTUARY_PACKAGE_MANAGED_FILES, META]
+/** The folders the health check lists. "" is his home. */
+const FOLDERS: readonly string[] = ["", ...new Set([...SANCTUARY_PACKAGE_MANAGED_FILES, ...SANCTUARY_RETIRED_FILES].map((file) => path.dirname(file)).filter((folder) => folder !== "."))]
+/** What an update leaves while it is held. The health check wants these at 0600 too. */
+const RECORDS: readonly string[] = [SANCTUARY_BUNDLE_ROLLBACK_FILE, SANCTUARY_BUNDLE_COMMITTING_FILE]
 
-interface Found {
-  /** Differs whenever anything the health check or a start looks at does. */
-  state: string
-  /** What is wrong with it, or undefined when it is as the release installed it. */
-  wrong?: string
-  /** `content` and `permissions`: a plain file he can read. `replace`: anything else that is wrong. */
-  how?: "content" | "permissions" | "replace"
+/** `closed`: what is in it can't be read. `unseen`: a folder on the way has to be mended before anyone can tell. */
+interface Wrong { how: "folder" | "closed" | "content" | "permissions" | "replace" | "unseen"; wrong: string }
+
+const permissions = (stat: fs.Stats): string => (stat.mode & 0o777).toString(8).padStart(4, "0")
+const lstat = (file: string): fs.Stats | undefined => {
+  try { return fs.lstatSync(file) } catch { return undefined }
+}
+const can = (file: string, mode: number): boolean => {
+  try { fs.accessSync(file, mode); return true } catch { return false }
 }
 
-function through(file: string): string {
-  try { return String(fs.statSync(file).mtimeMs) } catch { return "leads nowhere" }
+/** Changes whenever the file, or a folder on the way to it, is changed. Reads no content, because every call of his waits for it. */
+function mark(agentRoot: string, relative: string): string {
+  const one = (file: string, whole: boolean): string => {
+    try {
+      const stat = fs.lstatSync(file, { bigint: true })
+      const itself = `${stat.ino} ${stat.mode}${whole ? ` ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}` : ""}`
+      return stat.isSymbolicLink() ? `${itself} to ${real(file, whole)}` : itself
+    } catch (error) { return String((error as NodeJS.ErrnoException).code) }
+  }
+  const real = (link: string, whole: boolean): string => {
+    try { return one(fs.realpathSync(link), whole) } catch { return "nowhere" }
+  }
+  const steps = relative.split("/").filter(Boolean), isFolder = FOLDERS.includes(relative)
+  return [agentRoot, ...steps.map((_, index) => path.join(agentRoot, ...steps.slice(0, index + 1)))]
+    .map((step, index) => one(step, !isFolder && index === steps.length)).join("; ")
+}
+
+function wrongFolder(folder: string, relative: string, held: boolean): Wrong | undefined {
+  const stat = lstat(folder)
+  if (!stat) return undefined
+  // Nothing of the release is in a retired file's folder, so a link there only stops an update that is held.
+  const mayLink = !held && !COMPARED.some((file) => relative === "" || file.startsWith(`${relative}/`))
+  if (stat.isSymbolicLink() && !mayLink) return { how: "folder", wrong: "a link" }
+  if (!stat.isSymbolicLink() && !stat.isDirectory()) return { how: "folder", wrong: "not a folder" }
+  return can(folder, fs.constants.R_OK | fs.constants.X_OK) ? undefined : { how: "folder", wrong: stat.isSymbolicLink() ? "a link" : `permissions ${permissions(stat)}` }
 }
 
 /** What the health check compares of a file's content. */
-function compared(file: string, relative: string): string {
+function compared(file: string, relative: string): Buffer {
   const content = fs.readFileSync(file)
-  if (relative !== META) return crypto.createHash("sha256").update(content).digest("hex")
+  if (relative !== META) return content
   try {
     const meta = JSON.parse(content.toString("utf8")) as Record<string, unknown>
-    return JSON.stringify(BUNDLE_META_VERSION_FIELDS.map((field) => meta[field]))
-  } catch { return "not readable as JSON" }
+    return Buffer.from(JSON.stringify(BUNDLE_META_VERSION_FIELDS.map((field) => meta[field])))
+  } catch { return Buffer.from("not readable as JSON") }
 }
 
-/** Looks at each step of the path itself, as the health check and a start do: they refuse a link even when it leads to the right file. */
-function look(agentRoot: string, packageRoot: string, relative: string): Found {
-  const steps = relative.split("/"), file = path.join(agentRoot, relative)
-  const broken = (state: string, wrong: string): Found => ({ state, wrong, how: "replace" })
-  try {
-    for (let depth = 1; depth < steps.length; depth += 1) {
-      const step = steps.slice(0, depth).join("/"), at = path.join(agentRoot, step), stat = fs.lstatSync(at)
-      if (stat.isSymbolicLink()) return broken(`${step} links to ${fs.readlinkSync(at)}, ${through(file)}`, `behind a link at ${step}`)
-      if (!stat.isDirectory()) return broken(`${step} is ${stat.mode}`, `${step} isn't a folder`)
-    }
-    const stat = fs.lstatSync(file), mode = (stat.mode & 0o777).toString(8).padStart(4, "0")
-    if (stat.isSymbolicLink()) return broken(`links to ${fs.readlinkSync(file)}, ${through(file)}`, "a link")
-    if (!stat.isFile()) return broken(`is ${stat.mode}`, "not a file")
-    let content: string
-    try { content = compared(file, relative) } catch { return broken(`${mode} unreadable`, `unreadable, ${mode}`) }
-    const state = `${mode} ${content}`
-    if (content !== compared(path.join(packageRoot, relative), relative)) return { state, wrong: "changed", how: relative === META ? "replace" : "content" }
-    return mode === "0600" ? { state } : { state, wrong: `permissions ${mode}`, how: "permissions" }
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? broken("missing", "missing") : broken(String(error), "out of reach")
+/** Goes by the path itself, as the health check and a start do: they refuse a link even when it leads to the right file. */
+function wrongFile(agentRoot: string, packageRoot: string, relative: string): Wrong | undefined {
+  const file = path.join(agentRoot, relative), stat = lstat(file)
+  if (!stat) return { how: "replace", wrong: "missing" }
+  if (stat.isSymbolicLink()) return { how: "replace", wrong: "a link" }
+  if (!stat.isFile()) return { how: "replace", wrong: "not a file" }
+  if (!can(file, fs.constants.R_OK)) return { how: "closed", wrong: `permissions ${permissions(stat)}` }
+  if (!compared(file, relative).equals(compared(path.join(packageRoot, relative), relative))) return { how: relative === META ? "replace" : "content", wrong: "changed" }
+  return permissions(stat) === "0600" ? undefined : { how: "permissions", wrong: `permissions ${permissions(stat)}` }
+}
+
+/** Everything the health check looks at that isn't as it was installed. */
+function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean): Map<string, Wrong> {
+  const found = new Map<string, Wrong>()
+  const note = (item: string, look: () => Wrong | undefined): void => {
+    const behind = FOLDERS.some((folder) => folder !== item && (folder === "" || item.startsWith(`${folder}/`)) && found.has(folder))
+    const wrong = behind ? { how: "unseen" as const, wrong: "" } : look()
+    if (wrong) found.set(item, wrong)
   }
-}
-
-/** The folders on the way to these files that have to be made right before a file can be put there. */
-function foldersToMend(agentRoot: string, files: string[]): string[] {
-  const usable = (folder: string): boolean => {
-    try {
-      fs.accessSync(folder, fs.constants.W_OK | fs.constants.X_OK)
-      return fs.lstatSync(folder).isDirectory()
-    } catch { return false }
+  for (const folder of FOLDERS) note(folder, () => wrongFolder(path.join(agentRoot, folder), folder, held))
+  for (const file of COMPARED) note(file, () => wrongFile(agentRoot, packageRoot, file))
+  for (const record of RECORDS) {
+    note(record, () => {
+      const stat = lstat(path.join(agentRoot, record))
+      return stat?.isFile() && permissions(stat) !== "0600" ? { how: "permissions", wrong: `permissions ${permissions(stat)}` } : undefined
+    })
   }
-  const folders = files.flatMap((file) => {
-    const steps = file.split("/").slice(0, -1)
-    return [agentRoot, ...steps.map((_, index) => path.join(agentRoot, ...steps.slice(0, index + 1)))]
-  })
-  return [...new Set(folders)].filter((folder) => !usable(folder)).map((folder) => path.relative(agentRoot, folder) || agentRoot)
-}
-
-/** Whether an update is held, or is itself what fails the health check. */
-function update(agentRoot: string): "none" | "held" | "stuck" {
-  try {
-    const record = inspectSanctuaryPackageManagedBundleRollback(agentRoot)
-    return !record ? "none" : record.state === "committing" ? "stuck" : "held"
-  } catch { return "stuck" }
+  return found
 }
 
 /**
  * Tells him, with the result of the call that did it, that a file he changed is his release's, so the change won't last. When the
- * health check fails after it, names everything that has to be put right for it to pass. It never says that a restart mends that.
+ * health check fails after it, names what has to be put right for it to pass. What can't be seen until then, the result of the call
+ * that puts it right tells. It never says that a restart mends anything.
  */
 export function releaseFileNote(agentRoot: string): (() => string | undefined) | undefined {
   if (!startsWithReleaseFiles()) return undefined
-  const packageRoot = path.join(butlerPackageRoot(), "deploy", "unraid", "sanctuary.ouro")
-  const seen = () => new Map(COMPARED.map((file) => [file, look(agentRoot, packageRoot, file)]))
-  const before = seen()
+  const marks = () => new Map([...FOLDERS, ...COMPARED, ...RECORDS].map((item) => [item, mark(agentRoot, item)]))
+  const before = marks()
   return () => {
-    const at = Date.now(), after = seen()
-    const touched = COMPARED.filter((file) => before.get(file)!.state !== after.get(file)!.state)
+    const at = Date.now(), after = marks()
+    const touched = [...after.keys()].filter((item) => before.get(item) !== after.get(item))
     if (!touched.length) return undefined
+    const packageRoot = path.join(butlerPackageRoot(), "deploy", "unraid", "sanctuary.ouro")
     const installed = { packageRoot, agentRoot, runtimePackageVersion: butlerPackageVersion() }
     noteEditByCall(managedFilesThatDiffer(installed), at)
 
-    const how = (file: string) => after.get(file)!.how, listed = (files: string[]): string => files.map((file) => `${file} (${after.get(file)!.wrong})`).join(", ")
+    const has = (record: string): boolean => lstat(path.join(agentRoot, record)) !== undefined, held = RECORDS.some(has)
     const inspected = inspectSanctuaryPackageManagedBundle(installed), passes = (inspected.ok && inspected.data.ready) || onlyEditedSinceStart(inspected)
-    const pending = update(agentRoot)
-    // Without an update, the check lets an edited file be. With one, or in bundle-meta.json, it lets nothing be.
-    const failing = passes ? [] : COMPARED.filter((file) => how(file) === "replace" || (how(file) && (pending !== "none" || file === META)))
-    const changed = touched.filter(how), harmless = changed.filter((file) => !failing.includes(file))
-    if (!changed.length && passes) return undefined
+    const wrong = whatIsWrong(agentRoot, packageRoot, held), how = (item: string) => wrong.get(item)?.how
+    const listed = (items: string[]): string => items.map((item) => `${item || agentRoot} (${wrong.get(item)!.wrong})`).join(", ")
+    const changed = touched.filter((item) => COMPARED.includes(item) && wrong.has(item))
+    if (passes && !changed.length) return undefined
 
-    const chmod = failing.filter((file) => how(file) === "permissions"), replace = failing.filter((file) => how(file) !== "permissions")
-    const folders = foldersToMend(agentRoot, replace)
-    const elsewhere = pending === "stuck" || !failing.length || (!inspected.ok && inspected.error.code === "invalid_journal")
+    // Without an update, the check lets an edited file be. With one, or in bundle-meta.json, it lets nothing be.
+    const fails = (item: string): boolean => how(item) === "content" || how(item) === "permissions" ? held || item === META : how(item) !== "unseen"
+    const failing = passes ? [] : [...wrong.keys()].filter(fails)
+    const harmless = changed.filter((item) => !failing.includes(item) && how(item) !== "unseen")
+    const chmod = failing.filter((item) => how(item) === "permissions" || how(item) === "closed")
+    const replace = failing.filter((item) => how(item) === "replace" || how(item) === "content")
+    // A file can only be put where there is a folder he can write in.
+    for (const folder of new Set(replace.map((file) => path.dirname(file)))) {
+      const relative = folder === "." ? "" : folder, stat = lstat(path.join(agentRoot, relative))
+      if (!can(path.join(agentRoot, relative), fs.constants.W_OK)) wrong.set(relative, { how: "folder", wrong: stat ? `permissions ${permissions(stat)}` : "missing" })
+    }
+    const folders = passes ? [] : FOLDERS.filter((folder) => how(folder) === "folder")
+    const elsewhere = !passes && (!failing.length || has(SANCTUARY_BUNDLE_COMMITTING_FILE) || (!inspected.ok && inspected.error.code === "invalid_journal" && !folders.length && !chmod.some((item) => RECORDS.includes(item))))
     return [
       ...(harmless.length ? [`No longer as your release installed: ${listed(harmless)}.`] : []),
       ...(passes ? [] : ["Your health check fails now, so you'd be restarted, and that may not mend it."]),
       ...(failing.length ? ["Put this right now."] : []),
-      ...(folders.length ? [`First make these real folders with chmod 700, keeping what they hold: ${folders.join(", ")}.`] : []),
+      ...(folders.length ? [`First make these real folders with chmod 700, keeping what they hold: ${listed(folders)}.`] : []),
       ...(chmod.length ? [`chmod 600: ${listed(chmod)}.`] : []),
       ...(replace.length ? [`Move what's there aside, copy the release's file in and chmod it 600: ${listed(replace)}.`] : []),
-      ...(!passes && elsewhere ? [`${failing.length ? "An unfinished update is in the way too" : "The release's files aren't why"}: see sanctuary_get_install_state.`] : []),
+      ...(elsewhere ? [`${failing.length ? "An unfinished update is in the way too" : "The release's files aren't why"}: see sanctuary_get_install_state.`]
+        : !passes && !inspected.ok ? ["If more is wrong, the result of the call that does this says so."] : []),
       ...(changed.length || replace.length ? [`The release's files are in ${packageRoot}.`] : []),
       ...(changed.length ? ["You only ever start with those, so a change to them won't last."] : []),
-      ...(changed.some((file) => how(file) !== "permissions")
+      ...(changed.some((item) => how(item) === "content" || how(item) === "replace")
         ? ["A lasting fix goes into the release: use report_failure, or open an issue at https://github.com/ourostack/butler/issues. That page is public: leave out names, titles and anything else about this house."]
         : []),
     ].join(" ")
