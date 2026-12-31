@@ -13,7 +13,7 @@ let cleared = false
 const film = { id: 11, tmdbId: 1001, title: "Glass Orchard", year: 2025, hasFile: false, monitored: true, alternateTitles: [] }
 const show = { id: 22, tmdbId: 1001, tvdbId: 2001, title: "Paper Lantern", year: 2025, monitored: true, seasons: [], statistics: { episodeFileCount: 0 }, alternateTitles: [] }
 const request = (id, type, status = 2) => ({
-  id, status, type, media: { id: id + 100, tmdbId: id === 44 ? 1002 : 1001, tvdbId: type === "tv" ? 2001 : undefined, mediaType: type, status: 2 },
+  id, status, type, media: { id: id + 100, tmdbId: id === 44 ? 1002 : 1001, tvdbId: type === "tv" ? 2001 : undefined, externalServiceId: type === "tv" ? 22 : 11, mediaType: type, status: 2 },
   requestedBy: { displayName: "Test owner" }, seasons: [],
 })
 const server = createServer(async (req, res) => {
@@ -43,20 +43,23 @@ const server = createServer(async (req, res) => {
     } else if (route === "/api/v1/search") {
       data = { results: scenario === "similar-failure" ? [{ id: 1001, mediaType: "tv", name: show.title }, { id: 1002, mediaType: "tv", name: "Paper Lantern Tales", mediaInfo: { requests: [{ ...request(44, "tv"), media: { tmdbId: 1002, mediaType: "tv", status: 2 } }] } }] : [{ id: 1001, mediaType: "movie", title: film.title }], totalPages: 1 }
     } else if (route === "/api/v1/movie/1001") {
-      data = { id: 1001, title: film.title, releaseDate: "2025-01-01", mediaInfo: { status: fresh ? 1 : 2, requests: fresh ? [] : [request(41, "movie", completed ? 5 : unknown ? 77 : 2)] } }
+      if (scenario === "similar-failure") { status = 500; data = {} }
+      else data = { id: 1001, title: film.title, releaseDate: "2025-01-01", mediaInfo: { tmdbId: 1001, externalServiceId: 11, status: fresh ? 1 : 2, requests: fresh ? [] : [request(41, "movie", completed ? 5 : unknown ? 77 : 2)] } }
     } else if (route === "/api/v1/tv/1001" && ["shared", "similar-failure"].includes(scenario)) {
-      data = { id: 1001, name: show.title, externalIds: { tvdbId: 2001 }, mediaInfo: { status: 2, requests: scenario === "shared" ? [request(42, "tv")] : [] } }
+      data = { id: 1001, name: show.title, externalIds: { tvdbId: 2001 }, ...(scenario === "shared" ? { mediaInfo: { tmdbId: 1001, externalServiceId: 22, status: 2, requests: [request(42, "tv")] } } : {}) }
     } else if (route.startsWith("/api/v1/tv/")) { status = 500; data = { error: "wrong or unrelated kind" } }
   } else if (app === "radarr") {
-    if (route === "/api/v3/movie") data = [{ ...film, hasFile: shelf }]
+    if (route === "/api/v3/movie") data = scenario === "similar-failure" ? [] : [{ ...film, hasFile: shelf }]
+    else if (route === "/api/v3/movie/11") data = { ...film, hasFile: shelf }
     else if (route === "/api/v3/queue") data = { records: [] }
     else if (route === "/api/v3/system/status") data = { version: "6.0.4" }
   } else if (app === "sonarr") {
     if (route === "/api/v3/series") data = ["shared", "similar-failure"].includes(scenario) || scenario.startsWith("sample") ? [show] : []
+    else if (route === "/api/v3/series/22") data = show
     else if (route === "/api/v3/queue") data = { records: scenario.startsWith("sample") && !cleared ? [{
       id: 31, seriesId: 22, episodeId: 51, downloadId: "FAKE-SAMPLE", title: "Paper.Lantern.S01E01",
       status: "completed", trackedDownloadState: "importPending", trackedDownloadStatus: "warning",
-      size: 300000000, sizeleft: 0, statusMessages: [{ title: "Paper.Lantern.S01E01", messages: ["Sample"] }],
+      outputPath: "/test-download", size: 300000000, sizeleft: 0, statusMessages: [{ title: "Paper.Lantern.S01E01", messages: ["Sample"] }],
       episode: { id: 51, seriesId: 22, seasonNumber: 1, episodeNumber: 1, hasFile: false, monitored: true, airDateUtc: scenario === "sample-aired" ? "2020-01-01T00:00:00Z" : scenario === "sample-no-date" ? undefined : "2099-01-01T00:00:00Z" },
     }] : [] }
     else if (route === "/api/v3/episode" || route === "/api/v3/episode/51") {
@@ -64,13 +67,21 @@ const server = createServer(async (req, res) => {
       data = route === "/api/v3/episode" ? [episode] : episode
     }
     else if (route === "/api/v3/manualimport") data = [
-      { id: 71, path: "/test-download/readme/readme.mkv", relativePath: "readme/readme.mkv", size: 293000000, series: show, episodes: [{ id: 51 }], rejections: scenario === "sample-real-early" ? [] : [{ reason: "Sample" }] },
-      ...(scenario === "sample-full-length" ? [{ id: 72, path: "/test-download/episode.mkv", relativePath: "episode.mkv", size: 900000000, series: show, episodes: [{ id: 51 }], rejections: [{ reason: "Unable to import" }] }] : []),
+      { id: 71, downloadId: "FAKE-SAMPLE", path: "/test-download/readme.mkv", relativePath: "readme.mkv", size: 293000000, series: show, episodes: [{ id: 51 }], rejections: scenario === "sample-real-early" ? [] : [{ reason: "Sample" }] },
+      ...(scenario === "sample-full-length" ? [{ id: 72, downloadId: "FAKE-SAMPLE", path: "/test-download/episode.mkv", relativePath: "episode.mkv", size: 900000000, series: show, episodes: [{ id: 51 }], rejections: [{ reason: "Unable to import" }] }] : []),
     ]
+    else if (route === "/api/v3/filesystem") data = { directories: [], files: [
+      { type: "file", name: "readme.mkv", path: "/test-download/readme.mkv", size: 293000000 },
+      { type: "file", name: "readme.zip", path: "/test-download/readme.zip", size: 4000000000 },
+      ...(scenario === "sample-full-length" ? [{ type: "file", name: "episode.mkv", path: "/test-download/episode.mkv", size: 900000000 }] : []),
+    ] }
     else if (route === "/api/v3/system/status") data = { version: "4.0.16" }
   } else if (app === "jellyfin") {
     if (route === "/Items") data = { Items: shelf ? [{ Id: "film-file", Name: film.title, Type: "Movie", ProviderIds: { Tmdb: "1001" }, MediaSources: [{ Id: "source", Path: "/test-library/film.mkv" }] }] : [], TotalRecordCount: shelf ? 1 : 0 }
     else if (route === "/System/Info/Public") data = { Id: "test-server", Version: "10.11.0" }
+  } else if (app === "prowlarr") {
+    if (route === "/api/v1/indexer") data = [{ id: 1, name: "Test indexer", enable: true }]
+    else if (route === "/api/v1/applications") data = [{ name: "Sonarr", syncLevel: "fullSync" }, { name: "Radarr", syncLevel: "fullSync" }]
   }
   res.writeHead(status, { "Content-Type": "application/json" })
   res.end(JSON.stringify(data))
@@ -116,11 +127,14 @@ try {
   await call("film number only", "media_request_status", { tmdb_id: 1001 })
   scenario = "similar-failure"
   await call("similar title details fail", "media_request_status", { title: "Paper Lantern" })
+  await call("similar title details fail with episode", "media_request_status", { title: "Paper Lantern S01E02" })
+  await call("similar title details fail with latest", "media_request_status", { title: "latest episode of Paper Lantern" })
   scenario = "unavailable"
   await call("request services genuinely down", "media_request_status", { title: "Glass Orchard" })
   for (scenario of ["completed-empty", "completed-shelf", "unknown-empty"]) {
     await call("request status", "media_request_status", { request_id: "jellyseerr:41" })
-    await call("request list", "media_request_status", {})
+    await call("request status by number", "media_request_status", { tmdb_id: 1001, kind: "movie" })
+    await call("request search", "media_search", { query: "Glass Orchard", kind: "movie" })
     await call("request submission", "media_request", { tmdb_id: 1001, kind: "movie" })
   }
   for (scenario of ["completed-submit-empty", "unknown-submit-empty"]) {
