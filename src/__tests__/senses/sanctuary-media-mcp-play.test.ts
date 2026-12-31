@@ -5424,6 +5424,27 @@ describe("media MCP: playing what is on the shelf", () => {
     })
 
     describe("a number that is a film and a show, or that only Jellyfin has (#342, #344)", () => {
+      it.each([["movie", 8, "Tin Compass"], ["tv", 9, "Paper Lantern"]])("goes by the request id when the film and the show of that number are both requested (%s)", async (_type, id, title) => {
+        shows = [show(1, "Paper Lantern", 3)]; films = [{ ...film(2, "Tin Compass", true), tmdbId: 1001 }]
+        requests = [{ id: 9, type: "tv", status: 2, title: "Paper Lantern", media: { tmdbId: 1001, externalServiceId: 1 } }, { id: 8, type: "movie", status: 2, title: "Tin Compass", media: { tmdbId: 1001, externalServiceId: 2 } }]
+        for (const more of [{}, { title }]) {
+          const by = { request_id: `jellyseerr:${id}`, tmdb_id: 1001, ...more }
+          expect(await mod.mediaRequestStatus(by), JSON.stringify(by)).toMatchObject({ found: true, request: { id: `jellyseerr:${id}`, title } })
+          expect(await play(by), JSON.stringify(by)).toMatchObject({ playable: true, title })
+        }
+        expect(await mod.mediaRequestStatus({ tmdb_id: 1001 })).toMatchObject({ found: false, reason: "which_title" })
+      })
+
+      it.each(["Sonarr", "Jellyfin"])("an episode of a show nobody requested doesn't make Jellyseerr silent, when it has no film of that number (%s)", async (where) => {
+        shows = where === "Sonarr" ? [show(1, "Paper Lantern", 3)] : []; films = []; requests = []
+        onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 3)]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/movie/1001") ? Promise.resolve(json({}, 500)) : url.endsWith("/tv/1001") ? Promise.resolve(json({ id: 1001, name: "Paper Lantern" })) : answers(url, init))
+        for (const title of ["S01E02", "Paper Lantern S01E02", "latest episode"]) for (const ask of [mod.mediaRequestStatus, play, (a: object) => mod.mediaDiagnoseAndFix({ ...a, action: "report_only" })]) {
+          expect(JSON.stringify(await ask({ tmdb_id: 1001, title })), title).not.toMatch(/requests_unavailable|couldn't be asked/u)
+        }
+      })
+
       const theShow = inJellyfin("j1", "Series", "Paper Lantern", 1001, 2), theFilm = inJellyfin("f1", "Movie", "Glass Orchard", 1001)
       const about = (by: object) => mod.mediaRequestStatus({ tmdb_id: 1001, ...by })
       const fixing = (by: object) => mod.mediaDiagnoseAndFix({ tmdb_id: 1001, ...by, action: "report_only" })
