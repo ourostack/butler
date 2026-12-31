@@ -4,8 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# The release his image carries, once it carries one.
-RELEASE=${1:-$(node -p 'require("./package.json").ouroEngine ?? "v2-2.0.329"')}
+# The release his image carries.
+RELEASE=${1:-$(node -p 'require("./package.json").ouroEngine')}
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
 gh release download "$RELEASE" --repo ourostack/ouroboros --pattern "ouro-v2-$RELEASE-x86_64-unknown-linux-gnu.tar.gz" --dir "$WORK"

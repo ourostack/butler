@@ -1803,9 +1803,9 @@ describe("in-place authority upgrade", () => {
       const failing = { moves: 0 }
       const original = host.exec.getMockImplementation()!
       host.exec.mockImplementation((file: string, args: string[], options?: { input?: string }) => {
+        if (file === "/usr/bin/docker" && entrypointInspect(args) && onV2.includes(args[4]!)) return JSON.stringify(["node", "/opt/ouro/dist/v2/start.js", "--package-managed-agent", "sanctuary"])
         const moves = args.indexOf("/opt/ouro/dist/v2/move-main.js")
-        if (file !== "/usr/bin/docker" || args[0] !== "run" || !(moves > 0 || args.at(-1) === "/opt/ouro/package.json")) return original(file, args, options)
-        if (moves < 0) return JSON.stringify(onV2.includes(args.at(-2)!) ? { ouroEngine: "v2-2.0.1" } : {})
+        if (file !== "/usr/bin/docker" || moves < 0) return original(file, args, options)
         runs.push({ image: args[moves - 1]!, what: args.at(-1)!, running: f.resident.running, bundleOps: [...f.bundleOps], args })
         if (failing.moves > 0 && failing.moves-- > 0) throw new Error("no space left on device")
         fs.rmSync(f.p(`${bundle}/state/ouro.db`), { force: true })
@@ -1851,7 +1851,7 @@ describe("in-place authority upgrade", () => {
     it.each([
       ["both releases are on v2", [digest("new-image"), digest("next-image")], true],
       ["neither release is, so none has the program", [], true],
-      ["his files are v1's, and asks Docker nothing", [digest("next-image")], false],
+      ["his files are v1's", [digest("next-image")], false],
     ])("leaves his files alone when %s", async (_why, onV2, moved) => {
       const f = await watched(onV2)
       f.write(`${runtimePath}/v2/move.json`, { state: "v1" })
@@ -1859,7 +1859,6 @@ describe("in-place authority upgrade", () => {
       await f.lifecycle.upgrade({ ...next, holdCommit: true })
       await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
       expect(f.runs).toEqual([])
-      if (!moved) expect(host.exec.mock.calls.filter(([, args]) => (args as string[]).at(-1) === "/opt/ouro/package.json")).toEqual([])
     })
   })
 

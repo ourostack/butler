@@ -41,11 +41,10 @@ describe("which release's lifecycle begins an upgrade (#165)", () => {
     expect(begins(incoming, installed)).toMatch(new RegExp(`/ouro-authority/${folder}/dist/heart/daemon/sanctuary-authority-root-lifecycle\\.js$`, "u"))
   })
   it.each([
-    ["the running one's, when it is on v2 and the new one can't put his files back", "{\"ouroEngine\":\"v2-2.0.1\"}", "package"],
-    ["the new one's, when he isn't on v2", "{}", "incoming-package"],
-    ["the new one's, when the running one doesn't say", "", "incoming-package"],
-  ])("is %s", (_label, installedPackage, folder) => {
-    const begins = upgrade.beginningLifecycle((file: string) => file.endsWith("/package/package.json") ? installedPackage : file.includes("/incoming-package/") ? "sanctuaryUpgradeTransaction" : goesBack)
+    ["the running one's, when it is on v2 and the new one can't put his files back", "[\"node\",\"/opt/ouro/dist/v2/start.js\"]", "package"],
+    ["the new one's, when the running one only carries v2", "[\"node\",\"/opt/ouro/dist/heart/daemon/daemon-entry.js\"]", "incoming-package"],
+  ])("is %s", (_label, entrypoint, folder) => {
+    const begins = upgrade.beginningLifecycle((file: string) => file.includes("/incoming-package/") ? "sanctuaryUpgradeTransaction" : goesBack, () => entrypoint)
     expect(begins).toMatch(new RegExp(`/ouro-authority/${folder}/dist/`, "u"))
   })
   it("is the one the upgrade runs", () => {

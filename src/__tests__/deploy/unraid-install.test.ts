@@ -473,9 +473,9 @@ echo "$staged, then $IMAGE"`], { encoding: "utf8" })
   })
 
   it.each([
-    ["the running one's, while he runs on the v2 engine", '{ "ouroEngine": "v2-2.0.1" }', "0"],
-    ["the older one's own, while he doesn't", "{}", "1"],
-  ])("moves him to a release from before the v2 engine with %s", (_label, packageJson, count) => {
+    ["the running one's, while he runs on the v2 engine", '["node","/opt/ouro/dist/v2/start.js"]', "0"],
+    ["the older one's own, while he doesn't", '["node","/opt/ouro/dist/heart/daemon/daemon-entry.js"]', "1"],
+  ])("moves him to a release from before the v2 engine with %s", (_label, entrypoint, count) => {
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), "butler-leave-v2-"))
     const tool = fs.readFileSync(path.join(ROOT, "deploy/unraid/sanctuary-butler-upgrade.mjs"), "utf8")
     fs.writeFileSync(path.join(stage, "new"), tool.replaceAll("putBundleBackOnV1", "beforeTheV2Engine"))
@@ -483,7 +483,7 @@ echo "$staged, then $IMAGE"`], { encoding: "utf8" })
     const start = source.indexOf('  stage_from_image "${UPGRADE_FILES[@]}"\n')
     const result = spawnSync("bash", ["-c", `set -euo pipefail
 IMAGE=new CONTAINER=c STAGE="${stage}" AUTHORITY="${stage}"
-docker() { if test "$1" = run; then echo '${packageJson}'; else echo running; fi; }
+docker() { case "$*" in *Entrypoint*) echo '${entrypoint}' ;; *) echo running ;; esac; }
 stage_from_image() { cp "$STAGE/$IMAGE" "$STAGE/sanctuary-butler-upgrade.mjs"; }
 ${between("UPGRADE_FILES=(", "UPGRADE=(node")}${source.slice(start, source.indexOf("  # The live checks", start))}
 grep -c beforeTheV2Engine "$STAGE/sanctuary-butler-upgrade.mjs" | sed 's/[1-9][0-9]*/1/'`], { encoding: "utf8" })

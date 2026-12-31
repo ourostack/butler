@@ -371,7 +371,7 @@ export async function ship(opts, deps, timing = {}) {
       must(await deps.scp(deps.writeTemp(src.split("/").pop(), body), host, arriving), `copying ${src} to the host`)
       must(await deps.ssh(host, `mv -f ${arriving} ${remote}`), `placing ${src} on the host`)
       // A release from before the v2 engine can't put his files back when he runs on that engine, so the running release's script takes him there.
-      if (remote === upgradeScript && !body.includes("putBundleBackOnV1")) must(await deps.ssh(host, `if grep -q '"ouroEngine"' ${AUTHORITY}/package/package.json 2>/dev/null; then cp -f ${INSTALLED_UPGRADE} ${upgradeScript}; fi`), "taking the running release's upgrade script")
+      if (remote === upgradeScript && !body.includes("putBundleBackOnV1")) must(await deps.ssh(host, `if docker inspect --format '{{json .Config.Entrypoint}}' ouro-butler 2>/dev/null | grep -q /dist/v2/; then cp -f ${INSTALLED_UPGRADE} ${upgradeScript}; fi`), "taking the running release's upgrade script")
     }
     deps.log(`  ok   staged scripts from ${sha}`)
   }

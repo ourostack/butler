@@ -1067,10 +1067,9 @@ export class SanctuaryAuthorityRootLifecycle {
     emitNervesEvent({ level: "warn", component: "daemon", event: "daemon.sanctuary_bundle_back_on_v1", message: "the Butler's files were put back for a release on the earlier engine", meta: { leaving, starting } })
   }
 
-  /** Whether an image runs him on the v2 engine: its package.json says which one in `ouroEngine`. */
+  /** Whether an image starts him on the v2 engine: its entrypoint is a program of `dist/v2`. An image can carry that engine and not start it. */
   #imageOnV2(imageId: string): boolean {
-    const text = this.#docker(["run", "--rm", "--pull=never", "--network=none", "--entrypoint", "/bin/cat", imageId, "/opt/ouro/package.json"])
-    return Boolean(JSON.parse(text).ouroEngine)
+    return this.#docker(["image", "inspect", "--format", "{{json .Config.Entrypoint}}", imageId]).includes("/dist/v2/")
   }
 
   /** Whether the bundle still holds the record a rollback needs. */
