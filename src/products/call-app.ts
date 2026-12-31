@@ -161,9 +161,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (section === "rss" && asked.get("filter_action") === "update") {
     // SABnzbd keeps nothing of a filter that isn't sent: without its text it changes nothing, and without its switch it goes off.
     const filter = found?.[`filter${Number(asked.get("index") ?? 0)}`]
-    if (Array.isArray(filter)) FILTER.forEach((field, i) => { if (!asked.has(field)) asked.set(field, String(filter[i] ?? (field === "enabled" ? 1 : ""))) })
+    if (Array.isArray(filter)) FILTER.forEach((field, i) => { if (!asked.has(field) && i in filter) asked.set(field, String(filter[i])) })
     // Anything but 0 is on to it, the word "false" too.
-    if (asked.has("enabled")) asked.set("enabled", /^(?:0|false|no|off)?$/iu.test(asked.get("enabled")!) ? "0" : "1")
+    asked.set("enabled", /^(?:0|false|no|off)?$/iu.test(asked.get("enabled") ?? "1") ? "0" : "1")
   }
   const answer = await ask(asked)
   if (!answer.ok) return answer

@@ -266,6 +266,13 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=1&filter_text=c")).answer.now).toEqual({ filter1: ["films", "", "", "R", "c", "1", "0"] })
     })
 
+    it("leaves on a filter that has no switch saved yet, new or from an older SABnzbd", async () => {
+      const feed = (config.rss as Fields[])[0]
+      feed.filter0 = ["", "", "", "A", "a"]
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&filter_text=d&priority=0")).answer.now).toEqual({ filter0: ["", "", "", "A", "d", "0", "1"] })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=2&filter_type=A&filter_text=e&cat=tv&script=&priority=0")).answer.now).toEqual({ filter2: ["tv", "", "", "A", "e", "0", "1"] })
+    })
+
     it("switches a whole feed off and on, and its filters stay as they were", async () => {
       const feed = () => (config.rss as Fields[])[0]
       const before = structuredClone(feed())
