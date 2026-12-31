@@ -48,6 +48,17 @@ docker run --rm --entrypoint /bin/sh "$IMAGE" -euc '
   ouro-v2 run-turn --bundle /tmp/smoke.ouro --synthetic --message hello --json
 ' "$ENGINE" | tail -c 2000
 
+echo "== what runs him on that engine loads, and says so when there is nothing to run"
+# says <words> <command>...: the command must fail, with these words.
+says() {
+  local words=$1; shift
+  if docker run --rm --entrypoint tini "$IMAGE" -- "$@" --package-managed-agent butler >"$WORK/said" 2>&1; then echo "$* passed with no Butler there" >&2; exit 1; fi
+  grep -qF -- "$words" "$WORK/said" || { cat "$WORK/said" >&2; exit 1; }
+}
+says "Butler is not installed on this server yet." node /opt/ouro/dist/v2/start.js
+says "his files aren't there" node /opt/ouro/dist/v2/health-check.js
+says "There is no Butler" node /opt/ouro/dist/v2/house-runner.js
+
 echo "== his product loads in the harness, and his healthcheck runs"
 docker run --rm --entrypoint node "$IMAGE" -e '
   const { loadProduct } = require("/opt/ouro/node_modules/@ouro.bot/cli/dist/heart/product/active.js")

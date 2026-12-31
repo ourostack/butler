@@ -15,6 +15,7 @@ describe("starting his container without the installer", () => {
     // Docker makes the folder it mounts, so an empty one is still not an install.
     fs.mkdirSync(path.join(root, "butler.ouro"))
     expect(notInstalledMessage(DAEMON, () => root)).toContain("https://ouroboros.bot/butler/guide/")
+    expect(notInstalledMessage(["node", "/opt/ouro/dist/v2/start.js", "--package-managed-agent", "butler"], () => root)).toContain("https://ouroboros.bot/butler/guide/")
   })
 
   it("says nothing on a server that has him, or in any other program", () => {
