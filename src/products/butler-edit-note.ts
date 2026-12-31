@@ -82,8 +82,16 @@ function wrongFile(agentRoot: string, packageRoot: string, relative: string): Wr
   return permissions(stat) === "0600" ? undefined : { how: "permissions", wrong: `permissions ${permissions(stat)}` }
 }
 
+/** What an update that is held took away or rewrote besides the release's files. It wants nothing but plain files there, whatever is in them. */
+function recordedFiles(agentRoot: string): string[] {
+  const files = RECORDS.flatMap((record): unknown[] => {
+    try { return (JSON.parse(fs.readFileSync(path.join(agentRoot, record), "utf8")) as { files: { relative: unknown }[] }).files.map((file) => file.relative) } catch { return [] }
+  })
+  return [...new Set([...SANCTUARY_RETIRED_FILES, ...files.filter((file): file is string => typeof file === "string" && !COMPARED.includes(file))])]
+}
+
 /** Everything the health check looks at that isn't as it was installed. */
-function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean): Map<string, Wrong> {
+function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean, recorded: string[]): Map<string, Wrong> {
   const found = new Map<string, Wrong>()
   const note = (item: string, look: () => Wrong | undefined): void => {
     const behind = FOLDERS.some((folder) => folder !== item && (folder === "" || item.startsWith(`${folder}/`)) && found.has(folder))
@@ -92,12 +100,10 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean): Map
   }
   for (const folder of FOLDERS) note(folder, () => wrongFolder(path.join(agentRoot, folder), folder, held))
   for (const file of COMPARED) note(file, () => wrongFile(agentRoot, packageRoot, file))
-  // An update that is held wants nothing but plain files where it put some back or took some away.
-  for (const file of held ? SANCTUARY_RETIRED_FILES : []) {
-    note(file, () => {
-      const stat = lstat(path.join(agentRoot, file))
-      return stat && !stat.isFile() ? { how: "aside", wrong: stat.isSymbolicLink() ? "a link" : "not a file" } : undefined
-    })
+  for (const file of recorded) {
+    const steps = file.split("/").map((_, index, all) => all.slice(0, index + 1).join("/"))
+    const bad = steps.find((step) => { const stat = lstat(path.join(agentRoot, step)); return stat && !(step === file ? stat.isFile() : stat.isDirectory()) })
+    if (bad) note(bad, () => ({ how: "aside", wrong: lstat(path.join(agentRoot, bad))!.isSymbolicLink() ? "a link" : bad === file ? "not a file" : "not a folder" }))
   }
   for (const record of RECORDS) {
     note(record, () => {
@@ -115,7 +121,8 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean): Map
  */
 export function releaseFileNote(agentRoot: string): (() => string | undefined) | undefined {
   if (!startsWithReleaseFiles()) return undefined
-  const marks = () => new Map([...FOLDERS, ...COMPARED, ...SANCTUARY_RETIRED_FILES, ...RECORDS].map((item) => [item, mark(agentRoot, item)]))
+  const recorded = recordedFiles(agentRoot)
+  const marks = () => new Map([...FOLDERS, ...COMPARED, ...recorded, ...RECORDS].map((item) => [item, mark(agentRoot, item)]))
   const before = marks()
   return () => {
     const at = Date.now(), after = marks()
@@ -127,7 +134,7 @@ export function releaseFileNote(agentRoot: string): (() => string | undefined) |
 
     const has = (record: string): boolean => lstat(path.join(agentRoot, record)) !== undefined, held = RECORDS.some(has)
     const inspected = inspectSanctuaryPackageManagedBundle(installed), passes = (inspected.ok && inspected.data.ready) || onlyEditedSinceStart(inspected)
-    const wrong = whatIsWrong(agentRoot, packageRoot, held), how = (item: string) => wrong.get(item)?.how
+    const wrong = whatIsWrong(agentRoot, packageRoot, held, held ? recorded : []), how = (item: string) => wrong.get(item)?.how
     const changed = touched.filter((item) => COMPARED.includes(item) && wrong.has(item) && itself(before.get(item)!) !== itself(after.get(item)!))
     if (passes && !changed.length) return undefined
 
@@ -145,25 +152,25 @@ export function releaseFileNote(agentRoot: string): (() => string | undefined) |
     }
     for (const file of [...replace, ...aside]) open(file.includes("/") ? path.dirname(file) : "")
     if (FOLDERS.some((folder) => folder && ["a link", "not a folder", "missing"].includes(wrong.get(folder)?.wrong ?? ""))) open("")
-    const folders = passes ? [] : FOLDERS.filter((folder) => how(folder) === "folder")
+    const folders = passes ? [] : [...new Set([...FOLDERS, ...wrong.keys()])].filter((folder) => how(folder) === "folder")
     const elsewhere = !passes && (!failing.length || has(SANCTUARY_BUNDLE_COMMITTING_FILE) || (!inspected.ok && inspected.error.code === "invalid_journal" && !folders.length && !aside.length && !chmod.some((item) => RECORDS.includes(item))))
 
-    /** Names at most `most` of each kind. With none, only the folders, which come first anyway: mending those brings the next note. */
+    /** Names at most `most` things for each step. With none, only the folders, which come first anyway: mending those brings the next note. */
     const say = (most: number): string => {
-      const listed = (items: string[], limit = most): string => items.slice(0, limit).map((item) => `${item || agentRoot} (${wrong.get(item)!.wrong})`).join(", ") + (items.length > limit ? `, and ${items.length - limit} more` : "")
-      const step = (words: string, items: string[]): string[] => items.length && most ? [`${words}: ${listed(items)}.`] : []
+      const listed = (items: string[], limit = items.length): string => items.slice(0, limit).map((item) => `${item || agentRoot} (${wrong.get(item)!.wrong})`).join(", ") + (items.length > limit ? `, and ${items.length - limit} more` : "")
+      const step = (words: string, items: string[]): string[] => items.length && most ? [`${words}: ${listed(items, most)}.`] : []
       const left = [chmod, aside, replace].some((items) => items.length > most)
       return [
-        ...(harmless.length ? [`No longer as your release installed: ${listed(harmless, Math.max(most, 1))}.`] : []),
+        ...(harmless.length ? [`No longer as your release installed: ${listed(harmless)}.`] : []),
         ...(passes ? [] : ["Your health check fails now, so you'd be restarted, and that may not mend it."]),
         ...(failing.length ? ["Put this right now."] : []),
-        ...(folders.length ? [`First make these real folders with chmod 700, keeping what they hold: ${listed(folders, folders.length)}.`] : []),
+        ...(folders.length ? [`First make these real folders with chmod 700, keeping what they hold: ${listed(folders)}.`] : []),
         ...step("chmod 600", chmod),
-        ...step("Move aside", aside),
+        ...step("Make these real files or folders again, or move them aside", aside),
         ...step("Move what's there aside, copy the release's file in and chmod it 600", replace),
         ...(elsewhere ? [`Something else fails it${failing.length ? " too" : ""}: see sanctuary_get_install_state.`] : []),
         ...(left || (!passes && !inspected.ok && !elsewhere) ? ["If more is wrong, the result of the call that does this says so."] : []),
-        ...(changed.length || replace.length ? [`The release's files are in ${packageRoot}.`] : []),
+        ...(most && (changed.length || replace.length) ? [`The release's files are in ${packageRoot}.`] : []),
         ...(changed.length ? ["You only ever start with those, so a change to them won't last."] : []),
         ...(changed.some((item) => how(item) === "content" || how(item) === "replace")
           ? ["A lasting fix goes into the release: use report_failure, or open an issue at https://github.com/ourostack/butler/issues. That page is public: leave out names, titles and anything else about this house."]

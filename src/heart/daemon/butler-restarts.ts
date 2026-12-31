@@ -7,7 +7,7 @@ import type { ManagedFileDifference } from "./sanctuary-bundle-migration"
 // What came before each start of the Butler's container. Docker keeps only a container's last five health checks, so by the time
 // he can look, the reason is gone. These files are in ~/.ouro-cli, which the host keeps when his container is restarted or
 // replaced. Each has one writer: the health check, the start, or one look by one of his calls, so none can undo what another
-// just kept. Nothing here changes what a check answers or whether he starts.
+// just kept. The next look removes only what it replaces, and a start what it has told. Nothing here changes what a check answers or whether he starts.
 
 /** The host restarts him after this many failed checks in a row (the container's `--health-retries`). */
 const RESTARTS_AFTER = 3
@@ -125,17 +125,18 @@ export function noteEditedFiles(files: ManagedFileDifference[], began: number): 
     const seen = new Date(began).toISOString()
     if (files.length || readList(editsFile(), isSeenEdit).length) writeList(editsFile(), files.map(({ file, was }) => ({ file, was, seen })))
     fs.writeFileSync(lookedFile(), seen, { mode: 0o600 })
+    for (const look of callLooks()) if (!look.half && look.began > Date.now()) fs.rmSync(inFolder(look.name), { force: true })
   }, undefined)
 }
 
 /** The same from one of his own calls, right after it changed one of them. `began` is from before it looked. */
 export function noteEditByCall(files: ManagedFileDifference[], began: number): void {
   quietly(() => {
-    // One from a time still to come was named before the clock was set back.
-    const older = callLooks().filter((look) => look.began < began || look.began > Date.now())
+    // One from a time still to come was before the clock was set back. Half a file may still be another process's; a start clears those.
+    const older = callLooks().filter((look) => !look.half && (look.began < began || look.began > Date.now()))
     writeList(inFolder(`butler-edits-by-call.${began}.${process.pid}.json`), [{ at: new Date(began).toISOString(), files }])
-    // Half a file may still be another process's, so that one waits a minute.
-    for (const look of older) if (!look.half || Math.abs(began - look.began) > 60_000) fs.rmSync(inFolder(look.name), { force: true })
+    for (const look of older) fs.rmSync(inFolder(look.name), { force: true })
+    if (checkLooked() > Date.now()) fs.rmSync(lookedFile(), { force: true })
   }, undefined)
 }
 
@@ -146,13 +147,14 @@ function callLooks(): { name: string; began: number; half: boolean }[] {
   })
 }
 
-/** The release's files as whoever looked last before `at` found them: a health check, or one of his calls. */
-function lastSeenEdits(at: number): SeenEdit[] {
-  const latest = callLooks().filter((look) => !look.half && look.began <= at).sort((a, b) => a.began - b.began).at(-1)
+/** When the last health check began to look, or NaN. */
+const checkLooked = (): number => fs.existsSync(lookedFile()) ? Date.parse(fs.readFileSync(lookedFile(), "utf8")) : NaN
+
+/** The release's files as whoever looked last since the last start found them: a health check, or one of his calls. */
+function lastSeenEdits(): ManagedFileDifference[] {
+  const latest = callLooks().filter((look) => !look.half).sort((a, b) => a.began - b.began).at(-1)
   const call = latest && readList(inFolder(latest.name), isCallEdits).at(-1)
-  const looked = fs.existsSync(lookedFile()) ? Date.parse(fs.readFileSync(lookedFile(), "utf8")) : NaN
-  if (!call || (looked <= at && Date.parse(call.at) < looked)) return readList(editsFile(), isSeenEdit)
-  return call.files.map(({ file, was }) => ({ file, was, seen: call.at }))
+  return !call || Date.parse(call.at) < checkLooked() ? readList(editsFile(), isSeenEdit) : call.files
 }
 
 /** What a start has to tell, whenever it was. */
@@ -173,7 +175,7 @@ export function noteButlerStart(input: { version: string; differs: ManagedFileDi
     const open = failures().filter((failure) => !failure.ended && !(before && failure.last < before.at)), last = open.at(-1)?.last
     // Another release's files differ without anyone's edit, and an update may have put them back already, so there only what a check saw counts.
     const edited = before?.version === input.version ? input.differs
-      : lastSeenEdits(input.at).map(({ file, was }) => ({ file, was }))
+      : lastSeenEdits().map(({ file, was }) => ({ file, was }))
     writeList(startsFile(), withStart(kept, {
       at: when, earlier: [], version: input.version, edited,
       ...(before && before.version !== input.version ? { updatedFrom: before.version } : {}),

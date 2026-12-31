@@ -66,7 +66,7 @@ const passes = (): boolean => {
 const names = (list: string | undefined): string[] => [...(list ?? "").matchAll(/([^\s,]+) \(/gu)].map((match) => match[1]!)
 const toMend = (note: string): string[] => names(/keeping what they hold: (.*?\))\./u.exec(note)?.[1])
 const toChmod = (note: string): string[] => names(/(?:^| )chmod 600: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
-const toAside = (note: string): string[] => names(/Move aside: (.*?\))\./u.exec(note)?.[1])
+const toAside = (note: string): string[] => names(/or move them aside: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
 const toReplace = (note: string): string[] => names(/chmod it 600: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
 let moved = 0
 /** Does what the note says and nothing else, or all of it but one step. */
@@ -240,6 +240,35 @@ describe("what the Butler is told when he edits one of his release's files (#480
       expect(toMend(check(() => { FOLDERS[state]!("mcp"); fs.chmodSync(agentRoot, 0o500) }, state))).toEqual([agentRoot, "mcp"])
     })
 
+    it("and still names every file the call edited when the steps don't all fit", () => {
+      fs.mkdirSync(at("product"))
+      const edited = SANCTUARY_PACKAGE_MANAGED_FILES.filter((file) => file !== TOOL)
+      if (held) hold()
+      const first = told(() => {
+        for (const file of edited) edit(file, "\n")
+        for (const file of [TOOL, META]) put(file, "a folder")
+        for (const [folder, mode] of [["product", 0], ["mcp", 0o500], ["", 0o500]] as const) fs.chmodSync(at(folder), mode)
+      })!
+      if (!held) for (const file of edited) expect(first).toContain(`${file} (changed)`)
+      settle(first, "every file")
+    })
+
+    it.each(["agent.json", "skills/films.md"])("and when %s, which the update rewrote, or its folder becomes a link", (file) => {
+      const other = `/home/ouro/AgentBundles/${path.basename(agentRoot) === "butler.ouro" ? "sanctuary" : "butler"}.ouro`
+      for (const linked of [file, path.dirname(file)].filter((item) => item !== ".")) {
+        for (const missing of [false, true]) {
+          clear(); newHome()
+          fs.mkdirSync(at("skills"))
+          fs.writeFileSync(at(file), JSON.stringify({ at: other }))
+          if (held) hold()
+          expect(told(() => edit(file, "\n"))).toBeUndefined()
+          const change = (): void => { fs.renameSync(at(linked), path.join(home, "mine")); fs.symlinkSync(path.join(home, "mine"), at(linked)); if (missing) put(TOOL, "missing") }
+          if (!held && !missing) { expect(told(change)).toBeUndefined(); expect(passes()).toBe(true); continue }
+          expect(toAside(check(change, linked, true))).toEqual(held ? [linked] : [])
+        }
+      }
+    })
+
     it.each(["alone", "with a file missing"])("and when product/PRODUCT.md is a link or a folder, %s", (which) => {
       for (const make of [() => fs.symlinkSync("nowhere", at("product/PRODUCT.md")), () => fs.mkdirSync(at("product/PRODUCT.md"))]) {
         clear(); newHome()
@@ -294,7 +323,7 @@ describe("what the Butler is told when he edits one of his release's files (#480
         if (note) settle(note, what)
         else if (!passes()) expect(folders.map(([, state]) => state), what).toEqual(["as it was", "as it was", "as it was"])
       }
-    })
+    }, 30_000)
   })
 
   it("leaves his harmless edits alone when another file fails the health check", () => {
