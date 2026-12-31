@@ -370,6 +370,34 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect((await mod.clearFakeReleases("movie", [row], { unread: true })).kept).toEqual([row])
       expect(deletes()).toHaveLength(0)
     })
+
+    it.each([
+      ["released", { ...film, inCinemas: date(-1) }],
+      ["unreadable", "unreadable"],
+    ])("still clears an executable fake when release dates are %s", async (_why, movie) => {
+      setup(movie)
+      const executable = { ...row, statusMessages: [{ messages: ["Sample", "Executable file detected"] }] }
+      expect((await mod.clearFakeReleases("movie", [executable])).kept).toEqual([])
+      expect(deletes()).toHaveLength(1)
+      expect(Object.fromEntries(new URL(deletes()[0]!.url).searchParams)).toMatchObject({ removeFromClient: "true", blocklist: "true" })
+    })
+
+    it("keeps a possible packed film even when its archive is named in a sample warning", async () => {
+      setup(film, [video], [sample, { path: "/downloads/x/film.zip", name: "film.zip", size: 10 }])
+      const packed = { ...row, statusMessages: [{ messages: ["Sample", "film.zip"] }] }
+      expect((await mod.clearFakeReleases("movie", [packed])).kept).toEqual([packed])
+      expect(deletes()).toHaveLength(0)
+    })
+
+    it("starts no search for a proven unreleased sample that also names an executable", async () => {
+      setup()
+      const executable = { ...row, title: "film.exe" }
+      const out = await mod.clearFakeReleases("movie", [executable])
+      expect(out.kept).toEqual([])
+      expect(out.cleared).toEqual([expect.objectContaining({ not_released: true })])
+      expect(Object.fromEntries(new URL(deletes()[0]!.url).searchParams)).toMatchObject({ skipRedownload: "true" })
+      expect(commands()).toHaveLength(0)
+    })
   })
 
   it("searches a series by service_id", async () => {

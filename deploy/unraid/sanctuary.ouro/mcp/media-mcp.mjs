@@ -4153,16 +4153,16 @@ export const FAKE_RELEASE_FILE = /\.(exe|scr|bat|msi|cmd|com|vbs|ps1|lnk|zip)$/i
 const EXECUTABLE_WARNING = /executable file/iu
 
 /** Why a queue row is a fake release, or null when it is not one. */
-export function fakeReleaseReason(r) {
+export function fakeReleaseReason(r, { keepArchives = false } = {}) {
   for (const name of [r.title, r.outputPath]) {
     const m = typeof name === "string" ? name.trim().match(FAKE_RELEASE_FILE) : null
-    if (m) return `its name ends in .${m[1].toLowerCase()}, a program or archive, not a video`
+    if (m && !(keepArchives && m[1].toLowerCase() === "zip")) return `its name ends in .${m[1].toLowerCase()}, a program or archive, not a video`
   }
   for (const s of r.statusMessages ?? []) {
     for (const line of [s?.title, ...(s?.messages ?? [])]) {
       if (typeof line !== "string") continue
       const m = line.trim().match(FAKE_RELEASE_FILE)
-      if (m) return `it holds ${line.trim()}, a program or archive, not a video`
+      if (m && !(keepArchives && m[1].toLowerCase() === "zip")) return `it holds ${line.trim()}, a program or archive, not a video`
       if (EXECUTABLE_WARNING.test(line)) return `${serviceName(r)} flagged it: ${line.trim()}`
     }
   }
@@ -4286,7 +4286,7 @@ async function unairedSample(rows, files, kind = "series") {
  */
 export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
   const sampleDownloads = new Set(kind === "movie" ? rows.filter(saysSample).map((r) => r.downloadId ?? `row-${r.id}`) : [])
-  const fakes = rows.map((r) => ({ r, reason: fakeReleaseReason(r) })).filter((f) => f.reason && !sampleDownloads.has(f.r.downloadId ?? `row-${f.r.id}`))
+  const fakes = rows.map((r) => ({ r, reason: fakeReleaseReason(r, { keepArchives: sampleDownloads.has(r.downloadId ?? `row-${r.id}`) }) })).filter((f) => f.reason)
   if (kind === "series") {
     for (const own of Map.groupBy(rows, (r) => r.downloadId ?? `row-${r.id}`).values()) {
       const named = fakes.filter((f) => own.includes(f.r))
@@ -4304,7 +4304,11 @@ export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
   if (kind === "movie" && !unread) {
     for (const own of Map.groupBy(rows, (r) => r.downloadId ?? `row-${r.id}`).values()) {
       const { fake } = (await unairedSample(own, undefined, kind)) ?? {}
-      if (fake) fakes.push({ r: own[0], reason: fake, noSearch: { not_released: true } })
+      if (fake) {
+        const named = fakes.filter((f) => own.includes(f.r))
+        if (named.length) for (const f of named) f.noSearch = { not_released: true }
+        else fakes.push({ r: own[0], reason: fake, noSearch: { not_released: true } })
+      }
     }
   }
   if (!fakes.length) return { kept: rows, cleared: [], failed: [] }
