@@ -6,7 +6,62 @@ on:
 permissions:
   contents: read
 jobs:
+  model:
+    if: contains(github.event.head_commit.message, '[model-only]')
+    name: Radarr lowest priority, ${{ matrix.version }}, take ${{ matrix.take }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        version: [274, 292]
+        take: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ourostack/butler
+          ref: c84471ce5022863431c502437da8991e1321fb6a
+          path: proof-tools
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Start the pinned, checksum-verified open model
+        run: proof-tools/see383/model.sh unsloth/Qwen3.6-35B-A3B-GGUF a483e9e6cbd595906af30beda3187c2663a1118c Qwen3.6-35B-A3B-UD-IQ2_M.gguf 2be7ef1ed7e1af8b10d3829102cf9a6c2bd5ddb64d675b4ece23a60799403d43 --reasoning-budget 500 --cache-ram 1500 --checkpoint-min-step 512 --temp 0.6 --top-p 0.95 --top-k 20
+      - name: Pull the published release and start disposable real apps
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          image=ghcr.io/ourostack/butler:0.2.0-alpha.${{ matrix.version }}
+          proof-tools/see383/pull.sh "$image"
+          docker image inspect --format '{{json .RepoDigests}}' "$image"
+          docker run --rm --entrypoint node "$image" -e 'const p=require("/opt/ouro/package.json"); console.log(p.version); if(p.version!==process.argv[1])process.exit(1)' 0.2.0-alpha.${{ matrix.version }}
+          proof-tools/see383/up.sh sonarr radarr sab
+      - name: Start the local model protocol bridge
+        run: |
+          sudo install -d -m 0777 /srv/brain /brain
+          sudo mount --bind /srv/brain /brain
+          node proof-tools/see383/bridge.mjs > /srv/brain/bridge.txt 2>&1 &
+          echo $! > /srv/brain/bridge.pid
+          sleep 2
+          curl --fail --silent http://127.0.0.1:8787/health
+      - name: Ask the formerly unanswered question through the released runner
+        run: sudo -E env "PATH=$PATH" node proof-tools/see383/talk.mjs ${{ matrix.version }} R1 ${{ matrix.take }}
+      - if: always()
+        run: |
+          sudo mkdir -p /srv/see/out
+          test ! -d /srv/see/res || sudo cp -r /srv/see/res /srv/see/out/
+          test ! -f /srv/brain/log.ndjson || sudo cp /srv/brain/log.ndjson /srv/see/out/
+          sudo chmod -R a+rX /srv/see/out
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: model-${{ matrix.version }}-${{ matrix.take }}
+          path: /srv/see/out
+          retention-days: 7
+          if-no-files-found: warn
   restart:
+    if: "!contains(github.event.head_commit.message, '[model-only]')"
     name: Edit during a turn, ${{ matrix.version }}
     strategy:
       fail-fast: false
