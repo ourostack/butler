@@ -4414,7 +4414,7 @@ async function withoutMore(a, library, how) {
   const hasApostrophe = (c) => /'s?(?=\s*(?:$|[([{]))/iu.test(c.title.replace(APOSTROPHES, "'"))
   const calledBy = (title, among = () => true) => {
     const names = [title, ...yearReadings(title).readings.map((x) => x.title)]
-    return library.some((c) => among(c) && [c.title, undressed(c.title), shelvedYear(c.title)?.title].some((n) => n && names.some((t) => howNamed(t, n) >= NAMED_SO)))
+    return library.some((c) => among(c) && shelvedNames(c.title).some((n) => names.some((t) => howNamed(t, n) >= NAMED_SO)))
   }
   if (library.some((c) => howNamed(a.title, c.title)) || calledBy(a.title)) return null
   for (const shorter of [shorterTitles(a.title), looserTitles(a.title).filter((x) => !x.unsure)]) {
