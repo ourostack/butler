@@ -6251,7 +6251,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     if (!unreached && !/failed to add torrent/iu.test(said)) return { kind: "other", said }
     const works = !unreached || (/to qBittorrent/iu.test(said) && await clientWorks("QBittorrent"))
     if (works === false) return { kind: "client_down", said }
-    return { kind: works && [...torrentsOf(c)].some((k) => grabbedFor.has(k)) ? "maybe_in_client" : "refused", said }
+    return { kind: works && [...torrentsOf(c)].some((k) => grabbedFor.has(k)) ? "maybe_in_client" : "not_taken", said }
   }
   // Sonarr answers 400 when any of its clients fails, with a result for each. Null when it doesn't tell.
   const clientWorks = async (implementation) => {
@@ -6266,7 +6266,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     in_client: `Its torrent is still in the download client, which doesn't take the same one twice, and ${why}. ${ONCE_GONE}`,
     maybe_in_client: `The download client didn't take it (Sonarr says: ${said}), most likely because it still has this torrent, and ${why}. If so: ${ONCE_GONE}`,
     client_down: `Sonarr couldn't hand it to the download client: ${said}. That is about the client, not about this copy.`,
-    refused: `The download client didn't take it (Sonarr says: ${said}), and ${why}. Sonarr doesn't say whether the client is failing or already has this torrent.`,
+    not_taken: `The download client didn't take it (Sonarr says: ${said}), and ${why}. Sonarr doesn't say whether the client is failing or already has this torrent.`,
     indexer: `Sonarr couldn't get it from the indexer: ${said}, and ${why}. The link there may be dead, or the download client may still have its torrent; Sonarr doesn't say which.`,
     unknown: `Sonarr didn't answer (${said}), and no download of it has been seen, so whether it is being fetched isn't known. Look again in a few minutes before anything else is fetched for this.`,
     other: `Sonarr couldn't fetch it again: ${said}.`,
@@ -6356,7 +6356,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       if (!res) {
         // A download that did start would end if its torrent were marked now.
         if (isLifted(c) && refusal.kind !== "unknown") await markAgain(c)
-        if (["client_down", "refused", "unknown", "other"].includes(refusal.kind)) errors.push({ step: `grab ${c.raw.title}`, error: refusal.error.code ?? "failed", message: refusal.error.message })
+        if (["client_down", "not_taken", "unknown", "other"].includes(refusal.kind)) errors.push({ step: `grab ${c.raw.title}`, error: refusal.error.code ?? "failed", message: refusal.error.message })
         couldNot(c, ids, whyRefused(refusal, back.why(ids)), /in_client$/u.test(refusal.kind) ? { in_client: true } : refusal.kind === "unknown" ? { outcome_unknown: true } : {})
         // It may be on its way, so nothing else is fetched for these now.
         if (refusal.kind === "unknown") ids.forEach((id) => remaining.delete(id))

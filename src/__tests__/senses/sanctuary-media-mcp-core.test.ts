@@ -2287,7 +2287,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       describe("sent to Sonarr by Jellyseerr, which answers first", () => {
         /** Adds a show Sonarr didn't have when it began to send, and is refused when another request added it meanwhile. */
         const jellyseerrThatSends = (reaches: (season: number) => boolean = () => true) => {
-          Object.assign(mod.SEASON_ARRIVES, { forMs: 200, everyMs: 10 })
+          // Where the season does arrive, the wait ends as soon as it has, so a slow machine gets the time it needs.
+          Object.assign(mod.SEASON_ARRIVES, { forMs: reaches(2) ? 10_000 : 200, everyMs: 10 })
           info.requests = []
           info.seasons = []
           const base = (globalThis as any).fetch
@@ -2324,7 +2325,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           const other = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
           jellyseerrThatSends()
           series.pop()
-          Object.assign(other.SEASON_ARRIVES, { forMs: 200, everyMs: 10 })
+          Object.assign(other.SEASON_ARRIVES, { forMs: 10_000, everyMs: 10 })
           const out = await Promise.all([season(2), other.mediaRequest({ tmdb_id: 700, kind: "series", season_number: 3 })])
           expect(out).toMatchObject([{ approval_state: "approved" }, { approval_state: "approved" }])
           await later()
