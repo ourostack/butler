@@ -6913,7 +6913,9 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const ownerRetry = typeof a.retry_blocklisted === "string" ? a.retry_blocklisted.trim() : ""
   const named = new Set(Array.isArray(a.retry_ids) ? a.retry_ids.map(Number) : [])
   const lifted = new Set()
-  const keptHere = new Set()
+  // Shared between the passes of a call, so the last one's summary names them all.
+  const keptHere = (asked.onShelf ??= new Set())
+  const namedFollowed = (asked.inClient ??= new Map())
   if (turnedDown.size) {
     // Sonarr's entries don't say which torrent they are for, so one that stands for another refused torrent too stays.
     const shares = (id) => {
@@ -7081,8 +7083,14 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     if (after && !after.truncated) watchBlocklist(after, (id) => [turnedAway.get(id)?.title])
     return turnedAway
   }
-  const followedAgain = (key, f, episodes) => actions.push({ action: "retrying_failed_torrent", title: f.entry.title, download_id: f.entry.download_id, episodes, ...(f.down ? { turned_down: true } : {}), ...(f.failure ? { failed_before: failureView(f.failure) } : {}) })
-  const followedLines = () => actions.filter((x) => x.action === "retrying_failed_torrent" && x.turned_down).map((x) => `${x.title ?? "A download"} was turned down before and stays in the download client, because the asker said to.`)
+  const followedAgain = (key, f, episodes) => {
+    if (f.down) {
+      namedFollowed.set(key, f.entry.title)
+      asked.kept = true
+    }
+    actions.push({ action: "retrying_failed_torrent", title: f.entry.title, download_id: f.entry.download_id, episodes, ...(f.down ? { turned_down: true } : {}), ...(f.failure ? { failed_before: failureView(f.failure) } : {}) })
+  }
+  const followedLines = () => [...namedFollowed.values()].map((title) => `${title ?? "A download"} was turned down before and stays in the download client, because the asker said to.`)
   const turnedAwayLine = (d) => `${d.title ?? "A download"} is the same torrent that was turned down before${d.as && d.as !== d.title ? ` as ${d.as}` : ""}. ${d.held ? d.held : d.late ? "There was no time left to remove it, so Sonarr can still put it on the shelf until the next call removes it." : d.unlisted ? "Sonarr doesn't list the download, so it couldn't be removed: Sonarr can still put it on the shelf when it next starts, unless it is removed in the download client." : d.keptOff ? "It was removed from the download client again and stays off the shelf until somebody asks for it." : "It couldn't be turned away yet, so Sonarr could still put it on the shelf; the next call tries again."}`
   if (!wanted.length) {
     for (const [key, f] of namedHere) {
@@ -7341,8 +7349,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   const deferred = new Set()
   // The history has a grab before Sonarr answers it, so only a failed or late read is worth another look.
-  const grabId = async (guid) => {
-    const until = Date.now() + GRAB_LOOK.forMs
+  const grabId = async (guid, forMs = GRAB_LOOK.forMs) => {
+    const until = Date.now() + forMs
     for (;;) {
       const rows = await grabRecords("series", seriesId).catch(() => [])
       const row = rows.find((h) => h.data?.guid === guid && !grabsBefore.has(h.id))
@@ -7443,6 +7451,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // What Sonarr's refusal says about the torrent. qBittorrent turns away one it already has without saying so, and Sonarr then
   // reports a failed connection or a torrent that couldn't be added. Sonarr's own test of that client tells the first from an outage.
   const unanswered = (e) => /_(?:no_reply|reply_cut_short)$/u.test(e.code ?? "")
+  // A server error, such as a proxy's 504, leaves open whether the fetch went through.
+  const saidNo = (e) => /_http_4\d\d$/u.test(e.code ?? "")
   const readRefusal = async (e, c) => {
     if (unanswered(e)) return { kind: "unknown", said: e.message }
     const said = (/"message":\s*"((?:[^"\\]|\\.)*)/u.exec(e.message)?.[1] ?? e.message).replace(/\\[\s\S]*$/u, "").replace(/[\s.]+$/u, "")
@@ -7522,7 +7532,11 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
           lostIt()
           unsure.push({ title: c.raw.title ?? null, episodes: ids.map((id) => sxe(byId.get(id))) })
           ids.forEach((id) => remaining.delete(id))
-        } else sentNothing = true
+        } else if (saidNo(e)) sentNothing = true
+        else {
+          if ((await grabId(c.raw.guid, 0)).id) return {}
+          lostIt()
+        }
         errors.push({ step: `grab ${c.raw.title}`, error: e.code ?? "failed", message: e.message })
         return undefined
       })
@@ -7564,11 +7578,18 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         continue
       }
       let refusal
+      let leftOpen = false
       const fetchAgain = async () => {
         try { return await post() } catch (e) {
           refusal = await readRefusal(e, c)
           refusal.error = e
-          sentNothing = refusal.kind !== "unknown"
+          const open = refusal.kind === "other" && !saidNo(e)
+          leftOpen ||= open || refusal.kind === "unknown"
+          sentNothing = !leftOpen
+          if (open) {
+            if ((await grabId(c.raw.guid, 0)).id) return {}
+            lostIt()
+          }
           // It may have gone through though the answer got lost.
           if (refusal.kind !== "unknown") return undefined
           if ((await grabId(c.raw.guid)).id) return {}
@@ -7694,6 +7715,12 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   for (const [guid, { b }] of blockedLeft) {
     b.ids = b.ids.filter((id) => remaining.has(id))
     if (!b.ids.length) blockedLeft.delete(guid)
+  }
+  // One that was listed too, but whose turn didn't come because another download for its episodes may still move.
+  for (const [key, f] of namedHere) if (f.entry.state === "turned_down" && inFlight.includes(f.entry)) {
+    resume(key, f, [])
+    await liftFor({ raw: { title: f.entry.title }, blocklistIds: namedFor(key) })
+    for (const c of candidates.values()) if (c.blocklistIds && torrentsOf(c).has(key)) settled(c)
   }
   for (const s of stalled.filter((x) => !x.replaced)) {
     const alsoGrabbed = s.ids.every((id) => !remaining.has(id))
