@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: ourostack/ouroboros
-          ref: v${{ steps.harness.outputs.version }}
+          ref: arimendelow/product-result-note
           path: .harness
       - uses: actions/setup-node@v6
         with:
@@ -79,7 +79,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: ourostack/ouroboros
-          ref: v${{ steps.harness.outputs.version }}
+          ref: arimendelow/product-result-note
           path: .harness
       - uses: actions/setup-node@v6
         with:
