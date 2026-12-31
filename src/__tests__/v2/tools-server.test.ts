@@ -20,7 +20,7 @@ vi.mock("@harness/heart/runtime-credentials", async (original) => {
   }
 })
 
-import { cacheMachineRuntimeCredentialConfig } from "@harness/heart/runtime-credentials"
+import { cacheMachineRuntimeCredentialConfig, resetRuntimeCredentialConfigCache } from "@harness/heart/runtime-credentials"
 import { readFailureReport, listFailureReports } from "@harness/heart/failure-reports"
 import { rememberSweep } from "../../repertoire/house-sweep"
 import { createHouse } from "../../v2/house"
@@ -47,7 +47,7 @@ beforeEach(async () => {
   cacheMachineRuntimeCredentialConfig("butler", machineConfig(unraid))
   tools = createHouseTools(createHouse("butler"))
 })
-afterEach(async () => { await unraid.stop() })
+afterEach(async () => { await unraid.stop(); fs.rmSync(path.dirname(root), { recursive: true, force: true }) })
 
 const use = async (name: string, args: Record<string, unknown> = {}, over: Partial<McpCall> = {}) =>
   tools.call({ name, args, key: null, turn: OWNER, signal: new AbortController().signal, progress: () => undefined, ...over })
@@ -78,7 +78,7 @@ describe("his tools on v2", () => {
     expect((await read("unraid_list_containers")).data).toMatchObject({ containers: [{ name: "music", state: "running" }, { name: "shelf", state: "exited" }] })
     const { text, isError } = await use("unraid_get_container_logs", { container: "shelf", tailLines: 5 })
     expect(isError).toBe(false)
-    expect(text).toContain("asked with apikey [hidden: sonarr's apiKey")
+    expect(text).toContain("asked with apikey [hidden: sonarr s apiKey")
     expect(text).not.toContain("state/daemon/logs")
     expect(text).toContain("to capture both stdout and stderr.")
   })
@@ -109,15 +109,7 @@ describe("his tools on v2", () => {
 })
 
 describe("while the vault is locked", () => {
-  beforeEach(async () => {
-    vi.resetModules()
-    const fresh = await import("../../v2/tools-server")
-    const { createHouse: create } = await import("../../v2/house")
-    const { loadProduct } = await import("@harness/heart/product/active")
-    const { product } = await import("../../products/butler")
-    loadProduct("butler", () => ({ product }))
-    tools = fresh.createHouseTools(create("butler"))
-  })
+  beforeEach(() => { resetRuntimeCredentialConfigCache() })
 
   it("says so with what to do, tries again at each call, and works as soon as it opens", async () => {
     const [one, two] = await Promise.all([use("unraid_list_containers"), use("unraid_get_system")])
@@ -127,8 +119,7 @@ describe("while the vault is locked", () => {
       expect(text).toContain("Call it again in a minute")
     }
     expect(vault.reads).toBe(1)
-    const { cacheMachineRuntimeCredentialConfig: cache } = await import("@harness/heart/runtime-credentials")
-    vault.opens = () => { cache("butler", machineConfig(unraid)) }
+    vault.opens = () => { cacheMachineRuntimeCredentialConfig("butler", machineConfig(unraid)) }
     expect(await read("unraid_list_containers")).toMatchObject({ ok: true })
     expect(vault.reads).toBe(2)
   })

@@ -91,7 +91,7 @@ function toolsOf(house: House): HouseTool[] {
     definition.handler(args as Record<string, string>, { agentRoot, agentName, signal, ...more } as unknown as ToolContext)
 
   return [
-    ...unraidToolDefinitions.filter((definition) => definition !== restart).map((definition): HouseTool => ({
+    ...unraidToolDefinitions.filter((definition) => definition.tool.function.name !== RESTART).map((definition): HouseTool => ({
       definition,
       annotations: definition.approvalPolicy ? { ...ASKS, idempotentHint: true } : READS,
       run: async (call) => {
