@@ -470,6 +470,70 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
+      describe("the title that is here, when another is told of first (#454)", () => {
+        const keptAs = (name: string, id: number, year: number): Array<() => void> => [
+          () => { films = [film(7, name, true, { tmdbId: id, year })]; onJellyfin = [] },
+          () => { films = []; onJellyfin = [inJellyfin("j9", "Movie", name, id, 1, year)] },
+        ]
+        // Every title an answer names, wherever it names it.
+        const told = (x: any) => [...(x.library_matches ?? []), ...(x.other_library_matches ?? []), ...(x.candidates ?? [])]
+
+        it.each([
+          ["of the same name", "Amber Wharf", 5002, () => [catalogued(5002, "Amber Wharf", { releaseDate: "2020-01-01" }), catalogued(5001, "Amber Wharf", { releaseDate: "1990-01-01" })], ["Le Quai", 5001, 1990]],
+          ["of a longer name", "Kite", 5200, () => [catalogued(5200, "Kite", { releaseDate: "2020-01-01" }), longWind], ["Le Vent", 4000, 2024]],
+        ] as const)("names one %s beside the requested title that hasn't come", async (_, title, wanted, known, [name, id, year]) => {
+          shows = []
+          requests = [{ id: 9, type: "movie", title, releaseDate: "2020-01-01", media: { tmdbId: wanted } }]
+          for (const keep of keptAs(name, id, year)) {
+            for (const tracked of [false, true]) {
+              keep()
+              if (tracked) films = [...films, film(8, title, false, { tmdbId: wanted, year: 2020 })]
+              alsoFound = known()
+              const all = await inEach(title)
+              for (const answer of [all.search, all.status, all.playing]) expect([tracked, only(told(answer), id).map((c: any) => c.title)]).toEqual([tracked, [name]])
+              expect(all.status).toMatchObject({ found: true, request: { tmdb_id: wanted } })
+              expect(all.playing).toMatchObject({ playable: false, tmdb_id: wanted })
+              for (const answer of [all.status, all.playing]) expect(answer.other_library_matches_note).toContain("ask which")
+            }
+          }
+          films = []; onJellyfin = []
+          const { status, playing } = await inEach(title)
+          for (const answer of [status, playing]) expect(answer.other_library_matches_note).toBeUndefined()
+        })
+
+        it("asks before it takes one of another year for the one they named", async () => {
+          shows = []
+          for (const keep of keptAs("Le Vent", 4000, 2015)) {
+            for (const requested of [false, true]) {
+              keep()
+              requests = requested ? [{ id: 9, type: "movie", title: "Kite Wars: The Long Wind", releaseDate: "2015-05-01", media: { tmdbId: 4000 } }] : []
+              finds([catalogued(4000, "Kite Wars: The Long Wind", { releaseDate: "2015-05-01", ...(requested ? { mediaInfo: { tmdbId: 4000, requests: [{ id: 9 }] } } : {}) })])
+              const all = await inEach("Drachenkrieg 1980")
+              expect(all.playing.playable).toBe(false)
+              for (const answer of [all.search, all.status, all.playing]) {
+                expect(JSON.stringify(answer)).toContain("ask whether it's the one they mean")
+                expect(JSON.stringify(answer)).toContain("Le Vent")
+              }
+              if (!requested) for (const answer of [all.search, all.status, all.playing]) expect(JSON.stringify(answer)).toContain("It's from 2015, and they said 1980.")
+            }
+          }
+        })
+
+        it("looks past the first result for the one that is here", async () => {
+          shows = []
+          finds([catalogued(5400, "The Winter King", { releaseDate: "2015-01-01" }), longWind])
+          for (const keep of keptAs("Le Vent", 4000, 2024)) {
+            keep()
+            const all = await inEach("Drachenkrieg")
+            for (const answer of [all.search, all.status, all.playing]) {
+              expect(JSON.stringify(answer)).toContain("Le Vent")
+              expect(JSON.stringify(answer)).toContain("ask whether it's the one they mean")
+            }
+            expect(only(all.playing.candidates, 4000)).toHaveLength(1)
+          }
+        })
+      })
+
       describe("a show here with only its TVDB number, which Jellyseerr doesn't name (#451)", () => {
         const deepWind = { id: 4005, mediaType: "tv", name: "Kite Wars: The Deep Wind", firstAirDate: "2024-01-01" }
         let lookup: () => any
