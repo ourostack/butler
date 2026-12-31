@@ -7008,25 +7008,33 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     else { inFlight.push({ ...info, state: importDone(d.row) ? "importing" : "downloading" }); ids.forEach((id) => covered.add(id)) }
   }
 
-  // A copy somebody asked for that waits for Sonarr to restart keeps its episodes, until they turn it down or name another one for them.
+  // Blocklist entries somebody named that need no word about being missing.
+  const found = new Set()
+  // A copy somebody asked for that waits for Sonarr to restart keeps its episodes, until they turn it down or another one they name is fetched for them.
   const waits = []
+  let listedNow
   let startedSonarr
   for (const [key, w] of Object.entries(refusals.waits)) {
     if (downloads.has(key)) continue
     startedSonarr ??= await sonarr("/system/status").then((x) => Date.parse(x?.startTime) || 0, () => 0)
     const restarted = startedSonarr > w.at
-    const another = ownerRetry && (blocklistNow ?? await attempt("read blocklist", () => itemBlocklist("series", seriesId)) ?? []).some((x) => named.has(x.id) && !blocklistIdsOf(key, [x]).length && x.episodeIds?.some((id) => w.ids.includes(id)))
-    const over = another || (turnedDown.get(key) ?? 0) > w.at || failedRows.some((h) => upper(h.downloadId) === key && eventTime(h) > w.at)
+    const over = (turnedDown.get(key) ?? 0) > w.at || failedRows.some((h) => upper(h.downloadId) === key && eventTime(h) > w.at)
       || (restarted && Date.now() - startedSonarr > RESTART_SETTLES_MS)
     if (over) { saveRefusals(seriesId, (mine) => { delete mine.waits[key] }); continue }
     const ids = wanted.map((e) => e.id).filter((id) => w.ids.includes(id) && !covered.has(id))
     if (!ids.length) continue
+    if (ownerRetry && named.size) listedNow ??= blocklistNow ?? await attempt("read blocklist", () => itemBlocklist("series", seriesId)) ?? []
+    const own = blocklistIdsOf(key, listedNow ?? []).filter((id) => named.has(id))
     // Naming it again is a yes to what it is already waiting for.
-    if (blocklistIdsOf(key, blocklistNow ?? []).some((id) => named.has(id))) asked.kept = true
-    waits.push({ title: w.title, episodes: ids.map((id) => sxe(byId.get(id))), restarted })
-    inFlight.push({ title: w.title, download_id: key, episodes: ids.map((id) => sxe(byId.get(id))), state: "waits_for_sonarr_restart",
-      note: `Somebody asked for this copy. ${restarted ? "Sonarr has just restarted and may not have read its downloads yet." : "It is in the download client, and Sonarr ignores it until it restarts."} Nothing else is fetched for these episodes meanwhile. If they want another copy instead, media_release_search and media_release_grab take one.` })
-    ids.forEach((id) => covered.add(id))
+    if (own.length) asked.kept = true
+    own.forEach((id) => found.add(id))
+    const others = own.length ? [] : (listedNow ?? []).filter((x) => named.has(x.id)).flatMap((x) => x.episodeIds ?? [])
+    const open = ids.filter((id) => others.includes(id))
+    const entry = { title: w.title, download_id: key, episodes: ids.map((id) => sxe(byId.get(id))), state: "waits_for_sonarr_restart",
+      note: `Somebody asked for this copy. ${restarted ? "Sonarr has just restarted and may not have read its downloads yet." : "It is in the download client, and Sonarr ignores it until it restarts."} Nothing else is fetched for these episodes meanwhile. If they want another copy instead, media_release_search and media_release_grab take one.` }
+    waits.push({ key, ids, open, entry, restarted })
+    inFlight.push(entry)
+    ids.filter((id) => !open.includes(id)).forEach((id) => covered.add(id))
   }
 
   // Reported, but never counted as covering its episodes and never removed.
@@ -7045,7 +7053,6 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   const namedFor = (key) => blocklistIdsOf(key, blocklistNow ?? []).filter((id) => named.has(id))
   // Blocklist entries somebody named whose torrent turned up only once it was fetched.
-  const found = new Set()
   // Whatever else is fetched or on the shelf, a copy in the client that somebody named is theirs from now on.
   const namedHere = ownerRetry ? [...failedAgain].filter(([key, f]) => f.down && namedFor(key).length) : []
   for (const [key] of namedHere) markAsked(key)
@@ -7527,10 +7534,11 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const unsure = []
   let attempts = 0
   let grabs = 0
+  const onlyNamed = new Set(waits.flatMap((w) => w.open))
   for (const [rank, c] of ranked.entries()) {
     const seeded = (c.raw.seeders ?? 0) > 0
     // An unseeded release is no better than a stalled download: never fetch those episodes twice that way.
-    let ids = c.ids.filter((id) => remaining.has(id) && !unconfirmedIds.has(id) && (seeded || !stalledIds.has(id)))
+    let ids = c.ids.filter((id) => remaining.has(id) && !unconfirmedIds.has(id) && (seeded || !stalledIds.has(id)) && (askedFor(c) || !onlyNamed.has(id)))
     if (!ids.length || !c.raw.quality) continue
     const full = attempts >= FILL_MAX_GRABS
     if (!full && mayAct() && await isTurnedDownListing(rank, c)) {
@@ -7649,7 +7657,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       // The mark for a fill's own grab keeps this one from ending a refusal, and from counting as on its way.
       saveRepeat(seriesId, key, grab, nowMs)
       markAsked(key)
-      saveRefusals(seriesId, (mine) => { mine.waits[key] = { at: refusals.asked[key], title: c.raw.title ?? null, ids: retryIds } })
+      saveRefusals(seriesId, (mine) => { mine.waits[key] = { at: refusals.asked[key], title: c.raw.title ?? null, ids: [...new Set([...(mine.waits[key]?.ids ?? []), ...retryIds])] } })
       // Marking it now would end this download too, so an entry that had to go first stays off.
       couldNot(c, retryIds, "The download client has its torrent, but Sonarr goes on ignoring that download, because it failed before, until Sonarr restarts. After a restart it reaches the shelf by itself once it is complete. Asking for it again before that changes nothing.", { waits_for_sonarr_restart: true })
       retryIds.forEach((id) => remaining.delete(id))
@@ -7707,6 +7715,19 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     }
   }
   const turnedAway = await keepOff()
+  const unknown = new Set(notBack.filter((x) => x.outcome_unknown).flatMap((x) => x.episodes))
+  for (const w of waits.filter((x) => x.open.length)) {
+    const taken = w.open.filter((id) => !remaining.has(id) && !unknown.has(sxe(byId.get(id))))
+    w.open.forEach((id) => { remaining.delete(id); deferred.delete(id) })
+    if (!taken.length) continue
+    w.entry.episodes = w.ids.filter((id) => !taken.includes(id)).map((id) => sxe(byId.get(id)))
+    if (!w.entry.episodes.length) inFlight.splice(inFlight.indexOf(w.entry), 1)
+    saveRefusals(seriesId, ({ waits: kept }) => {
+      if (!kept[w.key]) return
+      kept[w.key].ids = kept[w.key].ids.filter((id) => !taken.includes(id))
+      if (!kept[w.key].ids.length) delete kept[w.key]
+    })
+  }
   for (const id of passedOver) if (remaining.has(id)) deferred.add(id)
   for (const [x, c] of triedFor) {
     if (!notBack.includes(x) || !c.blocklistIds) continue
@@ -7808,7 +7829,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const onShelf = have.length + backOnShelf.size
   const stillMissing = wanted.length - backOnShelf.size
   // One that this call itself found out about is already told in notBack.
-  const waitsNow = waits.filter((x) => !notBack.some((n) => n.waits_for_sonarr_restart && n.title === x.title))
+  const waitsNow = waits.map(({ entry, restarted }) => ({ title: entry.title, episodes: entry.episodes, restarted })).filter((x) => x.episodes.length && !notBack.some((n) => n.waits_for_sonarr_restart && n.title === x.title))
   const summary = [
     `${onShelf} of ${base.on_shelf.of} aired episodes are on the shelf; ${stillMissing} monitored ${stillMissing === 1 ? "episode is" : "episodes are"} missing.`,
     ...actions.filter((x) => x.action === "put_back_on_shelf").map((x) => `Put ${x.title} back on the shelf for ${x.episodes.join(", ")}: its file was still there, so nothing was downloaded.`),

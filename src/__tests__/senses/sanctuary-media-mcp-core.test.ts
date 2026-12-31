@@ -5470,12 +5470,14 @@ describe("media MCP — media_fill_missing", () => {
             turnedDown([])
             commandEnd = "completed"
             downloadIds["g-2020"] = HASH
-            releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: other, seeders: 90 })
+            releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: other, seeders: 90, rejections: [] })
             started = Date.now() - 3_600_000
             const base = (globalThis as any).fetch
             vi.stubGlobal("fetch", async (url: string, init: any = {}) => (url.endsWith("/system/status") ? json({ startTime: new Date(started).toISOString() }) : base(url, init)))
             await fill(yes)
             calls = []
+            await fill()
+            expect(grabs()).toEqual([])
           }
           afterEach(() => { vi.useRealTimers() })
 
@@ -5510,11 +5512,56 @@ describe("media MCP — media_fill_missing", () => {
             expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
           })
 
-          it("gives them up when somebody names another copy for them", async () => {
+          it("gives them up once it failed again", async () => {
             await waits()
-            blocklist.push({ id: 79, seriesId: 191, sourceTitle: other, episodeIds: [...all] })
-            await fill({ retry_blocklisted: "take the smaller one instead", retry_ids: [79] })
+            history.push({ ...event("downloadFailed", all[0]!, HASH), date: new Date(Date.now() + 1000).toISOString() })
+            await fill()
             expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
+          })
+
+          const single = "The Kite Show S02E01 [WEB DL 720p]"
+          const instead = { retry_blocklisted: "take the smaller one for the first", retry_ids: [79] }
+          it("gives up only the episode somebody named another copy for", async () => {
+            await waits()
+            blocklist.push({ id: 79, seriesId: 191, sourceTitle: single, episodeIds: [all[0]!] })
+            releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-single", title: single, fullSeason: false, episodeNumbers: [1], mappedEpisodeInfo: [{ id: all[0] }], seeders: 9 })
+            const out = await fill(instead)
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-single"])
+            expect(out.in_flight).toContainEqual(expect.objectContaining({ title: name, state: "waits_for_sonarr_restart", episodes: s2.slice(1) }))
+          })
+
+          it("keeps them all when the other copy somebody named isn't listed", async () => {
+            await waits()
+            blocklist.push({ id: 79, seriesId: 191, sourceTitle: single, episodeIds: [all[0]!] })
+            const out = await fill(instead)
+            expect(grabs()).toEqual([])
+            expect(out.not_found).toEqual([])
+            expect(out.in_flight).toEqual([expect.objectContaining({ title: name, state: "waits_for_sonarr_restart", episodes: s2 })])
+          })
+
+          it("isn't also called missing when it is asked for again and something else is fetched", async () => {
+            await waits()
+            const e1 = { ...episodes[0], id: 14001, seasonNumber: 1, episodeNumber: 1, hasFile: false, monitored: true, title: "Lift Off" }
+            episodes = [...episodes.filter((e) => e.seasonNumber !== 1), e1]
+            releases["seasonNumber=1"] = [rel("g-one", "The Kite Show S01E01 1080p", 50, { seasonNumber: 1, episodeNumbers: [1], mappedEpisodeInfo: [{ id: e1.id }] })]
+            const out = await fill(yes)
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-one"])
+            expect(out.could_not_take_back).toBeUndefined()
+          })
+
+          it("keeps the episodes it already had when it is fetched for one more", async () => {
+            const first = (hasFile: boolean) => { episodes = episodes.map((e) => (e.id === all[0] ? { ...e, hasFile } : e)) }
+            first(true)
+            await waits()
+            first(false)
+            const others = releases["seasonNumber=2"]!
+            releases["seasonNumber=2"] = others.filter((r: any) => r.guid !== "g-other")
+            await fill(yes)
+            expect(grabs().map((c) => c.body)).toEqual([expect.objectContaining({ guid: "g-2020", episodeIds: [all[0]] })])
+            releases["seasonNumber=2"] = others
+            const out = await fill()
+            expect(grabs()).toHaveLength(1)
+            expect(out.in_flight).toEqual([expect.objectContaining({ state: "waits_for_sonarr_restart", episodes: s2 })])
           })
         })
 
