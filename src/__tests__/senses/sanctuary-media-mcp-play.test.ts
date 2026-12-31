@@ -363,8 +363,13 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it("waits once for a Jellyfin that hangs", async () => {
         const answers = globalThis.fetch
-        vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "jellyfin" ? new Promise((_, no) => { setTimeout(() => no(Object.assign(new Error("late"), { name: "TimeoutError" })), 5000) }) : answers(url, init)))
+        vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "jellyfin" ? new Promise((_, no) => { init.signal.addEventListener("abort", () => no(init.signal.reason)) }) : answers(url, init)))
         vi.useFakeTimers()
+        const limits = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          const limit = new AbortController()
+          setTimeout(() => limit.abort(Object.assign(new Error("late"), { name: "TimeoutError" })), ms)
+          return limit.signal
+        })
         try {
           for (const ask of [() => mod.mediaRequestStatus({ title: "Kite Wars season 1" }), () => play({ title: "Kite Wars season 1" }), () => mod.mediaSearch({ query: "Kite Wars season 1" })]) {
             const began = Date.now()
@@ -374,7 +379,7 @@ describe("media MCP: playing what is on the shelf", () => {
             expect(JSON.stringify((await answer).notes)).toContain("jellyfin_unavailable")
             expect(took).toBeLessThan(9500)
           }
-        } finally { vi.useRealTimers() }
+        } finally { limits.mockRestore(); vi.useRealTimers() }
       })
 
       it("keeps all ten that fit when one more is here under another name", async () => {
