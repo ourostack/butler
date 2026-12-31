@@ -3269,7 +3269,7 @@ export async function mediaDiagnoseAndFix(a) {
     return withNotes(both.flat(), both.flatMap((l) => l.notes ?? []))
   }
   // What was silent before the change isn't waited for again after it. A slow app gets all its time: what it doesn't say can stop a fix.
-  const kept = newWaits({ ms: FIX_READS_WITHIN_MS, questionMs: TIMEOUT_MS, nextMs: Infinity, silentMs: 22_000 }), patiently = (work) => waits.run(kept, work)
+  const kept = newWaits({ ms: FIX_READS_WITHIN_MS, questionMs: TIMEOUT_MS, nextMs: Infinity, silentMs: TIMEOUT_MS }), patiently = (work) => waits.run(kept, work)
   const before = await patiently(() => mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false, readOnce }))
   kept.until = startedAt + FIX_WITHIN_MS
   // The number and the title disagree, whoever answered: they have to say which, and then this can go ahead.
@@ -3829,7 +3829,7 @@ async function withinTime(work) {
 // --------------------------------------------------------- tool: chain health
 
 export async function mediaChainHealth() {
-  const chain = await waitingOnce(() => chainHealth())
+  const chain = await waitingOnce(() => chainHealth(), { questionMs: 30_000, silentMs: 30_000 })
   return {
     healthy: chain.healthy,
     indexers: chain.indexers,

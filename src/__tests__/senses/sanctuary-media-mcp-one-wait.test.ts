@@ -330,7 +330,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     })
   })
 
-  it.each([["prowlarr", () => true, 22_000], ["sonarr", (at: string) => at === "/history/series", 45_000]] as Array<[string, (at: string) => boolean, number]>)("a fix waits once for what is silent before and after it (%s)", async (app, over, wait) => {
+  it.each([["prowlarr", () => true, 45_000], ["radarr", () => true, 45_000], ["sonarr", (at: string) => at === "/history/series", 45_000]] as Array<[string, (at: string) => boolean, number]>)("a fix waits once for what is silent before and after it (%s)", async (app, over, wait) => {
     hangs = (host, at) => host === app && over(at)
     const { answer, took } = await timed(() => fix())
     expect(answer.result).toBe("queued_for_search")
@@ -382,7 +382,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     const { answer, took } = await timed(() => fix({ title, tmdb_id, kind }))
     expect(answer.result).toBe("which_title")
     expect(searches()).toEqual([])
-    expect(took).toBeLessThan(28_000)
+    expect(took).toBeLessThan(47_000)
   })
 
   it("two slow pages don't make a service count as silent", async () => {
@@ -402,9 +402,32 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     hangs = (host, at) => host === app && at === "/health"
     const { answer, took } = await timed(() => mod.mediaChainHealth())
     expect(answer).toMatchObject({ healthy: null, not_known: [expect.stringContaining(`${name} couldn't be asked`)], summary: expect.stringContaining(name) })
-    expect(took).toBeLessThan(28_000)
+    expect(took).toBeLessThan(32_000)
     hangs = () => false
     expect((await timed(() => mod.mediaChainHealth())).answer.healthy).toBe(true)
+  })
+
+  it.each(["sonarr", "radarr", "prowlarr"])("the chain is healthy when %s is there but slow, and a silent one is waited for once", async (app) => {
+    for (const ms of [16_000, 20_000]) {
+      takes = (host) => (host === app ? ms : 0)
+      expect((await timed(() => mod.mediaChainHealth())).answer.healthy).toBe(true)
+    }
+    hangs = only(app)
+    const { answer, took } = await timed(() => mod.mediaChainHealth())
+    expect(answer.healthy).not.toBe(true)
+    expect(JSON.stringify(answer).toLowerCase()).toContain(app)
+    expect(took).toBeLessThan(32_000)
+  })
+
+  it.each([["Red Barn", "sonarr", "radarr"], ["Slate Harbor", "radarr", "sonarr"]])("a fix of %s by its name alone goes ahead while %s takes half a minute a reply", async (title, slow, app) => {
+    const missing = { ...film, hasFile: false }
+    pages = { "radarr /movie": [missing], "radarr /movie/7": missing }
+    for (const ms of [23_000, 30_000]) {
+      asked = []
+      takes = (host) => (host === slow ? ms : 0)
+      expect((await timed(() => fix({ title, kind: undefined }))).answer.result).toBe("queued_for_search")
+      expect(searches()).toEqual([`POST ${app} /command`])
+    }
   })
 
   it("a candidate one lookup gives can be requested though the other failed, and the answer says the list may be short", async () => {
