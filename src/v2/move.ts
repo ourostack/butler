@@ -265,6 +265,7 @@ const promisesBefore = (places: MovePlaces): string[] => ["", "inner/"].flatMap(
 function keepFromV2(places: MovePlaces, record: MoveRecord): void {
   const earlier: FromV2 = readJson(places.fromV2)
   const on = record.backAt!
+  const { waits = [], notCarried = [] } = record
   if (earlier.keptFor === on || !fs.existsSync(places.database)) return
   const { people } = readPeople(places.bundle)
   const said: Record<string, Said[]> = { ...earlier.said }
@@ -278,14 +279,14 @@ function keepFromV2(places: MovePlaces, record: MoveRecord): void {
     const open = promises.filter(({ body }) => !isClosed(body))
     // v2 deletes a promise a month after it was settled, so one that came along and is gone was settled too. That holds only for
     // a move that ended, and not for a file v2 couldn't take in.
-    const unread = (record.notCarried ?? []).map(({ what }) => what)
+    const unread = notCarried.map(({ what }) => what)
     const came = record.lived ? old.filter((id) => !unread.includes(`arc/obligations/${id}.json`)) : []
     const live = tasks.filter(isLive)
-    const own = live.filter(({ id }) => id !== AFTER_THE_MOVE && !(record.waits ?? []).some((wait) => wait.id === id))
+    const own = live.filter(({ id }) => id !== AFTER_THE_MOVE && !waits.some((wait) => wait.id === id))
     // Another person's words never become his own to act on, so those are only written down.
     const reminders = own.filter((task) => task.one_shot === true && (task.trust === "family" || task.own === true))
     kept.closed = came.filter((id) => !open.some((promise) => place(promise) === id))
-    kept.ended = waitsEnded(places, record.waits ?? [], live.map(({ id }) => textOf(id)))
+    kept.ended = waitsEnded(places, waits, live.map(({ id }) => textOf(id)))
     kept.ran = ran
     kept.reminders = reminders.map((task) => ({ id: textOf(task.id), title: oneLine(task.title), prompt: textOf(task.prompt), at: new Date(Number(task.next_run_ms)).toISOString() }))
     lists.push(

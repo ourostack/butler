@@ -382,6 +382,18 @@ describe("the way back to v1", () => {
     expect(fs.readdirSync(path.join(home, ".ouro-cli/v2")).sort()).toEqual(["before-2027-01-02T10-00-00-000Z", "from-v2.json", "move.json", "store-2027-01-02T10-00-00-000Z"])
   })
 
+  it("loses none of it when the way back is cut off after its first steps", async () => {
+    await toV2(where, depsFor(bundle))
+    liveOnV2()
+    const at = { now: () => new Date("2027-01-02T10:00:00.000Z") }
+    await expect(backToV1(where, depsFor(bundle, { ...at, afterStep: (step) => { if (step === "waits") throw new Error("cut off") } }))).rejects.toThrow("cut off")
+    await backToV1(where, depsFor(bundle, { now: () => new Date("2027-01-02T11:00:00.000Z") }))
+    expect([has("awaiting/address-watch.md"), has("awaiting/.done/address-watch.md"), has("awaiting/task-1.md"), has("awaiting/house-care-sweep.md")]).toEqual([false, true, true, true])
+    expect(json("state/awaits/house-care-sweep.json").last_checked).toBe("2027-01-02T07:12:00.000Z")
+    expect(fs.readdirSync(path.join(bundle, "desk/_record/notes")).filter((name) => name.startsWith("from-"))).toEqual(["from-the-new-engine-2027-01-02T10-00-00-000Z.md"])
+    expect(v1Accepts()).toBe(true)
+  })
+
   it("goes to v2 again with both chats, and from v1's files as they are by then", async () => {
     await toV2(where, depsFor(bundle))
     liveOnV2()
