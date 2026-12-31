@@ -212,6 +212,7 @@ describe("calling a connected app", () => {
     it("finds a server by the name its pages show, and makes a new one only when told to", async () => {
       expect((await sab("mode=set_config&section=servers&keyword=spare%20news&connections=4")).answer).toMatchObject({ name: "spare.example", now: { connections: 4 } })
       const unknown = await sab("mode=set_config&section=servers&keyword=Other&connections=4")
+      expect((await sab("mode=set_config&section=servers&keyword=spare.example&name=Spare%20News&connections=2")).answer).toMatchObject({ name: "spare.example", now: { connections: 2 } })
       expect(unknown).toMatchObject({ ok: false, text: expect.stringMatching(/^Nothing was changed\. There is no "Other" in servers\. It has: .*spare\.example \(shown as "Spare News"\)\. .*&create=1/u) })
       expect(config.servers).toHaveLength(2)
       expect((await sab("mode=set_config&section=servers&keyword=Other&connections=4&create=1")).answer).toEqual({ added: { name: "Other", connections: 4, quota: "" } })
@@ -220,13 +221,26 @@ describe("calling a connected app", () => {
       expect(server("Other")).toBeUndefined()
     })
 
+    it("takes a feed's address for a feed's, also when there is no news server yet", async () => {
+      config.servers = []
+      expect(await sab("mode=set_config&section=servers&keyword=Docs&create=1&uri=https://a.example/r")).toMatchObject({ ok: false, text: expect.stringContaining("is in section=rss") })
+      expect(changes()).toEqual([])
+      expect((await sab("mode=set_config&section=servers&keyword=New&create=1&host=news.new.example&port=563&ssl=1")).answer).toMatchObject({ added: { name: "New", host: "news.new.example" } })
+    })
+
     it("refuses a change SABnzbd would take but that does something else, and changes nothing", async () => {
       for (const [question, why] of [
         ["section=servers&keyword=news.example&value=4", '"news.example" has no field value'],
         ["section=servers&keyword=news.example", "No field was given"],
         ["section=servers&keyword=New&create=1", "No field was given"],
-        ["section=servers&keyword=New&create=1&url=https://a.example/r", '"New" has no field url'],
-        ["section=servers&keyword=New&create=1&url=https://a.example/r", "RSS feeds are in section=rss"],
+        ["section=servers&keyword=New&create=1&colour=red", '"New" has no field colour'],
+        ["section=servers&keyword=New&create=1&url=https://a.example/r", "is in section=rss"],
+        ["section=servers&keyword=New&create=1&host=https://a.example/r&enable=1", "is in section=rss"],
+        ["section=servers&keyword=https://a.example/r&create=1&enable=1", "is in section=rss"],
+        ["section=servers&keyword=news.example&name=Backup%20News", "displayname is the name it is shown by"],
+        ["section=rss&keyword=Feed&filter_action=delete&index=1&enabled=0", "would remove the filter"],
+        ["mode=del_config&section=rss&keyword=Feed&filter_action=delete&index=1", 'removes all of "Feed"'],
+        ["mode=del_config&section=servers&keyword=news.example&enable=0", 'removes all of "news.example"'],
         ["section=rss&keyword=add&create=1&name=Docs&uri=https://a.example/r", 'send keyword=Docs for "Docs"'],
         ["section=rss&keyword=Feed&name=Docs&enable=1", "can't be changed"],
         ["section=rss&keyword=Feed&filter1=", "&enabled=0 or 1"],
@@ -365,7 +379,7 @@ describe("calling a connected app", () => {
       const { filter0, filter1 } = structuredClone(theFeed())
       await rss("filter_action=update&index=1&new_index=0")
       expect(theFeed()).toMatchObject({ filter0: filter1, filter1: filter0 })
-      await rss("filter_action=delete&index=0&cat=films&enable=0")
+      await rss("filter_action=delete&index=0&cat=films")
       expect(theFeed()).toMatchObject({ cat: "tv", enable: 1, filter0 })
       expect(theFeed()).not.toHaveProperty("filter1")
       await rss("filter_action=delete&index=0")
