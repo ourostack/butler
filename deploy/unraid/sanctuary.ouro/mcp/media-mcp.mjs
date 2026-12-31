@@ -4306,15 +4306,26 @@ const shelvedYear = (title, maybe) => { const { apart, readings } = yearReadings
 
 /** A title's letters and apostrophes. Everything else that can differ makes it no other title: Dennys and Denny's are two, "The Denny's!" is the second. */
 const spelling = (title) => String(title ?? "").replace(APOSTROPHES, "'").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^\p{L}\p{N}']+/gu, " ").trim().replace(/^the /, "")
-/** Whether a title on the shelf is spelled like that, with or without its year, country and id. */
-const spelledAs = (said, title, as = spelling) => [title, undressed(title), shelvedYear(title)?.title].some((name) => name && as(name) === as(said))
+/** The same however its words are spaced: Nightowl is Night Owl. */
+const spelledOut = (title) => spelling(title).replace(/\bvolume\b/gu, "vol").replace(/ /g, "")
+const unmarked = (title) => spelledOut(title).replace(/'/g, "")
+/** A title on the shelf, and what is left of it as each thing after the name comes off: its id, its country, its year, "(Extended)". */
+function shelvedNames(title) {
+  const names = [title, untagged(title), undressed(title)]
+  for (let name = undressed(title, true); name; name = undressed(LAST_BRACKETS.exec(name)?.[1], true)) names.push(name)
+  return names
+}
+/** Whether a title on the shelf is spelled like that, whatever is shelved after its name. */
+const spelledAs = (said, title, as = spelledOut) => shelvedNames(title).some((name) => as(name) === as(said))
 /** The titles here that only their apostrophe sets apart from one spelled as said: Dennys, when they say "Denny's" and that is here too. */
 function otherSpellings(said, kind, library) {
   if (!spelling(said).includes("'")) return []
-  const names = [{ title: said }, ...yearReadings(said, kind).readings]
+  const { readings } = yearReadings(said, kind)
+  // "Denny's (2011)" is Denny's from 2011, and not a title called Denny's 2011.
+  const names = readings.length && ONLY_WHEN.test(saidPlainly(said)) ? readings : [{ title: said }, ...readings]
   const isIt = (c, as) => names.some(({ title, year }) => spelledAs(title, c.title, as) && (as || !year || [c.year, shelvedYear(c.title)?.year].includes(year)))
   const its = library.filter((c) => isIt(c))
-  return its.length ? library.filter((c) => !its.includes(c) && isIt(c, (title) => spelling(title).replace(/'/g, ""))) : []
+  return its.length ? library.filter((c) => !its.includes(c) && isIt(c, unmarked)) : []
 }
 
 /** What Jellyseerr has under exactly these words, and from that year when one is given, other than the title here: "Orbit 2024" can be a film that isn't here, as well as the Orbit from 2024 that is. */
@@ -4370,7 +4381,7 @@ function onlyThatSeason(said, season, show) {
     if (episodeIn(words)?.season !== season) return false
     // Only these words come off: the show can be Open Season 2.
     const left = `${said.slice(0, index).replace(/(?<![\p{L}\p{N}])the\s+$/iu, "")} ${said.slice(index + words.length)}`.trim().replace(/^of\s+/iu, ""), name = withoutLabel(left)?.title ?? left
-    return [name, name.replace(/['\u2019]s?$/u, ""), ...yearReadings(name, "series").readings.map((x) => x.title)].some((title) => [show, shelvedYear(show)?.title].some((n) => n && howNamed(title, n) >= NAMED_SO))
+    return [name, name.replace(/['\u2019]s?$/u, ""), ...yearReadings(name, "series").readings.map((x) => x.title)].some((title) => shelvedNames(show).some((n) => howNamed(title, n) >= NAMED_SO))
   })
 }
 
@@ -4400,10 +4411,10 @@ async function withoutMore(a, library, how) {
   }
 
   // Only the one its name ends in: Ada's Kites isn't "Ada's Kite's".
-  const hasApostrophe = (c) => /'s?(?=\s*(?:$|[([]))/iu.test(c.title.replace(APOSTROPHES, "'"))
+  const hasApostrophe = (c) => /'s?(?=\s*(?:$|[([{]))/iu.test(c.title.replace(APOSTROPHES, "'"))
   const calledBy = (title, among = () => true) => {
     const names = [title, ...yearReadings(title).readings.map((x) => x.title)]
-    return library.some((c) => among(c) && [c.title, shelvedYear(c.title)?.title].some((n) => n && names.some((t) => howNamed(t, n) >= NAMED_SO)))
+    return library.some((c) => among(c) && [c.title, undressed(c.title), shelvedYear(c.title)?.title].some((n) => n && names.some((t) => howNamed(t, n) >= NAMED_SO)))
   }
   if (library.some((c) => howNamed(a.title, c.title)) || calledBy(a.title)) return null
   for (const shorter of [shorterTitles(a.title), looserTitles(a.title).filter((x) => !x.unsure)]) {
@@ -4466,7 +4477,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
       const { others, unlooked } = await otherwiseNamed(a, wanted, here, everything, checkCatalog)
       return { others: others.filter((c) => !c.service_id || !isAside(c)), unlooked }
     }
-    const without = await withoutMore(a, library, { checkCatalog, titleArg })
+    const without = await withoutMore(a, everything, { checkCatalog, titleArg })
     if (without) return without
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
     const { apart, readings } = yearReadings(a.title, a.kind)
@@ -4535,9 +4546,11 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
     const farFrom = (c) => Math.abs(normalizeTitle(c.title).length - normalizeTitle(a.title).length)
     const scored = library.map((c) => ({ c, how: howNamed(a.title, c.title) })).filter((x) => x.how)
     const most = Math.max(0, ...scored.map((x) => x.how))
-    const asSaid = ({ c }) => spelledAs(a.title, c.title), best = scored.filter((x) => x.how >= most - 1)
-    // Said "Dennys", Dennys (2010) counts as much as Denny's does.
-    const listed = (best.some(asSaid) ? best : scored.filter((x) => best.includes(x) || asSaid(x))).map(({ c: { overview, ...c } }) => ranked.find((r) => r.service_id === c.service_id) ?? { ...c, match: "spacing" })
+    const best = scored.filter((x) => x.how >= most - 1)
+    // Said "Dennys", Dennys (2010) counts as much as Denny's does, and the other way round.
+    const alike = scored.filter(({ c }) => spelledAs(a.title, c.title, unmarked)), asSaid = alike.filter(({ c }) => spelledAs(a.title, c.title))
+    const both = asSaid.length > 0 && asSaid.length < alike.length
+    const listed = scored.filter((x) => best.includes(x) || (both && alike.includes(x))).map(({ c: { overview, ...c } }) => ranked.find((r) => r.service_id === c.service_id) ?? { ...c, match: "spacing" })
       .sort((x, y) => farFrom(x) - farFrom(y))
     const others = ranked.filter((c) => !listed.includes(c))
     const known = [...listed, ...others].slice(0, 10)

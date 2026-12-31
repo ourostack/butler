@@ -2027,12 +2027,20 @@ describe("media MCP: playing what is on the shelf", () => {
         [["Dennys & Co", 2010], ["Denny's & Co", 2011], ["Denny's and Co"]],
         [["Dennys Cafe", 2010], ["Denny's: Caf\u00e9", 2011], ["Denny's Cafe"]],
         [["Harbor Bobs", 2010], ["Harbor Bobs'", 2011], ["Harbor Bobs'"]],
+        // "Denny's (2011)" says when, and is no title called Denny's 2011.
+        [["Denny's 2011", 2015], ["Dennys", 2011], ["Denny's (2011)"]],
+        [["Dennys", 2011], ["Denny's (2011) (UK)", 2011], ["Denny's (2011)", "Denny's (2011 series)", "Denny's (2011 film)"]],
+        [["Dennys", 2010], ["Denny's (IN)", 2011], ["Denny's"]],
+        [["Dennys", 2010], ["Denny's (Extended)", 2011], ["Denny's"]],
+        [["Dennys Vol 1", 2010], ["Denny's Volume 1", 2011], ["Denny's Vol 1"]],
+        [["Dennys Night Owl", 2010], ["Denny's Nightowl", 2011], ["Denny's Night Owl"]],
       ] as [[string, number], [string, number], string[]][])("beside %j, goes on with %j for %j", async (other, meant, said) => {
         for (const kind of ["series", "movie"] as const) for (const known of [false, true]) {
           shelve(kind, [other, meant])
           alsoFound = known ? [other, meant].map(([title], i) => outside(kind, 4900 + i, title)) : []
           if (known) for (const [i, item] of (kind === "series" ? shows : films).entries()) item.tmdbId = 4900 + i
           for (const title of said) {
+            if (title.endsWith(kind === "series" ? " film)" : " series)")) continue
             const [search, ...rest] = await calls(kind, title)
             expect(search, title).toMatchObject({ result: "search_started", service_id: 12 })
             if (kind === "series") expect(rest[0], title).toMatchObject({ series: meant[0] })
@@ -2044,11 +2052,22 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it.each([
         [["Dennys (2010)", 2010], ["Denny's", 2011], ["Dennys", "dennys?"]],
+        [["Dennys (IN)", 2010], ["Denny's", 2011], ["Dennys"]],
+        [["Dennys", 2010], ["Denny's (UK)", 2011], ["Dennys"]],
+        [["Dennys Night Owl", 2010], ["Denny's Nightowl", 2011], ["Dennys Night Owl"]],
         [["Harbor Bobs", 2010], ["Harbor Bobs'", 2011], ["Harbor Bobs' first season", "Harbor Bobs\u2019 season 1"]],
         [["Harbor Bob", 2010], ["Harbor Bob's", 2011], ["Harbor Bob's first season"]],
       ] as [[string, number], [string, number], string[]][])("asks between %j and %j for %j", async (one, two, said) => {
         shelve("series", [one, two])
         for (const title of said) await asks("series", title, [11, 12])
+      })
+
+      it.each(["Denny's {tvdb-101}", "Denny's [tvdbid-101]", "Denny's (IN)", "Denny's (Extended)"])("fills a season of %s for Denny's season 1", async (name) => {
+        for (const others of [[], [["Dennys", 2010]]] as [string, number][][]) {
+          shelve("series", [...others, [name, 2011]])
+          expect(await mod.mediaFillMissing({ series: "Denny's season 1", season_number: 1 })).toMatchObject({ series: name })
+        }
+        changed.length = 0
       })
 
       it("still asks between years and keeps to the year that was said", async () => {
