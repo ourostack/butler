@@ -238,6 +238,11 @@ describe("calling a connected app", () => {
         ["section=servers&keyword=New&create=1&url=https://a.example/r", "is in section=rss"],
         ["section=servers&keyword=New&create=1&host=https://a.example/r&enable=1", "is in section=rss"],
         ["section=servers&keyword=https://a.example/r&create=1&enable=1", "is in section=rss"],
+        ["section=servers&keyword=Docs&FIELD=url&value=https://a.example/r", "is in section=rss. To make a feed with its filter, send keyword=<name>&create=1&uri=<address>&filter_action=add"],
+        ["section=rss&keyword=Docs&keyword=uri&value=https://a.example/r&keyword=enable&value=1&create=1", "sent once, and each field goes as &<field>=<new>. To make a feed with its filter"],
+        ["section=rss&keyword=NAME%3DDocs&uri=https://a.example/r&create=1", "keyword is only the entry's name"],
+        ["section=categories&keyword=name%3Dtv&priority=1&create=1", "keyword is only the entry's name"],
+        ["section=rss&keyword=Docs&uri=https://a.example/r", "a new one, add &create=1. To make a feed with its filter"],
         ["section=servers&keyword=news.example&name=Backup%20News", "displayname is the name it is shown by"],
         ["section=rss&keyword=Feed&filter_action=delete&index=1&enabled=0", "would remove the filter"],
         ["mode=del_config&section=rss&keyword=Feed&filter_action=delete&index=1", 'removes all of "Feed"'],
@@ -466,7 +471,7 @@ describe("calling a connected app", () => {
       for (const none of ["cat=films", "uri=&cat=films", "url=https://a.example/r&cat=films"]) expect((await sab(`mode=set_config&section=rss&keyword=New&create=1&${none}`)).text).toMatch(/^Nothing was changed\. A new feed needs its address: &uri=<address>\.$/u)
       expect((await sab("mode=set_config&section=rss&keyword=New&create=1&filter_action=add&filter_text=https://a.example/r&cat=films")).text).toContain("filter_text is only the words a title must have")
       expect((await sab("mode=set_config&section=rss&keyword=[]&create=1&enable=1")).text).toContain("only brackets")
-      expect((await sab("mode=set_config&section=rss&keyword=Nope&enable=1")).text).toContain("add &create=1. Each filter is")
+      expect((await sab("mode=set_config&section=rss&keyword=Nope&enable=1")).text).toContain("with the filter's own cat and priority beside them. Each filter is")
       expect(config.rss).toEqual(before)
     })
 

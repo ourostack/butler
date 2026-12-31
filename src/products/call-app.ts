@@ -146,6 +146,7 @@ function asMeant(asked: URLSearchParams, fields: string[], found: Entry | undefi
   return undefined
 }
 
+const ONE_CALL = "To make a feed with its filter, send keyword=<name>&create=1&uri=<address>&filter_action=add&filter_text=<words>, with the filter's own cat and priority beside them."
 const ONE_FILTER = "Switch a filter off or on with mode=set_config&filter_action=update&index=<its number>&enabled=0 or 1, and change it with the fields to change in place of enabled. Only if they asked to remove it, use mode=set_config&filter_action=delete&index=<its number>."
 
 async function sabnzbd(send: Send, base: string, key: string, path: string, body: string): Promise<Answer> {
@@ -163,7 +164,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   for (const [field, value] of Object.entries(parsed(body) ?? {})) asked.set(field, String(value))
   const create = asked.get("create") === "1"
   asked.delete("create")
-  const mode = String(asked.get("mode"))
+  const mode = String(asked.get("mode")), names = new Set(asked.getAll("keyword"))
   // Of a setting's field sent twice, SABnzbd takes the last, so that is the one to check. It takes the first value, and every item of a list.
   if (mode.endsWith("_config")) for (const field of new Set(asked.keys())) if (![...LISTS, "uri", "value"].includes(field)) asked.set(field, asked.getAll(field).at(-1)!)
   const section = asked.get("section")
@@ -197,6 +198,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
 
   const entries = (config[section] ?? []) as Entry[]
+  // SABnzbd would save a feed's address as a news server. This comes before any word of create=1, or he makes that server.
+  if (mode === "set_config" && section === "servers" && (keyword.includes("://") || asked.get("host")?.includes("/") || asked.get("value")?.includes("://") || asked.has("uri") || asked.has("url"))) return refuse(`These are news servers, and a server's host is a name such as news.example.com. An RSS feed is in section=rss. ${ONE_CALL}`)
+  if (mode === "set_config" && (names.size > 1 || (/^(?:name|keyword)=/iu.test(keyword) && !entries.some((entry) => entry.name === keyword)))) return refuse(`keyword is only the entry's name, sent once, and each field goes as &<field>=<new>.${section === "rss" ? ` ${ONE_CALL}` : ""}`)
   // SABnzbd drops these from the ends of a name, so a new "[Feed]" would be the "Feed" there is.
   const wanted = section === "categories" ? keyword.toLowerCase() : section === "rss" ? keyword.replace(/^[[\]]+|[[\]]+$/gu, "") : keyword
   if (!wanted) return refuse("A feed's name can't be only brackets.")
@@ -204,8 +208,8 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const shown = entries.filter((entry) => String(entry.displayname).toLowerCase() === wanted.toLowerCase())
   const found = entries.find((entry) => entry.name === wanted) ?? (shown.length === 1 ? shown[0] : undefined)
   if (!found && !(create && mode === "set_config")) {
-    const names = entries.map((entry) => `${entry.name}${entry.displayname && entry.displayname !== entry.name ? ` (shown as "${entry.displayname}")` : ""}`)
-    return refuse(`There is no "${keyword}" in ${section}. It has: ${names.join(", ") || "nothing"}.${mode === "set_config" ? ` Only if they asked for a new one, add &create=1.${section === "rss" ? ` ${FILTERS}` : ""}` : ""}`)
+    const there = entries.map((entry) => `${entry.name}${entry.displayname && entry.displayname !== entry.name ? ` (shown as "${entry.displayname}")` : ""}`)
+    return refuse(`There is no "${keyword}" in ${section}. It has: ${there.join(", ") || "nothing"}.${mode === "set_config" ? ` Only if they asked for a new one, add &create=1.${section === "rss" ? ` ${ONE_CALL} ${FILTERS}` : ""}` : ""}`)
   }
   if (mode === "get_config") return shows(found)
   if (found && create && section === "rss") return refuse(`There is a feed "${wanted}" already. Give the new one another name, or leave out create to change that one.`)
@@ -224,8 +228,6 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
 
   if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse(`Sent like that, a filter replaces all the feed's others. ${ONE_FILTER}`)
   if (section === "rss" && asked.get("filter_action") === "delete" && fields.some((field) => /^enabled?$/u.test(field))) return refuse(`That would remove the filter, not switch it. ${ONE_FILTER}`)
-  // SABnzbd would save a feed's address as a news server.
-  if (section === "servers" && (name.includes("://") || asked.get("host")?.includes("/") || fields.some((field) => ["uri", "url"].includes(field)))) return refuse("These are news servers, and a server's host is a name such as news.example.com. An RSS feed, with its address in uri, is in section=rss.")
   // Of most words SABnzbd makes off for an entry, "true" too, and on for a filter, "false" too.
   for (const field of ["enable", ...(section === "rss" ? ["enabled", "fetch_duplicates"] : [])]) {
     const word = asked.get(field)
