@@ -462,6 +462,7 @@ describe("calling a connected app", () => {
         return false
       }
       const both = () => [downloads(true), downloads(false)]
+      const texts = () => Object.entries(latest()).filter(([field]) => /^filter\d/u.test(field)).map(([, filter]) => (filter as string[])[4])
       const change = async (question: string) => String((await sab(`mode=set_config&section=rss&keyword=${latest().name}&${question}`)).answer.note)
       const create = async (name: string, more: string) => String((await sab(`mode=set_config&section=rss&keyword=${name}&create=1&uri=https://a.example/r&enable=1&${more}`)).answer.note)
       const calls = (note: string) => note.match(/filter_action=[^\s,]*[^\s,.]/gu)!
@@ -478,6 +479,11 @@ describe("calling a connected app", () => {
         expect(both()).toEqual([true, true])
         expect(latest().filter0).toEqual(["", "", "", type, "x", "-100", "1"])
       }
+      // Beside a filter of their own that already accepts some of it.
+      await create(`B${type.codePointAt(0)}`, "filter_action=add&filter_text=own&cat=tv")
+      await change("filter_action=add&filter_text=*")
+      await change(calls(await change(`filter_action=add&${filter}`)).at(-1)!)
+      expect(texts()).toEqual(accepts ? ["own", "x", "*"] : ["x", "own", "*"])
       await create(`F${type.codePointAt(0)}`, "cat=films")
       await change(first[accepts ? 0 : 1].replace("<them>", "x").replace("<type>", encodeURIComponent(type)).replace("<what>", "x"))
       expect(both()).toEqual([true, false])
