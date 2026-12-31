@@ -6247,7 +6247,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const said = (/"message":\s*"((?:[^"\\]|\\.)*)/u.exec(e.message)?.[1] ?? e.message).replace(/\\[\s\S]*$/u, "").replace(/[\s.]+$/u, "")
     if (/already (?:in session|exist|added)|duplicate torrent/iu.test(e.message)) return { kind: "in_client", said }
     if (e.code === "sonarr_http_409") return { kind: "indexer", said }
-    const unreached = /(?:failed|unable) to connect|authenticat|log ?in/iu.test(said)
+    const unreached = /(?:failed|unable) to connect|connection refused|not resolve|authenticat|log ?in/iu.test(said)
     if (!unreached && !/failed to add torrent/iu.test(said)) return { kind: "other", said }
     const works = !unreached || (/to qBittorrent/iu.test(said) && await clientWorks("QBittorrent"))
     if (works === false) return { kind: "client_down", said }
