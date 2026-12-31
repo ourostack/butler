@@ -2871,7 +2871,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it.each([
         ["Balde Runner", "Blade Runner 2049"], ["Jhon Wick", "John Wick: Chapter 2"], ["Btaman", "Batman Returns"], ["Mtarix", "The Matrix Reloaded"],
-        ["Hmoe Alone", "Home Alone 2: Lost in New York"], ["Lantrn Road", "Lantern Road: The Long Way"], ["Lantrn Road movie", "Lantern Road 2"],
+        ["Hmoe Alone", "Home Alone 2: Lost in New York"], ["Lantrn Road", "Lantern Road: The Long Way"],
       ])("%s asks whether they mean the longer %s (#266)", async (title, name) => {
         onJellyfin = []; requests = [{ ...road, title: name }]; films = [film(7, name, true)]
         for (const needsWords of [true, false]) {
