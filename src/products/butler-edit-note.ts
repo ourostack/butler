@@ -23,6 +23,10 @@ const lstat = (file: string): fs.Stats | undefined => {
 const can = (file: string, mode: number): boolean => {
   try { fs.accessSync(file, mode); return true } catch { return false }
 }
+/** As the health check has it: a link that leads nowhere has nothing to list, which is fine. */
+const canList = (folder: string): boolean => {
+  try { fs.readdirSync(folder); return true } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" }
+}
 
 /** Changes whenever the file, or a folder on the way to it, is changed. Reads no content, because every call of his waits for it. */
 function mark(agentRoot: string, relative: string): string {
@@ -48,7 +52,7 @@ function wrongFolder(folder: string, relative: string, held: boolean): Wrong | u
   const onlyListed = !COMPARED.some((file) => relative === "" || file.startsWith(`${relative}/`))
   if (stat.isSymbolicLink() && (held || !onlyListed)) return { how: "folder", wrong: "a link" }
   if (!stat.isSymbolicLink() && !stat.isDirectory()) return { how: "folder", wrong: "not a folder" }
-  return can(folder, onlyListed ? fs.constants.R_OK : fs.constants.R_OK | fs.constants.X_OK) ? undefined : { how: "folder", wrong: stat.isSymbolicLink() ? "a link" : `permissions ${permissions(stat)}` }
+  return (onlyListed ? canList(folder) : can(folder, fs.constants.R_OK | fs.constants.X_OK)) ? undefined : { how: "folder", wrong: stat.isSymbolicLink() ? "a link" : `permissions ${permissions(stat)}` }
 }
 
 /** What the health check compares of a file's content. */

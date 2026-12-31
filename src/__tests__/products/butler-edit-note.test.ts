@@ -76,7 +76,7 @@ const follow = (note: string, except?: string): void => {
     const folder = path.resolve(agentRoot, named)
     if (there(folder)?.isDirectory()) { fs.chmodSync(folder, 0o700); continue }
     const old = there(folder) && aside(folder)
-    if (old && fs.statSync(old).isDirectory()) fs.renameSync(fs.realpathSync(old), folder)
+    if (old && fs.statSync(old, { throwIfNoEntry: false })?.isDirectory()) fs.renameSync(fs.realpathSync(old), folder)
     else fs.mkdirSync(folder)
     fs.chmodSync(folder, 0o700)
   }
@@ -294,14 +294,19 @@ describe("what the Butler is told when he edits one of his release's files (#480
     expect(told(() => fs.chmodSync(at(TOOL), 0o600))).toBeUndefined()
   })
 
-  it("lets a link at product be, except while an update is held", () => {
-    fs.mkdirSync(path.join(home, "elsewhere"))
-    fs.symlinkSync(path.join(home, "elsewhere"), at("product"))
-    put(PROFILES, "missing")
-    expect(toMend(told(() => edit(TOOL, "\n"))!)).toEqual([])
-    fs.rmSync(at("product")); restore(PROFILES); restore(TOOL)
+  it.each<[string, boolean, () => void]>([
+    ["a folder", true, () => fs.mkdirSync(path.join(home, "elsewhere"))],
+    ["nothing", true, () => {}],
+    ["a file", false, () => fs.writeFileSync(path.join(home, "elsewhere"), "")],
+    ["a folder he can't list", false, () => fs.mkdirSync(path.join(home, "elsewhere"), { mode: 0o300 })],
+  ])("names a link at product that leads to %s only when the health check minds it", (_to, fine, make) => {
+    const link = (): void => { make(); fs.symlinkSync(path.join(home, "elsewhere"), at("product")) }
+    link()
+    expect(passes()).toBe(fine)
+    expect(toMend(told(() => put(TOOL, "missing"))!)).toEqual(fine ? [] : ["product"])
+    clear(); newHome()
     hold()
-    const note = told(() => fs.symlinkSync(path.join(home, "elsewhere"), at("product")))!
+    const note = told(link)!
     expect(toMend(note)).toEqual(["product"])
     follow(note)
     expect(passes()).toBe(true)
