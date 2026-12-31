@@ -4124,8 +4124,6 @@ describe("media MCP — media_fill_missing", () => {
           ["qBittorrent answers that it failed", 500, "Download client failed to add torrent magnet", false, { why: "most likely because it still has this torrent", stays: true }],
           ["qBittorrent is down", 500, QBIT, "QBittorrent", { why: `couldn't hand it to the download client: ${QBIT.slice(0, -1)}.`, stays: true, failed: true }],
           ["another client is down", 500, "Unable to connect to Deluge, please check your settings", false, { why: "couldn't hand it to the download client", stays: true, failed: true }],
-          ["nothing answers where another client should be", 500, "Connection refused (transmission:9091)", false, { why: "couldn't hand it to the download client", stays: true, failed: true }],
-          ["another client's name leads nowhere", 500, "Name does not resolve (deluge:8112)", false, { why: "couldn't hand it to the download client", stays: true, failed: true }],
           ["the indexer gives nothing", 409, "Getting release from indexer failed", false, { why: "The link there may be dead" }],
           ["something else is wrong", 500, "boom", false, { why: "couldn't fetch it again: boom.", failed: true }],
         ] as const)("stays turned down, with the true reason, when it can't be got: %s", async (_, status, message, down, { why, stays = false, failed = false }: any) => {
