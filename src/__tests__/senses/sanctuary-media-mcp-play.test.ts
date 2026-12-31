@@ -2862,7 +2862,7 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false, library_matches: both })
       })
 
-      it.each([["Mtarix", "The Matrix"], ["Balde Runner 2049", "Blade Runner 2049"], ["Keeper Lantrn Road", "The Keeper of Lantern Road"], ["Lantrn Road", "Lantern Road (2025)"], ["Lantrn Road", "Lantern Road (US)"]])("%s still goes straight to %s", async (title, name) => {
+      it.each([["Mtarix", "The Matrix"], ["Balde Runner 2049", "Blade Runner 2049"], ["Keeper Lantrn Road", "The Keeper of Lantern Road"], ["Blodo Sand", "Blood and Sand"], ["Good the Bad the Ulgy", "The Good, the Bad and the Ugly"], ["Lantrn Road", "Lantern Road (2025)"], ["Lantrn Road", "Lantern Road (US)"]])("%s still goes straight to %s", async (title, name) => {
         onJellyfin = []; requests = [{ ...road, title: name }]; films = [film(7, name, true)]
         const plays = await play({ title })
         expect(plays).toMatchObject({ playable: true, title: name })
