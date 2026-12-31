@@ -1682,6 +1682,10 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
   let id = imageId(version)
   if (!id) { docker(["pull", image(version)]); id = imageId(version) }
   if (!id) fail(`image ${image(version)} could not be pulled`)
+  if (gated) {
+    const problem = gateEngineProblem(docker(["image", "inspect", "--format", "{{json .Config.Entrypoint}}", id]))
+    if (problem) fail(`${problem}; nothing was paused or changed`)
+  }
   ok(`image ${id.slice(0, 19)}…`)
   const current = JSON.parse(readFileSync(`${ROOT}/request.json`, "utf8"))
   // The root lifecycle refuses this too when the upgrade begins; refusing here leaves nothing staged or paused.
@@ -1853,6 +1857,14 @@ function fail(m) {
 }
 
 // ---- entry ----------------------------------------------------------------
+
+/**
+ * Why the replay gate can't judge an image, or null. It reads what the v1 engine leaves behind (its chats, tool traces and ledgers), so on
+ * the v2 engine every case would fail and roll a healthy Butler back. A release on v2 is tried whole before anyone gets it (try-release.yml).
+ */
+export function gateEngineProblem(entrypoint) {
+  return entrypoint.includes("/dist/v2/") ? "this release runs on the v2 engine, which the replay gate can't read: ship it with --no-gate once GitHub has marked it as tried (tried.json on the release), and he still goes back by himself if it doesn't get healthy" : null
+}
 
 export function parseUpgradeArgs(argv) {
   const usage = "Usage: sanctuary-butler-upgrade.mjs <preflight|prepare|install|upgrade> <version> [--rehearse <step>] [--no-gate] [--plant <case>] | preflight <version> --fresh | prepare <version> --fresh --owner-id <id> | recover | verify [--gate]"
