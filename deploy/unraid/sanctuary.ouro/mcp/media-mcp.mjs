@@ -173,7 +173,7 @@ const waits = keptFor("waits")
 const GREET_AFTER_MS = 1000, QUESTION_MS = 24_000, NEXT_QUESTION_MS = 10_000, LATE_IN_A_ROW = 3
 // Jellyfin's own questions are short, but disks that were asleep can take this long.
 const SILENT_AFTER_MS = 15_000, JELLYFIN_SILENT_AFTER_MS = 9000
-const newWaits = ({ ms = 110_000, questionMs = QUESTION_MS, nextMs = NEXT_QUESTION_MS, silentMs = SILENT_AFTER_MS } = {}) => ({ until: Date.now() + ms, questionMs, nextMs, silentMs, greeted: false, apps: new Map() })
+const newWaits = ({ ms = 110_000, questionMs = QUESTION_MS, nextMs = NEXT_QUESTION_MS, silentMs = SILENT_AFTER_MS, reuse = false } = {}) => ({ until: Date.now() + ms, questionMs, nextMs, silentMs, greeted: false, apps: new Map(), said: reuse && new Map() })
 const waitingOnce = (work, how) => (waits.getStore() ? work() : waits.run(newWaits(how), work))
 const waitedFor = (service) => waits.getStore()?.apps.get(service)
 const isTimeout = (e) => /: timeout$/u.test(e.message)
@@ -209,6 +209,9 @@ function greetAll(kept) {
 async function inPatience(base, path, { wholeList = false, ...opts }) {
   const kept = waits.getStore(), service = serviceOf(base)
   if (!kept || !["jellyseerr", "sonarr", "radarr", "prowlarr", "jellyfin"].includes(service)) return reqNow(base, path, opts)
+  // An answer that only reads asks each thing once. One that changes something has to see what it changed.
+  const same = kept.said && onlyAsks(opts) ? `${service} ${path} ${JSON.stringify(opts.query ?? {})}` : null
+  if (same && kept.said.has(same)) return structuredClone(kept.said.get(same))
   const app = appWaits(kept, service), question = wholeList ? "its whole list" : `${path} ${JSON.stringify(opts.query ?? {})}`
   if (app.late.size) {
     greetAll(kept)
@@ -229,6 +232,7 @@ async function inPatience(base, path, { wholeList = false, ...opts }) {
     const answer = await Promise.race([reqNow(base, path, { ...opts, timeoutMs }), ended])
     app.hears()
     app.lateInARow = 0
+    if (same) kept.said.set(same, structuredClone(answer))
     return answer
   } catch (e) {
     if (app.gone) throw app.gone
@@ -2542,6 +2546,13 @@ async function readRequest(a) {
 // While it can't be looked up, the rest that was given answers, with this beside it, and nothing is changed on its word.
 const requestUnread = "Jellyseerr couldn't be asked about the request id given, so what it was for is unknown. This goes by what else was given, which may be another title's."
 
+// A request that is gone says nothing, so the rest answers as it would without its id.
+const withRequest = (a, { request, unread }) => {
+  if (!a.request_id || READ in a) return a
+  const { request_id, ...rest } = a
+  return request || unread || !(a.title || a.tmdb_id || a.jellyfin_id) ? { ...a, [READ]: request ?? null } : rest
+}
+
 async function resolveTarget(a, titled, matches, library, passed = [], request = null) {
   if (request) return request
   if (a.tmdb_id) {
@@ -2870,10 +2881,14 @@ async function crossLibraryNumber(a, request, { library, titled, language, readO
 }
 
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
-export const mediaRequestStatus = (a, how = {}) => waitingOnce(() => withTitleSearches(() => noticing(() => requestStatus(a, how))))
+export const mediaRequestStatus = (a, how = {}) => waitingOnce(() => withTitleSearches(() => noticing(() => requestStatus(a, how))), { reuse: true })
 async function requestStatus(a, { language = true, readOnce = once(() => readLibrary(a.kind)), titled = once(async () => findLibraryCandidates(a.title, a.kind, await readOnce())), requestedOnly = false } = {}) {
-  const byRequest = await readRequest(a)
-  if (a.request_id) a = { ...a, [READ]: byRequest.request ?? null }
+  const byRequest = await readRequest(a), { request_id } = a
+  a = withRequest(a, byRequest)
+  if (request_id && !a.request_id) {
+    const found = await requestStatus(a, { language, readOnce, titled, requestedOnly })
+    return found.searched ? { ...found, searched: { ...found.searched, request_id } } : found
+  }
   if (byRequest.unread) {
     const found = await requestStatus(a, { language, readOnce, titled, requestedOnly })
     return { ...found, notes: [...(found.notes ?? []), requestUnread], request_unread: true }
@@ -3746,12 +3761,12 @@ const withoutClaim = (note) => note.replace(", and nobody has requested it.", ".
 // `unread` says that the request id given couldn't be looked up, for the second try without it.
 export const mediaPlayOrResolve = (a, how = {}) => waitingOnce(() => withTitleSearches(() => noticing(async () => {
   const byRequest = await readRequest(a)
-  if (a.request_id) a = { ...a, [READ]: byRequest.request ?? null }
+  a = withRequest(a, byRequest)
   if (!byRequest.unread) return playOrResolve(a, how)
   // Said on whatever the answer turns out to be, because it's no reason not to ask Jellyseerr about the title.
   const note = `requests_unavailable: ${requestUnread}`, played = await playOrResolve(a, { ...how, unread: note })
   return { ...played, notes: [...new Set([...(played.notes ?? []), note])] }
-})), { ms: 230_000 })
+})), { ms: 230_000, reuse: true })
 async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
   const again = await byIdWithEpisode(a, (b) => mediaPlayOrResolve(b, { readOnce, unread }), readOnce, { whichOther: true })
   if (again?.film) {
@@ -3822,16 +3837,22 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   }
 
   const near = matches.filter((m) => m.match !== "exact" && onShelf(m))
-  if (a.tmdb_id && a.title && !exact.length && near.length) return whichTitle(near, notes) // the id and the title disagree
+  if (a.tmdb_id && a.title && !exact.length && near.length) { // the id and the title disagree
+    return whichTitle([...near, ...matches.filter((m) => m.match === "id_only" && !near.includes(m))], notes)
+  }
   asked = await mediaRequestStatus(a, { titled, readOnce, requestedOnly: true }).catch((e) => {
     if (a.request_id && !a.title && !a.tmdb_id) throw e
     notes.push(`requests_unavailable: ${e.message}`)
     return { found: false }
   })
+  // Found by its name, and it is another title than the number's. A number that is no title of the kind given says nothing.
+  if (asked.found && a.tmdb_id && !a[READ] && asked.request.tmdb_id !== a.tmdb_id) {
+    const { tmdb_id, kind } = a, heard = [], known = kind && heardAbout({ kind, tmdb_id })
+    if (!a.request_id || !kind || known?.title || known?.name || (await libraryMatches({ tmdb_id, kind }, { library, titled, notes: heard })).length || heard.length) asked = { found: false }
+  }
   if (!asked.found && a.request_id && !a[READ] && (a.title || a.tmdb_id)) return mediaPlayOrResolve({ ...a, request_id: undefined }, { readOnce, unread })
   // What it says about the number is no answer about that request.
   if (unread && !asked.found) asked = { ...asked, notes: asked.notes?.map(withoutClaim), diagnosis: requestUnknown }
-  if (asked.found && a.tmdb_id && !a.request_id && asked.request.tmdb_id !== a.tmdb_id) asked = { found: false } // found by its name, and it is another title
   notes.push(...(asked.notes ?? []))
   // The library's own, then what Jellyseerr knows that has the same words.
   const whichWith = async (offered, withEpisode = false, requested = []) => {

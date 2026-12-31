@@ -90,6 +90,40 @@ describe("media MCP: playing what is on the shelf", () => {
   })
 
   describe("a request id with a number, when Jellyseerr is asked what the request is for (#399)", () => {
+    it.each([404, 503])("a request that can't be found (%s) leaves the number to decide what is played", async (status) => {
+      films = [film(5, "Grey Heron", false), film(2, "Tin Compass", true)]
+      requests = [{ id: 8, type: "movie", status: 2, title: "Tin Compass", media: { tmdbId: 3002, externalServiceId: 2 } },
+        { id: 9, type: "movie", status: 2, title: "Copper Lane", media: { tmdbId: 3009 } }]
+      onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/request/404") ? Promise.resolve(json({}, status)) : answers(url, init))
+      for (const [title, tmdb_id, name] of [["Tin Compass", 3005, "Grey Heron"], ["Copper Lane", 3005, "Grey Heron"], ["Copper Lane", 3010, "Red Kettle"], ["Tin Compass", 3010, "Red Kettle"]] as const) {
+        const without = await play({ tmdb_id, title }), played = await play({ request_id: "404", tmdb_id, title })
+        expect([played.playable, played.reason, played.title], `${title} ${tmdb_id}`).toEqual([without.playable, without.reason, without.title])
+        expect(played.playable && played.title !== name, `${title} ${tmdb_id}`).toBe(false)
+        if (title === "Tin Compass") expect(JSON.stringify(played), `${title} ${tmdb_id}`).toContain(name)
+      }
+    })
+
+    it.each([undefined, "Red Kettle", "Tin Compass"])("a gone request with the number of a film only Jellyfin has is answered as without it (%s)", async (title) => {
+      onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/tv/3010") ? Promise.resolve(json({}, 500))
+        : url.endsWith("/movie/3010") ? Promise.resolve(json({ id: 3010, title: "Red Kettle" })) : answers(url, init))
+      const by = { tmdb_id: 3010, ...(title ? { title } : {}) }, gone = { request_id: "404", ...by }
+      const status = await mod.mediaRequestStatus(by)
+      expect(status).toMatchObject({ reason: "only_in_jellyfin" })
+      expect(await mod.mediaRequestStatus(gone)).toEqual(status.searched ? { ...status, searched: { ...status.searched, request_id: "404" } } : status)
+      const fixed = JSON.stringify(await mod.mediaDiagnoseAndFix({ ...gone, action: "rescan" }))
+      expect(fixed).not.toContain("requests_unavailable")
+      expect(fixed).toContain("Red Kettle")
+    })
+
+    it("a gone request with a title Jellyfin has by its own id is no reason to request it", async () => {
+      onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
+      expect(await play({ request_id: "404", jellyfin_id: "j2" })).toMatchObject({ playable: true, title: "Red Kettle" })
+    })
+
     let request: number, answersLeft: number
     beforeEach(() => {
       request = 200; answersLeft = 0
@@ -5201,7 +5235,7 @@ describe("media MCP: playing what is on the shelf", () => {
         shelve("jellyfin")
         refuses = () => false
         const shelved = await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "404" })
-        expect(shelved).toMatchObject({ found: false, searched: { request_id: "404", tmdb_id: 1001 } })
+        expect(shelved).toMatchObject({ found: false, reason: "only_in_jellyfin" })
         expect(JSON.stringify(shelved)).not.toContain("Submit it with")
       })
 

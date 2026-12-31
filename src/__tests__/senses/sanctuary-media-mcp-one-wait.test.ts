@@ -450,7 +450,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
         asked = []
         fail(failing)
         const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", ...more }))
-        expect(searches()).toBeGreaterThan("tmdb_id" in more ? 0 : 1)
+        expect(searches()).toBe(1) // what it was already told isn't asked again, so it can't fail either
         expect(answer).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
         expect(text).not.toContain("requests_unavailable")
       }
@@ -470,4 +470,15 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
   it("a title nobody has can still be requested when everything answers", async () => {
     expect(await mod.mediaPlayOrResolve({ title: "Copper Lane" })).toMatchObject({ playable: false, next: "media_request" })
   })
+
+  it.each([true, false])("waits once when a film's number comes with an episode (its file is here: %s)", async (here) => {
+    hangs = only("jellyseerr"); takes = () => 1500
+    if (!here) pages = { "radarr /movie": [{ ...film, hasFile: false, sizeOnDisk: 0 }], "radarr /movie/7": { ...film, hasFile: false, sizeOnDisk: 0 } }
+    for (const by of [{}, { request_id: "9" }]) for (const [name, ask] of TOOLS.slice(1)) for (const title of ["S01E02", "latest episode", "Copper Lane S01E02"]) {
+      const { took, text } = await timed(() => ask(title, { tmdb_id: film.tmdbId, ...by }))
+      expect(took, `${name} ${title} ${JSON.stringify(by)}`).toBeLessThan(33_000)
+      expect(text).not.toMatch(TELLS_TO_REQUEST)
+      expect(text).toContain("Jellyseerr couldn't be asked")
+    }
+  }, 60_000)
 })
