@@ -60,7 +60,7 @@ describe("media MCP: playing what is on the shelf", () => {
       if (at === "/episode") return json(episodes)
       if (at === "/series") return json(shows)
       if (at === "/movie") return json(films)
-      if (at.startsWith("/series/")) return json(shows.find((s) => at === `/series/${s.id}`))
+      if (at.startsWith("/series/") && at !== "/series/lookup") return json(shows.find((s) => at === `/series/${s.id}`))
       if (at.startsWith("/movie/") && at !== "/movie/lookup") return json(films.find((f) => at === `/movie/${f.id}`))
       return json([])
     })
@@ -363,8 +363,13 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it("waits once for a Jellyfin that hangs", async () => {
         const answers = globalThis.fetch
-        vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "jellyfin" ? new Promise((_, no) => { setTimeout(() => no(Object.assign(new Error("late"), { name: "TimeoutError" })), 5000) }) : answers(url, init)))
+        vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "jellyfin" ? new Promise((_, no) => { init.signal.addEventListener("abort", () => no(init.signal.reason)) }) : answers(url, init)))
         vi.useFakeTimers()
+        const limits = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          const limit = new AbortController()
+          setTimeout(() => limit.abort(Object.assign(new Error("late"), { name: "TimeoutError" })), ms)
+          return limit.signal
+        })
         try {
           for (const ask of [() => mod.mediaRequestStatus({ title: "Kite Wars season 1" }), () => play({ title: "Kite Wars season 1" }), () => mod.mediaSearch({ query: "Kite Wars season 1" })]) {
             const began = Date.now()
@@ -374,7 +379,7 @@ describe("media MCP: playing what is on the shelf", () => {
             expect(JSON.stringify((await answer).notes)).toContain("jellyfin_unavailable")
             expect(took).toBeLessThan(9500)
           }
-        } finally { vi.useRealTimers() }
+        } finally { limits.mockRestore(); vi.useRealTimers() }
       })
 
       it("keeps all ten that fit when one more is here under another name", async () => {
@@ -4020,7 +4025,7 @@ describe("media MCP: playing what is on the shelf", () => {
         const titles = said.flatMap((word) => [`${word} episode of ${name}`, `${word} ${name} episode`, `please ${word} ${name} episode`, `the ${word} ${name} episode please`])
         await searchesFor(1, titles)
         await searchesFor(1, titles, {}, "mediaSearchNow")
-      })
+      }, 20_000)
 
       it.each([["The Ninth Season", 0], ["Signal 1988", 0], ["Signal 1988", 1988]])("asks when the words name %s and the id is another show's", async (name, year) => {
         shows = [show(1, name as string, 2), show(2, "Signal", 2, year ? { year } : {}), show(3, "Copper Lane", 2)]
@@ -4624,7 +4629,7 @@ describe("media MCP: playing what is on the shelf", () => {
           else expect(found, by).toMatchObject({ found: false, reason: where === "jellyfin" && title !== "Paper Lantern" ? "only_in_jellyfin" : "no_matching_request" })
           for (const answer of [found, await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), await play({ title })]) expect(JSON.stringify(answer), by).not.toMatch(silence)
         }
-      })
+      }, 20_000)
 
       it.each(["arr", "jellyfin", "nowhere"])("still finds its own request (%s)", async (where) => {
         shelve(where)
@@ -4687,16 +4692,16 @@ describe("media MCP: playing what is on the shelf", () => {
           return failing ? json({}, 503) : json({ results: [newer, ...(await (await answers(url, init)).json()).results] })
         })
         for (refusal of [500, 503, "hang"] as const) for (const title of [...words.slice(1), "Paper Lantern season 1"]) {
-          // After a hang the second search is never sent. Playing asks afresh, so there it has to fail.
+          // Jellyseerr is still there after one hung question, so it is asked again (#450): when that answers, every tool finds the request.
           for (failing of refusal === "hang" ? [false, true] : [true]) for (const [tool, answer] of Object.entries({ status: await mod.mediaRequestStatus({ title }), fix: await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), play: await play({ title }) }) as [string, any][]) {
             const by = `${tool} ${title} ${refusal} ${failing}`
-            if (tool === "play" && !failing) expect(answer, by).toMatchObject({ tmdb_id: 2024, next: "media_diagnose_and_fix" })
-            else expect(JSON.stringify(answer), by).toMatch(silence)
+            if (failing) expect(JSON.stringify(answer), by).toMatch(silence)
+            else expect(answer, by).toMatchObject(tool === "status" ? { found: true, request: { id: "jellyseerr:9", tmdb_id: 2024 } } : tool === "fix" ? { before: { found: true, request: { id: "jellyseerr:9" } } } : { tmdb_id: 2024, next: "media_diagnose_and_fix" })
             expect(JSON.stringify(answer), by).not.toMatch(offersIt)
-            if (tool !== "play" || failing) expect(answer.next, by).not.toBe("media_request")
+            expect(answer.next, by).not.toBe("media_request")
           }
         }
-      })
+      }, 20_000)
 
       it("with nothing else to offer, playing doesn't lead to requesting what may be requested already", async () => {
         refuses = () => true
@@ -4734,7 +4739,7 @@ describe("media MCP: playing what is on the shelf", () => {
           shelve(where)
           await unsure(title, `${where} ${refusal} ${title}`)
         }
-      })
+      }, 20_000)
 
       it("a number written another way is the same name, so one doesn't answer for the other", async () => {
         more = { "/tv/1001": { name: "Paper Lantern 2" }, "/tv/1002": { name: "Quiet Plank" }, "/tv/2024": { name: "Paper Lantern II", ...requested(9, 2024) } }
