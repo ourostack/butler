@@ -3061,7 +3061,7 @@ async function byItsNameNow(a, library) {
   if ((await library().catch(() => [])).some((c) => c.tmdb_id === tmdb_id && (!kind || c.kind === kind) && sameName(a.title, c.title))) return known
   const said = await saidOfNumber(tmdb_id, kind ? [kind] : undefined)
   if (said.some((x) => x.detail === undefined)) return known
-  const texts = [a.title, ...allShorter(a.title).filter((x) => !x.unsure && x.title && a.title.includes(x.title)).map((x) => x.title)]
+  const texts = [a.title, ...allShorter(a.title).filter((x) => x.title && a.title.includes(x.title)).map((x) => x.title)]
   const called = said.filter((x) => x.detail).map((x) => {
     const now = x.detail.title ?? x.detail.name, first = x.detail.originalTitle ?? x.detail.originalName
     return { now, isNow: texts.some((t) => now && sameName(t, now)), text: texts.find((t) => now && first && sameName(t, first, true)) }

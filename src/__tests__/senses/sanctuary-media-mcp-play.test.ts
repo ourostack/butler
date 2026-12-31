@@ -174,6 +174,7 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await askAll({ tmdb_id: heist.id, kind: "series", title }), title).toEqual(NONE)
         expect(await mod.mediaRequestStatus({ tmdb_id: heist.id, kind: "series", title }), title).toHaveProperty("episode_asked")
       }
+      expect(await askAll({ tmdb_id: heist.id, kind: "series", title: "Latest La casa de papel episode" })).toEqual(NONE)
     })
 
     it("still plays a copy Jellyfin has under the original name without its number", async () => {
