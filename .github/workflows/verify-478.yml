@@ -7,14 +7,12 @@ permissions:
   contents: read
 jobs:
   model:
-    if: contains(github.event.head_commit.message, '[model-only]')
-    name: Radarr lowest priority, ${{ matrix.version }}, take ${{ matrix.take }}
+    if: contains(github.event.head_commit.message, '[model-only]') || contains(github.event.head_commit.message, '[baseline-only]')
+    name: ${{ matrix.question }}, ${{ matrix.version }}, take ${{ matrix.take }}
     strategy:
       fail-fast: false
-      max-parallel: 4
-      matrix:
-        version: [274, 292]
-        take: [1, 2]
+      max-parallel: 10
+      matrix: ${{ fromJSON(contains(github.event.head_commit.message, '[baseline-only]') && '{"version":[267],"take":[1],"question":["S1","S2","N1","N2","R1","R2","C1","C2","C3","C4"]}' || '{"version":[274,292],"take":[1,2],"question":["R1"]}') }}
     runs-on: ubuntu-latest
     timeout-minutes: 115
     steps:
@@ -46,7 +44,7 @@ jobs:
           sleep 2
           curl --fail --silent http://127.0.0.1:8787/health
       - name: Ask the formerly unanswered question through the released runner
-        run: sudo -E env "PATH=$PATH" node proof-tools/see383/talk.mjs ${{ matrix.version }} R1 ${{ matrix.take }}
+        run: sudo -E env "PATH=$PATH" node proof-tools/see383/talk.mjs ${{ matrix.version }} ${{ matrix.question }} ${{ matrix.take }}
       - if: always()
         run: |
           sudo mkdir -p /srv/see/out
@@ -56,12 +54,12 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: model-${{ matrix.version }}-${{ matrix.take }}
+          name: model-${{ matrix.question }}-${{ matrix.version }}-${{ matrix.take }}
           path: /srv/see/out
           retention-days: 7
           if-no-files-found: warn
   restart:
-    if: "!contains(github.event.head_commit.message, '[model-only]')"
+    if: "!contains(github.event.head_commit.message, '[model-only]') && !contains(github.event.head_commit.message, '[baseline-only]')"
     name: Edit during a turn, ${{ matrix.version }}
     strategy:
       fail-fast: false
