@@ -6726,15 +6726,16 @@ function saveRepeat(seriesId, downloadId, grab, nowMs) {
   }
 }
 
-// What a fill has to remember about turned-down torrents: { "<seriesId>": { grabs: [{ guid, after, at, named, lostAt }], seen: { "<DOWNLOAD ID>": { at, ids, freed } }, asked: { "<DOWNLOAD ID>": <time> } } }.
+// What a fill has to remember about turned-down torrents: { "<seriesId>": { grabs: [{ guid, after, at, named, lostAt }], seen: { "<DOWNLOAD ID>": { at, ids, freed } }, asked: { "<DOWNLOAD ID>": <time> }, waits: { "<DOWNLOAD ID>": { at, title, ids } } } }.
 // `grabs` are its own fetches, noted before Sonarr is asked, so none is taken for somebody's choice even when its torrent is only learned
 // later. `named` has the blocklist entries somebody named in that call: a torrent of theirs was their choice. `seen` has the blocklist entries a refusal stood under: a torrent can have several names, and taking one off is enough to free it.
 // `lostAt` is when Sonarr's answer to that fetch got lost. `asked` says when somebody last asked for a copy that was then on its way: its mark can outlast that, while Sonarr waits for a restart or another torrent has the same name.
+// `waits` has the copies somebody asked for that Sonarr ignores until it restarts, and their episodes: its queue doesn't show them.
 const refusalsPath = () => join(dirname(progressPath()), "turned-down-torrents.json")
 function readRefusals(seriesId) {
   let mine
   try { mine = JSON.parse(readFileSync(refusalsPath(), "utf8"))?.[seriesId] } catch { /* first one, or unreadable: start empty */ }
-  return { grabs: mine?.grabs ?? [], seen: mine?.seen ?? {}, asked: mine?.asked ?? {} }
+  return { grabs: mine?.grabs ?? [], seen: mine?.seen ?? {}, asked: mine?.asked ?? {}, waits: mine?.waits ?? {} }
 }
 function saveRefusals(seriesId, change) {
   const mine = readRefusals(seriesId)
@@ -6750,6 +6751,8 @@ function saveRefusals(seriesId, change) {
     process.stderr.write(`media-mcp: turned-down torrents not saved: ${e.message}\n`)
   }
 }
+// Sonarr reads its download client each minute, so a copy it doesn't list this long after a restart is no longer there.
+const RESTART_SETTLES_MS = 5 * 60_000
 const OWN_GRAB_MS = 5 * 60_000
 // How soon after Sonarr's answer got lost its fetch shows in the history.
 const LATE_GRAB_MS = 15_000
@@ -7103,6 +7106,35 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     else { inFlight.push({ ...info, state: importDone(d.row) ? "importing" : "downloading" }); ids.forEach((id) => covered.add(id)) }
   }
 
+  // Blocklist entries somebody named that need no word about being missing.
+  const found = new Set()
+  // A copy somebody asked for that waits for Sonarr to restart keeps its episodes, until they turn it down or another one they name is fetched for them.
+  const waits = []
+  let listedNow
+  let startedSonarr
+  for (const [key, w] of Object.entries(refusals.waits)) {
+    if (downloads.has(key)) continue
+    startedSonarr ??= await sonarr("/system/status").then((x) => Date.parse(x?.startTime) || 0, () => 0)
+    const restarted = startedSonarr > w.at
+    const over = (turnedDown.get(key) ?? 0) > w.at || failedRows.some((h) => upper(h.downloadId) === key && eventTime(h) > w.at)
+      || (restarted && Date.now() - startedSonarr > RESTART_SETTLES_MS)
+    if (over) { saveRefusals(seriesId, (mine) => { delete mine.waits[key] }); continue }
+    const ids = wanted.map((e) => e.id).filter((id) => w.ids.includes(id) && !covered.has(id))
+    if (!ids.length) continue
+    if (ownerRetry && named.size) listedNow ??= blocklistNow ?? await attempt("read blocklist", () => itemBlocklist("series", seriesId)) ?? []
+    const own = blocklistIdsOf(key, listedNow ?? []).filter((id) => named.has(id))
+    // Naming it again is a yes to what it is already waiting for.
+    if (own.length) asked.kept = true
+    own.forEach((id) => found.add(id))
+    const others = own.length ? [] : (listedNow ?? []).filter((x) => named.has(x.id)).flatMap((x) => x.episodeIds ?? [])
+    const open = ids.filter((id) => others.includes(id))
+    const entry = { title: w.title, download_id: key, episodes: ids.map((id) => sxe(byId.get(id))), state: "waits_for_sonarr_restart",
+      note: `Somebody asked for this copy. ${restarted ? "Sonarr has just restarted and may not have read its downloads yet." : "It is in the download client, and Sonarr ignores it until it restarts."} Nothing else is fetched for these episodes meanwhile. If they want another copy instead, media_release_search and media_release_grab take one.` }
+    waits.push({ key, ids, open, entry, restarted })
+    inFlight.push(entry)
+    ids.filter((id) => !open.includes(id)).forEach((id) => covered.add(id))
+  }
+
   // Reported, but never counted as covering its episodes and never removed.
   for (const [key, f] of failedAgain) {
     f.ids = wanted.map((e) => e.id).filter((id) => f.ids.has(id))
@@ -7119,7 +7151,6 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   const namedFor = (key) => blocklistIdsOf(key, blocklistNow ?? []).filter((id) => named.has(id))
   // Blocklist entries somebody named whose torrent turned up only once it was fetched.
-  const found = new Set()
   // Whatever else is fetched or on the shelf, a copy in the client that somebody named is theirs from now on.
   const namedHere = ownerRetry ? [...failedAgain].filter(([key, f]) => f.down && namedFor(key).length) : []
   for (const [key] of namedHere) markAsked(key)
@@ -7601,10 +7632,12 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const unsure = []
   let attempts = 0
   let grabs = 0
+  const waitsAgain = new Set()
+  const onlyNamed = new Set(waits.flatMap((w) => w.open))
   for (const [rank, c] of ranked.entries()) {
     const seeded = (c.raw.seeders ?? 0) > 0
     // An unseeded release is no better than a stalled download: never fetch those episodes twice that way.
-    let ids = c.ids.filter((id) => remaining.has(id) && !unconfirmedIds.has(id) && (seeded || !stalledIds.has(id)))
+    let ids = c.ids.filter((id) => remaining.has(id) && !unconfirmedIds.has(id) && (seeded || !stalledIds.has(id)) && (askedFor(c) || !onlyNamed.has(id)))
     if (!ids.length || !c.raw.quality) continue
     const full = attempts >= FILL_MAX_GRABS
     if (!full && mayAct() && await isTurnedDownListing(rank, c)) {
@@ -7723,6 +7756,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       // The mark for a fill's own grab keeps this one from ending a refusal, and from counting as on its way.
       saveRepeat(seriesId, key, grab, nowMs)
       markAsked(key)
+      waitsAgain.add(key)
+      saveRefusals(seriesId, (mine) => { mine.waits[key] = { at: refusals.asked[key], title: c.raw.title ?? null, ids: [...new Set([...(mine.waits[key]?.ids ?? []), ...retryIds])] } })
       // Marking it now would end this download too, so an entry that had to go first stays off.
       couldNot(c, retryIds, "The download client has its torrent, but Sonarr goes on ignoring that download, because it failed before, until Sonarr restarts. After a restart it reaches the shelf by itself once it is complete. Asking for it again before that changes nothing.", { waits_for_sonarr_restart: true })
       retryIds.forEach((id) => remaining.delete(id))
@@ -7780,6 +7815,19 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     }
   }
   const turnedAway = await keepOff()
+  const unknown = new Set(notBack.filter((x) => x.outcome_unknown).flatMap((x) => x.episodes))
+  for (const w of waits.filter((x) => x.open.length)) {
+    const taken = waitsAgain.has(w.key) ? [] : w.open.filter((id) => !remaining.has(id) && !unknown.has(sxe(byId.get(id))))
+    w.open.forEach((id) => remaining.delete(id))
+    if (!taken.length) continue
+    w.entry.episodes = w.ids.filter((id) => !taken.includes(id)).map((id) => sxe(byId.get(id)))
+    if (!w.entry.episodes.length) inFlight.splice(inFlight.indexOf(w.entry), 1)
+    saveRefusals(seriesId, ({ waits: kept }) => {
+      if (!kept[w.key]) return
+      kept[w.key].ids = kept[w.key].ids.filter((id) => !taken.includes(id))
+      if (!kept[w.key].ids.length) delete kept[w.key]
+    })
+  }
   for (const id of passedOver) if (remaining.has(id)) deferred.add(id)
   for (const [x, c] of triedFor) {
     if (!notBack.includes(x) || !c.blocklistIds) continue
@@ -7872,7 +7920,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const tried = new Set(notBack.filter((x) => !x.blocklist_id).flatMap((x) => x.episodes))
   const nowhere = notFound.filter((e) => !blockedCodes.has(e.code) && !tried.has(e.code) && !tooBigCodes.includes(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0
-  const moving = inFlight.filter((x) => !["stalled", "failed_before", "turned_down"].includes(x.state)).length
+  const moving = inFlight.filter((x) => !["stalled", "failed_before", "turned_down", "waits_for_sonarr_restart"].includes(x.state)).length
   const unseeded = actions.filter((x) => x.action === "grabbed" && x.may_never_finish)
   const knownFailures = [...rejected.values()].filter((r) => r.reason === "same_torrent_failed_before")
   const retriedFailures = actions.filter((x) => x.failed_before)
@@ -7880,11 +7928,14 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const repeatedFailures = repeated.filter((x) => !x.turned_down)
   const onShelf = have.length + backOnShelf.size
   const stillMissing = wanted.length - backOnShelf.size
+  // One that this call itself found out about is already told in notBack.
+  const waitsNow = waits.map(({ entry, restarted }) => ({ title: entry.title, episodes: entry.episodes, restarted })).filter((x) => x.episodes.length && !notBack.some((n) => n.waits_for_sonarr_restart && n.title === x.title))
   const summary = [
     `${onShelf} of ${base.on_shelf.of} aired episodes are on the shelf; ${stillMissing} monitored ${stillMissing === 1 ? "episode is" : "episodes are"} missing.`,
     ...actions.filter((x) => x.action === "put_back_on_shelf").map((x) => `Put ${x.title} back on the shelf for ${x.episodes.join(", ")}: its file was still there, so nothing was downloaded.`),
     ...notBack.map((x) => `${x.title} couldn't be taken back${x.episodes.length ? ` for ${x.episodes.join(", ")}` : ""}. ${x.why}${x.still_on_blocklist === undefined ? "" : x.turned_down ? " It is still marked as turned down." : x.still_on_blocklist ? " It is still on the blocklist." : " It is no longer on the blocklist."}${x.fetched_instead ? ` Another copy was fetched instead: ${x.fetched_instead}.` : ""}`),
     ...unsure.map((x) => `Sonarr didn't answer when asked to fetch ${x.title} for ${x.episodes.join(", ")}, so whether it is being fetched isn't known.`),
+    ...waitsNow.map((x) => `${x.title}, which somebody asked for, ${x.restarted ? "should show up in Sonarr within a few minutes of its restart" : "waits for Sonarr to restart"}, so nothing else is fetched for ${x.episodes.join(", ")}.`),
     research ?? "",
     grabs ? `Grabbed ${grabs} release${grabs === 1 ? "" : "s"} now.` : "",
     retriedFailures.length ? `${retriedFailures.map((x) => sameFailure(x.title, x.failed_before)).join("; ")}; tried again because the asker said to.` : "",
@@ -7913,7 +7964,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     ? "Some steps failed (listed in errors); calling media_fill_missing again retries them."
     : incomplete
     ? "Time ran out before every episode was handled; calling media_fill_missing again continues from the ones listed as deferred or unsearched."
-    : notBack.some((x) => x.waits_for_sonarr_restart || x.in_client)
+    : waitsNow.length || notBack.some((x) => x.waits_for_sonarr_restart || x.in_client)
       ? `What could be requested is requested.${notBack.some((x) => x.in_client) ? " Calling this again for a copy whose torrent is still in the download client changes nothing." : ""}`
     : timing.length
       ? "Calling media_fill_missing again in 30 minutes to 6 hours swaps in the seeded copy if the download still hasn't moved; an await_condition watch can bring this back."
@@ -7936,7 +7987,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const failedHint = !ownerRetry && [...failedOnly.map(([, f]) => f), ...[...failedAgain].filter(([key]) => !refused(key)).map(([, f]) => f)].some((f) => f.ids.some((id) => openIds.has(id)))
     ? " The only copy left is a torrent that failed before; media_fill_missing with retry_blocklisted set to the asker's own words fetches it again." : ""
   // The answer comes before the lists: a long series lists hundreds of unmonitored episodes.
-  const waiting = notBack.filter((x) => x.waits_for_sonarr_restart)
+  const waiting = [...notBack.filter((x) => x.waits_for_sonarr_restart), ...waitsNow.filter((x) => !x.restarted)]
   const restartHint = waiting.length ? ` ${waiting.map((x) => x.title).join("; ")} is only waiting for Sonarr to restart: unraid_restart_container on Sonarr's container does that, with the owner's yes. Then call media_fill_missing again.` : ""
   return { summary, next_step: nextStep + blockedHint + turnedDownHint + strayIds + failedHint + restartHint, ...base, on_shelf: { ...base.on_shelf, count: onShelf }, goal_met: !stillMissing, in_flight: inFlight, not_found: notFound, actions,
            ...(deferred.size ? { deferred: need.filter((e) => deferred.has(e.id)).map(code) } : {}), ...(unsearched.length ? { unsearched: unsearched.map(code) } : {}),
