@@ -1,0 +1,37 @@
+name: Compare released Butler behavior for 478
+on:
+  push:
+    branches: [lane/devbox-butler-478-r11de3f2abd8bb95f3f9894bc]
+    paths: [.github/workflows/verify-478.yml, scripts/proof-478/**]
+permissions:
+  contents: read
+jobs:
+  restart:
+    name: Edit during a turn, ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [0.2.0-alpha.268, 0.2.0-alpha.292]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Prepare disposable services and replay driver
+        run: python scripts/proof-478/prepare.py
+      - name: Install the published release and edit it during a turn
+        env:
+          PROOF_VERSION: ${{ matrix.version }}
+          GITHUB_ACTIONS: true
+        run: sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "PROOF_VERSION=$PROOF_VERSION" timeout -k 30 25m scripts/proof-478/try-release.sh install
+      - if: failure()
+        run: sudo sh -c 'tail -n 50 /srv/try/out/*.log' | cut -c1-700
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: restart-${{ matrix.version }}
+          path: /srv/try/out
+          retention-days: 7
+          if-no-files-found: warn
