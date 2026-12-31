@@ -1,5 +1,6 @@
 # After each release, does what an owner does: installs him, and updates an older home, with the commands the guide gives, then
-# messages him. A run of its own, so it can't hold up a release. While it fails, one issue here says so; a pass closes it.
+# messages him. A run of its own, so it can't hold up a release. While it fails, one issue here says so; a pass closes it, and marks
+# the release with tried.json. A Butler who updates himself installs no release without that mark (deploy/unraid/auto-update.mjs).
 name: Install and update the release
 
 on:
@@ -51,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         # 0.2.0-alpha.114 is the oldest home an owner can have: before it, a new install or its update could not finish (#160, #164).
-        way: [install, "update 0.2.0-alpha.114", "update ${{ needs.homes.outputs.before }} if-it-installs"]
+        way: [install, "update 0.2.0-alpha.114", "update ${{ needs.homes.outputs.before }} if-it-installs", "auto-update ${{ needs.homes.outputs.before }}", "auto-update ${{ needs.homes.outputs.before }} broken"]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -67,6 +68,27 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: "try-${{ strategy.job-index }}", path: /srv/try/out, retention-days: 14, if-no-files-found: ignore }
+
+  mark:
+    needs: try
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: try-*, path: tries }
+      # A release that came out meanwhile may have been the newest for some of the ways. Its own run tries it whole.
+      - run: |
+          tried=$(cat tries/*/version | sort -u)
+          if test "$(wc -l <<< "$tried")" != 1; then echo "::notice::Not every way tried the same release, so none is marked: $(paste -sd ' ' <<< "$tried")"; exit 0; fi
+          jq -n --arg version "$tried" --arg run "$RUN" '{ version: $version, run: $run }' > tried.json
+          gh release upload "v$tried" tried.json --clobber --repo "$GITHUB_REPOSITORY"
+          echo "$tried is marked as tried" | tee -a "$GITHUB_STEP_SUMMARY"
 
   say:
     needs: [homes, try]

@@ -160,7 +160,7 @@ export function otherWork(proc = "/proc", me = process.pid) {
 /** How many turns the v2 engine says are running; null when that engine isn't what runs him. */
 export function turnsOnV2(run = spawnSync) {
   try {
-    const { data } = JSON.parse(run("/usr/bin/docker", ["exec", CONTAINER, "ouro-v2", "status", "--json"], { encoding: "utf8", timeout: MINUTE }).stdout)
+    const { data } = JSON.parse(run("docker", ["exec", CONTAINER, "ouro-v2", "status", "--json"], { encoding: "utf8", timeout: MINUTE }).stdout)
     return data.daemon_running && Array.isArray(data.active_turns) ? data.active_turns.length : null
   } catch { return null }
 }
@@ -168,7 +168,7 @@ export function turnsOnV2(run = spawnSync) {
 function chatsOnV1() {
   try {
     const { CHATS_BEING_ANSWERED } = createRequire(import.meta.url)("../../dist/heart/daemon/sanctuary-authority-root-lifecycle.js")
-    return Number(execFileSync("/usr/bin/docker", ["exec", CONTAINER, "/usr/local/bin/node", "-e", CHATS_BEING_ANSWERED, "/home/ouro/AgentBundles"], { encoding: "utf8", timeout: MINUTE, stdio: ["ignore", "pipe", "ignore"] }))
+    return Number(execFileSync("docker", ["exec", CONTAINER, "/usr/local/bin/node", "-e", CHATS_BEING_ANSWERED, "/home/ouro/AgentBundles"], { encoding: "utf8", timeout: MINUTE, stdio: ["ignore", "pipe", "ignore"] }))
   } catch { return null }
 }
 /**
@@ -189,7 +189,7 @@ export function reason(output) {
 
 /** `OURO_BUTLER_RELEASES` lets scripts/try-release.sh show it a release before that one is marked. */
 export function realHost({ releases = process.env.OURO_BUTLER_RELEASES ?? RELEASES } = {}) {
-  const docker = (args, options = {}) => execFileSync("/usr/bin/docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options }).trim()
+  const docker = (args, options = {}) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options }).trim()
   const inspect = (name, format) => { try { return docker(["container", "inspect", "--format", format, name]) } catch { return null } }
   const get = (path) => fetch(`${releases}/${path}`, { signal: AbortSignal.timeout(MINUTE) })
   const good = (response) => { if (!response.ok) throw new Error(`HTTP ${response.status} for ${response.url}`); return response }
