@@ -1475,7 +1475,7 @@ async function showUnheard(asked, film) {
   const show = { kind: "series", tmdb_id: film.tmdb_id }, heard = heardOf(show)
   if (heard) return false
   const names = filmNames(film)
-  if (!onlyEpisode(asked) && names.some((n) => !namesOther(asked, n, "movie", film.year))) return false
+  if (isItsName(asked, film) || (namesEpisode(asked, film.title ?? "") && names.some((n) => !onlyEpisode(asked) && !namesOther(asked, n, "movie", film.year)))) return false
   if (heard === undefined) return true
   const shows = onlyEpisode(asked) ? [] : [...new Set(allShorter(asked).filter((x) => x.episode && x.title).map((x) => x.title))].slice(0, 4)
   // "play Harbour Lights" lists no Harbour Lights, so the barest name is asked too.
@@ -1485,6 +1485,7 @@ async function showUnheard(asked, film) {
   } catch { return true }
   return listedOf(show)
 }
+const canBeEpisode = (asked) => Boolean(onlyEpisode(asked)) || allShorter(asked).some((x) => x.episode && x.title)
 const filmNames = (film) => [film.title, film.original ?? heardOf({ kind: "movie", tmdb_id: film.tmdb_id })?.originalTitle].filter(Boolean)
 /** Some films are named like an episode, as "Open Season 2" and "Extreme 4x4" are, and may be listed by another name. */
 const isItsName = (asked, film) => [asked, ...spokenTitles(asked).map((x) => x.title)].some((t) => {
@@ -3927,14 +3928,14 @@ export const mediaPlayOrResolve = (a, how = {}) => waitingOnce(() => withTitleSe
 async function filmInstead(a, played) {
   if (!a.title || !a.tmdb_id || a.kind === "series" || !isAbsent(played)) return played
   const { numbers } = seerrSaid.getStore(), [film, show] = ["movie", "series"].map((kind) => numbers.get(numberPath({ kind, tmdb_id: a.tmdb_id })))
-  if (!film || show || !namesEpisode(a.title, film.title ?? "")) return played
+  if (!film || show || !(namesEpisode(a.title, film.title ?? "") || canBeEpisode(a.title))) return played
   const itself = { kind: "movie", title: film.title ?? null, tmdb_id: a.tmdb_id, in_library: false }
   if (isItsName(a.title, itself)) return played
   if (await maybeTheirShow(a, itself)) return cannotTellWhich(played.notes)
   return { ...whichTitle([{ ...itself, match: "other_kind" }], (played.notes ?? []).map(withoutClaim)), note: filmNotShow(itself) }
 }
 async function maybeTheirShow(a, film) {
-  if (!a.tmdb_id || a.request_id || a.kind === "movie") return false
+  if (!a.tmdb_id || a[READ] || a.kind === "movie") return false
   const { numbers, failed } = seerrSaid.getStore(), path = numberPath({ kind: "series", tmdb_id: a.tmdb_id })
   if (!numbers.has(path) && !failed.has(path)) await findExistingRequest(a.tmdb_id, "series", false, SHORTER_SEARCH_MS).catch(() => null)
   return showUnheard(a.title, { ...film, tmdb_id: a.tmdb_id })
@@ -4023,7 +4024,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   })
   // Found by its name, and it is another title than the number's. A number that is no title of the kind given says nothing.
   if (asked.found && a.tmdb_id && !a[READ] && asked.request.tmdb_id !== a.tmdb_id) {
-    const { tmdb_id, kind } = a, heard = [], known = kind && heardAbout({ kind, tmdb_id })
+    const { tmdb_id, kind } = a, heard = [], known = kind && heardOf({ kind, tmdb_id })
     if (!a.request_id || !kind || known?.title || known?.name || (await libraryMatches({ tmdb_id, kind }, { library, titled, notes: heard })).length || heard.length) {
       asked = { found: false }
       const { numbers, failed } = seerrSaid.getStore(), paths = numbersOf(a)
@@ -4144,6 +4145,14 @@ async function requestKnown(a, notes, unread) {
   // A lookup refused with a 500 has no note, but its search listed that title, so the refusal doesn't say it was never requested.
   const refusedTheirs = () => !a.tmdb_id && Boolean(a.title) && [...said.failed.keys()].some((p) => said.titles.get(p)?.mediaInfo && readingsOf(a.title).some((x) => mayBeNamed(x.title, said.titles.get(p))))
   const noted = notes.some((n) => n !== unread && aboutRequests(n))
+  // With the old request unread, the title may be another than the number's, and then what is known about the number says nothing about it.
+  const itself = unread && a.title && a.tmdb_id ? numbersOf(a).map((p) => [p, said.numbers.get(p)]).filter(([, x]) => x?.title || x?.name) : []
+  if (itself.length && itself.every(([p, x]) => ![x.title ?? x.name, x.originalTitle ?? x.originalName].some((n) => n && !namesOther(a.title, n, p.startsWith("/tv/") ? "series" : "movie", releasedIn(x))))) {
+    const theirs = { title: a.title, kind: a.kind }
+    await searchBarest(a.title)
+    const found = await requestsNamed(theirs) ?? await requestKnown(theirs, notes, unread)
+    return { ...found, note: `The number ${a.tmdb_id} is for ${itself.map(([p, x]) => `the ${p.startsWith("/tv/") ? "show" : "film"} "${x.title ?? x.name}"`).join(" and ")}, and the title given with it was "${a.title}".` }
+  }
   if (!a.tmdb_id) {
     const lookedAgain = a.title ? await searchBarest(a.title) : false
     // One such note is enough for an answer, so with the old request's there, a later silence may have none of its own.
