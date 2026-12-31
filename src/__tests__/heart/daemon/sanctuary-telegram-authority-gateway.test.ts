@@ -235,8 +235,11 @@ describe("Sanctuary root Telegram authority gateway state", () => {
     expect(f.gateway.poll()!.payload.updateId).toBe(41)
   })
 
-  it("resolves only an exact pending owner observation for root host approval", () => {
-    const f = fixture()
+  it("resolves only the owner's own exact message for root host approval, for five minutes, settled or not", () => {
+    const agentRoot = root()
+    const base = fixture(agentRoot)
+    let now = "2026-09-16T22:00:00.000Z"
+    const f = { gateway: new FileSanctuaryTelegramAuthorityGateway(agentRoot, { ...base.configuration, now: () => now }) }
     expect(f.gateway.ownerObservation({ updateId: 1.5, observationDigest: `sha256:${"a".repeat(64)}` })).toBeNull()
     expect(f.gateway.ownerObservation({ updateId: -1, observationDigest: `sha256:${"a".repeat(64)}` })).toBeNull()
     expect(f.gateway.ownerObservation({ updateId: 1, observationDigest: "bad" })).toBeNull()
@@ -248,13 +251,30 @@ describe("Sanctuary root Telegram authority gateway state", () => {
     expect(f.gateway.ownerObservation({ updateId: 79, observationDigest: `sha256:${"a".repeat(64)}` })).toBeNull()
     expect(f.gateway.ownerObservation({ updateId: 80, observationDigest: `sha256:${"a".repeat(64)}` })).toBeNull()
     expect(f.gateway.ownerObservation({ updateId: 80, observationDigest: ownerDigest })).toEqual(owner)
+    const resolved = (at: string) => {
+      now = at
+      return f.gateway.ownerObservation({ updateId: 80, observationDigest: ownerDigest })
+    }
+    // Keeping it unsettled buys the agent no extra time.
+    expect(resolved("2026-09-16T22:05:00.000Z")).toBeNull()
     f.gateway.settle({ updateId: 80, observationDigest: ownerDigest, outcome: "completed" })
-    expect(f.gateway.ownerObservation({ updateId: 80, observationDigest: ownerDigest })).toBeNull()
+    expect(resolved("2026-09-16T22:00:00.000Z")).toEqual(owner)
+    expect(resolved("2026-09-16T22:04:59.999Z")).toEqual(owner)
+    expect(resolved("2026-09-16T22:05:00.000Z")).toBeNull()
+    expect(resolved("2026-09-16T21:59:59.999Z")).toBeNull()
+    now = "2026-09-16T22:00:00.000Z"
     const nonOwner = f.gateway.poll()!
     expect(f.gateway.ownerObservation({
       updateId: 81,
       observationDigest: authorityArtifactDigest(nonOwner.domain, nonOwner.payload),
     })).toBeNull()
+    f.gateway.settle({ updateId: 81, observationDigest: authorityArtifactDigest(nonOwner.domain, nonOwner.payload), outcome: "completed" })
+
+    // A tap on a button is an answer to something, not a request for a command.
+    f.gateway.capture([{ update_id: 82, callback_query: { id: "tap", from: { id: 42 }, message: { message_id: 9, chat: { id: 42 } }, data: "a:1" } }])
+    const tap = f.gateway.poll()!
+    expect(tap.payload).toMatchObject({ updateId: 82, ownerEligible: true })
+    expect(f.gateway.ownerObservation({ updateId: 82, observationDigest: authorityArtifactDigest(tap.domain, tap.payload) })).toBeNull()
   })
 
   it("refuses changed duplicate updates, duplicate settlement, malformed state, and invalid capture input", () => {
