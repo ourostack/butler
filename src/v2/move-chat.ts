@@ -47,11 +47,12 @@ const historyFile = (bundle: string, chat: string): string => path.join(bundle, 
 
 /** What was said in a chat on v2 since `since`. An answer has the time of the message it answered. */
 export function saidOnV2(bundle: string, chat: string, since: string): Said[] {
-  const file = historyFile(bundle, chat)
-  if (!fs.existsSync(file)) return []
+  let messages: unknown
+  // v2 renames this file into place without flushing it, so a power cut can leave it torn. That mustn't stop a way back.
+  try { messages = JSON.parse(fs.readFileSync(historyFile(bundle, chat), "utf8")) } catch { return [] }
   let at = ""
   const said: Said[] = []
-  for (const { role, content } of listOf(JSON.parse(fs.readFileSync(file, "utf8")))) {
+  for (const { role, content } of listOf(messages)) {
     const words: string[] = []
     for (const block of listOf(content)) {
       const text = textOf(block.type === "tool_use" && block.name === "send_message" ? objectOf(block.input).text : block.text)

@@ -320,15 +320,31 @@ describe("the way back to v1", () => {
     const database = openDatabase(path.join(bundle, "state/ouro.db"))
     const say = database.prepare("INSERT OR REPLACE INTO obligations VALUES (?, ?, ?)")
     say.run("ob-old", "outward", JSON.stringify({ content: "Tell Robin", status: "kept" }))
+    // Settled more than a month ago there, so v2 has let go of it.
+    database.prepare("DELETE FROM obligations WHERE id = 'ob-month'").run()
+    say.run("in-old", "inner", JSON.stringify({ delegatedContent: "Look into the made-up noise", status: "returned" }))
     say.run("ob-gone", "outward", JSON.stringify({ content: "made and kept on v2", closedAt: "2027-01-01T00:00:00Z" }))
     say.run("ob-new", "outward", JSON.stringify({ content: "Order the made-up filter", status: "pending" }))
     say.run("ob-inner", "inner", JSON.stringify({ delegatedContent: "think about tea" }))
     say.run("ob-titled", "inner", JSON.stringify({ title: "a titled one" }))
     say.run("ob-odd", "inner", JSON.stringify({ odd: 1 }))
+    const plan = database.prepare("INSERT OR REPLACE INTO scheduled_tasks VALUES (?, ?)")
+    const task = { title: "Water the made-up plant", prompt: "Tell Robin to water it.", schedule: "2027-01-08T09:00:00Z", next_run_ms: Date.parse("2027-01-08T09:00:00.000Z"), enabled: true, one_shot: true, status: "active", trust: "family" }
+    plan.run("task-1", JSON.stringify({ id: "task-1", ...task }))
+    plan.run("task-2", JSON.stringify({ id: "task-2", ...task, title: "his own", trust: "friend", own: true }))
+    plan.run("task-3", JSON.stringify({ id: "task-3", ...task, title: "what Sam asked", trust: "friend" }))
+    plan.run("task-4", JSON.stringify({ id: "task-4", ...task, title: "every week", one_shot: false, schedule: "1w" }))
+    plan.run("task-5", JSON.stringify({ id: "task-5", ...task, title: "long over", enabled: false, status: "completed" }))
+    plan.run("once-watch", JSON.stringify({ id: "once-watch", ...task, enabled: false, status: "completed" }))
+    put(bundle, "habits/tidy.md", "---\ncadence: 1d\n---\nTidy up.\n")
+    const ran = database.prepare("INSERT OR REPLACE INTO habit_receipts VALUES (?, ?)")
+    for (const [id, habit, at] of [["r1", "house-care-sweep", "2027-01-01T07:12:00.000Z"], ["r2", "house-care-sweep", "2027-01-02T07:12:00.000Z"], ["r3", "house-care-sweep", "2026-12-31T07:12:00.000Z"], ["r4", "tidy", "2027-01-02T06:00:00.000Z"], ["r5", "task-5", "2027-01-02T06:00:00.000Z"]]) ran.run(id, JSON.stringify({ id, habit_id: habit, kind: "habit", ran_at_ms: Date.parse(at!) }))
     database.close()
   }
 
   it("keeps what he learned on v2, writes down what v1 can't read, and closes what he settled", async () => {
+    put(bundle, "awaiting/once.md", waiting({ condition: "look once", wake_at: "2027-01-01T15:00:00.000Z" }))
+    put(bundle, "awaiting/later.md", waiting({ condition: "still to come", wake_at: "2027-02-01T15:00:00.000Z" }))
     await toV2(where, depsFor(bundle))
     liveOnV2()
     await backToV1(where, depsFor(bundle, { now: () => new Date("2027-01-02T10:00:00.000Z") }))
@@ -341,7 +357,21 @@ describe("the way back to v1", () => {
     expect(json("agent.json")).not.toHaveProperty("outward")
     expect(json("arc/obligations/ob-old.json")).toMatchObject({ status: "fulfilled", fulfilledAt: "2027-01-02T10:00:00.000Z", content: "Tell Robin when the made-up part arrives" })
     expect(has("arc/episodes/ep-v2.json")).toBe(false)
-    const note = read("desk/_record/notes/from-the-new-engine-2027-01-02.md")
+    expect(json("arc/obligations/ob-month.json").status).toBe("fulfilled")
+    expect(json("arc/obligations/inner/in-old.json")).toMatchObject({ status: "returned", returnedAt: Date.parse("2027-01-02T10:00:00.000Z") })
+    expect(json("arc/obligations/inner/in-open.json").status).toBe("running")
+    const note = read("desk/_record/notes/from-the-new-engine-2027-01-02T10-00-00-000Z.md")
+    // What he set for a time still wakes him then. What somebody else asked for doesn't become his own.
+    expect(read("awaiting/task-1.md")).toMatch(/condition: the time has come for: Water the made-up plant\ncadence: 1d[\s\S]*wake_at: 2027-01-08T09:00:00.000Z[\s\S]*Tell Robin to water it\./u)
+    expect(has("awaiting/task-2.md")).toBe(true)
+    expect(["task-3", "task-4", "task-5", "after-the-move"].filter((id) => has(`awaiting/${id}.md`))).toEqual([])
+    for (const line of ["- Water the made-up plant, at 2027-01-08", "- what Sam asked (2027-01-08T09:00:00Z)", "- every week (1w)"]) expect(note).toContain(line)
+    expect(note).not.toContain("long over")
+    // The look he had set was made there, and one that is still to come isn't over.
+    expect([has("awaiting/once.md"), has("awaiting/.done/once.md"), has("awaiting/later.md")]).toEqual([false, true, true])
+    // He looked after the house this morning, so v1 doesn't at its first start.
+    expect(json("state/awaits/house-care-sweep.json")).toMatchObject({ last_checked: "2027-01-02T07:12:00.000Z", last_observation: "quiet", checked_count: 80 })
+    expect(json("state/habits/tidy.json")).toEqual({ schemaVersion: 1, name: "tidy", activeOperationId: null, latestRunId: null, latestReceiptLocator: null, lastRun: "2027-01-02T06:00:00.000Z", updatedAt: "2027-01-02T06:00:00.000Z" })
     for (const line of ["- Order the made-up filter", "- think about tea", "- a titled one", "- {\"odd\":1}", "The new neighbour's cat"]) expect(note).toContain(line)
     expect(note).not.toContain("made and kept on v2")
     // The wait he ended there is over here too.
@@ -369,10 +399,33 @@ describe("the way back to v1", () => {
   it("needs neither v2, git, the vault nor a store that can be read", async () => {
     await toV2(where, depsFor(bundle))
     put(bundle, "state/ouro.db", "not a database")
+    // What a power cut can leave of files v2 was writing.
+    put(bundle, OWNER_CHAT, "")
+    put(bundle, "agent.json", "")
     const broken = depsFor(bundle, { run: () => ({ status: null, stdout: "", stderr: "gone" }), machineConfig: async () => { throw new Error("away") } })
     await backToV1(where, broken)
     expect(v1Accepts()).toBe(true)
-    expect(read("desk/_record/notes/from-the-new-engine-2026-12-31.md")).toContain("couldn't be read")
+    expect(read("desk/_record/notes/from-the-new-engine-2026-12-31T10-00-00-000Z.md")).toContain("couldn't be read")
+  })
+
+  it("writes each way back down in a note of its own, and says when nothing can be done about his settings", async () => {
+    for (const at of ["2027-01-02T08:00:00.000Z", "2027-01-02T20:00:00.000Z"]) {
+      await toV2(where, depsFor(bundle, { now: () => new Date(at) }))
+      await backToV1(where, depsFor(bundle, { now: () => new Date(at) }))
+    }
+    expect(fs.readdirSync(path.join(bundle, "desk/_record/notes")).filter((name) => name.startsWith("from-"))).toHaveLength(2)
+    await toV2(where, depsFor(bundle))
+    fs.rmSync(path.join(home, ".ouro-cli/v2/before"), { recursive: true })
+    put(bundle, "agent.json", "")
+    await expect(backToV1(where, depsFor(bundle))).rejects.toThrow("there is no backup of it")
+  })
+
+  it("doesn't take v2's own mark for v1's when a home that was on v2 already is moved", async () => {
+    await toV2(where, depsFor(bundle))
+    fs.rmSync(path.join(home, ".ouro-cli/v2"), { recursive: true })
+    await toV2(where, depsFor(bundle))
+    await backToV1(where, depsFor(bundle))
+    expect(v1Accepts()).toBe(true)
   })
 
   it("makes a home whose record and backup are lost one that v1 accepts", async () => {
@@ -441,8 +494,10 @@ describe("run twice, or cut off anywhere", () => {
     await toV2(where, depsFor(bundle))
     await expect(backToV1(where, cutAfter(step))).rejects.toThrow("cut off")
     if (BACK.indexOf(step) % 2 === 0) {
-      await backToV1(where, depsFor(bundle))
+      // Later, as a try after a restart is.
+      await backToV1(where, depsFor(bundle, { now: () => new Date("2027-01-02T10:00:00.000Z") }))
       expect(v1Accepts()).toBe(true)
+      expect(has("awaiting/address-watch.md")).toBe(true)
       expect(json("arc/obligations/ob-old.json").status).toBe("pending")
     }
     const later = depsFor(bundle, { now: () => new Date("2027-01-03T10:00:00.000Z") })

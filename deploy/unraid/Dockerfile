@@ -58,7 +58,7 @@ ARG TARGETARCH
 ARG SUPERCRONIC_AMD64_SHA256=5adff01c5a797663948e656d2b61d10932369ee437eb5cb54fa872b2960f222b
 ARG SUPERCRONIC_ARM64_SHA256=c0576a8eb092e3f79108ed0a2155a25c7766af78456e5a6070e54757ef513bfe
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg procps python3 git openssh-client sudo \
+  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg procps python3 git openssh-client sudo tini \
   && rm -rf /var/lib/apt/lists/* \
   && case "$TARGETARCH" in amd64) SUPERCRONIC_SHA256="$SUPERCRONIC_AMD64_SHA256" ;; arm64) SUPERCRONIC_SHA256="$SUPERCRONIC_ARM64_SHA256" ;; *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac \
   && curl -fsSL --retry 5 -o /usr/local/bin/supercronic "https://github.com/aptible/supercronic/releases/download/v0.2.46/supercronic-linux-${TARGETARCH}" \
@@ -71,7 +71,9 @@ RUN apt-get update \
 
 COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
 RUN whisper-cli --help >/dev/null 2>&1 && ffmpeg -version >/dev/null
-# Nothing starts these yet: he still runs on the harness in /opt/ouro.
+# Nothing starts these yet: he still runs on the harness in /opt/ouro. v2 needs an id for the machine, and dist/v2/start.js keeps
+# one in his own folder, where an update keeps it. tini is for v2 too: the first process has to clear away what orphans leave.
+RUN ln -sf /home/ouro/.ouro-cli/v2/machine-id /etc/machine-id
 COPY --from=engine /engine/bin/ /usr/local/bin/
 WORKDIR /opt/ouro
 COPY --from=packages /opt/ouro ./

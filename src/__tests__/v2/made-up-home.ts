@@ -67,6 +67,9 @@ export function makeHome(home: string): string {
   put(bundle, "awaiting/address-watch.md", waiting({ condition: "the made-up address points here again", cadence: "15m", max_age: "7d", created_at: "2026-12-29T00:00:00.000Z", filed_for_friend_id: "owner-1", filed_from: "telegram" }))
   put(bundle, "state/awaits/address-watch.json", { last_checked: "2026-12-31T09:55:00.000Z", last_observation: "still the old one" })
   put(bundle, "arc/obligations/ob-old.json", { id: "ob-old", content: "Tell Robin when the made-up part arrives", status: "pending", createdAt: "2026-12-20T00:00:00.000Z" })
+  put(bundle, "arc/obligations/ob-month.json", { id: "ob-month", content: "Settled early on", status: "pending", createdAt: "2026-12-20T00:00:00.000Z" })
+  put(bundle, "arc/obligations/inner/in-old.json", { id: "in-old", delegatedContent: "Look into the made-up noise", status: "queued", createdAt: 1 })
+  put(bundle, "arc/obligations/inner/in-open.json", { id: "in-open", delegatedContent: "Still at it", status: "running", createdAt: 1 })
   put(bundle, "arc/obligations/.mutation/owner", "killed")
   put(bundle, "arc/cares/care-1.json", { id: "care-1", label: "The made-up fan", status: "active" })
   put(bundle, "a2a/public-identity.json", { did: DID })
@@ -79,10 +82,15 @@ export const DID = "did:key:z6MkvDqGT54cXesYGvABpF1UapVNwjCqRcafi4Px6Thv5T3Z"
 export function importLikeV2(bundle: string): Ran {
   const file = path.join(bundle, "state", "ouro.db")
   const database = openDatabase(file)
-  database.exec("CREATE TABLE IF NOT EXISTS obligations (id TEXT NOT NULL, lane TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (lane, id))")
-  for (const name of fs.readdirSync(path.join(bundle, "arc", "obligations")).filter((each) => each.endsWith(".json"))) {
-    database.prepare("INSERT OR IGNORE INTO obligations VALUES (?, 'outward', ?)").run(path.basename(name, ".json"), fs.readFileSync(path.join(bundle, "arc", "obligations", name), "utf8"))
+  database.exec(`CREATE TABLE IF NOT EXISTS obligations (id TEXT NOT NULL, lane TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (lane, id));
+    CREATE TABLE IF NOT EXISTS scheduled_tasks (id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS habit_receipts (id TEXT PRIMARY KEY, body TEXT NOT NULL)`)
+  const takeIn = (folder: string, into: string) => {
+    const from = path.join(bundle, "arc", folder)
+    for (const name of fs.existsSync(from) ? fs.readdirSync(from).filter((each) => each.endsWith(".json")) : []) database.prepare(into).run(path.basename(name, ".json"), fs.readFileSync(path.join(from, name), "utf8"))
   }
+  takeIn("obligations", "INSERT OR IGNORE INTO obligations VALUES (?, 'outward', ?)")
+  takeIn("obligations/inner", "INSERT OR IGNORE INTO obligations VALUES (?, 'inner', ?)")
+  takeIn("scheduled-tasks", "INSERT OR IGNORE INTO scheduled_tasks VALUES (?, ?)")
   database.close()
   const meta = path.join(bundle, "bundle-meta.json")
   fs.writeFileSync(meta, JSON.stringify({ ...JSON.parse(fs.readFileSync(meta, "utf8")), engine: "rust-v2", previousEngine: null, migrations: { arcV1Import: {} } }))

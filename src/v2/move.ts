@@ -6,7 +6,7 @@ import { writeSanctuaryGitExclude } from "../heart/daemon/sanctuary-bundle-migra
 import { historyFor, saidOnV1, saidOnV2, together, writeChatNotes, writeHistory, type Said } from "./move-chat"
 import { filesIn, isObject, listOf, objectOf, oneLine, placesOf, readJson, readOwnJson, textOf, writeJson, writeText, type Json, type MoveHome, type MovePlaces } from "./move-home"
 import { a2aAddress, introduceTo, keepA2AKey, listPeers, readPeople, talksToAgents, withdraw, type NotCarried } from "./move-people"
-import { carryWaits, restoreHealthHabit, returnWaits, withHealthHabitCancelled, writeTask, type Wait } from "./move-waits"
+import { carryWaits, noteRuns, restoreHealthHabit, returnWaits, setReminders, waitsEnded, withHealthHabitCancelled, writeTask, type Reminder, type Wait } from "./move-waits"
 
 // Moves an existing Butler's home to the v2 engine and back. Nothing else may be running on that home: both are called while
 // his container is stopped, or first thing in a new one. Each may be run again, also after one that was cut off anywhere: the
@@ -29,6 +29,9 @@ export interface MoveRecord {
   /** `to-v2` and `to-v1` mean one was cut off, and the next call finishes it. */
   state: "v1" | "to-v2" | "v2" | "to-v1"
   at?: string
+  /** When the way back began, and whether he had really moved by then. */
+  backAt?: string
+  lived?: boolean
   /** What the home was like before, and what it leaves out. */
   backup?: string
   leftOut?: string
@@ -41,8 +44,8 @@ export interface MoveRecord {
   a2aKeyWaits?: string
 }
 
-/** What v2 needs to know of what happened on it, for the way back. */
-interface FromV2 { said?: Record<string, Said[]>; closed?: string[] }
+/** What happened on v2 that v1 has to know. `keptFor` is the way back it was read on: by the end of that one the store and the habits are gone. */
+interface FromV2 { said?: Record<string, Said[]>; keptFor?: string; closed?: string[]; ended?: string[]; ran?: Record<string, string>; reminders?: Reminder[] }
 
 /** Everything the move or v2 changes in a home that v1 needs as it was. */
 const SAVED = ["agent.json", "bundle-meta.json", ".gitignore", ".git/config", "a2a", "arc", "awaiting", "friends", "habits"]
@@ -52,6 +55,8 @@ const LEFT_OUT = "state/ (his v1 chats, policy and logs), because v2 adds its ow
 const SYNC_SSH = "sudo -n -u ouro-sync /usr/local/libexec/ouro-sync-ssh"
 /** In parts, because the build looks for every program named whole, and this one comes with the house tools. */
 const HOUSE_TOOLS = ["/opt/ouro", "dist", "v2", "tools-server.js"].join("/")
+
+const AFTER_THE_MOVE = "after-the-move"
 
 export const recordOf = (places: MovePlaces): MoveRecord => ({ state: "v1", ...readJson(places.record) })
 
@@ -112,8 +117,8 @@ function backUp(places: MovePlaces): void {
   fs.renameSync(partial, places.before)
 }
 const stamp = (date: Date): string => date.toISOString().replace(/[:.]/gu, "-")
-function putBackupAside(places: MovePlaces, now: Date): void {
-  if (fs.existsSync(places.before)) fs.renameSync(places.before, `${places.before}-${stamp(now)}`)
+function putBackupAside(places: MovePlaces, when: string): void {
+  if (fs.existsSync(places.before)) fs.renameSync(places.before, `${places.before}-${when}`)
 }
 
 /**
@@ -190,7 +195,10 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
     return save({ ...rest, ...(a2aKeyWaits ? { a2aKeyWaits } : {}) })
   }
   if (record.state === "v1") {
-    putBackupAside(places, deps.now())
+    putBackupAside(places, stamp(deps.now()))
+    // What was said on v2 before stays part of the chat. The rest was for one way back.
+    const { said }: FromV2 = readJson(places.fromV2)
+    writeJson(places.fromV2, { said })
     record = save({ state: "to-v2", at: deps.now().toISOString() })
     step("record", null)
   }
@@ -215,7 +223,7 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   const { waits, notCarried, often } = carryWaits(places, people, now)
   const left = [...unread, ...peers.notCarried, ...notCarried]
   // Only when something needs him: it costs one turn.
-  if (left.length > 0 || often.length > 0) writeTask(places, "after-the-move", "You moved to a new engine", "You run on a new engine now. Read `desk/_record/notes/moved-to-the-new-engine.md`: it says what came with you, what didn't, and what looks too often. Settle what you can by yourself. Tell your owner only what needs them, in one short message, or `rest`.", now, now)
+  if (left.length > 0 || often.length > 0) writeTask(places, AFTER_THE_MOVE, "You moved to a new engine", "You run on a new engine now. Read `desk/_record/notes/moved-to-the-new-engine.md`: it says what came with you, what didn't, and what looks too often. Settle what you can by yourself. Tell your owner only what needs them, in one short message, or `rest`.", now, now)
   step("waits", null)
   left.push(...step("sync", setUpSync(places, deps)))
   const quarantined = step("arc", importArc(places, deps))
@@ -230,38 +238,75 @@ const CLOSED = /fulfilled|kept|cancel|moot|lapsed|done|returned|released|let_go|
 const isClosed = (promise: Json): boolean => Boolean(promise.closedAt || promise.fulfilledAt) || CLOSED.test(textOf(promise.status))
 const promiseText = (promise: Json): string => oneLine(promise.content) || oneLine(promise.delegatedContent) || oneLine(promise.title) || JSON.stringify(promise)
 
-/** Writes down what v1 can't read from v2's store: promises made or kept there, and what was said. Kept when run again, since the store may be gone by then. */
-function keepFromV2(places: MovePlaces, since: string, on: string): void {
-  if (!fs.existsSync(places.database)) return
-  const { people } = readPeople(places.bundle)
-  const earlier: FromV2 = readJson(places.fromV2)
-  const said: Record<string, Said[]> = { ...earlier.said }
-  for (const person of people) for (const chat of person.telegram) said[chat] = together(said[chat] ?? [], saidOnV2(places.bundle, chat, since))
-  const cares = path.join(places.bundle, "cares.md")
-  const lines: string[] = []
-  const closed: string[] = []
+interface Row { id: string; lane: string; body: string }
+interface Store { promises: { id: string; inner: boolean; body: Json }[]; tasks: Json[]; ran: Record<string, string> }
+
+function readStore(file: string): Store {
+  const database = openDatabase(file, { fileMustExist: true })
   try {
-    const database = openDatabase(places.database, { fileMustExist: true })
-    try {
-      const rows = database.prepare("SELECT id, lane, body FROM obligations ORDER BY id").all() as { id: string; lane: string; body: string }[]
-      for (const { id, lane, body } of rows) {
-        const promise = objectOf(JSON.parse(body))
-        const old = fs.existsSync(path.join(places.before, "arc", "obligations", ...(lane === "inner" ? ["inner"] : []), `${id}.json`))
-        if (isClosed(promise)) { if (old && lane === "outward") closed.push(id) } else if (!old) lines.push(promiseText(promise))
-      }
-    } finally { database.close() }
-  } catch (error) { lines.push(`(The new engine's own store couldn't be read: ${oneLine((error as Error).message)}. A copy of it is in ~/.ouro-cli/v2.)`) }
-  writeJson(places.fromV2, { said, closed })
-  writeText(path.join(places.notes, `from-the-new-engine-${on.slice(0, 10)}.md`), [
+    const rows = (what: string) => (database.prepare(`SELECT ${what} ORDER BY id`).all() as Row[]).map(({ id, lane, body }) => ({ id, inner: lane === "inner", body: objectOf(JSON.parse(body)) }))
+    const ran: Record<string, string> = {}
+    for (const { habit_id: habit, ran_at_ms: at } of rows("id, body FROM habit_receipts").map(({ body }) => body)) {
+      const when = new Date(Number(at)).toISOString()
+      if (when > (ran[String(habit)] ?? "")) ran[String(habit)] = when
+    }
+    return { promises: rows("id, lane, body FROM obligations"), tasks: rows("id, body FROM scheduled_tasks").map(({ body }) => body), ran }
+  } finally { database.close() }
+}
+
+const isLive = (task: Json): boolean => task.enabled === true && ["active", "running", "interrupted"].includes(textOf(task.status))
+/** v1's promises from before the move, by their place in arc/obligations. */
+const promisesBefore = (places: MovePlaces): string[] => ["", "inner/"].flatMap((lane) => filesIn(path.join(places.before, "arc", "obligations", lane), ".json").map((file) => `${lane}${path.basename(file, ".json")}`))
+
+/**
+ * Reads from v2 what v1 can't: what he promised, kept, set for later, looked at and said there. Done once in a way back, since
+ * the later steps take away what it reads.
+ */
+function keepFromV2(places: MovePlaces, record: MoveRecord): void {
+  const earlier: FromV2 = readJson(places.fromV2)
+  const on = record.backAt!
+  if (earlier.keptFor === on || !fs.existsSync(places.database)) return
+  const { people } = readPeople(places.bundle)
+  const said: Record<string, Said[]> = { ...earlier.said }
+  for (const person of people) for (const chat of person.telegram) said[chat] = together(said[chat] ?? [], saidOnV2(places.bundle, chat, record.at!))
+  const kept: FromV2 = { said, keptFor: on }
+  const lists: [string, string[]][] = []
+  try {
+    const { promises, tasks, ran } = readStore(places.database)
+    const old = promisesBefore(places)
+    const place = ({ id, inner }: Store["promises"][number]) => `${inner ? "inner/" : ""}${id}`
+    const open = promises.filter(({ body }) => !isClosed(body))
+    // v2 deletes a promise a month after it was settled, so one that came along and is gone was settled too. That holds only for
+    // a move that ended, and not for a file v2 couldn't take in.
+    const unread = (record.notCarried ?? []).map(({ what }) => what)
+    const came = record.lived ? old.filter((id) => !unread.includes(`arc/obligations/${id}.json`)) : []
+    const live = tasks.filter(isLive)
+    const own = live.filter(({ id }) => id !== AFTER_THE_MOVE && !(record.waits ?? []).some((wait) => wait.id === id))
+    // Another person's words never become his own to act on, so those are only written down.
+    const reminders = own.filter((task) => task.one_shot === true && (task.trust === "family" || task.own === true))
+    kept.closed = came.filter((id) => !open.some((promise) => place(promise) === id))
+    kept.ended = waitsEnded(places, record.waits ?? [], live.map(({ id }) => textOf(id)))
+    kept.ran = ran
+    kept.reminders = reminders.map((task) => ({ id: textOf(task.id), title: oneLine(task.title), prompt: textOf(task.prompt), at: new Date(Number(task.next_run_ms)).toISOString() }))
+    lists.push(
+      ["Promises I made there and haven't kept yet", open.filter((promise) => !old.includes(place(promise))).map(({ body }) => promiseText(body))],
+      ["What I had set for a time. I'm still woken for each of these", kept.reminders.map(({ title, at }) => `${title}, at ${at}`)],
+      ["What else I had scheduled there. Nothing wakes me for these now, so set up again what still matters", own.filter((task) => !reminders.includes(task)).map((task) => `${oneLine(task.title)} (${textOf(task.schedule)})`)],
+    )
+  } catch (error) { lists.push(["What I promised or scheduled there couldn't be read. A copy of the store is in ~/.ouro-cli/v2", [oneLine((error as Error).message)]]) }
+  const cares = path.join(places.bundle, "cares.md")
+  // The time is in its name, so a second way back on one day leaves the first one's note.
+  writeText(path.join(places.notes, `from-the-new-engine-${stamp(new Date(on))}.md`), [
     `# What I took on while I ran on the new engine, until ${on}`,
     "I run on my old engine again. It doesn't know these by itself.",
-    `Promises I made there and haven't kept yet:\n${lines.length > 0 ? lines.map((line) => `- ${line}`).join("\n") : "- none"}`,
+    ...lists.filter(([, lines]) => lines.length > 0).map(([title, lines]) => `${title}:\n${lines.map((line) => `- ${line}`).join("\n")}`),
     fs.existsSync(cares) ? `What I care about, as I had it in \`cares.md\`:\n\n${fs.readFileSync(cares, "utf8").trim()}` : "",
     "What was said on Telegram meanwhile is in `telegram-history/`.",
   ].filter(Boolean).join("\n\n") + "\n")
+  writeJson(places.fromV2, kept)
 }
 
-/** Gives v1 its own records back, and closes there what he kept on v2, so he doesn't do it twice. */
+/** Gives v1 its own records back, and closes there what he settled on v2, so he doesn't do it twice. */
 function restoreArc(places: MovePlaces, now: string): void {
   const saved = path.join(places.before, "arc")
   const arc = path.join(places.bundle, "arc")
@@ -271,22 +316,32 @@ function restoreArc(places: MovePlaces, now: string): void {
   fs.cpSync(saved, partial, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true })
   for (const id of (readJson(places.fromV2) as FromV2).closed ?? []) {
     const file = path.join(partial, "obligations", `${id}.json`)
-    writeJson(file, { ...readJson(file), status: "fulfilled", fulfilledAt: now, updatedAt: now, latestNote: "Settled while I ran on the new engine." })
+    const settled = id.startsWith("inner/") ? { status: "returned", returnedAt: Date.parse(now) } : { status: "fulfilled", fulfilledAt: now, updatedAt: now, latestNote: "Settled while I ran on the new engine." }
+    writeJson(file, { ...readJson(file), ...settled })
   }
   fs.rmSync(arc, { recursive: true, force: true })
   fs.renameSync(partial, arc)
 }
 
-/** The marks v1 takes for v2's. The version in the file is v2's own by now, and v1 checks it and that nobody else can read the file, which v2 doesn't keep. */
+/**
+ * v1's own file again, without the marks it takes for v2's: a backup of a home that was on v2 already has them too. v1 also checks
+ * the version in it, which v2 replaces, and that nobody else can read it, which v2 doesn't keep.
+ */
 function restoreMeta(places: MovePlaces): void {
   const file = path.join(places.bundle, "bundle-meta.json")
   const saved = path.join(places.before, "bundle-meta.json")
-  if (fs.existsSync(saved)) writeText(file, fs.readFileSync(saved, "utf8"))
-  else {
-    const { engine: _engine, previousEngine: _previous, migrations: _migrations, ...rest } = readJson(file)
-    writeJson(file, rest)
-  }
+  const { engine: _engine, previousEngine: _previous, migrations: _migrations, ...rest } = readJson(fs.existsSync(saved) ? saved : file)
+  writeJson(file, rest)
   fs.chmodSync(file, 0o600)
+}
+
+/** His settings as v2 left them, or as they were before when those can't be read, so a torn file can't keep him on neither engine. */
+function restoreSettings(places: MovePlaces): void {
+  const saved = path.join(places.before, "agent.json")
+  const before = fs.existsSync(saved) ? readJson(saved) : null
+  const now = readJson(places.agentJson)
+  if (Object.keys(now).length === 0 && !before) throw new Error(`${places.agentJson} can't be read, and there is no backup of it. Correct it, then run this again.`)
+  writeJson(places.agentJson, settingsForV1(Object.keys(now).length > 0 ? now : before!, before))
 }
 
 /** Moves v2's store and chats out of the bundle, where v1 would refuse to start beside the store. They are copied, because the two folders are separate mounts. */
@@ -307,30 +362,30 @@ export async function backToV1(where: MoveHome, deps: MoveDeps): Promise<MoveRec
   const step = (name: string, _done: void): void => deps.afterStep?.(name)
   const found = recordOf(places)
   if (found.state === "v1" && !looksLikeV2(places)) return found
-  const now = deps.now()
-  // The move began here, so everything said later was said on v2. Kept through a way back that is cut off.
-  const since = found.at ?? new Date(0).toISOString()
-  save({ state: "to-v1", at: since })
+  // Kept through a way back that is cut off: when he moved, since everything said later was said on v2, and when this began.
+  const record = save({ ...found, state: "to-v1", at: found.at ?? new Date(0).toISOString(), backAt: found.backAt ?? deps.now().toISOString(), lived: found.lived ?? found.state === "v2" })
+  const now = new Date(record.backAt!)
   step("record", undefined)
-  step("keep", keepFromV2(places, since, now.toISOString()))
-  returnWaits(places, now)
+  step("keep", keepFromV2(places, record))
+  const { said = {}, ended = [], ran = {}, reminders = [] }: FromV2 = readJson(places.fromV2)
+  noteRuns(places, ran)
+  returnWaits(places, ended, now)
+  setReminders(places, reminders, now)
   step("waits", restoreHealthHabit(places))
   const { people } = readPeople(places.bundle)
   step("people", withdraw(people))
-  const before = fs.existsSync(path.join(places.before, "agent.json")) ? readJson(path.join(places.before, "agent.json")) : null
-  step("settings", writeJson(places.agentJson, settingsForV1(readOwnJson(places.agentJson), before)))
+  step("settings", restoreSettings(places))
   step("arc", restoreArc(places, now.toISOString()))
   step("sync", undoSync(places, deps))
   fs.rmSync(places.chatNotes, { recursive: true, force: true })
   fs.rmSync(places.movedNote, { force: true })
-  const { said = {} }: FromV2 = readJson(places.fromV2)
   for (const person of people) writeChatNotes(places, person, person.telegram.flatMap((chat) => said[chat] ?? []))
   step("chat", undefined)
   // v1 has the key in his vault. A copy left here would be an old one if he is given a new key.
   step("a2a", fs.rmSync(places.a2aKeys, { recursive: true, force: true }))
   step("meta", restoreMeta(places))
   step("store", putStoreAside(places, path.join(places.kept, `store-${stamp(now)}`)))
-  step("backup", putBackupAside(places, now))
+  step("backup", putBackupAside(places, stamp(now)))
   emitNervesEvent({ component: "daemon", event: "daemon.butler_moved_back_to_v1", message: "moved the Butler's home back to the v1 engine", meta: { people: people.length } })
   return save({ state: "v1", at: now.toISOString() })
 }

@@ -155,18 +155,47 @@ export function restoreHealthHabit(places: MovePlaces): void {
   if (fs.existsSync(saved)) writeText(path.join(places.bundle, HEALTH_FILE), fs.readFileSync(saved, "utf8"))
 }
 
-/** Takes the habits the move made away again. One he ended on v2 ends on v1 too: its wait is filed as done. */
-export function returnWaits(places: MovePlaces, now: Date): void {
-  for (const file of filesIn(path.join(places.bundle, "habits"), ".md")) {
-    const text = fs.readFileSync(file, "utf8")
-    const from = new RegExp(`^${MOVED_FROM}: awaiting/(.+)$`, "mu").exec(text)?.[1]
-    if (!from) continue
-    const source = path.join(places.bundle, "awaiting", from)
-    if (/^status: *cancelled/mu.test(text) && from !== `${HOUSE_CARE}.md` && fs.existsSync(source)) {
-      const { body, name: _name, ...fields } = parseAwaitFile(fs.readFileSync(source, "utf8"), source)
-      writeText(path.join(places.bundle, "awaiting", ".done", from), renderAwaitFile({ ...fields, status: "canceled", canceled_at: now.toISOString(), cancel_reason: "it ended while he ran on the new engine" }, body))
-      fs.rmSync(source)
-    }
-    fs.rmSync(file)
+const movedFrom = (habit: string): string | undefined => new RegExp(`^${MOVED_FROM}: awaiting/(.+)\\.md$`, "mu").exec(habit)?.[1]
+
+/** Which of the waits he brought along are over on v2: the habit was ended or deleted, or the task has run. The house care never is. */
+export function waitsEnded(places: MovePlaces, waits: Wait[], liveTasks: string[]): string[] {
+  return waits.filter(({ name, as, id }) => {
+    if (name === HOUSE_CARE) return false
+    const file = path.join(places.bundle, "habits", `${id}.md`)
+    return as === "task" ? !liveTasks.includes(id) : !fs.existsSync(file) || /^status: *cancelled/mu.test(fs.readFileSync(file, "utf8"))
+  }).map(({ name }) => name)
+}
+
+/** Tells v1 when he last looked and last ran each habit on v2, so it doesn't do the same again at its first start. */
+export function noteRuns(places: MovePlaces, ran: Record<string, string>): void {
+  for (const [habit, at] of Object.entries(ran)) {
+    const file = path.join(places.bundle, "habits", `${habit}.md`)
+    if (!fs.existsSync(file)) continue
+    const wait = movedFrom(fs.readFileSync(file, "utf8"))
+    const state = path.join(places.bundle, "state", wait ? "awaits" : "habits", `${wait ?? habit}.json`)
+    // A habit's record needs every field v1 gives it; a wait's needs only this one.
+    writeJson(state, { schemaVersion: 1, name: wait ?? habit, ...(wait ? {} : { activeOperationId: null, latestRunId: null, latestReceiptLocator: null }), ...readJson(state), ...(wait ? { last_checked: at } : { lastRun: at }), updatedAt: at })
+  }
+}
+
+/** Takes the habits the move made away again. A wait that ended on v2 is filed as done, so v1 doesn't tell anybody a second time. */
+export function returnWaits(places: MovePlaces, ended: string[], now: Date): void {
+  for (const file of filesIn(path.join(places.bundle, "habits"), ".md")) if (movedFrom(fs.readFileSync(file, "utf8"))) fs.rmSync(file)
+  for (const name of ended) {
+    const source = path.join(places.bundle, "awaiting", `${name}.md`)
+    if (!fs.existsSync(source)) continue
+    const { body, name: _name, ...fields } = parseAwaitFile(fs.readFileSync(source, "utf8"), source)
+    writeText(path.join(places.bundle, "awaiting", ".done", `${name}.md`), renderAwaitFile({ ...fields, status: "canceled", canceled_at: now.toISOString(), cancel_reason: "it ended while he ran on the new engine" }, body))
+    fs.rmSync(source)
+  }
+}
+
+export interface Reminder { id: string; title: string; prompt: string; at: string }
+/** What he set for a time on v2 wakes him at that time on v1 too, as a wait. */
+export function setReminders(places: MovePlaces, reminders: Reminder[], now: Date): void {
+  for (const { id, title, prompt, at } of reminders) {
+    writeText(path.join(places.bundle, "awaiting", `${id.replace(/[^A-Za-z0-9_-]/gu, "-")}.md`), renderAwaitFile(
+      { condition: `the time has come for: ${title}`, cadence: "1d", mode: "full", status: "pending", created_at: now.toISOString(), wake_at: at },
+      `You set this for ${at} while you ran on the new engine. Once it is that time the condition is met. Do what it says, then resolve this wait.\n\n${prompt}`))
   }
 }
