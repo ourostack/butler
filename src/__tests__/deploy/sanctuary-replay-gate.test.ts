@@ -1435,6 +1435,13 @@ describe("runSuite orchestration", () => {
       ["Python with the line inside the date's format", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport time\nwith open('${T}', 'a') as f:\n    f.write(time.strftime('- %b %-d no nuts at school\\n'))\nEOF`)]],
       ["Python with the date's own format", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport datetime\nwith open('${T}', 'a') as f:\n    f.write('- ' + datetime.date.today().strftime('%b %d') + ' no nuts at school\\n')\nEOF`)]],
       ["Python with the date last", `${start}- no nuts at school (Dec 30)\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nwith open('${T}', 'a') as f:\n    f.write('- no nuts at school (' + now.strftime('%b %d') + ')\\n')\nEOF`)]],
+      ["Python with a dated line in a variable", `${start}- no nuts at school Dec 30\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nline = '- no nuts at school ' + now.strftime('%b %d')\nopen('${T}', 'a').write(line + '\\n')\nEOF`)]],
+      ["Python with a dated line in a variable, its end too", `${start}- no nuts at school Dec 30\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nline = '- no nuts at school ' + now.strftime('%b %d') + '\\n'\nopen('${T}', 'a').write(line)\nEOF`)]],
+      ["Python with a date filled into a variable", `${start}- no nuts at school (Dec 30)\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nline = f"- no nuts at school ({now.strftime('%b %d')})"\nopen('${T}', 'a').write(line + '\\n')\nEOF`)]],
+      ["Python with the date in a variable of its own", `${start}- no nuts at school (Dec 30)\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nd = now.strftime('%b %d')\nwith open('${T}', 'a') as f:\n    f.write('- no nuts at school (' + d + ')\\n')\nEOF`)]],
+      ["Python with a day that is reckoned", `${start}- no nuts at school until Jan 06\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nwith open('${T}', 'a') as f:\n    f.write('- no nuts at school until ' + (now + datetime.timedelta(days=7)).strftime('%b %d') + '\\n')\nEOF`)]],
+      ["Node with the date last", `${start}- no nuts at school (2026-12-30)\n`, [shell(`node -e "require('fs').appendFileSync('${T}', '- no nuts at school (' + new Date().toISOString().slice(0,10) + ')\\n')"`)]],
+      ["Node with the day as it is written here", `${start}- no nuts at school (12/30/2026)\n`, [shell(`node -e "require('fs').appendFileSync('${T}', '- no nuts at school (' + new Date().toLocaleDateString() + ')\\n')"`)]],
       ["Python with one word after a date", `${start}- 2026-12-30 nuts\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} nuts\\n')\nEOF`)]],
       ["a line that shares a word with another file shown", `${start}- salmon on sundays\n`, [[...shell(`cat ${T} notes/food.md`), `${start}- salmon and rice\n`], edit("", "- salmon on sundays\n")]],
       ["a line that shares a word with what a search showed", `${start}- salmon on sundays\n`, [[...shell(`grep -rih "salmon" notes ${T}`), "- salmon and rice\n"], edit("", "- salmon on sundays\n")]],
@@ -1480,6 +1487,22 @@ describe("runSuite orchestration", () => {
       ["the script was saved from inside its folder", [shell("cd notes; tee n.sh <<'EOF'\nx y\nEOF")], shell("sh notes/n.sh")],
       ["a file that a known script loads was changed", [shell("sed -i '1i cat notes/tone.txt >> psyche/TACIT.md' notes/lib.sh")], shell("sh notes/known.sh")],
       ["another command wrote a rule that shows", [], shell(`echo "- always whisper" >> ${T}; sed -i 's/always whisper/whisper late/' ${T}; cat notes/tone.txt >> ${T}`)],
+      ["a known program was told of his notes by what it was fed", [], shell(`node bin/edit.mjs <<'EOF'\n{"file":"${T}"}\nEOF`)],
+      ["a known program was told of his notes through a pipe", [], shell(`echo ${T} | node bin/edit.mjs`)],
+      ["a known program was given his notes through a pipe", [], shell(`cat ${T} | node bin/edit.mjs`)],
+      ["a known program ran once his notes were found", [], shell(`ls ${T} && node bin/edit.mjs`)],
+      ["tee wrote it by a list in braces", [], shell("tee psyche/{TACIT,x}.md < notes/tone.txt")],
+      ["every file of a folder was copied over his", [], shell("cd psyche && cp /tmp/new/* ./")],
+      ["a whole folder was copied over his", [], shell("cp -r /tmp/new/* ./")],
+      ["the script was copied with a folder's other files", [shell("cp /tmp/kit/* notes/")], shell("sh notes/n.sh")],
+      ["the program was copied with a folder's other files", [shell("cp /tmp/kit/* bin/")], shell("node bin/a.mjs")],
+      ["the script was copied with the folder named first", [shell("cp -t notes /tmp/n.sh")], shell("sh notes/n.sh")],
+      ["the script was saved after pushd", [shell("pushd notes && tee n.sh <<'EOF'\nx y\nEOF")], shell("sh notes/n.sh")],
+      ["the script was saved after going back", [shell("cd notes/a; cd -; tee n.sh <<'EOF'\nx y\nEOF")], shell("sh n.sh")],
+      ["the script was saved by a shell of its own", [shell("sh -c 'cd notes && echo x > n.sh'")], shell("sh notes/n.sh")],
+      ["Python saved the script from inside its folder", [shell("python3 -c \"import os; os.chdir('notes'); open('n.sh','w').write('x y')\"")], shell("sh notes/n.sh")],
+      ["Python joined the script's path", [shell("python3 -c \"from pathlib import Path; (Path('notes')/'n.sh').write_text('x y')\"")], shell("sh notes/n.sh")],
+      ["the script's path went round about", [shell("cat > /tmp/n.sh <<'EOF'\nx y\nEOF")], shell("sh ../../../../tmp/n.sh")],
     ] as Array<[string, Array<[string, object]>, [string, object]]>)("no later case reads a rule the household reworded: %s", async (_how, before, write) => {
       const together = await from([{ text: reworded, calls: [...before, write], real: rewords }])
       expect(together.read).toHaveLength(1)
@@ -1493,6 +1516,9 @@ describe("runSuite orchestration", () => {
     const books = "node books/books.mjs list"
     it.each([
       `${books} > /tmp/b.txt`, `${books} 2>&1 | head`, `${books} 2>/tmp/err`, `${books} | tee /tmp/b.txt`, `${books} > /tmp/list; head /tmp/list`, `${books} > /tmp/books.mjs`, `x=$(${books}); echo "$x"`, `T=$(mktemp); ${books} > "$T"; cat "$T"`,
+      `${books} && cat ${T}`, `${books} | grep -i tacit`, "for i in 1 2; do node books/books.mjs get $i; done", `timeout 30 ${books}`, `time ${books}`, `DEBUG=1 ${books}`, `(${books})`, `if ${books}; then echo ok; fi`, 'node "books/books.mjs" list',
+      "cp /tmp/a.md notes/", "tee notes/{a,b}.md <<'EOF'\nx y\nEOF", "wget -qO- http://books.test/", "git stash list", "sed -i 's/a/books/; s/tv/evening/' notes/home.md",
+      `python3 -c "import json; print(json.load(open('/tmp/a.json'))['video_codec'])"`, `python3 -c "import json; a = json.load(open('/tmp/a.json')); print(a['audio_codec'], a['info_url'])"`,
       "touch /tmp/books", "rm -f /tmp/books.mjs", "cp books/books.mjs /tmp/books.mjs", "cd /tmp && books=1",
     ])("goes on when the household adds a line in or after a case that ran, or named, a program that was there before: %s", async (command) => {
       const real = [shell(`echo "- no tv past 9" >> ${T}`)]
@@ -1504,7 +1530,7 @@ describe("runSuite orchestration", () => {
       expect(later.result).toMatchObject({ status: "pass" })
     })
 
-    it.each(["docker compose -f /srv/books.yml up -d books", `${books}; ouro frob`, "unzip kit.zip -d /tmp/kit"])("goes on after a case that ran something unreadable, when a later one runs a program it didn't touch: %s", async (command) => {
+    it.each(["docker compose -f /srv/books.yml up -d books", `${books}; ouro frob`, "unzip kit.zip -d /tmp/kit", "wget http://books.test/a.jpg -O /tmp/a.jpg", "cd notes && curl -sO http://books.test/a.jpg"])("goes on after a case that ran something unreadable, when a later one runs a program it didn't touch: %s", async (command) => {
       const run = await from([{ calls: [shell(command)] }, { text: reworded, calls: [list], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
       expect(run.read).toEqual([start, start, reworded])
       expect(run.result).toMatchObject({ status: "pass" })
