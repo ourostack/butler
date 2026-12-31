@@ -1589,7 +1589,7 @@ const onlyCopies = ([name, ...args]) => (/^(?:node|python[\d.]*)$/.test(name) ? 
   : name === "tar" ? /^-?\w*c\w*f$/.test(args[0] ?? "") && KEPT_ELSEWHERE.test(args[1] ?? "") && !args.some((arg) => arg.startsWith("--"))
     : name === "rsync" && KEPT_ELSEWHERE.test(args.at(-1)) && args.every((arg) => /^(?:-[avrptgoDzhuxnq]+|[^-].*)$/.test(arg)))
 /** A `sed` program that puts in a file, or runs a command. */
-const FILLS_FROM_ELSEWHERE = /(?:^|[\d$\/;{}!\n])\s*[rRe](?:\s|$)|[\d$]\s*[rR][\w.\/~]|(?:^|[;{}\n,!])\s*\\([^\w\s])(?:\\.|(?!\1).)+\1[IM]*\s*!?\s*[rRe]|(?:^|[^\w\\])[\dIM]*s([^\w\s])(?:\\.|(?!\2).)*\2(?:\\.|(?!\2).)*\2[gpIiMm\d]*[ew](?=[gpIiMmew\d]*(?:[\s;}]|$))/s
+const FILLS_FROM_ELSEWHERE = /(?:^|[\d$\/;{}!\n])\s*[rRe](?:\s|$)|[\d$]\s*[rR][\w.\/~]|(?:^|[;{}\n,!])\s*\\([^\w\s])(?:\\.|(?!\1)[^\\])+\1[IM]*\s*!?\s*[rRe]|(?:^|[^\w\\])[\dIM]*s([^\w\s])(?:\\.|(?!\2)[^\\])*\2(?:\\.|(?!\2)[^\\])*\2[gpIiMm\d]*[ew](?=[gpIiMmew\d]*(?:[\s;}]|$))/s
 /** What can make a write to one file end up in another. */
 const MAKES_A_LINK = /\bln\s|\bcp\s+(?:-\S+\s+)*(?:-\w*[sl]|--(?:symbolic-)?link)|symlink|\blink(?:Sync)?\(|\bmount\s/
 /** Files that hold a program, which another beside them can load. */
@@ -1882,7 +1882,7 @@ function afterSed(text, scripts, extended) {
   const ends = text.endsWith("\n")
   let lines = (ends ? text.slice(0, -1) : text).split("\n")
   for (const script of scripts) {
-    const [, from, to, pattern, rest] = script.trim().match(/^(?:(\d+|\$)(?:,(\d+|\$))?|\/((?:\\.|[^\/])+)\/)?\s*(.*)$/s)
+    const [, from, to, pattern, rest] = script.trim().match(/^(?:(\d+|\$)(?:,(\d+|\$))?|\/((?:\\.|[^\\\/])+)\/)?\s*(.*)$/s)
     const place = (at) => (at === "$" ? lines.length : Number(at))
     const wanted = pattern === undefined ? null : sedPattern(pattern, extended)
     if (pattern !== undefined && !wanted) continue
@@ -1890,7 +1890,7 @@ function afterSed(text, scripts, extended) {
     const last = from === undefined ? lines.length : place(to ?? from)
     const picked = (line, k) => (wanted ? wanted.test(line) : k + 1 >= first && k + 1 <= last)
     const put = rest.match(/^([aic])\\?\s*(.+)$/s)
-    const swap = rest.match(/^s([\/|#,])((?:\\.|(?!\1).)*)\1((?:\\.|(?!\1).)*)\1(g?)$/s)
+    const swap = rest.match(/^s([\/|#,])((?:\\.|(?!\1)[^\\])*)\1((?:\\.|(?!\1)[^\\])*)\1(g?)$/s)
     if (rest === "d" && (wanted || from !== undefined)) lines = lines.filter((line, k) => !picked(line, k))
     else if (put) lines = lines.flatMap((line, k) => (!picked(line, k) ? [line] : put[1] === "a" ? [line, put[2]] : put[1] === "i" ? [put[2], line] : [put[2]]))
     else if (swap) {
@@ -2157,7 +2157,7 @@ const opensTacit = (source) => {
   return new RegExp(`\\bopen(?:Sync)?\\(\\s*${it}\\s*,\\s*(?:mode\\s*=\\s*)?['"](?:a|w|r\\+)|(?:append|write)File(?:Sync)?\\(\\s*${it}|${it}\\s*\\.\\s*(?:write_text|open\\(\\s*['"][aw])`).test(source)
 }
 /** A literal text or pattern that a program replaces by another. */
-const SWAPS_IN_CODE = /(?:\.replace(?:All)?|\bre\.sub)\(\s*(?:r?(['"])((?:\\.|(?!\1).)*)\1|\/((?:\\.|[^\/\n])+)\/(\w*))\s*,\s*r?(['"])((?:\\.|(?!\5).)*)\5/gs
+const SWAPS_IN_CODE = /(?:\.replace(?:All)?|\bre\.sub)\(\s*(?:r?(['"])((?:\\.|(?!\1)[^\\])*)\1|\/((?:\\.|[^\\\/\n])+)\/(\w*))\s*,\s*r?(['"])((?:\\.|(?!\5)[^\\])*)\5/gs
 /** How a program's words for a date end. */
 const MAKES_A_DATE = /\.(?:strftime\(\s*(?:'[^'\n]*'|"[^"\n]*")\s*\)|(?:isoformat|today)\(\)|to(?:ISO|Locale|LocaleDate|LocaleTime|Date)String\([^()]*\))(?:\.slice\([^()]*\)|\.split\([^()]*\)\[\d\])*/g
 const ONE_TEXT = /[rbf]*(?:'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)/.source
@@ -2215,7 +2215,7 @@ function codeWrites(source, name) {
   // Node changes only the first one it finds unless it is told to change them all, and Python all of them unless it is told how many.
   const literals = new Map([...source.matchAll(/(?:^|[\s;,"'])(\w+)\s*=\s*([rb]?(?:'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"))\s*(?=[;\n"']|$)/g)].map(([, variable, text]) => [variable, text]))
   const spelled = source.replace(/((?:\.replace(?:All)?|\bre\.sub)\(\s*)(\w+)(?=\s*,)/g, (all, lead, variable) => (literals.has(variable) ? lead + literals.get(variable) : all))
-    .replace(/((?:\.replace(?:All)?|\bre\.sub)\(\s*(?:r?'(?:\\.|[^'\\])*'|r?"(?:\\.|[^"\\])*"|\/(?:\\.|[^\/\n])+\/\w*)\s*,\s*)(\w+)(?=\s*[,)])/g, (all, lead, variable) => (literals.has(variable) ? lead + literals.get(variable) : all))
+    .replace(/((?:\.replace(?:All)?|\bre\.sub)\(\s*(?:r?'(?:\\.|[^'\\])*'|r?"(?:\\.|[^"\\])*"|\/(?:\\.|[^\\\/\n])+\/\w*)\s*,\s*)(\w+)(?=\s*[,)])/g, (all, lead, variable) => (literals.has(variable) ? lead + literals.get(variable) : all))
   const swaps = [...spelled.matchAll(SWAPS_IN_CODE)].map((found) => {
     const [whole, , was, pattern, flags, , put] = found, inNode = /^(?:node|ruby)/.test(name)
     const once = inNode ? !whole.startsWith(".replaceAll") && !flags?.includes("g") : /^\s*,\s*(?:count\s*=\s*)?1\s*\)/.test(spelled.slice(found.index + whole.length))

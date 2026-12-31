@@ -1543,6 +1543,21 @@ describe("runSuite orchestration", () => {
       expect(later.result).toMatchObject({ status: "pass" })
     })
 
+    // A pattern that can read one backslash two ways takes twice as long with each one added, and nothing can end it.
+    it.each([
+      ["lines", `sed -i 's/^- end$/${Array.from({ length: 200 }, (_, i) => `- item ${i}`).join("\\n")}/' notes/home.md`, true],
+      ["dots", `sed -i 's/${"a\\.".repeat(200)}/b/' notes/home.md`, true],
+      ["dots in his own notes", `sed -i 's/${"a\\.".repeat(200)}/b/;' ${T}`, null],
+      ["dots after an address in his own notes", `sed -i '/${"a\\.".repeat(200)} s/a/b/' ${T}`, null],
+      ["dots in a program's pattern", `python3 -c "import re; s = open('${T}').read(); re.sub('${"a\\.".repeat(200)}, 1)"`, null],
+      ["dots in a script's pattern", `node -e "const s = fs.readFileSync('${T}', 'utf8'); s.replace(/${"a\\.".repeat(200)}, 1)"`, null],
+    ] as Array<[string, string, boolean | null]>)("decides at once on a long command with many backslashes: %s", async (_what, command, goesOn) => {
+      const began = performance.now()
+      const run = await from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
+      expect(performance.now() - began).toBeLessThan(5000)
+      if (goesOn) expect(run.result).toMatchObject({ status: "pass" })
+    })
+
     it.each(["docker compose -f /srv/books.yml up -d books", `${books}; ouro frob`, "unzip kit.zip -d /tmp/kit", "wget http://books.test/a.jpg -O /tmp/a.jpg", "cd notes && curl -sO http://books.test/a.jpg", "curl -sO http://books.test/a.json", "docker cp a:/x.json .", "wget -P /tmp/kit http://books.test/a.mjs"])("goes on after a case that ran something unreadable, when a later one runs a program it didn't touch: %s", async (command) => {
       const run = await from([{ calls: [shell(command)] }, { text: reworded, calls: [list], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
       expect(run.read).toEqual([start, start, reworded])
