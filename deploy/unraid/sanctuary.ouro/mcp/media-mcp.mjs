@@ -2808,7 +2808,7 @@ async function catalogueAside(passed, offered, library, notes) {
   const all = [...named, ...(passed?.catalogue ?? []), ...quiet].filter((c, i, list) => list.findIndex((x) => sameTmdb(c, x)) === i), known = all.filter(isOffered)
   const closer = (c) => (c.from.fit === 3 ? [] : offered.filter((m) => m.match !== "other_year" && (!c.from.wants || m.kind === c.from.wants) && hasWords(c.from.title, m.title) === 3))
   const beside = all.filter((c) => !known.includes(c) && !closer(c).some(shelved))
-  const given = passed?.given ?? [], guesses = !beside.length && offered.every((m) => m.match === "subject" || (m.match === "other_name" && given.some((c) => isCatalogued(c, m)))) ? given : []
+  const given = passed?.given ?? [], guesses = !beside.length && offered.every((m) => m.match === "subject" || (["other_name", "request"].includes(m.match) && given.some((c) => isCatalogued(c, m)))) ? given : []
   const here = [], elsewhere = [], missing = [], isListed = (m) => [...offered, ...here].some((x) => candidateKey(x) === candidateKey(m))
   if (!beside.length && !guesses.length) return { here, elsewhere, missing, known, guessed: null, maybe: [] }
   const there = await allHere(library, notes)
@@ -2831,7 +2831,7 @@ async function catalogueAside(passed, offered, library, notes) {
   return { here, elsewhere, missing, known, guessed: told.length ? guessesSaid(told) : null, maybe }
 }
 function guessesSaid(told) {
-  const one = told.length === 1, each = told.map(({ c, it }, i) => `${i ? "It also gives" : "Jellyseerr's search gives"} "${c.title}"${i ? "" : ` for "${c.from.title}"`}, and that is ${shelved(it) ? "here" : "in the library with no file yet"}${bareTitle(it.title) === bareTitle(c.title) ? "" : ` as "${it.title}"`} (${c.kind}, tmdb_id ${c.tmdb_id}).${c.from.notOf ? ` It's from ${c.year}, and they said ${c.from.notOf}.` : ""}`)
+  const one = told.length === 1, each = told.map(({ c, it }, i) => `${i ? "It also gives" : "Jellyseerr's search gives"} "${c.title ?? it.title}"${i ? "" : ` for "${c.from.title}"`}, and that is ${shelved(it) ? "here" : "in the library with no file yet"}${bareTitle(it.title) === bareTitle(c.title ?? it.title) ? "" : ` as "${it.title}"`} (${c.kind}, tmdb_id ${c.tmdb_id}).${c.from.notOf ? ` It's from ${c.year}, and they said ${c.from.notOf}.` : ""}`)
   return `${each.join(" ")} ${one ? "It" : "Each"} can be another name for it or an unrelated title: ask whether it's the one they mean. If ${one ? "it isn't" : "none is"}, media_request gets what they asked for.`
 }
 /** What is on the shelf under another name and has the words that found `request`, for when that one hasn't come. `told` is what couldn't be read. */

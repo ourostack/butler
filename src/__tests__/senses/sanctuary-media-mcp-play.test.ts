@@ -513,10 +513,10 @@ describe("media MCP: playing what is on the shelf", () => {
               const all = await inEach("Drachenkrieg 1980")
               expect(all.playing.playable).toBe(false)
               for (const answer of [all.search, all.status, all.playing]) {
-                expect(JSON.stringify(answer)).toContain("ask whether it's the one they mean")
+                expect([requested, JSON.stringify(answer)]).toEqual([requested, expect.stringContaining("ask whether it's the one they mean")])
                 expect(JSON.stringify(answer)).toContain("Le Vent")
               }
-              if (!requested) for (const answer of [all.search, all.status, all.playing]) expect(JSON.stringify(answer)).toContain("It's from 2015, and they said 1980.")
+              for (const answer of [all.search, all.status, all.playing]) expect(JSON.stringify(answer)).toContain("It's from 2015, and they said 1980.")
             }
           }
         })
@@ -3054,7 +3054,7 @@ describe("media MCP: playing what is on the shelf", () => {
   it("a title that Jellyseerr knows by another name is offered when nobody requested it", async () => {
     films = [film(7, "Glass Orchard", true)]
     alsoFound = [{ id: 3007, mediaType: "movie" }]
-    expect(await play({ title: "le verger de verre" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3007, match: "other_name" }] })
+    expect(await play({ title: "le verger de verre" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3007, match: "search" }], notes: [expect.stringContaining('gives "Glass Orchard" for "le verger de verre", and that is here (movie, tmdb_id 3007).')] })
   })
 
   it("a title none of them has is not on the shelf", async () => {

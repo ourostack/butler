@@ -445,15 +445,19 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
 
     it.each(FAILS)("still offers to request it when a later search %s", async (_how, fail) => {
       found = [{ id: 4100, mediaType: "movie", title: "Tin Orchard", releaseDate: "2001-01-01" }]
-      const search = (host: string, at: string) => host === "jellyseerr" && at === "/search"
-      for (const [more, failing] of [[{ tmdb_id: 4100, kind: "movie" }, search], [{}, (host: string, at: string) => search(host, at) && searches() > 1]] as const) {
-        asked = []
-        fail(failing)
-        const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", ...more }))
-        expect(searches()).toBeGreaterThan("tmdb_id" in more ? 0 : 1)
-        expect(answer).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
-        expect(text).not.toContain("requests_unavailable")
-      }
+      asked = []
+      fail((host, at) => host === "jellyseerr" && at === "/search")
+      const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", tmdb_id: 4100, kind: "movie" }))
+      expect(searches()).toBeGreaterThan(0)
+      expect(answer).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
+      expect(text).not.toContain("requests_unavailable")
+    })
+
+    it("searches once for a title given without its number", async () => {
+      found = [{ id: 4100, mediaType: "movie", title: "Tin Orchard", releaseDate: "2001-01-01" }]
+      asked = []
+      expect((await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard" }))).answer).toMatchObject({ playable: false, next: "media_request" })
+      expect(searches()).toBe(1)
     })
 
     it.each(FAILS)("says it isn't known when what would settle it %s", async (_how, fail) => {
