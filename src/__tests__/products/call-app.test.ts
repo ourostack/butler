@@ -471,8 +471,17 @@ describe("calling a connected app", () => {
       for (const none of ["cat=films", "uri=&cat=films", "url=https://a.example/r&cat=films"]) expect((await sab(`mode=set_config&section=rss&keyword=New&create=1&${none}`)).text).toMatch(/^Nothing was changed\. A new feed needs its address: &uri=<address>\.$/u)
       expect((await sab("mode=set_config&section=rss&keyword=New&create=1&filter_action=add&filter_text=https://a.example/r&cat=films")).text).toContain("filter_text is only the words a title must have")
       expect((await sab("mode=set_config&section=rss&keyword=[]&create=1&enable=1")).text).toContain("only brackets")
-      expect((await sab("mode=set_config&section=rss&keyword=Nope&enable=1")).text).toContain("with the filter's own cat and priority beside them. Each filter is")
+      expect((await sab("mode=set_config&section=rss&keyword=Nope&enable=1")).text).toContain("keyword=<name>&cat=<category>. Each filter is")
       expect(config.rss).toEqual(before)
+    })
+
+    it("tells where the whole feed's category goes whenever it tells how to make a feed with its filter", async () => {
+      for (const wrong of ["section=servers&keyword=Docs&url=https://a.example/r", "section=rss&keyword=NAME%3DDocs&create=1", "section=rss&keyword=Docs&enable=1"]) {
+        expect((await sab(`mode=set_config&${wrong}`)).text).toMatch(/&filter_action=add&filter_text=<words>.*for the whole feed goes in a call without filter_action: keyword=<name>&cat=<category>/u)
+      }
+      await sab("mode=set_config&section=rss&keyword=Docs&create=1&uri=https://a.example/r&filter_action=add&filter_text=A Show")
+      await sab("mode=set_config&section=rss&keyword=Docs&cat=films")
+      expect((config.rss as Record<string, unknown>[]).find((feed) => feed.name === "Docs")).toMatchObject({ cat: "films", filter0: ["", "", "", "A", "A Show", "-100", "1"] })
     })
 
     it("says when a feed that was just made has what was then given to its filter", async () => {

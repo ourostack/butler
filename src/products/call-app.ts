@@ -146,7 +146,7 @@ function asMeant(asked: URLSearchParams, fields: string[], found: Entry | undefi
   return undefined
 }
 
-const ONE_CALL = "To make a feed with its filter, send keyword=<name>&create=1&uri=<address>&filter_action=add&filter_text=<words>, with the filter's own cat and priority beside them."
+const ONE_CALL = "To make a feed with its filter, send keyword=<name>&create=1&uri=<address>&filter_action=add&filter_text=<words>, and beside them the cat and priority they want for that filter. A cat or priority they want for the whole feed goes in a call without filter_action: keyword=<name>&cat=<category>."
 const ONE_FILTER = "Switch a filter off or on with mode=set_config&filter_action=update&index=<its number>&enabled=0 or 1, and change it with the fields to change in place of enabled. Only if they asked to remove it, use mode=set_config&filter_action=delete&index=<its number>."
 
 async function sabnzbd(send: Send, base: string, key: string, path: string, body: string): Promise<Answer> {
