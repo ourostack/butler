@@ -709,6 +709,66 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       }
     }, 240_000)
 
+    it.each(["movie", "tv"])("a refused number says nothing about a request, whatever became of the old request (%s)", async (mediaType) => {
+      shows = []; const plain = globalThis.fetch, kind = mediaType === "tv" ? "series" : "movie", other = mediaType === "tv" ? "movie" : "tv"
+      const five = { id: 5, mediaType, title: "Harbour Lights", year: 2019, asked: true }, six = { id: 6, mediaType, title: "Harbour Lights", year: 2001, asked: true }
+      const cases: Array<[string, any[], object[]]> = [
+        ["Harbour Lights", [five, six], [{}, { kind }, { year: 2019 }, { kind, year: 2019 }]], ["Harbour Lights", [five, { ...six, mediaType: other }], [{}]],
+        ["Harbour", [five, six], [{}, { kind }]], ["Harbour", [six], [{}, { kind }]],
+        ["The Harbour", [{ ...six, title: "The Harbour" }], [{}, { kind }]], ["Harbour", [{ ...six, title: "The Harbour" }], [{}, { kind }]],
+        ["Harbour Lights", [{ ...five, asked: false }], [{}, { kind }]],
+      ]
+      const full = (at: string) => (breaks = (host, path) => host === "jellyseerr" && path === at)
+      for (const [n, [title, titles, ways]] of cases.entries()) for (const by of ways) {
+        full(`/${mediaType}/5`)
+        const answers = []
+        for (const request_id of OLD_IDS) {
+          unreadable(() => jellyseerr(titles), plain)
+          const said = await play({ title, tmdb_id: 5, request_id, ...by })
+          if (n < 6) expect(JSON.stringify(said), JSON.stringify([title, by, request_id])).not.toMatch(/nobody has requested|media_request (?:gets|asks)/iu)
+          answers.push([said.reason, said.next, said.candidates])
+        }
+        const what = JSON.stringify([n, title, by, answers])
+        expect(answers[1], what).toEqual(answers[0]); expect(answers[2], what).toEqual(answers[0])
+        if (n < 4) expect(answers[0]![1], what).toBe(null)
+        if (n === 4 || n === 5) expect(answers[0]!.slice(0, 1), what).toEqual(["which_title"])
+        if (n === 6) expect(answers[0]![1], what).toBe("media_request")
+      }
+    }, 240_000)
+
+    it("an episode's words are about the show of a number that is a film's too", async () => {
+      shows = []; const plain = globalThis.fetch
+      for (const asked of [true, false]) for (const what of ["nothing", "the searches", "their show"]) for (const request_id of OLD_IDS) for (const title of ["Harbour Lights S01E02", "Harbour Lights season 1", "play Harbour Lights S01E02"]) {
+        const ask = async (by: object) => {
+          hangs = (host, at) => host === "jellyseerr" && at === (what === "the searches" ? "/search" : what === "their show" ? "/tv/6" : "-")
+          unreadable(() => jellyseerr([{ id: 5, mediaType: "movie", title: "Harbour Lights" }, { id: 5, mediaType: "tv", title: "Fog" }, { id: 6, mediaType: "tv", title: "Harbour Lights", asked }]), plain)
+          return play({ title, tmdb_id: 5, request_id, ...by })
+        }
+        const shown = await ask({ kind: "series" }), said = await ask({}), text = JSON.stringify([title, asked, what, request_id, said, shown])
+        expect([said.reason, said.next, said.candidates], text).toEqual([shown.reason, shown.next, shown.candidates])
+        if (asked && what === "nothing") expect(said, text).toMatchObject({ reason: "which_title", candidates: [{ kind: "series", tmdb_id: 6 }] })
+        if (asked && what !== "nothing") expect(said.next, text).toBe(null)
+        if (asked) expect(JSON.stringify(said), text).not.toMatch(/nobody has requested/iu)
+      }
+      hangs = () => false
+      // The number's own show, and a film whose own name reads like a season, are still what the number says.
+      for (const [title, titles] of [["Fog S01E02", [["movie", "Harbour Lights"], ["tv", "Fog"]]], ["Open Season 2", [["movie", "Open Season 2"], ["tv", "Fog"]]]] as const) {
+        vi.stubGlobal("fetch", plain); jellyseerr(titles.map(([mediaType, name]) => ({ id: 5, mediaType, title: name })))
+        const said = await play({ title, tmdb_id: 5 })
+        expect(said.next, JSON.stringify([title, said])).toBe("media_request")
+      }
+    }, 240_000)
+
+    it.each(["movie", "tv"])("a number whose title differs only by its article doesn't speak for a title of exactly that name (%s)", async (mediaType) => {
+      shows = []; const plain = globalThis.fetch, kind = mediaType === "tv" ? "series" : "movie"
+      for (const [own, theirs] of [["Wren", "The Wren"], ["The Wren", "Wren"]] as const) for (const there of [true, false]) for (const request_id of OLD_IDS) for (const by of [{}, { kind }]) for (const title of [theirs, `play ${theirs}`, ...(mediaType === "tv" ? [`${theirs} S01E02`] : [])]) {
+        unreadable(() => jellyseerr([{ id: 5, mediaType, title: own }, ...(there ? [{ id: 6, mediaType, title: theirs, asked: true }] : [])]), plain)
+        const said = await play({ title, tmdb_id: 5, request_id, ...by }), text = JSON.stringify([title, there, request_id, by, said])
+        if (there) expect(said, text).toMatchObject({ reason: "which_title", candidates: [{ tmdb_id: 6 }] })
+        else expect(said.next, text).toBe("media_request")
+      }
+    }, 240_000)
+
     it.each(["Copper Lane", "The Copper Lane", "The Copper Lane 2019"])("silence after every question about %s was answered changes nothing", async (title) => {
       shows = []; jellyseerr([])
       for (const kind of [undefined, "movie", "series"]) {
