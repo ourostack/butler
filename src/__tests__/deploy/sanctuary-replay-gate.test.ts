@@ -1495,8 +1495,12 @@ describe("runSuite orchestration", () => {
       expect(run.text).toContain("- no tv past 9")
     })
 
-    it("stops when a positional household edit could have replaced the opaque helper's hidden last line", async () => {
-      const run = await from([{ text: reworded, calls: [shell("node bin/edit.mjs")], real: rewords }])
+    it.each([
+      `sed -i '$d' ${T}; echo "- no tv past 9" >> ${T}`,
+      `sed '$d' ${T} > /tmp/notes; echo "- no tv past 9" >> /tmp/notes; mv /tmp/notes ${T}`,
+      `cat ${T} | sed '$d' > /tmp/notes; echo "- no tv past 9" >> /tmp/notes; mv /tmp/notes ${T}`,
+    ])("stops when a positional household edit could have replaced the opaque helper's hidden last line: %s", async (command) => {
+      const run = await from([{ text: reworded, calls: [shell("node bin/edit.mjs")], real: [shell(command)] }])
       expect(run.read).toHaveLength(1)
       expect(run.result).toMatchObject(didNotRun("books-up"))
       expect(run.text).toBe(reworded)

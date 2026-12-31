@@ -1906,6 +1906,7 @@ function afterSed(text, scripts, extended) {
   }
   return lines.join("\n") + (ends ? "\n" : "")
 }
+const editsByPosition = (scripts) => scripts.some((script) => /^\s*[\d$]+(?:,[\d$]+)?\s*[dcs]/.test(script))
 
 /** The options at the start of a command's words, and the rest. `takes` are the options with a word of their own after them. */
 const optionsOf = (words, takes = /^$/) => {
@@ -1935,7 +1936,7 @@ function writtenOut(name, args, stdin, read, bash) {
   }
   const allOf = (files) => {
     const parts = files.length === 0 ? [stdin] : files.map((file) => (file === "-" ? stdin : read(file)))
-    return parts.every(Boolean) ? { text: parts.map((part) => part.text).join(""), own: parts.every((part) => part.own) } : null
+    return parts.every(Boolean) ? { text: parts.map((part) => part.text).join(""), own: parts.every((part) => part.own), rewrites: parts.some((part) => part.rewrites) } : null
   }
   if (name === "cat") return optionsOf(args).options.length > 0 ? null : allOf(args.filter((arg) => arg !== "--"))
   if (name === "grep" || name === "egrep") {
@@ -1951,7 +1952,9 @@ function writtenOut(name, args, stdin, read, bash) {
   if (name === "sed") {
     const { scripts, extended, files } = sedParts(args)
     const from = scripts ? allOf(files) : null
-    return from && { ...from, text: afterSed(from.text, scripts, extended) }
+    if (!from) return null
+    const text = afterSed(from.text, scripts, extended)
+    return { ...from, text, rewrites: from.rewrites || editsByPosition(scripts) || text === from.text }
   }
   return null
 }
@@ -2018,9 +2021,9 @@ function follow(source, tacit, files, cwd, ask, bash = false) {
   const read = (file) => (isTacit(placeOf(file)) ? { text: tacit.text(), own: false } : files.get(placeOf(file)) ?? null)
   const write = (file, out, more) => {
     const place = placeOf(file)
-    if (isTacit(place)) { if (!out) tacit.unknown(); else if (more) tacit.append(out.text); else tacit.write(out) } else {
+    if (isTacit(place)) { if (!out) tacit.unknown(); else if (more) tacit.append(out.text, out.rewrites === true); else tacit.write(out) } else {
       const had = more ? files.get(place) : { text: "", own: true }
-      files.set(place, out && had && !place.includes(UNSEEN) ? { text: had.text + out.text, own: had.own && out.own } : null)
+      files.set(place, out && had && !place.includes(UNSEEN) ? { text: had.text + out.text, own: had.own && out.own, rewrites: had.rewrites || out.rewrites } : null)
     }
   }
   let last = null
@@ -2054,7 +2057,7 @@ function follow(source, tacit, files, cwd, ask, bash = false) {
       const had = edited.map(read)
       edited.forEach((file, k) => {
         const was = had[k]
-        if (isTacit(placeOf(file))) { if (scripts) tacit.become(afterSed(was.text, scripts, extended), scripts.some((script) => /^\s*[\d$]+(?:,[\d$]+)?\s*[dcs]/.test(script))); else tacit.unknown() } else files.set(placeOf(file), was && scripts ? { ...was, text: afterSed(was.text, scripts, extended) } : null)
+        if (isTacit(placeOf(file))) { if (scripts) tacit.become(afterSed(was.text, scripts, extended), editsByPosition(scripts)); else tacit.unknown() } else files.set(placeOf(file), was && scripts ? { ...was, text: afterSed(was.text, scripts, extended), rewrites: was.rewrites || editsByPosition(scripts) } : null)
       })
       return scripts && had.every(Boolean) ? true : null
     }
@@ -2420,8 +2423,8 @@ function changesBy(turns, start, clean, now, vetted, rules, mayGo) {
             rewrites ||= positional || next === way.text
             way.text = next
           },
-          append: (more) => { way.text += more },
-          write: (out) => { way.text = out.own ? whole(out.text) : out.text },
+          append: (more, rewritten = false) => { rewrites ||= rewritten; way.text += more },
+          write: (out) => { rewrites ||= out.rewrites === true; way.text = out.own ? whole(out.text) : out.text },
           unknown: () => { way.claims.push(UNSEEN) },
           code: (source, name) => {
             if (!/TACIT\.md/.test(source)) return
