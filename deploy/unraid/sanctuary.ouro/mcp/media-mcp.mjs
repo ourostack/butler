@@ -317,7 +317,9 @@ const bookshelf = (path, opts = {}) => req(BOOKSHELF.url, `/api/v1${path}`, { ke
 
 // ------------------------------------------------------------------ mapping
 
-const REQUEST_STATUS = { 1: "pending_approval", 2: "approved", 3: "declined", 4: "failed" }
+// Completed means Jellyseerr is done with the request. The files can be gone since, so only the shelf says what is here.
+const REQUEST_STATUS = { 1: "pending_approval", 2: "approved", 3: "declined", 4: "failed", 5: "completed" }
+const requestStatusOf = (request, unsaid) => REQUEST_STATUS[request.status] ?? (request.status == null ? unsaid : `unknown_status_${request.status}`)
 
 const TMDB_GENRES = {
   28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy", 80: "Crime", 99: "Documentary",
@@ -343,7 +345,7 @@ const serviceIds = (kind, m) => ({ tvdb_id: m?.tvdbId ?? null, sonarr_id: kind =
 function requestStateOf(info) {
   if (!Array.isArray(info.requests)) return info.status ? "unknown_check_media_request_status" : "never_requested"
   if (info.requests.length === 0) return "never_requested"
-  return REQUEST_STATUS[info.requests[info.requests.length - 1].status] ?? "requested"
+  return requestStatusOf(info.requests[info.requests.length - 1], "requested")
 }
 
 export function shelfItem(item, library, unread = library?.unread) {
@@ -2084,7 +2086,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   const shelf = { shelf_state: look.on_shelf === null ? "unknown_library_unreadable" : !look.on_shelf ? "not_on_shelf" : look.can_search === undefined ? "on_shelf_total_unknown" : look.can_search ? "partly_available" : "available",
     season_asked: look.on_shelf !== false ? look.say : !show ? `None of season ${season} of ${title} is on the shelf.` : !now.listed ? `Sonarr lists no episodes for season ${season} of ${title}.` : look.say }
   const answer = (approval_state, note, request = null, isNew = false) => ({ resolved: true, ...about, request_id: request && `jellyseerr:${request.id}`, approval_state,
-    duplicate_of: request && !isNew ? `jellyseerr:${request.id}` : null, jellyseerr_status: request && (REQUEST_STATUS[request.status] ?? "unknown"), ...shelf, submitted_at: request?.createdAt ?? null,
+    duplicate_of: request && !isNew ? `jellyseerr:${request.id}` : null, jellyseerr_status: request && requestStatusOf(request, "unknown"), ...shelf, submitted_at: request?.createdAt ?? null,
     ...serviceIds("series", { tvdbId: show?.tvdbId ?? media?.tvdbId, externalServiceId: show?.id ?? media?.externalServiceId }), seasons_requested: isNew ? [season] : (request?.seasons ?? []).map((s) => s.seasonNumber), note })
   const nothing = (why) => ({ resolved: false, reason: "nothing_to_request", ...about, ...shelf, seasons_asked: [season], human_action_required: true, human_action_reason: `Nothing was requested. ${why}` })
 
@@ -2198,7 +2200,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
       return show ? `${counts}, and the indexer hunt for the other ${wanted} ${runs}` : `The indexer hunt ${runs}`
     })()
   // A season Sonarr doesn't list can't be on there yet.
-  return { ...(created.status === 2 && (!show || inSonarr) ? { sending: true } : {}), ...answer(REQUEST_STATUS[created.status] ?? "submitted", `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
+  return { ...(created.status === 2 && (!show || inSonarr) ? { sending: true } : {}), ...answer(requestStatusOf(created, "submitted"), `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
 }
 
 // "Seasons 2 and 3" and "season 1-3": season_number takes one, and the whole show is more than they asked for.
@@ -2309,7 +2311,7 @@ export async function mediaRequest(asked) {
       request_id: existing.id && `jellyseerr:${existing.id}`,
       approval_state: existing.hasRequest ? "already_requested" : "already_available",
       duplicate_of: existing.id && `jellyseerr:${existing.id}`,
-      jellyseerr_status: REQUEST_STATUS[existing.status] ?? "unknown",
+      jellyseerr_status: requestStatusOf(existing, "unknown"),
       shelf_state: shelf,
       submitted_at: existing.createdAt,
       ...serviceIds(kind, existing.media),
@@ -2329,9 +2331,9 @@ export async function mediaRequest(asked) {
   return {
     resolved: true, title: resolvedTitle, year: resolvedYear, kind, tmdb_id: tmdbId,
     request_id: `jellyseerr:${created.id}`,
-    approval_state: REQUEST_STATUS[created.status] ?? "submitted",
+    approval_state: requestStatusOf(created, "submitted"),
     duplicate_of: null,
-    jellyseerr_status: REQUEST_STATUS[created.status] ?? "submitted",
+    jellyseerr_status: requestStatusOf(created, "submitted"),
     shelf_state: await shelfOfTitle(kind, { tmdbId, ...created.media }),
     submitted_at: created.createdAt,
     ...serviceIds(kind, created.media),
@@ -3319,7 +3321,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       kind,
       tmdb_id: media.tmdbId ?? null,
       tvdb_id: media.tvdbId ?? null,
-      jellyseerr_status: request.id ? REQUEST_STATUS[request.status] ?? "unknown" : request.unknown ? "unknown" : "never_requested",
+      jellyseerr_status: request.id ? requestStatusOf(request, "unknown") : request.unknown ? "unknown" : "never_requested",
       shelf_state: svcId ? "unknown_library_unreadable" : "not_on_shelf",
       submitted_at: request.createdAt,
       sonarr_id: kind === "series" ? svcId : null,
@@ -4855,16 +4857,16 @@ export const FAKE_RELEASE_FILE = /\.(exe|scr|bat|msi|cmd|com|vbs|ps1|lnk|zip)$/i
 const EXECUTABLE_WARNING = /executable file/iu
 
 /** Why a queue row is a fake release, or null when it is not one. */
-export function fakeReleaseReason(r) {
+export function fakeReleaseReason(r, { keepArchives = false } = {}) {
   for (const name of [r.title, r.outputPath]) {
     const m = typeof name === "string" ? name.trim().match(FAKE_RELEASE_FILE) : null
-    if (m) return `its name ends in .${m[1].toLowerCase()}, a program or archive, not a video`
+    if (m && !(keepArchives && m[1].toLowerCase() === "zip")) return `its name ends in .${m[1].toLowerCase()}, a program or archive, not a video`
   }
   for (const s of r.statusMessages ?? []) {
     for (const line of [s?.title, ...(s?.messages ?? [])]) {
       if (typeof line !== "string") continue
       const m = line.trim().match(FAKE_RELEASE_FILE)
-      if (m) return `it holds ${line.trim()}, a program or archive, not a video`
+      if (m && !(keepArchives && m[1].toLowerCase() === "zip")) return `it holds ${line.trim()}, a program or archive, not a video`
       if (EXECUTABLE_WARNING.test(line)) return `${serviceName(r)} flagged it: ${line.trim()}`
     }
   }
@@ -4886,7 +4888,7 @@ const FOLDERS_MAX = 20
  * episode still packed in .rar files. Null when that can't be told: Sonarr answers for a folder it can't open as if it were empty,
  * so an empty one counts as unread, and each listed video has to be seen there.
  */
-async function holdsMore(outputPath, videos) {
+async function holdsMore(outputPath, videos, kind = "series") {
   if (!outputPath) return null
   const unseen = new Set(videos.map((v) => v.path))
   if (unseen.size === 1 && unseen.has(outputPath)) return false
@@ -4894,14 +4896,15 @@ async function holdsMore(outputPath, videos) {
   const folders = [outputPath]
   for (let i = 0; i < folders.length; i += 1) {
     if (i === FOLDERS_MAX) return null
-    const inside = await sonarr("/filesystem", { query: { path: `${folders[i].replace(/\/+$/u, "")}/`, includeFiles: true } })
+    const inside = await arrFor(kind)("/filesystem", { query: { path: `${folders[i].replace(/\/+$/u, "")}/`, includeFiles: true } })
     const directories = inside?.directories ?? [], files = inside?.files ?? []
     if (!directories.length && !files.length) unread = true
     folders.push(...directories.map((d) => d.path))
     for (const file of files) {
       const name = file.name ?? file.path
-      if (unseen.delete(file.path) || FAKE_RELEASE_FILE.test(name)) continue
+      if (unseen.delete(file.path) || (kind === "series" && FAKE_RELEASE_FILE.test(name))) continue
       if (BESIDE_A_SAMPLE.test(name)) bytes += Number(file.size)
+      else if (kind === "movie") return true
       else others += Number(file.size)
     }
   }
@@ -4926,6 +4929,21 @@ async function whenAired(rows) {
   return { state: "unknown", why: own.length && own.every(Boolean) ? "Sonarr has no air date for it, so whether it has aired yet isn't known" : "Sonarr hasn't matched it to an episode, so whether it has aired yet isn't known", ...shelf }
 }
 
+async function whenReleased(rows) {
+  if (!rows.length || rows.some((r) => !r.movieId)) return "unknown"
+  try {
+    const movies = await Promise.all([...new Set(rows.map((r) => r.movieId))].map((id) => radarr(`/movie/${id}`)))
+    const today = Date.parse(new Date().toISOString().slice(0, 10))
+    const dates = movies.flatMap((m) => [m?.inCinemas, m?.digitalRelease, m?.physicalRelease]).map((date) => {
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T.*)?$/u.test(date)) return NaN
+      const day = Date.parse(date.slice(0, 10))
+      return Number.isFinite(day) && Number.isFinite(Date.parse(date)) && new Date(day).toISOString().slice(0, 10) === date.slice(0, 10) ? day : NaN
+    })
+    if (dates.some((day) => day <= today)) return "released"
+    return dates.every((day) => day > today) ? "early" : "unknown"
+  } catch { return "unknown" }
+}
+
 const shelfParts = ({ here, wanted }) => ({ ...(here.length ? { can_be_watched_now: here } : {}), ...(wanted.length ? { still_wanted: wanted } : {}) })
 const shelfWords = ({ can_be_watched_now: here = [], still_wanted: wanted = [] }) => [
   here.length ? `${listed(here)} ${here.length > 1 ? "are" : "is"} already on the shelf and can be watched now.` : "", wanted.length ? `${listed(wanted)} ${wanted.length > 1 ? "stay" : "stays"} wanted.` : ""].filter(Boolean).join(" ")
@@ -4935,9 +4953,22 @@ const shelfWords = ({ can_be_watched_now: here = [], still_wanted: wanted = [] }
  * what couldn't be checked, and null means it is neither. `rows` are all of its queue rows. Real episodes do come out early, so it
  * is a fake only when every video in it is a sample and nothing else in it could be the episode. house-sweep.ts applies the same rule.
  */
-async function unairedSample(rows, files) {
+async function unairedSample(rows, files, kind = "series") {
   const { seriesId, downloadId, outputPath } = rows[0] ?? {}
   if (!rows.every((r) => (r.sizeleft ?? 0) === 0) || !(files ? refusedAsSample(files) : rows.some(saysSample))) return null
+  if (kind === "movie") {
+    const released = await whenReleased(rows)
+    if (released === "released") return null
+    if (released === "unknown") return { unsure: "whether the film is out in cinemas, digitally or on disc isn't known" }
+    try {
+      const inside = downloadId ? await radarr("/manualimport", { query: { downloadId, filterExistingFiles: false } }) : []
+      if (!Array.isArray(inside)) return { unsure: "what is in the download couldn't be read" }
+      if (inside.length && !refusedAsSample(inside)) return null
+      const more = inside.length ? await holdsMore(outputPath, inside, kind) : null
+      return more === false ? { fake: "Radarr finds only a sample in it, and the film isn't released yet" }
+        : { unsure: "the film isn't released yet, but the download may hold the film packed or couldn't be read" }
+    } catch { return { unsure: "what is in the download couldn't be read" } }
+  }
   const aired = await whenAired(rows)
   if (aired.state === "aired") return null
   if (aired.state === "unknown") return { unsure: aired.why }
@@ -4955,10 +4986,11 @@ async function unairedSample(rows, files) {
 
 /**
  * Clears and blocklists the fake releases among rows and returns what it cleared. The app then looks for a real copy, except of an
- * episode that isn't known to have aired: there is none yet, so a search would only find another fake.
+ * episode that isn't known to have aired or a film not yet released: a search would only find another fake.
  */
 export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
-  const fakes = rows.map((r) => ({ r, reason: fakeReleaseReason(r) })).filter((f) => f.reason)
+  const sampleDownloads = new Set(kind === "movie" ? rows.filter(saysSample).map((r) => r.downloadId ?? `row-${r.id}`) : [])
+  const fakes = rows.map((r) => ({ r, reason: fakeReleaseReason(r, { keepArchives: sampleDownloads.has(r.downloadId ?? `row-${r.id}`) }) })).filter((f) => f.reason)
   if (kind === "series") {
     for (const own of Map.groupBy(rows, (r) => r.downloadId ?? `row-${r.id}`).values()) {
       const named = fakes.filter((f) => own.includes(f.r))
@@ -4971,6 +5003,16 @@ export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
       }
       const { fake, ...shelf } = (unread ? null : await unairedSample(own)) ?? {}
       if (fake) fakes.push({ r: own[0], reason: fake, noSearch: { not_aired: true, ...shelf } })
+    }
+  }
+  if (kind === "movie" && !unread) {
+    for (const own of Map.groupBy(rows, (r) => r.downloadId ?? `row-${r.id}`).values()) {
+      const { fake } = (await unairedSample(own, undefined, kind)) ?? {}
+      if (fake) {
+        const named = fakes.filter((f) => own.includes(f.r))
+        if (named.length) for (const f of named) f.noSearch = { not_released: true }
+        else fakes.push({ r: own[0], reason: fake, noSearch: { not_released: true } })
+      }
     }
   }
   if (!fakes.length) return { kept: rows, cleared: [], failed: [] }
@@ -5099,19 +5141,20 @@ function finishedSummary(finished) {
 // The finished downloads Sonarr or Radarr won't import, one for each download, with the copy on the shelf beside each.
 async function blockedImports(kind, rows, nowMs) {
   const blocked = finishedByDownload(await finishedDownloads(kind, rows)).filter(({ entry }) => entry.import_blocked)
-  const samples = await Promise.all(blocked.map((b) => (kind === "series" ? unairedSample(b.rows) : null)))
+  const samples = await Promise.all(blocked.map((b) => unairedSample(b.rows, undefined, kind)))
   return blocked.map(({ row: r, entry }, i) => (
     { queue_id: r.id ?? null, download_id: r.downloadId ?? null, title: r.title ?? null, added_at: r.added ?? null,
       hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...entry, ...(samples[i]?.unsure ? { may_be_fake: samples[i].unsure } : samples[i] ?? {}) }))
 }
 
 function clearedNote(cleared) {
-  const quiet = cleared.filter((f) => f.not_aired || f.air_date_unknown)
+  const quiet = cleared.filter((f) => f.not_aired || f.air_date_unknown || f.not_released)
   return "These were fake releases. Each is removed from the download client and blocklisted"
-    + (quiet.length < cleared.length ? `, and Sonarr/Radarr will look for a real copy${quiet.length ? " of any without not_aired or air_date_unknown" : ""}.` : ".")
+    + (quiet.length < cleared.length ? `, and Sonarr/Radarr will look for a real copy${quiet.length ? ` of any without not_aired or air_date_unknown${quiet.some((f) => f.not_released) ? " or not_released" : ""}` : ""}.` : ".")
     + (quiet.some((f) => f.not_aired) ? " One with not_aired is of an episode still to air: no search was started, and none is needed." : "")
     + (quiet.some((f) => f.air_date_unknown) ? " For one with air_date_unknown, whether it has aired isn't known, so no search was started; don't promise one." : "")
-    + (quiet.length ? " can_be_watched_now names the episodes with a copy already there, and still_wanted the ones that stay wanted." : "")
+    + (quiet.some((f) => f.not_released) ? " One with not_released is a film still to come out: no search was started." : "")
+    + (quiet.some((f) => f.not_aired || f.air_date_unknown) ? " can_be_watched_now names the episodes with a copy already there, and still_wanted the ones that stay wanted." : "")
     + " Tell the person in one line which title and why; no decision is needed."
 }
 
@@ -8813,7 +8856,7 @@ const TOOL_LIST = [
     name: "media_request_status",
     _meta: { [TIMEOUT_META_KEY]: 120_000 }, // a slow app gets its time; a silent one is given up on well inside 30 s
     annotations: { readOnlyHint: true },
-    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it. A null request.id can also mean Jellyseerr could not be asked: check jellyseerr_status and notes before saying it was never requested. One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. When the title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check. also_called is another name of that same title: say both.",
+    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it. A null request.id can also mean Jellyseerr could not be asked: check jellyseerr_status and notes before saying it was never requested. jellyseerr_status completed only means Jellyseerr is done with the request: file and shelf_state say whether it is here now. unknown_status_N is a state these tools don't know, with Jellyseerr's own number. One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. When the title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check. also_called is another name of that same title: say both.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string", description: "e.g. jellyseerr:42" },
       tmdb_id: { type: "number" },
