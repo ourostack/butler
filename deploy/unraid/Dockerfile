@@ -1,5 +1,5 @@
 # Speech-to-text for voice notes from every sense: whisper.cpp built for any x86-64/arm64 CPU, at a pinned, verified commit.
-FROM node:22-bookworm-slim AS whisper
+FROM node:22-trixie-slim AS whisper
 ARG WHISPER_CPP_VERSION=v1.8.7
 ARG WHISPER_CPP_COMMIT=48f628a84833905ee4a0658ee6d4a5c915ce1997
 RUN apt-get update \
@@ -11,7 +11,7 @@ RUN apt-get update \
   && install -m 0755 /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
 
 # His packages, installed here so the compiler and what is deleted below never reach the image.
-FROM node:22-bookworm-slim AS packages
+FROM node:22-trixie-slim AS packages
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 make g++
 WORKDIR /opt/ouro
 # His package is the root one and the harness is its dependency. npm nests the harness's own dependencies under it, because
@@ -33,7 +33,7 @@ RUN find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.m
   && rm -rf "$HARNESS/vendor/desk" "$HARNESS/deploy"
 
 # The Ouroboros v2 engine and the two senses he uses, from the release package.json names, checked against its published checksums.
-FROM node:22-bookworm-slim AS engine
+FROM node:22-trixie-slim AS engine
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
 WORKDIR /engine
@@ -46,7 +46,7 @@ RUN tag="$(node -p 'require("./package.json").ouroEngine')" \
   && tar -xzf "$archive" --strip-components=1 \
   && install -D -m 0755 -t /engine/bin ouro-v2 sense-telegram sense-a2a
 
-FROM node:22-bookworm-slim
+FROM node:22-trixie-slim
 
 LABEL org.opencontainers.image.source="https://github.com/ourostack/butler"
 LABEL bot.ouro.sanctuary.mount-contract="canonical-gateway"
