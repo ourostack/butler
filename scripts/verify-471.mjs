@@ -13,7 +13,7 @@ let cleared = false
 const film = { id: 11, tmdbId: 1001, title: "Glass Orchard", year: 2025, hasFile: false, monitored: true, alternateTitles: [] }
 const show = { id: 22, tmdbId: 1001, tvdbId: 2001, title: "Paper Lantern", year: 2025, monitored: true, seasons: [], statistics: { episodeFileCount: 0 }, alternateTitles: [] }
 const request = (id, type, status = 2) => ({
-  id, status, type, media: { id: id + 100, tmdbId: 1001, tvdbId: type === "tv" ? 2001 : undefined, mediaType: type, status: 2 },
+  id, status, type, media: { id: id + 100, tmdbId: id === 44 ? 1002 : 1001, tvdbId: type === "tv" ? 2001 : undefined, mediaType: type, status: 2 },
   requestedBy: { displayName: "Test owner" }, seasons: [],
 })
 const server = createServer(async (req, res) => {
@@ -30,6 +30,7 @@ const server = createServer(async (req, res) => {
   let data = []
   const completed = scenario.startsWith("completed")
   const unknown = scenario.startsWith("unknown")
+  const fresh = scenario.includes("submit")
   const shelf = scenario.endsWith("-shelf")
   if (app === "jellyseerr") {
     if (scenario === "unavailable") { status = 503; data = { error: "test outage" } }
@@ -38,11 +39,11 @@ const server = createServer(async (req, res) => {
       if (id === 999) { status = 404; data = {} }
       else data = request(id, id === 42 ? "tv" : "movie", completed ? 5 : unknown ? 77 : 2)
     } else if (route === "/api/v1/request") {
-      data = method === "POST" ? request(43, "movie", completed ? 5 : unknown ? 77 : 2) : { results: scenario === "empty" ? [] : scenario === "similar-failure" ? [request(44, "tv")] : [request(41, "movie", completed ? 5 : unknown ? 77 : 2), ...(scenario === "shared" ? [request(42, "tv")] : [])], pageInfo: { pages: 1, results: 1 } }
+      data = method === "POST" ? request(43, "movie", completed ? 5 : unknown ? 77 : 2) : { results: scenario === "empty" || fresh ? [] : scenario === "similar-failure" ? [request(44, "tv")] : [request(41, "movie", completed ? 5 : unknown ? 77 : 2), ...(scenario === "shared" ? [request(42, "tv")] : [])], pageInfo: { pages: 1, results: 1 } }
     } else if (route === "/api/v1/search") {
       data = { results: scenario === "similar-failure" ? [{ id: 1001, mediaType: "tv", name: show.title }, { id: 1002, mediaType: "tv", name: "Paper Lantern Tales", mediaInfo: { requests: [{ ...request(44, "tv"), media: { tmdbId: 1002, mediaType: "tv", status: 2 } }] } }] : [{ id: 1001, mediaType: "movie", title: film.title }], totalPages: 1 }
     } else if (route === "/api/v1/movie/1001") {
-      data = { id: 1001, title: film.title, releaseDate: "2025-01-01", mediaInfo: { status: 2, requests: [request(41, "movie", completed ? 5 : unknown ? 77 : 2)] } }
+      data = { id: 1001, title: film.title, releaseDate: "2025-01-01", mediaInfo: { status: fresh ? 1 : 2, requests: fresh ? [] : [request(41, "movie", completed ? 5 : unknown ? 77 : 2)] } }
     } else if (route === "/api/v1/tv/1001" && ["shared", "similar-failure"].includes(scenario)) {
       data = { id: 1001, name: show.title, externalIds: { tvdbId: 2001 }, mediaInfo: { status: 2, requests: scenario === "shared" ? [request(42, "tv")] : [] } }
     } else if (route.startsWith("/api/v1/tv/")) { status = 500; data = { error: "wrong or unrelated kind" } }
@@ -63,7 +64,7 @@ const server = createServer(async (req, res) => {
       data = route === "/api/v3/episode" ? [episode] : episode
     }
     else if (route === "/api/v3/manualimport") data = [
-      { id: 71, path: "/test-download/readme/readme.mkv", relativePath: "readme/readme.mkv", size: 293000000, series: show, episodes: [{ id: 51 }], rejections: [{ reason: "Sample" }] },
+      { id: 71, path: "/test-download/readme/readme.mkv", relativePath: "readme/readme.mkv", size: 293000000, series: show, episodes: [{ id: 51 }], rejections: scenario === "sample-real-early" ? [] : [{ reason: "Sample" }] },
       ...(scenario === "sample-full-length" ? [{ id: 72, path: "/test-download/episode.mkv", relativePath: "episode.mkv", size: 900000000, series: show, episodes: [{ id: 51 }], rejections: [{ reason: "Unable to import" }] }] : []),
     ]
     else if (route === "/api/v3/system/status") data = { version: "4.0.16" }
@@ -122,10 +123,21 @@ try {
     await call("request list", "media_request_status", {})
     await call("request submission", "media_request", { tmdb_id: 1001, kind: "movie" })
   }
-  for (scenario of ["sample-unaired", "sample-full-length", "sample-aired", "sample-no-date"]) {
+  for (scenario of ["completed-submit-empty", "unknown-submit-empty"]) {
+    await call("fresh request submission", "media_request", { tmdb_id: 1001, kind: "movie" })
+  }
+  const { runHouseSweep } = await import("/opt/ouro/dist/repertoire/house-sweep.js")
+  for (scenario of ["sample-unaired", "sample-full-length", "sample-aired", "sample-no-date", "sample-real-early"]) {
     cleared = false
+    const agentRoot = mkdtempSync("/tmp/verify-471-sweep-")
+    writes = []
+    const before = await runHouseSweep({ agentRoot, credentialsPath: `${root}/credentials.json`, now: () => Date.now(), replay: true, butlerVersion: pkg.version })
+    console.log(JSON.stringify({ version: pkg.version, scenario, label: "daily sweep before", answer: before, writes }))
     await call("finished sample queue", "media_queue", { kind: "series" })
     await call("repeat queue", "media_queue", { kind: "series" })
+    writes = []
+    const after = await runHouseSweep({ agentRoot, credentialsPath: `${root}/credentials.json`, now: () => Date.now() + 10000, replay: true, butlerVersion: pkg.version })
+    console.log(JSON.stringify({ version: pkg.version, scenario, label: "daily sweep after", answer: after, writes }))
   }
 } finally {
   child.stdin.end()
