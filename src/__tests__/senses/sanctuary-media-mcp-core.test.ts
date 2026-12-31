@@ -4269,18 +4269,57 @@ describe("media MCP — media_fill_missing", () => {
         expect(deletes()).toEqual(["/blocklist/bulk"])
       })
 
-      it("takes a copy fetched after Sonarr clearly refused his own fetch for somebody's pick", async () => {
+      it.each([[404, true], [504, false]])("takes a copy fetched after a %s for somebody's pick only when that was a clear no", async (status, theirs) => {
         episodes[0].title = "Lantern Parade"
         releases["seasonNumber=2"]!.pop()
-        fail = (method, url) => method === "POST" && url.endsWith("/release")
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => (init.body && url.endsWith("/release") ? { ok: false, status, text: async () => "no" } : base(url, init)))
         await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-        expect(grabbed()).toEqual(["first"])
-        fail = null
         history.push({ ...history[0], id: 95_000, date: new Date(Date.now() + 2_000).toISOString(), data: { guid: "first", releaseSource: "InteractiveSearch" } })
         finished({ downloadId: OLD })
         await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
-        expect(deletes()).toEqual([])
-        expect(imports()).toHaveLength(1)
+        expect(deletes()).toEqual(theirs ? [] : [REMOVED])
+        expect(imports()).toHaveLength(theirs ? 1 : 0)
+      })
+
+      it("says a named copy stays also when it is listed and another download for its episode looks stalled", async () => {
+        releases["seasonNumber=2"]!.pop()
+        Object.assign(releases["seasonNumber=2"]![0], { infoHash: OLD })
+        fetchedByItself("The Kite Show S02E01 First 1080p", Date.now() - 60_000)
+        fetchedByItself("The Kite Show S02E01 Other", Date.now() - 60_000, "ORDINARY")
+        finished({ downloadId: OLD, status: "downloading", trackedDownloadState: "downloading", sizeleft: 5, timeleft: "01:00:00", added: new Date().toISOString() })
+        queue.push(packRow(12, 14472, { downloadId: "ORDINARY" }))
+        const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: Date.now() })
+        expect(out.summary).toContain("stays in the download client, because the asker said to")
+        expect(out.summary).not.toContain("another copy is looked for")
+        expect(out.next_step).not.toContain("could not take the blocklisted release back")
+      })
+
+      it("counts a fetch that Sonarr's history shows though the answer was a server error, and fetches nothing beside it", async () => {
+        downloadIds.first = "C".repeat(40)
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          const res = await base(url, init)
+          return init.body && url.endsWith("/release") ? { ok: false, status: 504, text: async () => "Gateway Timeout" } : res
+        })
+        const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        expect(grabbed()).toHaveLength(1)
+        expect(out.errors).toBeUndefined()
+      })
+
+      it.each(["client", "shelf"])("says that a named copy stays in the %s also when the call takes several passes", async (where) => {
+        episodes = [1, 2, 3, 4, 5].map((n) => ({ ...episodes[0], id: 14471 + n, episodeNumber: n, title: s2Titles[n - 1] }))
+        releases["seasonNumber=2"] = [2, 3, 4, 5].map((n) => rel(`e${n}`, `The Kite Show S02E0${n} 1080p`, 5, { seasonNumber: 2, episodeNumbers: [n], mappedEpisodeInfo: [{ id: 14471 + n }] }))
+        fetchedByItself("The Kite Show S02E01 First 1080p", Date.now() - 60_000)
+        if (where === "client") finished({ downloadId: OLD, status: "downloading", trackedDownloadState: "downloading", sizeleft: 5, timeleft: "01:00:00", added: new Date().toISOString() })
+        else {
+          Object.assign(episodes[0], { hasFile: true })
+          Object.assign(blocklist[0], { date: "2026-07-01T00:00:00Z", episodeIds: [14472] })
+          history.push({ ...history.at(-1), id: 90_001, eventType: "downloadFolderImported", date: new Date(Date.now() - 30_000).toISOString() })
+        }
+        const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: Date.now() })
+        expect(out.passes).toBe(2)
+        expect(out.summary).toContain(where === "client" ? "stays in the download client, because the asker said to" : "stays on the shelf, because the asker said to")
       })
 
       it.each([["by itself", true], ["after a lost answer", false]])("names a turned-down pack that is only partly on the shelf, fetched %s", async (_how, itself) => {
