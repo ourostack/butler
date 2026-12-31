@@ -1615,23 +1615,24 @@ const isSaved = (place, saved, program = false) => [...saved].some((one) => one 
 const RUNS_BY_PATH = /((?:^|[;&|\n(`])\s*(?:(?:do|then|else|elif|if|while|until|!|\{)\s+)*)(?:(?:time|nice(?:\s+-n\s*\d+|\s+-\d+)?|timeout(?:\s+-k\s*\d\S*)?\s+\d\S*|(?!NODE_|PYTHON|PATH|BASH|LD_|ENV)[A-Z_]+=[\w.-]*)\s+)*(node|python[\d.]*|sh|bash)\s+(?!-)(["']?)([\w.\/~-]+)\3(?=[\s;&|)`]|$)/g
 /** Up to where the next command begins. */
 const ITS_WORDS = /^(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|>&|&>|[^;&|\n)`'"\\])*/s
-/** Where a text is fed to all that is in brackets or a loop. */
-const FED_TO_ALL = /(?:[})]|\b(?:done|fi|esac))\s*(?:\d?>+\s*\S+\s*)*<</
 /**
  * A command with `true` in place of each program that was there before the run, unless it is given his notes or a program from `saved`.
  * `telling` are the saved files that a call naming his notes wrote, so one of those can tell a program of them.
  */
-const withoutKnown = (command, saved, telling, start) => command.replace(RUNS_BY_PATH, (all, lead, runner, _, program, offset) => {
-  const cwd = placedIn(command.slice(0, offset), start).at(-1)?.after ?? start, place = placeIn(cwd, program)
-  const given = command.slice(offset + all.length).match(ITS_WORDS)[0]
-  if (KEPT_ELSEWHERE.test(place) || isSaved(place, saved, true)) return all
-  // It can be told of his notes by what comes before it, a setting among that, by a text it is fed, or by a file that names them.
-  const before = command.slice(0, offset), fed = given.includes("<<") || before.split("\n").at(-1).includes("<<") || FED_TO_ALL.test(command)
-  if (NAMES_TACIT.test(`${cwd} ${place} ${fed ? command : before + all + given}`)) return all
-  if (telling.size > 0 && command.split(/[^\w.\/~-]+/).some((word) => /\w/.test(word) && isSaved(placeIn(cwd, word), telling))) return all
-  const files = given.replace(/[\d&]?>>?\s*[^\s;|&]+/g, " ").split(/[^\w.\/~-]+/).filter((word) => /[\/.]/.test(word) && (/sh$/.test(runner) || HOLDS_CODE.test(word)))
-  return files.some((file) => isSaved(placeIn(cwd, file), saved)) ? all : `${lead}true`
-})
+const withoutKnown = (command, saved, telling, start) => {
+  const fedToAll = shellCommands(command).some(({ redirects }) => redirects.some(({ op }) => op.startsWith("<<")))
+  return command.replace(RUNS_BY_PATH, (all, lead, runner, _, program, offset) => {
+    const cwd = placedIn(command.slice(0, offset), start).at(-1)?.after ?? start, place = placeIn(cwd, program)
+    const given = command.slice(offset + all.length).match(ITS_WORDS)[0]
+    if (KEPT_ELSEWHERE.test(place) || isSaved(place, saved, true)) return all
+    // It can be told of his notes by what comes before it, a setting among that, by a text it is fed, or by a file that names them.
+    const before = command.slice(0, offset), fed = given.includes("<<") || before.split("\n").at(-1).includes("<<") || fedToAll
+    if (NAMES_TACIT.test(`${cwd} ${place} ${fed ? command : before + all + given}`)) return all
+    if (telling.size > 0 && command.split(/[^\w.\/~-]+/).some((word) => /\w/.test(word) && isSaved(placeIn(cwd, word), telling))) return all
+    const files = given.replace(/[\d&]?>>?\s*[^\s;|&]+/g, " ").split(/[^\w.\/~-]+/).filter((word) => /[\/.]/.test(word) && (/sh$/.test(runner) || HOLDS_CODE.test(word)))
+    return files.some((file) => isSaved(placeIn(cwd, file), saved)) ? all : `${lead}true`
+  })
+}
 /** The files and folders a command names, for one whose words don't show which of them it wrote. */
 const namedIn = (command) => [
   ...[...command.matchAll(/\b(?:unzip|tar|make|git)\b[^;|&\n]*?\s-[dC]\s*([\w.\/-]+)|\b(?:cp|mv|install)\b[^;|&\n]*?\s(?:-\w*t\s*|--target-directory[=\s]\s*)([\w.\/~-]+)|\bwget\b[^;|&\n]*?\s(?:-\w*P\s*|--directory-prefix[=\s]\s*)([\w.\/~-]+)|\bcurl\b[^;|&\n]*?\s--output-dir[=\s]\s*([\w.\/~-]+)|\b(?:copy\w*|move|cp(?:Sync)?|unpack_archive|extractall)\([^()]*['"]([\w.\/~-]+)['"][^()'"]*\)|>>?\s*["']?([\w.\/~-]+)/g)].map((found) => found.slice(1).find((one) => one !== undefined)),
@@ -1691,13 +1692,14 @@ function shownWork(command, before, cwd) {
 }
 /**
  * What a case did to TACIT, so far as its calls tell: the lines they `put` in and `dropped`, and `hidden` when it may have written
- * something they don't show. That is a turn that was cut, one whose chat isn't saved, and a call that ran a program or a file that a case
+ * something they don't show. `opaque` includes existing programs whose effects aren't followed, even when they weren't told of TACIT.
+ * A hidden write is a turn that was cut, one whose chat isn't saved, and a call that ran a program or a file that a case
  * had `saved`, or put in text from elsewhere, and a write to another file once one may be a link. Adds the files it saved to `saved.files`,
  * with all that a command names when it doesn't show which of them it wrote.
  */
 function workOf(record, saved) {
   const { calls = [], before } = record
-  const work = { put: [], dropped: [], hidden: record.id !== undefined && (record.whole === false || (calls.length === 0 && record.looked !== true)) }
+  const work = { put: [], dropped: [], opaque: false, hidden: record.id !== undefined && (record.whole === false || (calls.length === 0 && record.looked !== true)) }
   const had = typeof before === "string" ? before : ""
   for (const entry of calls) {
     const command = entry.name === "shell" ? commandOf(entry.args) : ""
@@ -1713,7 +1715,9 @@ function workOf(record, saved) {
       work.put.push(...newLines(was, now))
       work.dropped.push(...newLines(now, was))
     } else if (command !== "" && !looksOnly(entry)) {
-      const known = withoutKnown(command.replace(/\$\(\s*mktemp\b[^()]*\)|`mktemp\b[^`]*`/g, "/tmp/mktemp"), saved.files, saved.telling, cwd)
+      const source = command.replace(/\$\(\s*mktemp\b[^()]*\)|`mktemp\b[^`]*`/g, "/tmp/mktemp")
+      const known = withoutKnown(source, saved.files, saved.telling, cwd)
+      work.opaque ||= known !== source
       const shown = onlyLooks(known) ? { put: [], dropped: [] } : shownWork(known, had, cwd)
       if (shown) { work.put.push(...shown.put); work.dropped.push(...shown.dropped) } else {
         work.hidden = true
@@ -1802,6 +1806,8 @@ export function shellCommands(source) {
     if (closed !== null) {
       const outputs = redirects.filter(({ op }) => op.includes(">"))
       commands.slice(closed).filter((inside) => !inside.redirects.some(({ op }) => op.includes(">"))).forEach((inside, k) => inside.redirects.push(...outputs.map((out) => (k === 0 ? out : { ...out, op: ">>" }))))
+      const inputs = redirects.filter(({ op }) => op.startsWith("<"))
+      commands.slice(closed).filter((inside) => !inside.redirects.some(({ op }) => op.startsWith("<"))).forEach((inside) => inside.redirects.push(...inputs))
     } else if (words.length + redirects.length > 0) {
       const command = words.findIndex((entry) => !/^\w+=/.test(entry))
       if (command < 0 && redirects.length === 0) {
@@ -2048,7 +2054,7 @@ function follow(source, tacit, files, cwd, ask, bash = false) {
       const had = edited.map(read)
       edited.forEach((file, k) => {
         const was = had[k]
-        if (isTacit(placeOf(file))) { if (scripts) tacit.become(afterSed(was.text, scripts, extended)); else tacit.unknown() } else files.set(placeOf(file), was && scripts ? { ...was, text: afterSed(was.text, scripts, extended) } : null)
+        if (isTacit(placeOf(file))) { if (scripts) tacit.become(afterSed(was.text, scripts, extended), scripts.some((script) => /^\s*[\d$]+(?:,[\d$]+)?\s*[dcs]/.test(script))); else tacit.unknown() } else files.set(placeOf(file), was && scripts ? { ...was, text: afterSed(was.text, scripts, extended) } : null)
       })
       return scripts && had.every(Boolean) ? true : null
     }
@@ -2262,7 +2268,36 @@ const wordsOf = (line) => new Set((line.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?
 const shareAWord = (line, other) => { const theirs = wordsOf(other); return [...wordsOf(line)].some((word) => theirs.has(word)) }
 
 /** A line with a part that only the shell knew, as a test of a bare line. */
-const shapeOf = (line) => new RegExp(`^${line.split(/([\u0001\u0002])/).map((part) => (part === DATE ? "(?:\\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[\\p{L}\\p{N}]{0,29}" : part === UNSEEN ? ".*" : bare(part))).join("")}$`, "u")
+const shapeOf = (line) => {
+  const parts = line.split(/([\u0001\u0002])/).map((part) => hasGap(part) ? part : bare(part)).filter(Boolean)
+  return { test: (text) => {
+    const letters = [...text]
+    // Keep possible endpoints, rather than backtracking over every way the unknown words could divide the line.
+    let ends = new Set([0])
+    for (const part of parts) {
+      const next = new Set()
+      if (part === UNSEEN) {
+        let first = letters.length
+        for (const at of ends) first = Math.min(first, at)
+        for (let at = first; at <= letters.length; at += 1) next.add(at)
+      } else if (part === DATE) {
+        for (const at of ends) {
+          const prefix = /^(?:\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.exec(letters.slice(at, at + 3).join(""))?.[0]
+          if (!prefix) continue
+          let end = at + prefix.length
+          next.add(end)
+          for (let n = 0; n < 29 && end < letters.length && /[\p{L}\p{N}]/u.test(letters[end]); n += 1) next.add(++end)
+        }
+      } else {
+        const size = [...part].length
+        for (const at of ends) if (letters.slice(at, at + size).join("") === part) next.add(at + size)
+      }
+      ends = next
+      if (ends.size === 0) return false
+    }
+    return ends.has(letters.length)
+  } }
+}
 /** What a dated line must say beside its date to be known again. */
 const SHORTEST_DATED = 3
 const hasGap = (line) => /[\u0001\u0002]/.test(line)
@@ -2296,6 +2331,7 @@ function changesBy(turns, start, clean, now, vetted, rules, mayGo) {
   const chats = new Map()
   const present = now.split("\n")
   const atStart = new Set(start.split("\n").map(bare))
+  let rewrites = false
   /** A line written with the day's date, as it was once seen in the file. */
   const asSeen = (line) => {
     if (!line.includes(DATE) || line.includes(UNSEEN) || bare(line).length < SHORTEST_DATED) return line
@@ -2360,6 +2396,7 @@ function changesBy(turns, start, clean, now, vetted, rules, mayGo) {
         // It found its words, so a command before it that stayed in doubt had put them there.
         const other = was !== "" && !text.includes(was) && others.from === text ? others.texts.filter((each) => each.includes(was)) : []
         if (other.length === 1) become(other[0])
+        rewrites ||= was !== "" && !text.includes(was)
         if (was === "") become(appended(text, put))
         else if (text.includes(was)) become(args.replace_all === true ? text.replaceAll(was, () => now) : text.replace(was, () => now))
         else {
@@ -2379,7 +2416,10 @@ function changesBy(turns, start, clean, now, vetted, rules, mayGo) {
         const whole = (content) => { const { next, claims } = afterWhole(way.text, content); way.claims.push(...claims); return next }
         way.went = follow(command, {
           text: () => way.text,
-          become: (next) => { way.text = next },
+          become: (next, positional = false) => {
+            rewrites ||= positional || next === way.text
+            way.text = next
+          },
           append: (more) => { way.text += more },
           write: (out) => { way.text = out.own ? whole(out.text) : out.text },
           unknown: () => { way.claims.push(UNSEEN) },
@@ -2399,6 +2439,7 @@ function changesBy(turns, start, clean, now, vetted, rules, mayGo) {
             if (!found.appends) way.gone.push(...way.text.split("\n").map(bare).filter((line) => line.length >= TELLING_LENGTH && bare(source).includes(line) && !found.kept.includes(line) && mayGo(line)))
             if (found.reads) {
               const had = way.text
+              rewrites ||= found.swaps.some(([was]) => had.replace(was, "") === had)
               way.text = found.swaps.reduce((so, [was, put, once]) => (once ? so.replace(was, () => put) : so.replaceAll(was, () => put)), had)
               // What it looks for was put there by someone who isn't known.
               if (!clean) sought.push(...found.swaps.map(([was]) => was).filter((was) => typeof was === "string" && !had.includes(was)))
@@ -2434,7 +2475,7 @@ function changesBy(turns, start, clean, now, vetted, rules, mayGo) {
     })
   }
   const missing = clean ? [] : [...claimed].filter((line) => (bare(line) || hasGap(line)) && !isThere(line) && !added.has(bare(line)) && !dropped.has(bare(line)))
-  return { text, missing, added: (line) => added.has(line) || dated.some((shape) => shape.test(line)), dropped: (line) => dropped.has(line), refused: (line) => refused.has(line) && !added.has(line) }
+  return { text, missing, rewrites, added: (line) => added.has(line) || dated.some((shape) => shape.test(line)), dropped: (line) => dropped.has(line), refused: (line) => refused.has(line) && !added.has(line) }
 }
 
 /** The lines these calls showed him, bare, also without the number or the file's name that some tools put before each. */
@@ -2710,9 +2751,11 @@ function restoreTacit(host, snapshot, records, taken, real, work, log) {
   // A rule nobody saw go in, and that isn't there to see, may be what a real conversation changed into its own line.
   const fresh = gone ? [] : newLines(snapshot.text, current).filter(bare)
   // One that is there to see accounts for it only when the cases put in and took out nothing that shows: a rule can be of another command.
-  const unseen = work.hidden && fresh.some((line) => real?.added(bare(line)))
-    && !(work.put.length + work.dropped.length === 0 && fresh.some((line) => !real.added(bare(line))))
-  if (unseen) doubts.push("a case may have written to it in a way its calls don't show, while a real conversation added to it, so what that added is left in and may hold what the case wrote")
+  const rewritten = (work.hidden || work.opaque) && real?.rewrites
+  const unseen = rewritten || (work.hidden && fresh.some((line) => real?.added(bare(line)))
+    && !(work.put.length + work.dropped.length === 0 && fresh.some((line) => !real.added(bare(line)))))
+  if (rewritten) doubts.push("a program may have written a rule that a real conversation replaced, so its new wording cannot be told apart from the household's notes")
+  if (unseen && !rewritten) doubts.push("a case may have written to it in a way its calls don't show, while a real conversation added to it, so what that added is left in and may hold what the case wrote")
   let where = ""
   if (!gone && (text !== current || unsure.length > 0 || doubts.length > 0)) {
     try {
@@ -2761,7 +2804,7 @@ function tacitKeeper(host, found, startedAt, log) {
   let clean = true
   /** The files the cases saved, and what the cases since the last restore did to TACIT. */
   const saved = { files: new Set(), telling: new Set(), linked: false }
-  let work = { put: [], dropped: [], hidden: false }
+  let work = { put: [], dropped: [], hidden: false, opaque: false }
   const mayGo = (line) => !base.text.split("\n").map(bare).includes(line) || (!work.hidden && !work.dropped.map(bare).includes(line))
   /** What each restore left, and what the cases wrote anywhere. */
   const vetted = [], rehearsed = [], appeared = []
@@ -2793,11 +2836,11 @@ function tacitKeeper(host, found, startedAt, log) {
   const restore = async () => {
     for (const record of records) if (record.running) running.add(record.id)
     if (records.some((record) => record.id !== undefined && record.looked !== true)) clean = false
-    work = { put: [], dropped: [], hidden: false }
+    work = { put: [], dropped: [], hidden: false, opaque: false }
     for (const record of records) {
-      const { put, dropped, hidden } = workOf(record, saved)
+      const { put, dropped, hidden, opaque } = workOf(record, saved)
       rehearsed.push(...record.rehearsed ?? [], ...put)
-      work = { put: [...work.put, ...put], dropped: [...work.dropped, ...dropped], hidden: work.hidden || hidden }
+      work = { put: [...work.put, ...put], dropped: [...work.dropped, ...dropped], hidden: work.hidden || hidden, opaque: work.opaque || opaque }
       if (typeof record.before === "string" && typeof record.after === "string") appeared.push(...newLines(record.before, record.after))
     }
     const restored = restoreTacit(host, base, records, taken, await realOnes(), work, log)
