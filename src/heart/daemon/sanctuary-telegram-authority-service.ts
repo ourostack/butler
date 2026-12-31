@@ -42,6 +42,16 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return actual.length === expected.length && actual.every((key, index) => key === expected[index])
 }
 
+/**
+ * What the agent is told when a request fails. Telegram's own answer goes along (its client has taken the token out),
+ * because "wait", "no" and "no answer came" need different things from the agent. A refusal of root's own says no more
+ * than that it failed.
+ */
+function requestFailure(error: unknown): { message: string; code?: string } {
+  if (!(error instanceof TelegramApiError)) return { message: "Sanctuary authority request failed" }
+  return { message: error.message, code: error.status === null ? "telegram_unanswered" : `telegram_${error.status}` }
+}
+
 function emptyParams(value: unknown): value is Record<string, never> {
   return isObject(value) && Object.keys(value).length === 0
 }
@@ -732,12 +742,12 @@ export function createSanctuaryTelegramAuthorityServer(options: {
               ok: true,
               result,
             })}\n`)
-          } catch {
+          } catch (error) {
             if (!connection.destroyed) connection.write(`${JSON.stringify({
               protocolVersion: PROTOCOL_VERSION,
               id: frame.id,
               ok: false,
-              error: { message: "Sanctuary authority request failed" },
+              error: requestFailure(error),
             })}\n`)
           }
         }

@@ -1169,12 +1169,16 @@ describe("Sanctuary Telegram authority service", () => {
       maxRequestBytes: 128,
       dispatch: async (method) => {
         if (method === "fail") throw new Error("private root failure")
+        if (method === "wait") throw new TelegramApiError("Too Many Requests: retry after 5", { status: 429 })
+        if (method === "silent") throw new TelegramApiError("The operation was aborted due to timeout")
         return true
       },
     })
     await server.listen()
     const client = new SocketSanctuaryTelegramAuthorityClient(socketPath)
-    await expect(client.request("fail", {})).rejects.toThrow("Sanctuary authority request failed")
+    await expect(client.request("fail", {})).rejects.toMatchObject({ code: "request_failed", message: "Sanctuary authority request failed" })
+    await expect(client.request("wait", {})).rejects.toMatchObject({ code: "telegram_429", message: "Too Many Requests: retry after 5" })
+    await expect(client.request("silent", {})).rejects.toMatchObject({ code: "telegram_unanswered" })
     await expect(client.request("", {})).rejects.toThrow(/method/u)
     await expect(client.request("bad", null as never)).rejects.toThrow(/params/u)
     await expect(client.request("large", { value: "x".repeat(256) })).rejects.toThrow(/closed|large/u)
