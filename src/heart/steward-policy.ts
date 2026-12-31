@@ -72,6 +72,8 @@ export type StewardPolicyMutation =
 export type RoutineActionRequester =
   | { kind: "owner" | "household_request"; friendId: string; profileId: string; requestId: string; sessionEventId: string; origin: { friendId: string; channel: string; key: string } }
   | { kind: "owner_event"; friendId: string; profileId: string; event: import("@ouro.bot/cli/heart/external-events/router").ExternalEventLeaseMember; target: { id: string; name: string } }
+  /** On the v2 engine: a turn of the Butler's own, such as his health check, or one the engine doesn't say the owner asked for. `friendId` is the owner, whose permission it is. */
+  | { kind: "house_turn"; friendId: string; profileId: string; session: string }
 
 interface RoutineActionGrantInput {
   key: string
@@ -503,6 +505,7 @@ function currentRequester(value: unknown, target: string): value is RoutineActio
       && exactKeys(value.origin, ["friendId", "channel", "key"])
       && value.origin.friendId === value.friendId && value.origin.channel === "telegram" && text(value.origin.key)
   }
+  if (value.kind === "house_turn") return exactKeys(value, ["kind", "friendId", "profileId", "session"]) && value.profileId === "sanctuary-event" && text(value.session)
   return value.kind === "owner_event" && exactKeys(value, ["kind", "friendId", "profileId", "event", "target"])
     && value.profileId === "sanctuary-event" && record(value.target) && exactKeys(value.target, ["id", "name"])
     && text(value.target.id) && value.target.name === target && record(value.event)
@@ -538,7 +541,7 @@ function inspectRoutineActionGrantSnapshot(
   if (activeDesired && /^(?:off|disabled|paused|intentionally_off|intentionally_paused)$/u.test(desiredValue!)) return { allowed: false, reason: "container is expected off" }
   const grant = policy.routineActionGrants[input.key]
   if (input.expectedGrantVersion !== undefined && grant?.version !== input.expectedGrantVersion) return { allowed: false, reason: "routine action grant version changed" }
-  const fallback = input.requester.kind === "owner" ? { approvalFallback: true as const } : {}
+  const fallback = input.requester.kind === "owner" || input.requester.kind === "house_turn" ? { approvalFallback: true as const } : {}
   if (!grant) return { allowed: false, reason: "routine action grant is missing", ...fallback }
   if (grant.provenance !== "stated") return { allowed: false, reason: "routine action grant must be owner-stated" }
   if (!appliedEntry(rows, ["grant_routine_action"], input.key, grant)) return { allowed: false, reason: "routine action grant has no applied owner authorization" }
@@ -546,7 +549,7 @@ function inspectRoutineActionGrantSnapshot(
   if (!grant.targets.includes(input.target) || grant.exclusions.includes(input.target)) return { allowed: false, reason: "routine action target is not authorized" }
   if (grant.expiresAt && Date.parse(grant.expiresAt) <= Date.parse(now)) return { allowed: false, reason: "routine action grant expired", ...fallback }
   if (!activeDesired || desired.provenance !== "stated" || !appliedEntry(rows, ["set_desired_state", "correct_provenance"], desiredKey, desired)) return { allowed: false, reason: "container has no active applied owner-stated desired state" }
-  if (!["on", "always_on", "expected_on"].includes(desiredValue!) && !(desiredValue === "on_demand" && input.requester.kind !== "owner_event")) return { allowed: false, reason: "container desired state does not authorize this request" }
+  if (!["on", "always_on", "expected_on"].includes(desiredValue!) && !(desiredValue === "on_demand" && input.requester.kind !== "owner_event" && input.requester.kind !== "house_turn")) return { allowed: false, reason: "container desired state does not authorize this request" }
   if (receipts.some((receipt) => receipt.action === input.action && receipt.target === input.target && UNRESOLVED_ACTION_STATES.has(receipt.state))) {
     return { allowed: false, reason: "routine action has an unresolved receipt for this target" }
   }
