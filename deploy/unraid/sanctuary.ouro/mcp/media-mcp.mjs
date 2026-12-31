@@ -2753,6 +2753,11 @@ function catalogueOf(steps, kind, here) {
 const numberedBySonarr = new WeakMap()
 const tvdbOf = (c) => c.from.result.mediaInfo?.tvdbId ?? numberedBySonarr.get(c.from.result)
 const SHOWS_TO_NUMBER = 5
+async function tvdbInSonarr(title, tmdbId) {
+  const found = await sonarr("/series/lookup", { query: { term: title } })
+  return (Array.isArray(found) ? found : []).find((s) => s.tmdbId === tmdbId)?.tvdbId ?? 0
+}
+const sonarrUnsure = (e) => `library_unavailable: Sonarr couldn't say which shows these are (${e.message}), so one that isn't found may be here under another name.`
 /** Numbers the shows that aren't found and could be one that is here with only its TVDB number. `lookups` is what Sonarr said already. */
 async function numberShows(candidates, there, notes, lookups = []) {
   const bare = there.filter((m) => m.kind === "series" && m.tvdb_id && !m.tmdb_id)
@@ -2767,11 +2772,10 @@ async function numberShows(candidates, there, notes, lookups = []) {
   let silent = null
   await Promise.all(asked.map(async (c) => {
     try {
-      const found = await sonarr("/series/lookup", { query: { term: c.title } })
-      numberedBySonarr.set(c.from.result, (Array.isArray(found) ? found : []).find((s) => s.tmdbId === c.tmdb_id)?.tvdbId ?? 0)
+      numberedBySonarr.set(c.from.result, await tvdbInSonarr(c.title, c.tmdb_id))
     } catch (e) { silent = e; numberedBySonarr.set(c.from.result, null) }
   }))
-  const note = silent && `library_unavailable: Sonarr couldn't say which shows these are (${silent.message}), so one that isn't found may be here under another name.`
+  const note = silent && sonarrUnsure(silent)
   if (note && !notes.includes(note)) notes.push(note)
 }
 // By id where both have one, and otherwise by name and year: Jellyfin doesn't always know a film's number, nor Sonarr a show's.
@@ -3199,13 +3203,21 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   // A file put on the shelf by hand is only in Jellyfin (#452). What Sonarr or Radarr has is theirs to say: Jellyfin can still list a file they just removed.
   let copy = null, shelfUnread = null
   if (!entity && (!result.chain_error || refused) && (media.tmdbId || media.tvdbId) && JELLYFIN.url && JELLYFIN.apiKey) {
-    copy = await withinTime(jellyfinCopy(kind, { title: media.title, tmdbId: media.tmdbId, tvdbId: media.tvdbId })).catch((e) => { shelfUnread = jellyfinSilent(e); return null })
+    const inJellyfin = (tvdbId) => withinTime(jellyfinCopy(kind, { title: media.title, tmdbId: media.tmdbId, tvdbId })).catch((e) => { shelfUnread = jellyfinSilent(e); return null })
+    copy = await inJellyfin(media.tvdbId)
+    // Jellyfin can have a show by its TVDB number only, and Sonarr knows that one when Jellyseerr doesn't (#451).
+    if (!copy && !shelfUnread && kind === "series" && media.tmdbId && !media.tvdbId) {
+      const known = media.title ? media : (await findExistingRequest(media.tmdbId, kind, true).catch(() => null))?.media
+      const tvdbId = known?.tvdbId ?? (known?.title ? await tvdbInSonarr(known.title, media.tmdbId).catch((e) => { shelfUnread = sonarrUnsure(e); return 0 }) : 0)
+      if (tvdbId) copy = await inJellyfin(tvdbId)
+    }
     if (copy) {
       result.file = { ...copy.file, only_in_jellyfin: true, title_in_jellyfin: copy.title }
       result.request.title ??= copy.title
     }
     if (copy || shelfUnread) result.request.shelf_state = copy ? "available" : "unknown_library_unreadable"
     if (shelfUnread) result.notes = [shelfUnread]
+    if (shelfUnread && refused) result.request[kind === "series" ? "sonarr_id" : "radarr_id"] = null // nothing is left under that number to act on
   }
 
   const grabs = (history ?? []).filter((h) => h.eventType === "grabbed")
@@ -3227,7 +3239,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   result.diagnosis = result.chain_error && !refused ? { stuck_stage: null, stuck_reason: "library_unreadable", likely_fix: null, human_action_required: chain.healthy === false,
     summary: `${app} couldn't be read (${result.chain_error}), so how far this has come isn't known. It may be here already; ask again when ${app} answers.${chain.healthy === false ? ` Nothing new can download either: ${chain.problems.map((p) => p.message).join(" ")}` : ""}` } : copy ? readyInJellyfin(result, app) : diagnose({ result, chain, entity, kind })
   if (shelfUnread) Object.assign(result.diagnosis, { stuck_stage: null, stuck_reason: "library_unreadable", likely_fix: null, human_action_required: chain.healthy === false,
-    summary: `Jellyfin couldn't be read, so this may be on the shelf already; ask again when Jellyfin answers. If it isn't there: ${result.diagnosis.summary}` })
+    summary: `${shelfUnread.startsWith("jellyfin") ? "Jellyfin couldn't be read, so this may be on the shelf already; ask again when Jellyfin answers." : "Sonarr couldn't say which show this is, so it may be on the shelf already under another name; ask again later."} If it isn't there: ${result.diagnosis.summary}` })
   const titleMatches = byTitle?.().catch(() => [])
   if (language && result.file?.on_shelf && !copy) {
     const starts = await startsIn(kind, entity)
@@ -3533,7 +3545,7 @@ async function fixTitle(a, before, startedAt, patiently) {
   }
   if (action === "report_only") return { action, result: "reported", before, after: null, human_action_required: false, human_action_reason: null }
   // Only Jellyfin could say whether it's here already, and there is nothing in Sonarr or Radarr to act on.
-  if (before.diagnosis?.stuck_reason === "library_unreadable" && !before.chain_error && !(before.request.sonarr_id ?? before.request.radarr_id)) {
+  if (before.diagnosis?.stuck_reason === "library_unreadable" && !(before.request.sonarr_id ?? before.request.radarr_id)) {
     return { action, result: "library_unreadable", before, after: null, next: null, message: `Nothing was changed. ${before.diagnosis.summary}`, human_action_required: false, human_action_reason: null }
   }
   if (a.dry_run) {

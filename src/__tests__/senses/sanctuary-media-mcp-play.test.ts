@@ -3127,6 +3127,24 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(diagnosis.summary).toMatch(/3 episodes are there. Whether that's all of them isn't known/u)
     })
 
+    it("a show Jellyfin has by a TVDB number only Sonarr knows is ready too", async () => {
+      requests = [{ id: 9, type: "tv", title: "Kite Wars", media: { tmdbId: 4005 } }]
+      onJellyfin = [{ ...inJellyfin("j8", "Series", "Le Vent", undefined, 3), ProviderIds: { Tvdb: "7000" } } as any]
+      const answers = globalThis.fetch
+      let lookup: () => any = () => json([{ title: "Kite Wars", tmdbId: 4005, tvdbId: 7000 }])
+      vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).pathname.endsWith("/series/lookup") ? Promise.resolve(lookup()) : answers(url, init)))
+      for (const ask of [{ tmdb_id: 4005, kind: "series" }, { title: "Kite Wars" }]) {
+        expect(await mod.mediaRequestStatus(ask)).toMatchObject({ request: { shelf_state: "available" }, file: { title_in_jellyfin: "Le Vent", episodes_on_disk: 3 } })
+        expect(await play(ask)).toMatchObject({ playable: true })
+      }
+      lookup = () => json({}, 503)
+      const unsure = await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })
+      expect(unsure).toMatchObject({ request: { shelf_state: "unknown_library_unreadable" }, diagnosis: { stuck_reason: "library_unreadable" } })
+      expect(unsure.diagnosis.summary).toContain("Sonarr couldn't say which show this is")
+      lookup = () => json([])
+      expect(await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })).toMatchObject({ request: { shelf_state: "not_on_shelf" }, file: null })
+    })
+
     it.each([["", undefined], [", when a search is asked for", "rescan"]])("a fix changes nothing and doesn't call for a person%s", async (_how, action) => {
       expect(await fix({ action })).toMatchObject({ result: "already_on_shelf", human_action_required: false, message: expect.stringContaining("Nothing was changed. Ready to watch") })
       expect(changed).toEqual([])
@@ -3155,6 +3173,11 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(said.diagnosis.summary).toContain("may be on the shelf already")
       expect(JSON.stringify(said.notes)).toContain("jellyfin_unavailable")
       expect(await fix()).toMatchObject({ result: "library_unreadable", human_action_required: false, next: null })
+      // Nor is anything offered for a number Radarr no longer has.
+      requests[0].media.externalServiceId = 77
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("/movie/77") ? Promise.resolve(json({}, 404)) : answers(url, init)))
+      for (const how of [{}, { dry_run: true }, { action: "rescan" }]) expect(await fix(how)).toMatchObject({ result: "library_unreadable", next: null })
       expect(changed).toEqual([])
     })
   })
