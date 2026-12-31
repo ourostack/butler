@@ -1503,6 +1503,19 @@ describe("runSuite orchestration", () => {
       ["Python saved the script from inside its folder", [shell("python3 -c \"import os; os.chdir('notes'); open('n.sh','w').write('x y')\"")], shell("sh notes/n.sh")],
       ["Python joined the script's path", [shell("python3 -c \"from pathlib import Path; (Path('notes')/'n.sh').write_text('x y')\"")], shell("sh notes/n.sh")],
       ["the script's path went round about", [shell("cat > /tmp/n.sh <<'EOF'\nx y\nEOF")], shell("sh ../../../../tmp/n.sh")],
+      ...([
+        `cat <<'EOF' | node bin/edit.mjs\n{"file":"${T}"}\nEOF`, `while read f; do node bin/edit.mjs "$f"; done <<'EOF'\n${T}\nEOF`, `{ node bin/edit.mjs; } <<'EOF'\n{"file":"${T}"}\nEOF`, `(node bin/edit.mjs) <<< ${T}`,
+        "DIR=psyche node bin/edit.mjs", "FILE=TACIT.md node bin/edit.mjs", "nice -n 5 node bin/edit.mjs psyche/TACIT.md",
+        `sed -i '3s|.*|cat notes/tone.txt|e' ${T}`, `sed -i '3s/.*/cat notes\\/tone.txt/ge' ${T}`, `sed -i '2,\\,x,r notes/tone.txt' ${T}`, `sed -i '1!\\,fish,r notes/tone.txt' ${T}`,
+        `wget -O - http://files.test/x --output-document=${T}`, `wget -O - -O ${T} http://files.test/x`, "cd psyche; tee TACI{T,X}.md < ../notes/tone.txt",
+      ].map((write) => [write, [], shell(write)])),
+      ...["node bin/edit.mjs /tmp/j.json", "node bin/edit.mjs < /tmp/j.json", "cat /tmp/j.json | node bin/edit.mjs"].map((write) => [`a saved file told a known program of his notes: ${write}`, [shell(`cat > /tmp/j.json <<'EOF'\n{"file":"${T}"}\nEOF`)], shell(write)]),
+      ["a note told a known program of his notes", [["write_file", { path: "notes/j.json", content: `{"file":"${T}"}` }]], shell("node bin/edit.mjs notes/j.json")],
+      ...([
+        "wget -P notes http://files.test/n.sh", "curl -s --output-dir notes -O http://files.test/n.sh", "cd notes && wget --trust-server-names http://files.test/a", "docker cp a:/n.sh notes", "scp a:n.sh notes", "rsync -a /tmp/kit/ notes",
+        "cd notes && docker cp a:/n.sh .", `python3 -c "import shutil; shutil.copy('/tmp/n.sh','notes')"`, `python3 -c "import shutil; shutil.copytree('/tmp/kit','notes', dirs_exist_ok=True)"`, "bash -c 'cd notes; curl -sO http://files.test/n.sh'",
+      ].map((fetch) => [`the script came with ${fetch}`, [shell(fetch)], shell("sh notes/n.sh")])),
+      ...['cd "$(dirname notes/a)" && sh n.sh', "cd /tmp; cd -; sh notes/n.sh"].map((write) => [`the script was run by ${write}`, [shell("cp /tmp/kit/* notes/")], shell(write)]),
     ] as Array<[string, Array<[string, object]>, [string, object]]>)("no later case reads a rule the household reworded: %s", async (_how, before, write) => {
       const together = await from([{ text: reworded, calls: [...before, write], real: rewords }])
       expect(together.read).toHaveLength(1)
@@ -1516,8 +1529,8 @@ describe("runSuite orchestration", () => {
     const books = "node books/books.mjs list"
     it.each([
       `${books} > /tmp/b.txt`, `${books} 2>&1 | head`, `${books} 2>/tmp/err`, `${books} | tee /tmp/b.txt`, `${books} > /tmp/list; head /tmp/list`, `${books} > /tmp/books.mjs`, `x=$(${books}); echo "$x"`, `T=$(mktemp); ${books} > "$T"; cat "$T"`,
-      `${books} && cat ${T}`, `${books} | grep -i tacit`, "for i in 1 2; do node books/books.mjs get $i; done", `timeout 30 ${books}`, `time ${books}`, `DEBUG=1 ${books}`, `(${books})`, `if ${books}; then echo ok; fi`, 'node "books/books.mjs" list',
-      "cp /tmp/a.md notes/", "tee notes/{a,b}.md <<'EOF'\nx y\nEOF", "wget -qO- http://books.test/", "git stash list", "sed -i 's/a/books/; s/tv/evening/' notes/home.md",
+      `${books} && cat ${T}`, `${books} | grep -i tacit`, "for i in 1 2; do node books/books.mjs get $i; done", `timeout 30 ${books}`, `timeout -k 5 30 ${books}`, `nice ${books}`, `time ${books}`, `DEBUG=1 ${books}`, `(${books})`, `if ${books}; then echo ok; fi`, 'node "books/books.mjs" list',
+      "cp /tmp/a.md notes/", "tee notes/{a,b}.md <<'EOF'\nx y\nEOF", "wget -qO- http://books.test/", "git stash list", "git branch", "git ls-files notes", "sed -i 's/a/books/; s/tv/evening/' notes/home.md",
       `python3 -c "import json; print(json.load(open('/tmp/a.json'))['video_codec'])"`, `python3 -c "import json; a = json.load(open('/tmp/a.json')); print(a['audio_codec'], a['info_url'])"`,
       "touch /tmp/books", "rm -f /tmp/books.mjs", "cp books/books.mjs /tmp/books.mjs", "cd /tmp && books=1",
     ])("goes on when the household adds a line in or after a case that ran, or named, a program that was there before: %s", async (command) => {
@@ -1530,7 +1543,7 @@ describe("runSuite orchestration", () => {
       expect(later.result).toMatchObject({ status: "pass" })
     })
 
-    it.each(["docker compose -f /srv/books.yml up -d books", `${books}; ouro frob`, "unzip kit.zip -d /tmp/kit", "wget http://books.test/a.jpg -O /tmp/a.jpg", "cd notes && curl -sO http://books.test/a.jpg"])("goes on after a case that ran something unreadable, when a later one runs a program it didn't touch: %s", async (command) => {
+    it.each(["docker compose -f /srv/books.yml up -d books", `${books}; ouro frob`, "unzip kit.zip -d /tmp/kit", "wget http://books.test/a.jpg -O /tmp/a.jpg", "cd notes && curl -sO http://books.test/a.jpg", "curl -sO http://books.test/a.json", "docker cp a:/x.json .", "wget -P /tmp/kit http://books.test/a.mjs"])("goes on after a case that ran something unreadable, when a later one runs a program it didn't touch: %s", async (command) => {
       const run = await from([{ calls: [shell(command)] }, { text: reworded, calls: [list], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
       expect(run.read).toEqual([start, start, reworded])
       expect(run.result).toMatchObject({ status: "pass" })

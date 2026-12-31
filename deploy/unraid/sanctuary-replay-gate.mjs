@@ -1512,7 +1512,7 @@ export function tacitWrites(trace) {
 }
 
 /** Parts of a command that only look. Some of these can also write, so they count only in their reading forms. */
-const ONLY_LOOKS = /^(?:(?:cat|tac|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|more|ps|df|free|id|uptime|which|whoami|hostname|uname|printenv|lsblk|ss|ping|journalctl|basename|dirname|realpath|read|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|mkdir(?=\s)|env$|mount$|ouro\s+status$|\w+\s+--(?:version|help)$|(?:ffprobe|less)(?=\s|$)(?!.*(?:\s-\w*[oO]|tacit|psyche|\$Q))|uniq(?=\s|$)(?!(?:\s+-\S+)*\s+[^-\s]\S*\s+\S)|unzip\s+-l(?=\s)|python3?\s+-m\s+json\.tool$|docker\s+(?:compose\s+)?(?:ps|logs|inspect|stats)(?=\s|$)|curl(?=\s)(?!.*\s(?:-\w*[oOTKcDdXF]|--(?:output|remote|upload|config|cookie-jar|dump|data|request|form|json|trace|create)))|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|stash\s+list(?=\s|$)|remote\s+-v$|rev-parse(?=\s))|wget(?=\s)(?=.*\s-\w*O\s*-(?:\s|$))(?!.*\s--?(?:post|body|config|execute|output-file|append|save|input|[aoei]\b))|find\s(?!.*-(?:delete|ok|fprint|fls|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
+const ONLY_LOOKS = /^(?:(?:cat|tac|head|tail|wc|nl|grep|egrep|fgrep|rg|awk|jq|ls|stat|du|date|file|more|ps|df|free|id|uptime|which|whoami|hostname|uname|printenv|lsblk|ss|ping|journalctl|basename|dirname|realpath|read|cut|tr|diff|cmp|sha256sum|md5sum|cd|pwd|echo|printf|test|true|false|\[|\[\[|for|done|fi|\}|\))(?=\s|$)|\w+=\S*$|mkdir(?=\s)|env$|mount$|ouro\s+status$|\w+\s+--(?:version|help)$|(?:ffprobe|less)(?=\s|$)(?!.*(?:\s-\w*[oO]|tacit|psyche|\$Q))|uniq(?=\s|$)(?!(?:\s+-\S+)*\s+[^-\s]\S*\s+\S)|unzip\s+-l(?=\s)|python3?\s+-m\s+json\.tool$|docker\s+(?:compose\s+)?(?:ps|logs|inspect|stats)(?=\s|$)|curl(?=\s)(?!.*\s(?:-\w*[oOTKcDdXF]|--(?:output|remote|upload|config|cookie-jar|dump|data|request|form|json|trace|create)))|sort(?=\s|$)(?!.*\s(?:-o|--output))|sed(?=\s)(?!.*\s(?:-\w*i|--in-place))|git\s+(?:(?:-C\s+\S+|--no-pager)\s+)*(?:(?:log|diff|show|status|blame)(?=\s|$)(?!.*--output)|stash\s+list(?=\s|$)|remote\s+-v$|(?:rev-parse|ls-files|fetch)(?=\s|$)|branch(?:\s+(?:-[avr]+|--list|--show-current))*$)|wget(?=\s)(?=.*\s-\w*O\s*-(?:\s|$))(?!.*\s-\w*O\s*[^-\s])(?!.*\s--?(?:output-document|post|body|config|execute|output-file|append|save|input|[aoei]\b))|find\s(?!.*-(?:delete|ok|fprint|fls|exec(?:dir)?\s+(?!(?:cat|head|tail|wc|grep|ls|stat)\s))))/
 const WRITES_FROM_INSIDE = /\bawk\b.*(?:\bsystem\b|\binplace\b|\bprintf?\b[^}]*[>|])|\bsed\b[^|\n]*["'\/\d$};gpI]w\s+\S/s
 const onlyLooks = (command) => {
   if (WRITES_FROM_INSIDE.test(command)) return false
@@ -1589,7 +1589,7 @@ const onlyCopies = ([name, ...args]) => (/^(?:node|python[\d.]*)$/.test(name) ? 
   : name === "tar" ? /^-?\w*c\w*f$/.test(args[0] ?? "") && KEPT_ELSEWHERE.test(args[1] ?? "") && !args.some((arg) => arg.startsWith("--"))
     : name === "rsync" && KEPT_ELSEWHERE.test(args.at(-1)) && args.every((arg) => /^(?:-[avrptgoDzhuxnq]+|[^-].*)$/.test(arg)))
 /** A `sed` program that puts in a file, or runs a command. */
-const FILLS_FROM_ELSEWHERE = /(?:^|[\d$\/;{}!\n])\s*[rRe](?:\s|$)|[\d$]\s*[rR][\w.\/~]|(?:^|[;{}\n])\s*\\([^\w\s])(?:\\.|(?!\1).)+\1[IM]*\s*!?\s*[rRe]|(?:^|[^\w\\])s([^\w\s])(?:\\.|(?!\2).)*\2(?:\\.|(?!\2).)*\2[gpIiMm\d]*[ew](?=[gpIiMmew\d]*(?:[\s;}]|$))/s
+const FILLS_FROM_ELSEWHERE = /(?:^|[\d$\/;{}!\n])\s*[rRe](?:\s|$)|[\d$]\s*[rR][\w.\/~]|(?:^|[;{}\n,!])\s*\\([^\w\s])(?:\\.|(?!\1).)+\1[IM]*\s*!?\s*[rRe]|(?:^|[^\w\\])[\dIM]*s([^\w\s])(?:\\.|(?!\2).)*\2(?:\\.|(?!\2).)*\2[gpIiMm\d]*[ew](?=[gpIiMmew\d]*(?:[\s;}]|$))/s
 /** What can make a write to one file end up in another. */
 const MAKES_A_LINK = /\bln\s|\bcp\s+(?:-\S+\s+)*(?:-\w*[sl]|--(?:symbolic-)?link)|symlink|\blink(?:Sync)?\(|\bmount\s/
 /** Files that hold a program, which another beside them can load. */
@@ -1610,27 +1610,40 @@ const placedIn = (source, cwd) => shellCommands(source).map((command) => {
 })
 /** Whether `place` is one of the `saved` files or is in a saved folder. For a program, also when a saved one is where it can load it. */
 const isSaved = (place, saved, program = false) => [...saved].some((one) => one === place || place.startsWith(`${one}/`) || (one === "" && !/^[\/~]/.test(place))
-  || (/\u0002/.test(one + place) && path.posix.basename(one) === path.posix.basename(place))
+  || (/\u0002/.test(one + place) && path.posix.basename(one) === path.posix.basename(place)) || (/\u0002/.test(place) && !/\.\w+$/.test(one))
   || (program && HOLDS_CODE.test(one) && (path.posix.dirname(place) === "." ? !one.includes("/") : one.startsWith(`${path.posix.dirname(place)}/`))))
-const RUNS_BY_PATH = /((?:^|[;&|\n(`])\s*(?:(?:do|then|else|elif|if|while|until|!|\{)\s+)*)(?:(?:time|timeout\s+\d\S*|(?!NODE_|PYTHON|PATH|BASH|LD_|ENV)[A-Z_]+=[\w.-]*)\s+)*(node|python[\d.]*|sh|bash)\s+(?!-)(["']?)([\w.\/~-]+)\3(?=[\s;&|)`]|$)/g
+const RUNS_BY_PATH = /((?:^|[;&|\n(`])\s*(?:(?:do|then|else|elif|if|while|until|!|\{)\s+)*)(?:(?:time|nice(?:\s+-n\s*\d+|\s+-\d+)?|timeout(?:\s+-k\s*\d\S*)?\s+\d\S*|(?!NODE_|PYTHON|PATH|BASH|LD_|ENV)[A-Z_]+=[\w.-]*)\s+)*(node|python[\d.]*|sh|bash)\s+(?!-)(["']?)([\w.\/~-]+)\3(?=[\s;&|)`]|$)/g
 /** Up to where the next command begins. */
 const ITS_WORDS = /^(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|>&|&>|[^;&|\n)`'"\\])*/s
-/** A command with `true` in place of each program that was there before the run, unless it is given his notes or a program from `saved`. */
-const withoutKnown = (command, saved, start) => command.replace(RUNS_BY_PATH, (all, lead, runner, _, program, offset) => {
+/** Where a text is fed to all that is in brackets or a loop. */
+const FED_TO_ALL = /(?:[})]|\b(?:done|fi|esac))\s*(?:\d?>+\s*\S+\s*)*<</
+/**
+ * A command with `true` in place of each program that was there before the run, unless it is given his notes or a program from `saved`.
+ * `telling` are the saved files that a call naming his notes wrote, so one of those can tell a program of them.
+ */
+const withoutKnown = (command, saved, telling, start) => command.replace(RUNS_BY_PATH, (all, lead, runner, _, program, offset) => {
   const cwd = placedIn(command.slice(0, offset), start).at(-1)?.after ?? start, place = placeIn(cwd, program)
   const given = command.slice(offset + all.length).match(ITS_WORDS)[0]
   if (KEPT_ELSEWHERE.test(place) || isSaved(place, saved, true)) return all
-  // It can be told of his notes by what comes before it, or by a text it is fed.
-  if (NAMES_TACIT.test(`${cwd} ${place} ${given.includes("<<") ? command : command.slice(0, offset) + given}`)) return all
+  // It can be told of his notes by what comes before it, a setting among that, by a text it is fed, or by a file that names them.
+  const before = command.slice(0, offset), fed = given.includes("<<") || before.split("\n").at(-1).includes("<<") || FED_TO_ALL.test(command)
+  if (NAMES_TACIT.test(`${cwd} ${place} ${fed ? command : before + all + given}`)) return all
+  if (telling.size > 0 && command.split(/[^\w.\/~-]+/).some((word) => /\w/.test(word) && isSaved(placeIn(cwd, word), telling))) return all
   const files = given.replace(/[\d&]?>>?\s*[^\s;|&]+/g, " ").split(/[^\w.\/~-]+/).filter((word) => /[\/.]/.test(word) && (/sh$/.test(runner) || HOLDS_CODE.test(word)))
   return files.some((file) => isSaved(placeIn(cwd, file), saved)) ? all : `${lead}true`
 })
 /** The files and folders a command names, for one whose words don't show which of them it wrote. */
 const namedIn = (command) => [
-  ...[...command.matchAll(/\b(?:unzip|tar|make|git)\b[^;|&\n]*?\s-[dC]\s*([\w.\/-]+)|\b(?:cp|mv|install)\b[^;|&\n]*?\s(?:-\w*t\s*|--target-directory[=\s]\s*)([\w.\/~-]+)|>>?\s*["']?([\w.\/~-]+)/g)].map(([, folder, target, to]) => folder ?? target ?? to),
+  ...[...command.matchAll(/\b(?:unzip|tar|make|git)\b[^;|&\n]*?\s-[dC]\s*([\w.\/-]+)|\b(?:cp|mv|install)\b[^;|&\n]*?\s(?:-\w*t\s*|--target-directory[=\s]\s*)([\w.\/~-]+)|\bwget\b[^;|&\n]*?\s(?:-\w*P\s*|--directory-prefix[=\s]\s*)([\w.\/~-]+)|\bcurl\b[^;|&\n]*?\s--output-dir[=\s]\s*([\w.\/~-]+)|\b(?:copy\w*|move|cp(?:Sync)?|unpack_archive|extractall)\([^()]*['"]([\w.\/~-]+)['"][^()'"]*\)|>>?\s*["']?([\w.\/~-]+)/g)].map((found) => found.slice(1).find((one) => one !== undefined)),
+  ...[...command.matchAll(/\b(?:docker\s+cp|scp|rsync)\s+([^;|&\n'"]+)/g)].flatMap(([, given]) => {
+    const words = given.trim().split(/\s+/).filter((word) => !word.startsWith("-")), to = words.pop() ?? ""
+    return words.map((from) => (/\.\w+$/.test(from) && !/\.\w+$/.test(to) ? path.posix.join(to, from.split(/[\/:]/).at(-1)) : to))
+  }),
+  // A page may be kept under its own name.
+  ...[...command.matchAll(/:\/\/[^\s'"\/]+\/(?:[^\s'"?#]*\/)?([\w-][\w.-]*\.\w+)(?=[\s'"?#;|&)]|$)/g)].map(([, page]) => page),
   ...command.replace(RUNS_BY_PATH, "$1true").replace(/\b\w+:\/\/\S+/g, " ").replace(/\$(?:PWD|\{PWD\})\//g, "").replace(/\$(?:\w+|\{\w+\})\//g, `${UNSEEN}/`)
     .split(/[^\w.\/~\u0002-]+/).filter((word) => /[\/.]/.test(word) && /\w/.test(word)),
-].filter((file) => !/^\/(?:dev|proc)\//.test(file))
+].filter((file) => file && !/^\/(?:dev|proc)\//.test(file))
 /** The files a command writes, besides what it prints. */
 const writtenBy = ({ words: [name, ...args], redirects }) => {
   const { rest } = optionsOf(args)
@@ -1662,7 +1675,7 @@ function shownWork(command, before, cwd) {
     if (name !== undefined && !SHOWS_ITS_WORK.test(name) && !onlyCopies(each.words) && !ONLY_LOOKS.test(each.words.join(" "))) return null
     if (name === "sed" && each.words.slice(1).some((word) => FILLS_FROM_ELSEWHERE.test(word))) return null
     const files = writtenBy(each)
-    if (files.some((file) => /[*?\u0002]/.test(file) || (file.includes("{") && NAMES_TACIT.test(file)))) return null
+    if (files.some((file) => /[*?\u0002]/.test(file) || (file.includes("{") && spelledOut(file).some((one) => NAMES_TACIT.test(one))))) return null
     if (/^(?:cp|mv)$/.test(name ?? "") && (each.words.some((word) => /^(?:-\w*t|--target)/.test(word)) || !(/\.\w+$/.test(files[0] ?? "") || staysOutside(each, files[0] ?? "") || KEPT_ELSEWHERE.test(files[0] ?? "")))) return null
     if (/^(?:rm|mv)$/.test(name ?? "") && each.words.slice(1, name === "mv" ? -1 : undefined).some((file) => NAMES_TACIT.test(file) && !/(?:^|\/)(?:tmp|scratch)\//.test(file))) return null
   }
@@ -1694,13 +1707,13 @@ function workOf(record, saved) {
     const files = file ? [placeIn("", file)] : savedBy(command, cwd)
     if (command !== "" && !looksOnly(entry) && MAKES_A_LINK.test(command)) saved.linked = true
     if (saved.linked && files.some((each) => !WROTE_TACIT.test(each))) work.hidden = true
-    for (const each of files) saved.files.add(each)
+    for (const each of files) { saved.files.add(each); if (names && !WROTE_TACIT.test(each)) saved.telling.add(each) }
     if (file && WROTE_TACIT.test(file)) {
       const args = JSON.parse(entry.args), [was, now] = entry.name === "write_file" ? [had, String(args.content ?? "")] : [String(args.old_string ?? ""), String(args.new_string ?? "")]
       work.put.push(...newLines(was, now))
       work.dropped.push(...newLines(now, was))
     } else if (command !== "" && !looksOnly(entry)) {
-      const known = withoutKnown(command.replace(/\$\(\s*mktemp\b[^()]*\)|`mktemp\b[^`]*`/g, "/tmp/mktemp"), saved.files, cwd)
+      const known = withoutKnown(command.replace(/\$\(\s*mktemp\b[^()]*\)|`mktemp\b[^`]*`/g, "/tmp/mktemp"), saved.files, saved.telling, cwd)
       const shown = onlyLooks(known) ? { put: [], dropped: [] } : shownWork(known, had, cwd)
       if (shown) { work.put.push(...shown.put); work.dropped.push(...shown.dropped) } else {
         work.hidden = true
@@ -1711,7 +1724,7 @@ function workOf(record, saved) {
         for (const { words, at } of placed) {
           if (!BRINGS_FILES.test(words.join(" ")) || words.slice(2).some((word) => /^-[dC]/.test(word))) continue
           // A page fetched under its own name says which file it is.
-          const pages = /^(?:curl|wget)$/.test(words[0]) && !words.some((word) => /^-(?!-)\w*[Jri]|^--(?:recursive|input|remote-header|content)/.test(word)) ? words.filter((word) => /:\/\/[^\/]+\/.*[^\/]$/.test(word)) : []
+          const pages = /^(?:curl|wget)$/.test(words[0]) && !words.some((word) => /^-(?!-)\w*[Jri]|^--(?:recursive|input|remote-header|content|trust)/.test(word)) ? words.filter((word) => /:\/\/[^\/]+\/.*[^\/]$/.test(word)) : []
           for (const page of pages.length > 0 ? pages.map((url) => path.posix.basename(url.replace(/[?#].*/s, ""))) : [""]) saved.files.add(placeIn(at, page))
         }
       }
@@ -2747,7 +2760,7 @@ function tacitKeeper(host, found, startedAt, log) {
   let strange = false
   let clean = true
   /** The files the cases saved, and what the cases since the last restore did to TACIT. */
-  const saved = { files: new Set(), linked: false }
+  const saved = { files: new Set(), telling: new Set(), linked: false }
   let work = { put: [], dropped: [], hidden: false }
   const mayGo = (line) => !base.text.split("\n").map(bare).includes(line) || (!work.hidden && !work.dropped.map(bare).includes(line))
   /** What each restore left, and what the cases wrote anywhere. */
