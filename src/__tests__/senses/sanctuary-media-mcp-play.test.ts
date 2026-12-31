@@ -5,6 +5,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+// Every test loads its own copy of the module, and each promise carries every storage still in use. Left on, those of a
+// thousand earlier copies make the later tests many times slower.
+const storages = vi.hoisted(() => [] as { disable: () => void }[])
+vi.mock("node:async_hooks", async (original) => {
+  const real = await original<typeof import("node:async_hooks")>()
+  class Storage<T> extends real.AsyncLocalStorage<T> { constructor() { super(); storages.push(this) } }
+  return { ...real, AsyncLocalStorage: Storage }
+})
+
 const json = (body: unknown, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) })
 
 describe("media MCP: playing what is on the shelf", () => {
@@ -68,7 +77,7 @@ describe("media MCP: playing what is on the shelf", () => {
     // @ts-expect-error - untyped hand-written module deployed verbatim
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
   })
-  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE })
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE; for (const storage of storages.splice(0)) storage.disable() })
 
   const play = (a: Record<string, unknown>) => mod.mediaPlayOrResolve(a)
 
@@ -3243,6 +3252,70 @@ describe("media MCP: playing what is on the shelf", () => {
       alsoFound = []
       requests = [{ ...requested(4, "Spider-Wren"), releaseDate: "2019-05-01" }]
       expect(await play({ title })).toMatchObject({ reason: "which_title", candidates: [{ tmdb_id: 4, match: "request" }] })
+    })
+
+    describe("a title that differs from another only by its article", () => {
+      // Jellyseerr's search gives the titles that have the words asked for.
+      const byWords = () => {
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const { host, pathname, searchParams } = new URL(url), found = await answers(url, init)
+          if (host !== "seerr" || !pathname.endsWith("/search")) return found
+          const { results } = await found.json()
+          return json({ results: results.filter((x: any) => String(x.title ?? x.name).toLowerCase().includes((searchParams.get("query") ?? "").toLowerCase())) })
+        })
+      }
+      const pairs = [["The Wren", "Wren"], ["The Spider-Wren", "Spider-Wren"]]
+      const asks = pairs.flatMap(([the, bare]) => [{ title: the }, { title: the, kind: "movie" }, { title: `play ${the}` }, { title: `can we watch ${the}` }].map((ask) => ({ ask, the, bare })))
+
+      it.each(asks)("$ask is about $the, not $bare", async ({ ask, the, bare }) => {
+        byWords()
+        alsoFound = [hit(4, the, { releaseDate: "2019-05-01" })]
+        requests = [{ ...requested(6, bare), releaseDate: "1999-05-01" }]
+        for (const silent of [false, true]) {
+          if (silent) failing({ at: "/movie/6" })
+          const found = await play(ask)
+          expect(found, `${silent}`).toMatchObject(toRequest)
+          expect(saysUnknown(found)).toBeNull()
+          expect(found.candidates).toBeUndefined()
+        }
+      })
+
+      it.each(asks)("$ask is requested when $the is", async ({ ask, the, bare }) => {
+        byWords()
+        alsoFound = [hit(6, bare, { releaseDate: "1999-05-01" })]
+        requests = [{ ...requested(4, the), releaseDate: "2019-05-01" }]
+        const found = await play(ask)
+        expect(found.next).not.toBe("media_request")
+        expect(JSON.stringify(found)).toMatch(/"tmdb_id":4\b|jellyseerr:4/u)
+        expect(saysUnknown(found)).toBeNull()
+      })
+    })
+
+    it.each([[{}, true], [{ at: "/movie/4" }, false]])("says media_request gets a title of its own only when its request could be checked (%j)", async (what, gets) => {
+      films = [film(1, "Harbour Light", true)]
+      alsoFound = [hit(4, "Harbour Lights", known)]
+      failing(what)
+      const status = JSON.stringify(await mod.mediaRequestStatus({ title: "Harbour Lights" })), played = JSON.stringify(await play({ title: "Harbour Lights" }))
+      expect(status).toContain("is a film of its own")
+      expect(played).toContain(gets ? "is a film of its own" : "requests_unavailable")
+      for (const said of [status, played]) expect(said.includes("media_request gets it")).toBe(gets)
+    })
+
+    it.each([[200, true], [503, false], [500, false]])("says media_request gets what they asked for only when that number could be checked (%s)", async (status, gets) => {
+      films = [{ ...film(1, "Paper Lantern", true), tmdbId: 5 }]
+      alsoFound = [hit(5, "Paper Lantern", known)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        const { host, pathname } = new URL(url)
+        if (host !== "seerr") return answers(url, init)
+        if (pathname.endsWith("/movie/4")) return json({ id: 4, title: "Harbour Lights" }, status)
+        if (pathname.endsWith("/search")) return json({ results: [hit(5, "Paper Lantern", known)] })
+        return answers(url, init)
+      })
+      const said = JSON.stringify(await play({ title: "Harbour Lights", tmdb_id: 4, kind: "movie" }))
+      expect(said).toContain("It can be another name for it or an unrelated title")
+      expect(said.includes("media_request gets what they asked for")).toBe(gets)
     })
 
     describe("with a number", () => {
