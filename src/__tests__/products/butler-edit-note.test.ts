@@ -66,9 +66,9 @@ const names = (list: string | undefined): string[] => [...(list ?? "").matchAll(
 const toMend = (note: string): string[] => names(/keeping what they hold: (.*?\))\./u.exec(note)?.[1])
 const toChmod = (note: string): string[] => names(/(?:^| )chmod 600: (.*?\))\./u.exec(note)?.[1])
 const toReplace = (note: string): string[] => names(/chmod it 600: (.*?\))\./u.exec(note)?.[1])
+let moved = 0
 /** Does what the note says and nothing else, or all of it but one step. */
 const follow = (note: string, except?: string): void => {
-  let moved = 0
   const aside = (from: string): string => { const to = path.join(home, `aside-${moved++}`); fs.renameSync(from, to); return to }
   const there = (file: string): fs.Stats | undefined => fs.lstatSync(file, { throwIfNoEntry: false })
   for (const named of toMend(note)) {
@@ -205,11 +205,19 @@ describe("what the Butler is told when he edits one of his release's files (#480
       expect(toChmod(note)).toEqual(held ? all : [META])
     })
 
-    it.each(["", "mcp", "habits", "awaiting", "product"].flatMap((folder) => [0, 0o300, 0o600].map((mode) => [folder || "his home", mode.toString(8), folder, mode] as const)))("and when %s has permissions 0%s, keeping the edits the check allows", (_folder, _mode, folder, mode) => {
+    it.each(["", "mcp", "habits", "awaiting", "product"].flatMap((folder) => [0, 0o300, ...(folder === "product" ? [] : [0o600])].map((mode) => [folder || "his home", mode.toString(8), folder, mode] as const)))("and when %s has permissions 0%s, keeping the edits the check allows", (_folder, _mode, folder, mode) => {
       edit(TOOL, "\n// mine")
       const note = check(() => { if (folder === "product") fs.mkdirSync(at("product")); fs.chmodSync(at(folder), mode) }, folder)
       expect([toMend(note), toChmod(note), toReplace(note)].map((list) => list.filter((item) => !(held && item === TOOL)))).toEqual([[folder || agentRoot], [], []])
       if (!held) expect(fs.readFileSync(at(TOOL), "utf8")).toContain("// mine")
+    })
+
+    it("and doesn't name product when it can be listed, which is all the check needs", () => {
+      fs.mkdirSync(at("product"))
+      if (held) hold()
+      expect(told(() => fs.chmodSync(at("product"), 0o600))).toBeUndefined()
+      expect(passes()).toBe(true)
+      expect(toMend(told(() => put(TOOL, "missing"))!)).toEqual([])
     })
 
     it("and when product is a file", () => {
