@@ -27,6 +27,7 @@ function server(over: Record<string, unknown> = {}) {
     write: (next: unknown) => { state = structuredClone(next) },
     down: () => false,
     unfinished: () => null,
+    halfway: () => false,
     live: () => live,
     containers: () => String(container),
     releases: async () => [v(12), v(11), v(10), v(9)],
@@ -136,7 +137,7 @@ describe("one look for a newer release", () => {
     expect(s.did[2]).toMatch(/^tell The Butler is not running: Updating him from 0\.2\.0-alpha\.10 to 0\.2\.0-alpha\.12 failed.*recover$/u)
     expect(s.state.failed).toMatchObject([{ version: v(12), told: true }])
     // He was left on the new one, which doesn't run: that is a failure too, and it isn't tried again.
-    const stuck = server({ tell: () => false })
+    const stuck = server({ tell: () => false, halfway: () => true })
     stuck.installs({ version: v(12), healthy: false }, "ROLLBACK FAILED: no space.")
     await stuck.look()
     expect(stuck.state.failed).toEqual([{ version: v(12), from: v(10), at: "2026-12-30T08:00:00.000Z", why: "ROLLBACK FAILED: no space." }])
@@ -144,6 +145,15 @@ describe("one look for a newer release", () => {
     gone.installs(null, "ROLLBACK FAILED: no space.")
     await gone.look()
     expect(gone.did[2]).toContain("tell The Butler is not running")
+  })
+
+  it("counts an update as failed while going back isn't finished, however he looks", async () => {
+    const well = server({ halfway: () => true }), stopped = server({ halfway: () => true })
+    well.installs({ version: v(12), healthy: true }, "ROLLBACK FAILED: it took too long.")
+    stopped.installs({ version: v(10), healthy: false }, "ROLLBACK FAILED: it took too long.", false)
+    for (const s of [well, stopped]) { await s.look(); expect(s.state.failed).toMatchObject([{ version: v(12), from: v(10) }]) }
+    expect(well.did.join()).not.toContain("tell")
+    expect(stopped.did[2]).toContain("tell The Butler is not running")
   })
 
   it("doesn't blame a release for an update that never began", async () => {
@@ -165,6 +175,12 @@ describe("one look for a newer release", () => {
     await s.look()
     expect(s.did.at(-1)).toBe(`tell The Butler was updated to ${v(12)}, but the check afterwards found a problem: FAIL steward policy missing`)
     expect(s.state).toMatchObject({ failed: [], attempt: null, behind: null })
+    // The update is finished, so nothing will put the old one back by itself.
+    const unwell = server()
+    unwell.installs({ version: v(12), healthy: false }, "FAIL a check")
+    await unwell.look()
+    expect(unwell.did.at(-1)).toBe(`tell The Butler isn't running well after an update: He was updated from ${v(10)} to ${v(12)}. If he doesn't answer you, put the old one back: run his installer in the Unraid terminal with --update --version ${v(10)}`)
+    expect(unwell.said.at(-1)).toBe(`He runs ${v(12)}, but he isn't well on it: FAIL a check`)
   })
 
   it("works out how an update ended that was cut off", async () => {

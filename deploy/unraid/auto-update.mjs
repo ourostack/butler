@@ -118,14 +118,16 @@ export async function look(host) {
   const before = host.containers()
   const { ok, said } = host.install(next, installer)
   if (ok) return note(`He runs ${next}.`, { attempt: null, behind: null, ...later() })
-  if (host.containers() === before) {
+  // While the update's record is there, going back isn't finished, however he looks: the root service puts the old release back later.
+  if (host.containers() === before && !host.halfway()) {
     host.forget(next)
     return note(`Couldn't begin the update to ${next}, and nothing was changed: ${said}`, { attempt: null, ...later() })
   }
   const after = await host.settled()
-  if (after?.version === next && after.healthy) {
-    note(`He runs ${next}, but the check after the update found a problem: ${said}`, { attempt: null, behind: null, ...later() })
-    return host.tell(`The Butler was updated to ${next}, but the check afterwards found a problem`, said)
+  if (after?.version === next && !host.halfway()) {
+    note(`He runs ${next}, but ${after.healthy ? "the check after the update found a problem" : "he isn't well on it"}: ${said}`, { attempt: null, behind: null, ...later() })
+    return after.healthy ? host.tell(`The Butler was updated to ${next}, but the check afterwards found a problem`, said)
+      : host.tell("The Butler isn't running well after an update", `He was updated from ${move.from} to ${next}. If he doesn't answer you, put the old one back: run his installer in the Unraid terminal with --update --version ${move.from}`)
   }
   const told = !after?.healthy && host.tell("The Butler is not running", `Updating him from ${move.from} to ${next} failed, and he did not come back. The server tries again by itself within the hour. If he still doesn't answer you then, run this in the Unraid terminal: node /mnt/user/appdata/ouro-butler/installer/sanctuary-butler-upgrade.mjs recover`)
   didNotWork(move, said, told)
@@ -225,7 +227,8 @@ export function realHost({ releases = process.env.OURO_BUTLER_RELEASES ?? RELEAS
       return existsSync(`${ROOT}/active.json`) ? null : "he isn't installed yet"
     },
     live,
-    containers: () => [CONTAINER, "ouro-butler-vault"].map((name) => inspect(name, "{{.Id}} {{.State.StartedAt}}")).join("\n"),
+    halfway: () => existsSync(UPGRADE_JOURNAL),
+    containers: () => [CONTAINER, "ouro-butler-vault"].map((name) => inspect(name, "{{.Id}} {{.State.StartedAt}} {{.State.Status}}")).join("\n"),
     releases: async () => (await good(await get("latest/download/releases.json")).json()).map(({ version }) => version),
     async tried(version) {
       const response = await get(`download/v${version}/tried.json`)
@@ -295,7 +298,8 @@ async function main([command]) {
   const on = command === "on"
   wire(on)
   const at = new Date().toISOString(), state = readState()
-  writeState({ ...state, on, nextLookAt: null, log: logged(state.log, `Switched ${command}.`, at) })
+  // How long he has been behind counts from now, not from before it was off.
+  writeState({ ...state, on, nextLookAt: null, waitingSince: null, behind: null, log: logged(state.log, `Switched ${command}.`, at) })
   console.log(on
     ? `Automatic updates are on. Every six hours he looks for a newer release that has been tried, and moves to it when nobody is talking to him.\nWhat he looked at and did is in ${STATE}.`
     : "Automatic updates are off. He stays on the release he has until you update him.")
