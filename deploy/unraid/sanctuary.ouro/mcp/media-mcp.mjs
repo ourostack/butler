@@ -3383,7 +3383,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   })
   if (!asked.found && a.request_id && (a.title || a.tmdb_id)) return mediaPlayOrResolve({ ...a, request_id: undefined }, { unread: asked.request_unread ? "requests_unavailable: Jellyseerr couldn't be asked about the request id given, so what it was for is unknown." : null })
   // What it says about the number is no answer about that request.
-  if (unread && !asked.found) asked = { ...asked, diagnosis: { stuck_stage: null, stuck_reason: "requests_unavailable", likely_fix: "Try again when Jellyseerr answers; it may already be requested.", human_action_required: false } }
+  if (unread && !asked.found) asked = { ...asked, diagnosis: MAY_BE_REQUESTED }
   if (asked.found && a.tmdb_id && !a.request_id && asked.request.tmdb_id !== a.tmdb_id) asked = { found: false } // found by its name, and it is another title
   notes.push(...(asked.notes ?? []))
   // The library's own, then what Jellyseerr knows that has the same words.
@@ -3440,7 +3440,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
       const others = near.length ? near : await knownAs(a, library), same = (c) => (m) => m.kind === c.kind && m.tmdb_id === c.tmdb_id
       const shelf = [...spoken.matches, ...others.filter(notAmong(spoken.matches)).filter((c) => !c.tmdb_id || !spoken.matches.some(same(c)))]
       const asks = await whichWith(shelf)
-      return { ...asks, note: `${asks.note} If they mean none of these, media_request asks for theirs.` }
+      return { ...asks, note: `${asks.note} If they mean none of these, ${requestsUnread(notes) ? "nobody can tell whether theirs is already requested until Jellyseerr answers" : "media_request asks for theirs"}.` }
     }
   }
   if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
@@ -3452,11 +3452,13 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
     return whichWith(nearby)
   }
 
-  const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
+  const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n)), mayBeRequested = !status && requestsUnread(notes)
   return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
-           diagnosis: status?.diagnosis ?? (couldNotCheck ? null : asked.diagnosis ?? null), human_action_required: false,
-           next: couldNotCheck ? null : status?.request.id ? "media_diagnose_and_fix" : status || matches.length ? "media_search_now" : "media_request" }
+           diagnosis: status?.diagnosis ?? (couldNotCheck ? null : mayBeRequested ? MAY_BE_REQUESTED : asked.diagnosis ?? null), human_action_required: false,
+           next: couldNotCheck ? null : status?.request.id ? "media_diagnose_and_fix" : status || matches.length ? "media_search_now" : mayBeRequested ? null : "media_request" }
 }
+const requestsUnread = (notes) => notes.some((n) => n.startsWith("requests_unavailable"))
+const MAY_BE_REQUESTED = { stuck_stage: null, stuck_reason: "requests_unavailable", likely_fix: "Try again when Jellyseerr answers; it may already be requested.", human_action_required: false }
 
 const withNotes = (list, notes) => Object.defineProperty(list, "notes", { value: notes, enumerable: false })
 const jellyfinSilent = (e) => `jellyfin_unavailable: ${e.message}, so anything only Jellyfin has is missing here.`
@@ -7575,7 +7577,7 @@ const TOOL_LIST = [
   {
     name: "media_play_or_resolve",
     _meta: { [TIMEOUT_META_KEY]: 240_000 }, // a Sonarr that hangs is waited for more than once
-    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. When a title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show, and reason episode_not_on_shelf means the show is here without it. reason which_title lists candidates: ask which, then call again with that one's id.",
+    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. diagnosis.stuck_reason requests_unavailable means Jellyseerr didn't answer: say you can't tell whether it's already requested, and don't offer to request it until Jellyseerr answers. When a title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show, and reason episode_not_on_shelf means the show is here without it. reason which_title lists candidates: ask which, then call again with that one's id.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
       kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },

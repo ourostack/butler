@@ -2629,6 +2629,38 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await play({ title: "le verger de verre" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3007, match: "other_name" }] })
   })
 
+  describe("a title that isn't on the shelf while Jellyseerr is silent (#425)", () => {
+    const unsure = { playable: false, reason: "not_on_shelf", next: null, notes: [expect.stringContaining("requests_unavailable")], diagnosis: { stuck_reason: "requests_unavailable", likely_fix: expect.stringContaining("may already be requested") } }
+
+    it.each([{ title: "Harbour Lights" }, { title: "Harbour Lights", kind: "movie" }, { title: "Harbour Lights 2019" }, { title: "Harbour Lights S01E02" }, { tmdb_id: 4 }, { tmdb_id: 4, kind: "movie" }, { title: "Harbour Lights", tmdb_id: 4 }, { title: "Harbour Lights", request_id: "jellyseerr:9" }])("%j isn't to be requested until it answers", async (ask) => {
+      down = ["seerr"]
+      expect(await play(ask)).toMatchObject(unsure)
+      down = []
+      expect(await play(ask)).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
+    })
+
+    it("isn't to be requested when only the old request id given couldn't be read", async () => {
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).pathname.endsWith("/request/9") ? json({}, 503) : answers(url, init)))
+      expect(await play({ title: "Harbour Lights", request_id: "jellyseerr:9" })).toMatchObject(unsure)
+    })
+
+    it("a near name is asked about without offering to request theirs", async () => {
+      onJellyfin = [inJellyfin("oaks", "Movie", "Paper Moth", 54)]
+      expect(await play({ title: "Papr Moth" })).toMatchObject({ reason: "which_title", note: expect.stringContaining("media_request asks for theirs") })
+      down = ["seerr"]
+      const { reason, note } = await play({ title: "Papr Moth" })
+      expect({ reason, note }).toEqual({ reason: "which_title", note: expect.stringContaining("nobody can tell whether theirs is already requested until Jellyseerr answers") })
+      expect(note).not.toContain("media_request")
+    })
+
+    it("one that Sonarr has can still be searched for", async () => {
+      down = ["seerr"]
+      shows = [show(1, "Harbour Lights", 0)]
+      expect(await play({ title: "Harbour Lights" })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_search_now" })
+    })
+  })
+
   it("a title none of them has is not on the shelf", async () => {
     expect(await play({ title: "salt road" })).toMatchObject({ playable: false, reason: "not_on_shelf", next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
     expect(await play({ tmdb_id: 4 })).toMatchObject({ playable: false, reason: "not_on_shelf" })
