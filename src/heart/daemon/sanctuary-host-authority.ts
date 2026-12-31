@@ -116,6 +116,9 @@ export interface SanctuaryHostAuthorityOptions {
   beforeWrite?: () => void
 }
 
+/** This key already stands for another ask. What came of that one may matter, so it isn't told as a plain refusal. */
+export class HostRequestKeyUsedError extends Error {}
+
 interface PreparedRecord {
   schemaVersion: typeof SCHEMA_VERSION
   state: "prepared"
@@ -298,6 +301,12 @@ export function validateHostProposalRequest(value: unknown, expectedHost: string
   ) {
     throw new Error("Sanctuary host owner observation is invalid")
   }
+}
+
+/** A key becomes an id through a digest, so no key can be chosen to hit another registration. */
+function requestNonce(requestKey: string): string {
+  if (!/^[a-f0-9]{64}$/u.test(requestKey)) throw new Error("Sanctuary host request key is invalid")
+  return createHash("sha256").update(`ouro.sanctuary.host-request.v1\0${requestKey}`, "utf8").digest("base64url")
 }
 
 function html(value: string): string {
@@ -564,7 +573,27 @@ export class FileSanctuaryHostAuthority {
     this.#options = options
   }
 
-  prepare(request: HostProposalRequestV1): PreparedHostApproval {
+  /**
+   * The card this very ask already has, or null when it has none, so an agent that lost the answer can ask again without
+   * putting up a second one. Refused when the key belongs to another proposal, or to a card that never became valid.
+   */
+  registered(requestKey: string, request: HostProposalRequestV1): {
+    registration: SignedAuthorityPayload<Record<string, unknown>>
+    registrationId: string
+    telegramMessageId: number
+    expiresAt: string
+  } | null {
+    const record = this.#read().records[`hostreg-${requestNonce(requestKey)}`]
+    if (!record) return null
+    if (!("registration" in record)) throw new Error("Sanctuary host card for this request key never became valid")
+    if (canonicalAuthorityJson({ ...request, expiresAt: record.expiresAt }) !== canonicalAuthorityJson(record.proposal)) {
+      throw new HostRequestKeyUsedError("Sanctuary host request key is already used")
+    }
+    return { registration: record.registration, registrationId: record.registrationId, telegramMessageId: record.telegramMessageId, expiresAt: record.expiresAt }
+  }
+
+  /** With a request key the registration's id comes from it. The record is kept before the card is sent, so root knows the ask from then on. */
+  prepare(request: HostProposalRequestV1, requestKey?: string): PreparedHostApproval {
     const now = this.#now()
     validateHostProposalRequest(request, this.#options.targetHost)
     const proposal: HostProposalV1 = {
@@ -592,7 +621,7 @@ export class FileSanctuaryHostAuthority {
       throw new Error("Sanctuary host owner observation is not root-authorized")
     }
     const proposalDigest = hostProposalCommitment(proposal)
-    const registrationNonce = this.#nonce()
+    const registrationNonce = requestKey === undefined ? this.#nonce() : requestNonce(requestKey)
     const registrationId = `hostreg-${registrationNonce}`
     const approveHandle = `ouh:a:${this.#nonce()}`
     const denyHandle = `ouh:d:${this.#nonce()}`
