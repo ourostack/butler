@@ -4155,19 +4155,14 @@ async function requestKnown(a, notes, unread) {
   const noted = notes.some((n) => n !== unread && aboutRequests(n))
   // The title can be another than the number's, or the number no title's of that kind, and then what is known about the number says nothing about it.
   // An episode is looked for by its show's number alone, with the words kept beside it.
-  const given = a.title ?? a.names_episode, paths = numbersOf(a), numbered = given && a.tmdb_id ? paths.map((p) => [p, said.numbers.get(p)]).filter(([, x]) => x?.title || x?.name) : []
-  // With a film and a show of that number, words about an episode are about the show, unless they are the film's own name.
-  const isShow = ([p]) => p.startsWith("/tv/"), byEpisode = numbered.length > 1 && canBeEpisode(given) && !numbered.some(([p, x]) => !isShow([p]) && isItsName(given, { title: x.title, original: x.originalTitle, year: releasedIn(x) }))
-  const itself = byEpisode ? numbered.filter(isShow) : numbered, kind = byEpisode ? "series" : a.kind
+  const given = a.title ?? a.names_episode, paths = numbersOf(a), itself = given && a.tmdb_id ? paths.map((p) => [p, said.numbers.get(p)]).filter(([, x]) => x?.title || x?.name) : []
   const noOnes = Boolean(given && a.tmdb_id) && !said.silent && paths.every((p) => said.failed.get(p)?.code === "jellyseerr_http_500" && !said.titles.has(p))
   // An episode with a number that is only a film's is asked about elsewhere.
   const another = itself.length > 0 && (a.title || itself.some(([p]) => p.startsWith("/tv/")))
     && itself.every(([p, x]) => ![x.title ?? x.name, x.originalTitle ?? x.originalName].some((n) => n && !namesOther(given, n, p.startsWith("/tv/") ? "series" : "movie", releasedIn(x))))
-  // "The Wren" is Wren too, until there is a title called just that.
-  const nearly = !noOnes && !another && itself.length > 0 && (a.title || itself.some(isShow)) && itself.every(([, x]) => !isTitled(x, given))
-  if (noOnes || another || nearly) await searchBarest(given)
-  if (noOnes || (another && !itself.some(([p, x]) => isItInOtherWords(kind, given, p, x))) || (nearly && itself.every(([p, x]) => hasFullerName(kind, given, p, x)))) {
-    const theirs = { title: given, kind }
+  if (noOnes || another) await searchBarest(given)
+  if (noOnes || (another && !itself.some(([p, x]) => isItInOtherWords(a.kind, given, p, x)))) {
+    const theirs = { title: given, kind: a.kind }
     const found = await requestsNamed(theirs) ?? (noOnes ? null : await requestKnown(theirs, notes, unread))
     if (found?.state === "requested" || found?.state === "unknown" || (unread && !noOnes)) return { ...found, note: noOnes ? noTitleUnder(a, found?.named)
       : `The number ${a.tmdb_id} is for ${itself.map(([p, x]) => `the ${p.startsWith("/tv/") ? "show" : "film"} "${x.title ?? x.name}"`).join(" and ")}, and the title given with it was "${given}".` }
@@ -4191,15 +4186,12 @@ async function requestKnown(a, notes, unread) {
 }
 /** "play Harbour Lights" is that film's own name with words around it, unless Jellyseerr has another title by a fuller part
  *  of the words: "play The Wren" isn't Wren when there is a The Wren. */
-const isItInOtherWords = (kind, asked, path, itself) => inWords(kind, asked, path, itself) === "its own"
-const hasFullerName = (kind, asked, path, itself) => inWords(kind, asked, path, itself) === "another's"
-function inWords(kind, asked, path, itself) {
+function isItInOtherWords(kind, asked, path, itself) {
   const isShow = path.startsWith("/tv/"), year = releasedIn(itself), readings = readingsOf(asked)
   const names = [itself.title, itself.name, itself.originalTitle, itself.originalName].filter(Boolean).flatMap((n) => [n, n.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")])
   const at = readings.findIndex((x) => (isShow || !x.episode) && (!x.year || !year || yearFits({ kind: isShow ? "series" : "movie", year }, x.year)) && names.some((n) => sameName(x.title, n)))
   const others = [...seerrSaid.getStore().titles].filter(([p, r]) => p !== path && (!kind || kind === "any" || kind === kindOfResult(r)))
-  if (at < 0) return null
-  return readings.slice(0, at + 1).some((x) => !isTitled(itself, x.title) && others.some(([, r]) => isTitled(r, x.title))) ? "another's" : "its own"
+  return at >= 0 && !readings.slice(0, at + 1).some((x) => !isTitled(itself, x.title) && others.some(([, r]) => isTitled(r, x.title)))
 }
 function noTitleUnder({ kind, tmdb_id }, named = []) {
   const names = named.slice(0, 3).map((t) => `"${t.title}" as the ${t.kind === "series" ? "show" : "film"} with tmdb_id ${t.tmdb_id}`).join(", and ")
