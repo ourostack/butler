@@ -186,7 +186,7 @@ const waits = keptFor("waits")
 const GREET_AFTER_MS = 1000, QUESTION_MS = 24_000, NEXT_QUESTION_MS = 10_000, LATE_IN_A_ROW = 3
 // Jellyfin's own questions are short, but disks that were asleep can take this long.
 const SILENT_AFTER_MS = 15_000, JELLYFIN_SILENT_AFTER_MS = 9000
-const newWaits = ({ ms = 110_000, questionMs = QUESTION_MS, nextMs = NEXT_QUESTION_MS, silentMs = SILENT_AFTER_MS, reuse = false } = {}) => ({ until: Date.now() + ms, questionMs, nextMs, silentMs, greeted: false, apps: new Map(), said: reuse && new Map() })
+const newWaits = ({ ms = 110_000, questionMs = QUESTION_MS, nextMs = NEXT_QUESTION_MS, silentMs = SILENT_AFTER_MS, reuse = false } = {}) => ({ until: Date.now() + ms, questionMs, nextMs, silentMs, greeted: false, apps: new Map(), unsaid: new Set(), said: reuse && new Map() })
 const waitingOnce = (work, how) => (waits.getStore() ? work() : waits.run(newWaits(how), work))
 const waitedFor = (service) => waits.getStore()?.apps.get(service)
 const isTimeout = (e) => /: timeout$/u.test(e.message)
@@ -1424,9 +1424,11 @@ async function sameByAnotherName(asked, { kind, title, tmdb_id, year }, read = r
  */
 async function givenItsFirstName(asked, { kind, title, tmdb_id }, years, read) {
   if (!asked || !title || !tmdb_id || !kind) return null
-  const detail = heardOf({ kind, tmdb_id })
+  const detail = heardOf({ kind, tmdb_id }), path = numberPath({ kind, tmdb_id }), unsaid = waits.getStore()?.unsaid
+  // One answer waits for this once, however many of its parts ask.
+  if (!detail && (unsaid?.has(path) || outages.getStore()?.silent || seerrSaid.getStore()?.silent)) return null
   return outages.run(noOutages(), async () => {
-    const said = detail ?? (await findExistingRequest(tmdb_id, kind, true, SHORTER_SEARCH_MS).catch(() => null))?.media
+    const said = detail ?? (await findExistingRequest(tmdb_id, kind, true, SHORTER_SEARCH_MS).catch(() => { unsaid?.add(path) }))?.media
     const first = said?.originalTitle ?? said?.originalName
     const all = [...years, said?.year ?? releasedIn(said ?? {})], other = (t) => fitsNoYear(t, title, kind, all, { originalTitle: first })
     // "Latest La casa de papel episode" is of that show too, unless one here is called Latest La casa de papel.

@@ -194,6 +194,40 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await play({ tmdb_id: heist.id, title: heist.original })).toMatchObject({ playable: true, title: heist.original })
     })
 
+    const secondsOf = async (work: () => Promise<unknown>) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      try {
+        let done = false, seconds = 0
+        const working = work().finally(() => { done = true })
+        working.catch(() => {})
+        for (let n = 0; n < 20; n++) await new Promise((r) => setImmediate(r))
+        while (!done) {
+          await vi.advanceTimersByTimeAsync(500)
+          seconds += 0.5
+          for (let n = 0; n < 20; n++) await new Promise((r) => setImmediate(r))
+        }
+        await working
+        return seconds
+      } finally { vi.useRealTimers() }
+    }
+    it("waits no longer for Jellyseerr, when it hangs, than with the name it has now", async () => {
+      inLibrary()
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => new URL(url).hostname === "seerr" ? new Promise((_, no) => { setTimeout(() => no(new Error("timed out")), 5000) }) : answers(url, init))
+      const took = async (title: string) => [
+        await secondsOf(() => mod.mediaRequestStatus({ tmdb_id: heist.id, kind: "series", title })),
+        await secondsOf(() => mod.mediaDiagnoseAndFix({ tmdb_id: heist.id, kind: "series", title, action: "report_only" })),
+      ]
+      for (const episode of ["", " S01E02"]) {
+        const [status, look] = await took(`Money Heist${episode}`)
+        for (const name of ["La casa de papel", "Breaking Bad"]) {
+          const [s, l] = await took(`${name}${episode}`)
+          expect(s, `status, ${name}${episode}`).toBeLessThanOrEqual(status + 1)
+          expect(l, `report_only, ${name}${episode}`).toBeLessThanOrEqual(look + 1)
+        }
+      }
+    })
+
     it("still answers, with the note, when Jellyseerr can't say what the original name is", async () => {
       inLibrary()
       answersDetails = false
