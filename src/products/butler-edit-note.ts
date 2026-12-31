@@ -16,17 +16,19 @@ const RECORDS: readonly string[] = [SANCTUARY_BUNDLE_ROLLBACK_FILE, SANCTUARY_BU
 /** What the harness lets through of a note. */
 const LONGEST = 1_000
 
-/** `closed`: what is in it can't be read. `unseen`: a folder on the way has to be mended before anyone can tell. */
+/** `closed`: what is in it can't be read. `unseen`: a folder on the way has to be mended first; `wrong` is empty when nothing can be told until then. */
 interface Wrong { how: "folder" | "aside" | "closed" | "content" | "permissions" | "real" | "replace" | "unseen"; wrong: string }
 
 const permissions = (stat: fs.Stats): string => (stat.mode & 0o777).toString(8).padStart(4, "0")
 const parent = (relative: string): string => relative.includes("/") ? path.dirname(relative) : ""
+const depth = (relative: string): number => relative ? relative.split("/").length : 0
 const lstat = (file: string): fs.Stats | undefined => {
   try { return fs.lstatSync(file) } catch { return undefined }
 }
 const can = (file: string, mode: number): boolean => {
   try { fs.accessSync(file, mode); return true } catch { return false }
 }
+const linkTo = (link: string): string => fs.existsSync(link) ? "a link" : "a link to nothing"
 /** As the health check has it: a link that leads nowhere has nothing to list, which is fine. */
 const canList = (folder: string): boolean => {
   try { fs.readdirSync(folder); return true } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" }
@@ -51,11 +53,11 @@ function mark(agentRoot: string, relative: string): string {
 
 const stepsTo = (file: string): string[] => file.split("/").map((_, index, all) => all.slice(0, index + 1).join("/"))
 
-/** Changes only when the file, or a folder on the way to it, becomes another kind of thing. His own files may hold anything. */
-const kinds = (agentRoot: string, file: string): string => stepsTo(file).map((step) => {
+/** The first step to one of his own files that a held update minds: a link, or the wrong kind of thing. A missing file is fine. */
+const inTheWay = (agentRoot: string, file: string): string | undefined => stepsTo(file).find((step) => {
   const stat = lstat(path.join(agentRoot, step))
-  return stat ? stat.mode & fs.constants.S_IFMT : "none"
-}).join(" ")
+  return stat && !(step === file ? stat.isFile() : stat.isDirectory())
+})
 
 /** The part of a mark that is about the file itself. */
 const itself = (marked: string): string => marked.slice(marked.lastIndexOf("; "))
@@ -65,9 +67,9 @@ function wrongFolder(folder: string, relative: string, held: boolean): Wrong | u
   if (!stat) return undefined
   // Nothing of the release is in a retired file's folder, so it only has to be listed, and a link there only stops an update that is held.
   const onlyListed = !COMPARED.some((file) => relative === "" || file.startsWith(`${relative}/`))
-  if (stat.isSymbolicLink() && (held || !onlyListed)) return { how: "folder", wrong: "a link" }
+  if (stat.isSymbolicLink() && (held || !onlyListed)) return { how: "folder", wrong: linkTo(folder) }
   if (!stat.isSymbolicLink() && !stat.isDirectory()) return { how: "folder", wrong: "not a folder" }
-  return (onlyListed ? canList(folder) : can(folder, fs.constants.R_OK | fs.constants.X_OK)) ? undefined : { how: "folder", wrong: stat.isSymbolicLink() ? "a link" : `permissions ${permissions(stat)}` }
+  return (onlyListed ? canList(folder) : can(folder, fs.constants.R_OK | fs.constants.X_OK)) ? undefined : { how: "folder", wrong: stat.isSymbolicLink() ? linkTo(folder) : `permissions ${permissions(stat)}` }
 }
 
 /** What the health check compares of a file's content. */
@@ -104,14 +106,15 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean, reco
   const found = new Map<string, Wrong>()
   const note = (item: string, look: () => Wrong | undefined): void => {
     const behind = FOLDERS.some((folder) => folder !== item && (folder === "" || item.startsWith(`${folder}/`)) && found.has(folder))
-    const wrong = behind ? { how: "unseen" as const, wrong: "" } : look()
+    const seen = look()
+    const wrong = behind ? { how: "unseen" as const, wrong: seen && lstat(path.join(agentRoot, item)) ? seen.wrong : "" } : seen
     if (wrong) found.set(item, wrong)
   }
   for (const folder of FOLDERS) note(folder, () => wrongFolder(path.join(agentRoot, folder), folder, held))
   for (const file of COMPARED) note(file, () => wrongFile(agentRoot, packageRoot, file))
   for (const file of recorded) {
-    const bad = stepsTo(file).find((step) => { const stat = lstat(path.join(agentRoot, step)); return stat && !(step === file ? stat.isFile() : stat.isDirectory()) })
-    if (bad && !found.has(bad)) note(bad, () => ({ how: bad !== file ? "folder" : (SANCTUARY_RETIRED_FILES as readonly string[]).includes(file) ? "aside" : "real", wrong: lstat(path.join(agentRoot, bad))!.isSymbolicLink() ? "a link" : bad === file ? "not a file" : "not a folder" }))
+    const bad = inTheWay(agentRoot, file)
+    if (bad && !found.has(bad)) note(bad, () => ({ how: bad !== file ? "folder" : (SANCTUARY_RETIRED_FILES as readonly string[]).includes(file) ? "aside" : "real", wrong: lstat(path.join(agentRoot, bad))!.isSymbolicLink() ? linkTo(path.join(agentRoot, bad)) : bad === file ? "not a file" : "not a folder" }))
   }
   for (const record of RECORDS) {
     note(record, () => {
@@ -129,7 +132,7 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean, reco
  */
 export function releaseFileNote(agentRoot: string): (() => string | undefined) | undefined {
   if (!startsWithReleaseFiles()) return undefined
-  const marks = (recorded: string[]) => new Map([...[...FOLDERS, ...COMPARED, ...RECORDS].map((item) => [item, mark(agentRoot, item)] as const), ...recorded.map((item) => [item, kinds(agentRoot, item)] as const)])
+  const marks = (recorded: string[]) => new Map([...[...FOLDERS, ...COMPARED, ...RECORDS].map((item) => [item, mark(agentRoot, item)] as const), ...recorded.map((item) => [item, String(inTheWay(agentRoot, item))] as const)])
   const before = marks(recordedFiles(agentRoot))
   return () => {
     const at = Date.now(), recorded = recordedFiles(agentRoot), after = marks(recorded)
@@ -142,7 +145,7 @@ export function releaseFileNote(agentRoot: string): (() => string | undefined) |
     const has = (record: string): boolean => lstat(path.join(agentRoot, record)) !== undefined, held = RECORDS.some(has)
     const inspected = inspectSanctuaryPackageManagedBundle(installed), passes = (inspected.ok && inspected.data.ready) || onlyEditedSinceStart(inspected)
     const wrong = whatIsWrong(agentRoot, packageRoot, held, held ? recorded : []), how = (item: string) => wrong.get(item)?.how
-    const changed = touched.filter((item) => COMPARED.includes(item) && wrong.has(item) && itself(before.get(item)!) !== itself(after.get(item)!))
+    const changed = touched.filter((item) => COMPARED.includes(item) && wrong.get(item)?.wrong && itself(before.get(item)!) !== itself(after.get(item)!))
     if (passes && !changed.length) return undefined
 
     // Without an update, the check lets an edited file be. With one, or in bundle-meta.json, it lets nothing be.
@@ -160,6 +163,10 @@ export function releaseFileNote(agentRoot: string): (() => string | undefined) |
     for (const file of [...replace, ...aside, ...real]) open(parent(file))
     for (const [folder, found] of [...wrong]) if (folder && found.how === "folder" && !found.wrong.startsWith("permissions")) open(parent(folder))
     const folders = passes ? [] : [...new Set([...FOLDERS, ...wrong.keys()])].filter((folder) => how(folder) === "folder")
+      .sort((one, other) => depth(one) - depth(other))
+    // Of his own files, what an update took down is all that is left when nothing is where they were.
+    const lost = [...folders, ...real].some((item) => ["a link to nothing", "not a file", "not a folder"].includes(wrong.get(item)!.wrong)
+      && recorded.some((file) => !(SANCTUARY_RETIRED_FILES as readonly string[]).includes(file) && stepsTo(file).includes(item)))
     const elsewhere = !passes && (!failing.length || has(SANCTUARY_BUNDLE_COMMITTING_FILE) || (!inspected.ok && inspected.error.code === "invalid_journal" && !folders.length && !aside.length && !real.length && !chmod.some((item) => RECORDS.includes(item))))
 
     /**
@@ -171,27 +178,30 @@ export function releaseFileNote(agentRoot: string): (() => string | undefined) |
       const step = (words: string, items: string[]): string[] => items.length && most ? [`${words}: ${listed(items, most)}.`] : []
       const left = [chmod, real, aside, replace].some((items) => items.length > most)
       const shown = [chmod, replace].flatMap((items) => items.slice(0, most))
-      const unnamed = changed.filter((item) => how(item) !== "unseen" && !shown.includes(item))
+      const unnamed = changed.filter((item) => !shown.includes(item))
       return [
         ...(unnamed.length ? [`No longer as your release installed: ${brief ? unnamed.join(", ") : listed(unnamed)}.`] : []),
         ...(passes ? [] : ["Your health check fails now, so you'd be restarted, and that may not mend it."]),
         ...(failing.length ? ["Put this right now."] : []),
         ...(folders.length ? [`First make these real folders with chmod 700, keeping what they hold: ${listed(folders)}.`] : []),
         ...step("chmod 600", chmod),
-        ...step("Make these real files again, with the content they have now", real),
+        ...step("Make these real files again, with what they held", real),
+        ...(lost && !brief ? [`What some of your own files held isn't there now: ${RECORDS.find(has)} has it from before the update, as contentBase64.`] : []),
         ...step("Move these aside", aside),
         ...step("Move what's there aside, copy the release's file in and chmod it 600", replace),
         ...(elsewhere ? [`Something else fails it${failing.length ? " too" : ""}: see sanctuary_get_install_state.`] : []),
         ...(left || (!passes && !inspected.ok && !elsewhere) ? ["If more is wrong, the result of the call that does this says so."] : []),
         ...(most && (changed.length || replace.length) ? [`The release's files are in ${packageRoot}.`] : []),
         ...(changed.length ? ["You only ever start with the release's files, so a change to them won't last."] : []),
-        ...(changed.some((item) => how(item) === "content" || how(item) === "replace")
+        ...(changed.some((item) => !wrong.get(item)!.wrong.startsWith("permissions"))
           ? [brief ? "A lasting fix goes into the release: use report_failure." : "A lasting fix goes into the release: use report_failure, or open an issue at https://github.com/ourostack/butler/issues. That page is public: leave out names, titles and anything else about this house."]
           : []),
       ].join(" ")
     }
-    let most = COMPARED.length + RECORDS.length
-    while (most > 0 && say(most).length > LONGEST) most -= 1
-    return say(most, say(most).length > LONGEST)
+    // Each note gives him at least one step: the folders, or one of the rest.
+    const lengths = Array.from({ length: COMPARED.length + RECORDS.length + (folders.length ? 1 : 0) }, (_, index) => COMPARED.length + RECORDS.length - index)
+    let text = say(lengths[0]!)
+    for (const brief of [false, true]) for (const most of lengths) if (text.length > LONGEST) text = say(most, brief)
+    return text
   }
 }

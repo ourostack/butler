@@ -67,7 +67,7 @@ const names = (list: string | undefined): string[] => [...(list ?? "").matchAll(
 const toMend = (note: string): string[] => names(/keeping what they hold: (.*?\))\./u.exec(note)?.[1])
 const toChmod = (note: string): string[] => names(/(?:^| )chmod 600: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
 const toAside = (note: string): string[] => names(/Move these aside: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
-const toReal = (note: string): string[] => names(/with the content they have now: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
+const toReal = (note: string): string[] => names(/with what they held: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
 const toReplace = (note: string): string[] => names(/chmod it 600: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
 let moved = 0
 /** Does what the note says and nothing else, or all of it but one step. */
@@ -85,7 +85,7 @@ const follow = (note: string, except?: string): void => {
   }
   for (const file of toChmod(note)) if (file !== except) fs.chmodSync(at(file), 0o600)
   for (const file of toReal(note)) {
-    const content = fs.readFileSync(at(file))
+    const content = fs.statSync(at(file), { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(at(file)) : recordedContent(file)
     aside(at(file))
     fs.writeFileSync(at(file), content, { mode: 0o600 })
   }
@@ -105,6 +105,8 @@ const rewriteOnHold = (): void => {
   for (const folder of REWRITTEN_FOLDERS) fs.mkdirSync(at(folder))
   for (const file of REWRITTEN) fs.writeFileSync(at(file), JSON.stringify({ at: "/home/ouro/AgentBundles/sanctuary.ouro", file }))
 }
+/** What the update's record has of a file. */
+const recordedContent = (file: string): Buffer => Buffer.from((JSON.parse(fs.readFileSync(at(SANCTUARY_BUNDLE_ROLLBACK_FILE), "utf8")) as { files: { relative: string; contentBase64: string }[] }).files.find((one) => one.relative === file)!.contentBase64, "base64")
 const link = (item: string): void => {
   const to = path.join(home, `mine-${item.replace(/\//gu, "-")}`)
   fs.renameSync(at(item), to)
@@ -313,6 +315,19 @@ describe("what the Butler is told when he edits one of his release's files (#480
       expect(toMend(check(change, folder, true))).toEqual(held ? [folder] : [])
     })
 
+    it.each(["mcp", ""].flatMap((folder) => ["a link", "closed (0300)", "closed (0600)", "closed (0000)"].filter((state) => folder || state !== "a link").map((state) => [folder || "his home", state, folder] as const)))("and still tells all of an edit when the same call leaves %s %s", (_folder, state, folder) => {
+      if (held) hold()
+      let note = told(() => { edit(TOOL, "\n// mine"); FOLDERS[state]!(folder) }), all = ""
+      for (let round = 0; note; round += 1) {
+        expect(round).toBeLessThan(5)
+        all += note
+        const said: string = note
+        note = passes() ? undefined : told(() => follow(said))
+      }
+      expect(passes()).toBe(true)
+      for (const words of [`${TOOL} (changed)`, "won't last", "report_failure"]) expect(all).toContain(words)
+    })
+
     it("and says nothing of a write to his own files, even while the check fails", () => {
       rewriteOnHold()
       if (held) hold()
@@ -320,6 +335,8 @@ describe("what the Butler is told when he edits one of his release's files (#480
       for (const file of REWRITTEN) {
         expect(told(() => edit(file, "\n"))).toBeUndefined()
         expect(told(() => { fs.writeFileSync(at("new"), "mine"); fs.renameSync(at("new"), at(file)) })).toBeUndefined()
+        expect(told(() => fs.rmSync(at(file)))).toBeUndefined()
+        expect(told(() => fs.writeFileSync(at(file), "mine"))).toBeUndefined()
       }
     })
 
@@ -436,6 +453,53 @@ describe("what the Butler is told when he edits one of his release's files (#480
       expect([...toReal(second), ...toMend(second)]).toEqual([linked])
       expect(first + second).not.toContain("sanctuary_get_install_state")
       expect(told(() => follow(second))).toBeUndefined()
+      expect(passes()).toBe(true)
+    }
+  })
+
+  it("says where to find what his own files held when nothing is where they were", () => {
+    rewriteOnHold()
+    hold()
+    const gone = (item: string, make: () => void): string => told(() => { fs.renameSync(at(item), path.join(home, "gone")); make() })!
+    for (const file of REWRITTEN) {
+      for (const make of [() => fs.symlinkSync("nowhere", at(file)), () => fs.mkdirSync(at(file))]) {
+        const note = gone(file, make)
+        expect(note).toContain(`${SANCTUARY_BUNDLE_ROLLBACK_FILE} has it from before the update`)
+        follow(note)
+        expect(passes()).toBe(true)
+        expect(fs.readFileSync(at(file), "utf8")).toContain(file)
+        fs.rmSync(path.join(home, "gone"))
+      }
+    }
+    for (const folder of REWRITTEN_FOLDERS.filter((item) => item !== "state")) {
+      const note = gone(folder, () => fs.symlinkSync("nowhere", at(folder)))
+      expect(note).toContain(`${folder} (a link to nothing)`)
+      expect(note).toContain(`${SANCTUARY_BUNDLE_ROLLBACK_FILE} has it from before the update`)
+      fs.rmSync(at(folder))
+      fs.renameSync(path.join(home, "gone"), at(folder))
+    }
+    expect(told(() => link("agent.json"))).not.toContain("from before the update")
+  })
+
+  it("gives him a step even when one name takes up most of the note", () => {
+    rewriteOnHold()
+    const long = `skills/${"a".repeat(170)}.md`
+    fs.copyFileSync(at("skills/films.md"), at(long))
+    hold()
+    const note = told(() => { for (const file of SANCTUARY_PACKAGE_MANAGED_FILES) edit(file, "\n"); link(long) })!
+    expect(note.length).toBeLessThanOrEqual(1_000)
+    for (const file of [...SANCTUARY_PACKAGE_MANAGED_FILES, long]) expect(note).toContain(file)
+    expect(toReal(note)).toEqual([long])
+  })
+
+  it("lists a folder before the folders in it", () => {
+    for (const folder of ["state/attachments", "state/replay-client"]) {
+      clear(); newHome()
+      rewriteOnHold()
+      hold()
+      const note = told(() => { link(folder); fs.chmodSync(at("state"), 0o500) })!
+      expect(toMend(note)).toEqual(["state", folder])
+      follow(note)
       expect(passes()).toBe(true)
     }
   })
