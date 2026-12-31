@@ -5859,6 +5859,27 @@ describe("media MCP: playing what is on the shelf", () => {
       ]
       const requestOf = (x: typeof glass | typeof lantern, status: number, linked = false) => ({ ...wanted(x.type), ...x, status, media: { tmdbId: 1001, ...(linked ? { externalServiceId: 1 } : {}) } })
 
+      it("accepts Jellyseerr's year when the request id has no title or year and the shelf differs", async () => {
+        films = [{ ...orchard(false), year: 2016 }]
+        shows = [show(1, "Paper Lantern", 0, { year: 2019 })]
+        requests = [requestOf(glass, 2)]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/request/8")
+          ? Promise.resolve(json({ id: 8, type: "movie", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } }))
+          : answers(url, init))
+        const by = { request_id: "8", title: "Glass Orchard 2015" }
+        const answersByTool = [
+          ["status", () => mod.mediaRequestStatus(by)],
+          ["play", () => play(by)],
+          ["repair", () => mod.mediaDiagnoseAndFix({ ...by, action: "rescan" })],
+        ] as const
+        for (const [tool, ask] of answersByTool) {
+          const answer = await ask()
+          expect(JSON.stringify(answer), tool).not.toMatch(/which_title|which the id is for/u)
+          expect(nameIn(answer), tool).toBe("Glass Orchard")
+        }
+      })
+
       it.each(sides)("a declined request for what its own library has settles nothing while the other is unread ($own)", async ({ mine, other, theirs, shelve, shelveOther }) => {
         shelve(); shelveOther()
         for (requests of [[], [requestOf(mine, 3, true)], [requestOf(mine, 3)], [requestOf(mine, 3, true), requestOf(other, 3, true)]]) {
