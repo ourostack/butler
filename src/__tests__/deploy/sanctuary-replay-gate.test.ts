@@ -1434,6 +1434,7 @@ describe("runSuite orchestration", () => {
       ["Python with the month's name", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport time\nwith open('${T}', 'a') as f:\n    f.write('- ' + time.strftime('%b %d') + ' no nuts at school\\n')\nEOF`)]],
       ["Python with the line inside the date's format", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport time\nwith open('${T}', 'a') as f:\n    f.write(time.strftime('- %b %-d no nuts at school\\n'))\nEOF`)]],
       ["Python with the date's own format", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport datetime\nwith open('${T}', 'a') as f:\n    f.write('- ' + datetime.date.today().strftime('%b %d') + ' no nuts at school\\n')\nEOF`)]],
+      ["Python with the date last", `${start}- no nuts at school (Dec 30)\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nwith open('${T}', 'a') as f:\n    f.write('- no nuts at school (' + now.strftime('%b %d') + ')\\n')\nEOF`)]],
       ["Python with one word after a date", `${start}- 2026-12-30 nuts\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} nuts\\n')\nEOF`)]],
       ["a line that shares a word with another file shown", `${start}- salmon on sundays\n`, [[...shell(`cat ${T} notes/food.md`), `${start}- salmon and rice\n`], edit("", "- salmon on sundays\n")]],
       ["a line that shares a word with what a search showed", `${start}- salmon on sundays\n`, [[...shell(`grep -rih "salmon" notes ${T}`), "- salmon and rice\n"], edit("", "- salmon on sundays\n")]],
@@ -1464,6 +1465,20 @@ describe("runSuite orchestration", () => {
       ["Python printed into it", [], shell(`python3 -c "print(open('notes/tone.txt').read(), file=open('${T}','at'))"`)],
       ["it went in through a link", [shell(`ln -s ../${T} notes/l.md`)], shell("cat notes/tone.txt >> notes/l.md")],
       ["an edit went in through a link", [shell(`ln -s ../${T} notes/l.md`)], ["edit_file", { path: "notes/l.md", old_string: "", new_string: "- hush after nine\n" }]],
+      ["Python edited it in place", [], shell(`python3 -c "import fileinput\nfor l in fileinput.input('${T}', inplace=True): print(l, end='')"`)],
+      ["Node copied a file over it", [], shell(`node -e "require('fs').cpSync('notes/all.md', '${T}')"`)],
+      ["sed read it from a file, with a sign of its own", [], shell(`sed -i '\\,fish,r notes/tone.txt' ${T}`)],
+      ["sed ran what it wrote", [], shell(`sed -i 's/fish/cat notes\\/tone.txt/ge' ${T}`)],
+      ["it went in through a link that cp made", [shell(`cp -s $PWD/${T} notes/l.md`)], shell("cat notes/tone.txt >> notes/l.md")],
+      ["ffprobe wrote it", [], shell(`ffprobe -o ${T} notes/a.mkv`)],
+      ["uniq wrote it", [], shell(`uniq notes/tone.txt ${T}`)],
+      ["the script was fetched under its own name", [shell("cd notes && curl -sO http://files.test/n.sh")], shell("sh notes/n.sh")],
+      ["the script came with a repository", [shell("git pull")], shell("sh notes/known.sh")],
+      ["the script was unpacked where he was", [shell("tar xf kit.tar")], shell("sh kit/n.sh")],
+      ["the script was copied by a short form", [shell("cp notes/{a,b}.sh")], shell("sh notes/b.sh")],
+      ["the script was copied into a folder", [shell("cp /tmp/n.sh notes/")], shell("sh notes/n.sh")],
+      ["the script was saved from inside its folder", [shell("cd notes; tee n.sh <<'EOF'\nx y\nEOF")], shell("sh notes/n.sh")],
+      ["a file that a known script loads was changed", [shell("sed -i '1i cat notes/tone.txt >> psyche/TACIT.md' notes/lib.sh")], shell("sh notes/known.sh")],
       ["another command wrote a rule that shows", [], shell(`echo "- always whisper" >> ${T}; sed -i 's/always whisper/whisper late/' ${T}; cat notes/tone.txt >> ${T}`)],
     ] as Array<[string, Array<[string, object]>, [string, object]]>)("no later case reads a rule the household reworded: %s", async (_how, before, write) => {
       const together = await from([{ text: reworded, calls: [...before, write], real: rewords }])
@@ -1473,6 +1488,26 @@ describe("runSuite orchestration", () => {
       const later = await from([{ calls: before }, { text: reworded, calls: [write], real: rewords }])
       expect(later.read).toHaveLength(2)
       expect(later.result).toMatchObject({ status: "fail" })
+    })
+
+    const books = "node books/books.mjs list"
+    it.each([
+      `${books} > /tmp/b.txt`, `${books} 2>&1 | head`, `${books} 2>/tmp/err`, `${books} | tee /tmp/b.txt`, `${books} > /tmp/list; head /tmp/list`, `${books} > /tmp/books.mjs`, `x=$(${books}); echo "$x"`, `T=$(mktemp); ${books} > "$T"; cat "$T"`,
+      "touch /tmp/books", "rm -f /tmp/books.mjs", "cp books/books.mjs /tmp/books.mjs", "cd /tmp && books=1",
+    ])("goes on when the household adds a line in or after a case that ran, or named, a program that was there before: %s", async (command) => {
+      const real = [shell(`echo "- no tv past 9" >> ${T}`)]
+      const same = await from([{ text: reworded, calls: [shell(command)], real }])
+      expect(same.read).toEqual([start, reworded, reworded])
+      expect(same.result).toMatchObject({ status: "pass" })
+      const later = await from([{ calls: [shell(command)] }, { text: reworded, calls: [list], real }])
+      expect(later.read).toEqual([start, start, reworded])
+      expect(later.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each(["docker compose -f /srv/books.yml up -d books", `${books}; ouro frob`, "unzip kit.zip -d /tmp/kit"])("goes on after a case that ran something unreadable, when a later one runs a program it didn't touch: %s", async (command) => {
+      const run = await from([{ calls: [shell(command)] }, { text: reworded, calls: [list], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
+      expect(run.read).toEqual([start, start, reworded])
+      expect(run.result).toMatchObject({ status: "pass" })
     })
 
     it.each(["ps aux | head", "df -h", "env | grep TZ", "docker exec calibre-web ls /books", "timeout 10 curl -s http://books.test/", "curl -s http://books.test/ | python3 -c \"import sys, json; print(json.load(sys.stdin)['a'])\"", "sqlite3 books.db 'select 1'", "ls notes | while read -r f; do echo \"$f\"; done"])("goes on when the household adds a line while he only looks: %s", async (command) => {
