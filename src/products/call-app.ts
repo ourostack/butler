@@ -27,6 +27,9 @@ const NAMED = ["servers", "categories", "rss", "sorters", "indexers"]
 const LISTS = ["sort_type", "sort_cats"]
 /** What a feed and each of its filters both have. */
 const SHARED = ["cat", "pp", "script", "priority"]
+/** A filter's fields, in the order SABnzbd keeps them. */
+const FILTER = ["cat", "pp", "script", "filter_type", "filter_text", "priority", "enabled"]
+const FILTERS = `Each filter is [${FILTER.join(", ")}]. Switch one off or on with mode=set_config&section=rss&keyword=<feed>&filter_action=update&index=<its number>&enabled=0 or 1. The whole feed's own switch is enable, sent without filter_action.`
 const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
 /** Without this he read -100 as low, and set 0 when they asked for high. */
 const PRIORITY = "For a category or a feed, priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
@@ -94,7 +97,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const named = NAMED.includes(section), keyword = asked.get("keyword") ?? (named ? asked.get("name") : null)
   const refuse = (why: string) => no(mode === "get_config" ? why : `Nothing was changed. ${why}`)
   if (!named && !(section in config)) return refuse(`SABnzbd has no section "${section}". It has ${[...new Set([...NAMED, ...Object.keys(config)])].join(", ")}.`)
-  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}` })
+  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}${section === "rss" ? `\n${FILTERS}` : ""}` })
   if (!keyword) return mode === "get_config" ? shows(config[section] ?? []) : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
@@ -128,13 +131,24 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
 
   const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
+  const ofFilter = asked.has("filter_action"), feedSwitch = asked.get("enable")
+  if (section === "rss" && !ofFilter) {
+    const strays = fields.filter((field) => ["index", "new_index", "filter_type", "filter_text", "enabled"].includes(field))
+    if (strays.length) return refuse(`${strays.join(", ")} can only be sent for a filter, with filter_action=update. ${FILTERS}`)
+  }
+  if (section === "rss" && found && ofFilter && feedSwitch !== null) {
+    if (asked.has("enabled") && feedSwitch !== String(found.enable)) return refuse(`This would switch the whole feed too. Change a filter and its feed in calls of their own. ${FILTERS}`)
+    // SABnzbd would switch the whole feed. Beside a filter, its own switch is meant.
+    if (!asked.has("enabled")) asked.set("enabled", feedSwitch)
+    asked.delete("enable")
+  }
   // A feed also takes the fields of its filters, which it doesn't list.
   const strange = found && section !== "rss" ? fields.filter((field) => !(field in found)) : []
   if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${found ? ` It has ${Object.keys(found).join(", ")}.` : ""}`)
   // A filter may have no priority of its own.
   const priority = asked.get("priority") ?? "0"
   if (["categories", "rss"].includes(section) && !PRIORITIES.includes(priority) && !(priority === "" && asked.has("filter_action"))) return refuse(PRIORITY)
-  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Change one with filter_action=update&index=<its number> and its fields, such as filter_text, all of them, and remove one with filter_action=delete&index=<its number>.")
+  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Change one with filter_action=update&index=<its number> and the fields to change, such as filter_text, and remove one with filter_action=delete&index=<its number>.")
   // SABnzbd saves "0,1" as one item, and then can't read any of its settings.
   for (const field of LISTS) {
     const items = asked.getAll(field).flatMap((value) => value.split(",")).map((item) => item.trim())
@@ -144,14 +158,21 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
   // SABnzbd takes a missing quota for a changed one, and starts that server's count again.
   if (section === "servers" && found && !asked.has("quota")) asked.set("quota", String(found.quota))
+  if (section === "rss" && asked.get("filter_action") === "update") {
+    // SABnzbd keeps nothing of a filter that isn't sent: without its text it changes nothing, and without its switch it goes off.
+    const filter = found?.[`filter${Number(asked.get("index") ?? 0)}`]
+    if (Array.isArray(filter)) FILTER.forEach((field, i) => { if (!asked.has(field)) asked.set(field, String(filter[i] ?? (field === "enabled" ? 1 : ""))) })
+    // Anything but 0 is on to it, the word "false" too.
+    if (asked.has("enabled")) asked.set("enabled", /^(?:0|false|no|off)?$/iu.test(asked.get("enabled")!) ? "0" : "1")
+  }
   const answer = await ask(asked)
   if (!answer.ok) return answer
   // SABnzbd gives what is sent for a filter to its feed as well, so the feed's own are put back.
-  const forFilter = found && asked.has("filter_action") ? SHARED.filter((field) => fields.includes(field)) : []
+  const forFilter = found && asked.has("filter_action") ? SHARED.filter((field) => asked.has(field)) : []
   if (forFilter.length) await ask(new URLSearchParams({ mode, section, keyword: name, ...Object.fromEntries(forFilter.map((field) => [field, String(found![field])])) }))
   const now = ((await settings()).body?.config as Record<string, Entry[]> | undefined)?.[section]?.find((entry) => entry.name === name)
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
-  return found ? changed(name, found, now, new Map(fields.filter((field) => !forFilter.includes(field)).map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: withoutSecrets(now) }) }
+  return found ? changed(name, found, now, new Map(fields.filter((field) => asked.has(field) && !forFilter.includes(field)).map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: withoutSecrets(now) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
