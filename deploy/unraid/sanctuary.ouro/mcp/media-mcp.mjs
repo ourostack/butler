@@ -166,18 +166,30 @@ const keptFor = (name) => ({ getStore: () => answering.getStore()?.[name], run: 
 // use up the whole call.
 const outages = keptFor("outages")
 const noticing = (work) => (outages.getStore() ? work() : outages.run({ first: null, late: null, byNumber: new Map(), listed: new Set(), failed: new Set() }, work))
+// Everything Jellyseerr said while one question about playing something was worked out, across every tool it went through:
+// the titles its searches gave, what it said about each number, and the searches it left unanswered.
+const seerrSaid = keptFor("seerrSaid")
+const keepingSeerr = (work) => (seerrSaid.getStore() ? work() : seerrSaid.run({ titles: new Map(), numbers: new Map(), unsearched: new Set() }, work))
 const seerrDown = (e) => /_unreachable$|_bad_reply$|_http_50[234]$/u.test(e.code ?? "")
 const seerr = async (path, opts = {}) => {
-  const heard = onlyAsks(opts) ? outages.getStore() : null
-  if (heard?.late) throw heard.late
+  const heard = onlyAsks(opts) ? outages.getStore() : null, said = seerrSaid.getStore()
+  if (heard?.late) {
+    if (path === "/search") said?.unsearched.add(opts.query?.query)
+    throw heard.late
+  }
   const number = /^\/(?:tv|movie)\/\d+$/u.test(path)
   try {
     const answer = await req(SEERR.url, `/api/v1${path}`, { key: SEERR.apiKey, ...opts })
     if (number) heard?.byNumber.set(path, answer ?? {})
-    if (path === "/search") for (const r of answer?.results ?? []) heard?.listed.add(`/${r.mediaType}/${r.id}`)
+    if (number) said?.numbers.set(path, answer ?? {})
+    if (path === "/search") for (const r of answer?.results ?? []) {
+      heard?.listed.add(`/${r.mediaType}/${r.id}`)
+      said?.titles.set(`/${r.mediaType}/${r.id}`, r)
+    }
     return answer
   } catch (e) {
     if (number && /_http_(?:404|500)$/u.test(e.code ?? "") && !heard?.byNumber.get(path)) heard?.byNumber.set(path, null)
+    if (path === "/search" && !/_http_40[04]$/u.test(e.code ?? "")) said?.unsearched.add(opts.query?.query)
     if (path === "/search" || !/_http_40[04]$/u.test(e.code ?? "")) heard?.failed.add(path.split("/")[1])
     // A detail 500 can mean either an unknown TMDB id or an outage; neither proves a request is absent.
     if (heard && !/_http_40[04]$/u.test(e.code ?? "")) {
@@ -940,7 +952,9 @@ async function spokenMatch({ title, kind }, tracked, notes, { askSeerr = true } 
       if (matches.length) return { asked: x, matches: [...matches.filter((c) => c.match === "token"), ...matches.filter((c) => c.match !== "token")], known, catalogue }
     }
     if (!known.length) continue
-    const requests = await Promise.all(known.filter((r) => r.mediaInfo).map((r) => findExistingRequest(r.id, kindOf(r), false, SHORTER_SEARCH_MS).catch(() => null)))
+    const requests = await Promise.all(known.filter((r) => r.mediaInfo).map((r) => findExistingRequest(r.id, kindOf(r), false, SHORTER_SEARCH_MS).catch((e) => {
+      if (!notes.some((n) => n.startsWith("requests_unavailable"))) notes.push(`requests_unavailable: Jellyseerr didn't say whether "${r.title ?? r.name}" is requested (${e.message}).`)
+    })))
     return { asked: x, known, catalogue, matches: requests.filter((r) => r?.hasRequest).map((r) => ({ kind: r.type === "tv" ? "series" : "movie", title: r.media.title ?? x.title, tmdb_id: r.media.tmdbId, match: "request" })) }
   }
   const within = titlesWithin(title, here), matches = []
@@ -3363,14 +3377,14 @@ function howItStarts(source, original) {
 // only Jellyfin knows. So the libraries are asked first, and Jellyseerr only when they don't have that very title: its
 // search also knows a title's other names, and a request says why something hasn't come.
 // `unread` says that the request id given couldn't be looked up, for the second try without it.
-export const mediaPlayOrResolve = (a, how = {}) => withTitleSearches(async () => {
+export const mediaPlayOrResolve = (a, how = {}) => withTitleSearches(() => keepingSeerr(async () => {
   const byRequest = await readRequest(a)
   if (a.request_id) a = { ...a, [READ]: byRequest.request ?? null }
   if (!byRequest.unread) return playOrResolve(a, how)
   // Said on whatever the answer turns out to be, because it's no reason not to ask Jellyseerr about the title.
   const note = `requests_unavailable: ${requestUnread}`, played = await playOrResolve(a, { ...how, unread: note })
   return { ...played, notes: [...new Set([...(played.notes ?? []), note])] }
-})
+}))
 async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
   const again = await byIdWithEpisode(a, (b) => mediaPlayOrResolve(b, { readOnce, unread }), readOnce, { whichOther: true })
   if (again?.film) {
@@ -3379,13 +3393,13 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
     const status = a.tmdb_id || a.request_id ? await mediaRequestStatus(a, { language: false, readOnce }).catch(() => null) : null
     const notes = status ? [...own.filter((n) => !about(n)), ...(status.notes ?? []).filter(about)] : own
     // Requesting the film is no advice for somebody who named an episode, and the status knows what it's called.
-    const film = again.film.next !== "media_request" ? again.film
+    const film = !isAbsent(again.film) ? again.film
       : (status?.reason === "which_title" && status.library_matches[0]) || { kind: "movie", title: again.film.title, tmdb_id: a.tmdb_id ?? null, in_library: false }
     return { ...whichTitle([{ ...film, match: "other_kind" }], notes), note: filmNotShow(film) }
   }
   if (again?.either) return { ...whichTitle(again.either, again.notes, true), note: `The id is for "${again.either[0].title}", and the title given with it was "${a.title}". Ask which they mean, then call again with the same title, the kind, and the tmdb_id of that one, or its jellyfin_id when it has no tmdb_id.` }
   if (again?.gone) return mediaPlayOrResolve({ ...a, request_id: undefined }, { readOnce })
-  if (again?.found.next === "media_request") {
+  if (again && isAbsent(again.found)) {
     const status = await mediaRequestStatus(a, { language: false, readOnce }).catch(() => null)
     if (status?.reason === "which_title") return { ...whichTitle(status.library_matches.map((m) => ({ ...m, match: "other_kind" })), status.notes ?? []), note: status.note }
   }
@@ -3396,7 +3410,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   const matches = a.request_id ? [] : await libraryMatches(a, { library, titled, notes })
   const exact = matches.filter((m) => m.match === "exact")
   const onShelf = (m) => m.has_file || m.in_jellyfin
-  const theirs = a.title && !a.tmdb_id && !a.request_id && !a.jellyfin_id ? await requestOfThatYear(a, exact).catch(() => null) : null
+  const theirs = a.title && !a.tmdb_id && !a.request_id && !a.jellyfin_id ? await requestOfThatYear(a, exact).catch((e) => { notes.push(`requests_unavailable: Jellyseerr couldn't be asked whether one of the year given is requested (${e.message}).`) }) : null
   if (theirs && !exact.some((m) => (m.tmdb_id && m.tmdb_id === theirs.media?.tmdbId) || (m.service_id && m.service_id === theirs.media?.externalServiceId))) {
     // They asked for another film of that name, and it has been requested, so the one a year off isn't played for it.
     const kind = theirs.type === "tv" ? "series" : "movie", tmdb_id = theirs.media.tmdbId
@@ -3448,8 +3462,6 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
     return { found: false }
   })
   if (!asked.found && a.request_id && !a[READ] && (a.title || a.tmdb_id)) return mediaPlayOrResolve({ ...a, request_id: undefined }, { readOnce, unread })
-  // What it says about the number is no answer about that request.
-  if (unread && !asked.found) asked = { ...asked, diagnosis: MAY_BE_REQUESTED }
   if (asked.found && a.tmdb_id && !a.request_id && asked.request.tmdb_id !== a.tmdb_id) asked = { found: false } // found by its name, and it is another title
   notes.push(...(asked.notes ?? []))
   // The library's own, then what Jellyseerr knows that has the same words.
@@ -3506,7 +3518,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
       const others = near.length ? near : await knownAs(a, library), same = (c) => (m) => m.kind === c.kind && m.tmdb_id === c.tmdb_id
       const shelf = [...spoken.matches, ...others.filter(notAmong(spoken.matches)).filter((c) => !c.tmdb_id || !spoken.matches.some(same(c)))]
       const asks = await whichWith(shelf)
-      return { ...asks, note: `${asks.note} If they mean none of these, ${requestsUnread(notes) ? "nobody can tell whether theirs is already requested until Jellyseerr answers" : "media_request asks for theirs"}.` }
+      return { ...asks, note: `${asks.note} If they mean none of these, ${requestUnknown(a, notes, unread) ? "nobody can tell whether theirs is already requested until Jellyseerr answers" : "media_request asks for theirs"}.` }
     }
   }
   if (!exact.length && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
@@ -3518,13 +3530,43 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
     return whichWith(nearby)
   }
 
-  const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n)), mayBeRequested = !status && requestsUnread(notes)
+  const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
+  const mayBeRequested = !status && requestUnknown(a, notes, unread), silent = notes.some((n) => n !== unread && aboutRequests(n))
+  // Another question failed, but this title is known not to be requested, so a note that nobody could tell would be untrue.
+  if (!status && !mayBeRequested && silent) notes.splice(0, notes.length, ...notes.filter((n) => n === unread || !aboutRequests(n)))
+  const unrequested = mayBeRequested ? (matches.length ? CLOSE_ONES : MAY_BE_REQUESTED) : silent ? (matches.length ? NONE_OF_THESE : NEVER_REQUESTED) : asked.diagnosis ?? null
   return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
-           diagnosis: status?.diagnosis ?? (couldNotCheck ? null : mayBeRequested ? MAY_BE_REQUESTED : asked.diagnosis ?? null), human_action_required: false,
+           diagnosis: status?.diagnosis ?? (couldNotCheck ? null : unrequested), human_action_required: false,
            next: couldNotCheck ? null : status?.request.id ? "media_diagnose_and_fix" : status || matches.length ? "media_search_now" : mayBeRequested ? null : "media_request" }
 }
-const requestsUnread = (notes) => notes.some((n) => n.startsWith("requests_unavailable"))
-const MAY_BE_REQUESTED = { stuck_stage: null, stuck_reason: "requests_unavailable", likely_fix: "Try again when Jellyseerr answers; it may already be requested.", human_action_required: false }
+const aboutRequests = (n) => n.startsWith("requests_unavailable")
+const unknownRequest = (likely_fix) => ({ stuck_stage: null, stuck_reason: "requests_unavailable", likely_fix, human_action_required: false })
+const MAY_BE_REQUESTED = unknownRequest("Try again when Jellyseerr answers; it may already be requested.")
+const CLOSE_ONES = unknownRequest("Ask whether they mean one of other_library_matches; whether theirs is already requested can be checked when Jellyseerr answers.")
+const NONE_OF_THESE = { stuck_stage: null, stuck_reason: null, likely_fix: "Ask whether they mean one of other_library_matches; if it is none of them, submit it with media_request.", human_action_required: false }
+const NEVER_REQUESTED = { stuck_stage: "request", stuck_reason: "never_requested", likely_fix: "Submit it with media_request.", human_action_required: false }
+// Playing it found nothing here, whether or not anybody could tell if it's requested.
+const isAbsent = (x) => x.next === "media_request" || (x.playable === false && x.next === null && x.diagnosis?.stuck_reason === "requests_unavailable")
+
+/** Whether the title asked for may be requested without anybody knowing. One failed question doesn't make it so: what Jellyseerr said about that title settles it. */
+function requestUnknown(a, notes, unread) {
+  if (unread && !a.title && !a.tmdb_id) return true // the old request was all there was to go by
+  return notes.some((n) => n !== unread && aboutRequests(n)) && !(a.title && !a.tmdb_id && knownUnrequested(a))
+}
+function knownUnrequested({ title, kind }) {
+  const { titles, numbers, unsearched } = seerrSaid.getStore()
+  // The fullest name comes first, so "Open Season 2" is that film before it is a season of Open.
+  const readings = [{ title }, ...[...allShorter(title), ...spokenTitles(title)].filter((x) => x.title).sort((x, y) => y.title.length - x.title.length)]
+  for (const x of readings) {
+    const year = x.year ?? yearInBrackets(x.title), only = kind && kind !== "any" ? kind : x.kind ?? (x.episode ? "series" : null)
+    const named = [...titles].filter(([, r]) => r.mediaType !== "person" && (!only || only === kindOfResult(r)) && namesOf(r).includes(bareTitle(x.title)) && (!year || yearFits({ kind: kindOfResult(r), year: releasedIn(r) }, year)))
+    const thatYear = Boolean(year) && named.some(([, r]) => releasedIn(r) === year)
+    if (unsearched.has(x.title) && !thatYear) return false // another of that name may be missing
+    // A title Jellyseerr's search gives without any record of its own has never been requested.
+    if (named.length) return named.every(([path, r]) => !r.mediaInfo || (numbers.has(path) && !numbers.get(path).mediaInfo?.requests?.length))
+  }
+  return false
+}
 
 const withNotes = (list, notes) => Object.defineProperty(list, "notes", { value: notes, enumerable: false })
 const jellyfinSilent = (e) => `jellyfin_unavailable: ${e.message}, so anything only Jellyfin has is missing here.`
