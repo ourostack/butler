@@ -9,9 +9,9 @@ const linkOf = (n: number) => `http://192.0.2.10:9696/${n}/download?apikey=${KEY
 const offer = (title: string, over: Record<string, unknown> = {}) => ({ guid: `g:${title}`, indexerId: 4, indexer: "Tracker", title, size: 2e9, seeders: 44, age: 3, protocol: "torrent", publishDate: "2026-11-01T00:00:00Z", downloadUrl: linkOf(4), ...over })
 
 describe("media MCP: a film copy Radarr can't match", () => {
-  let mod: any, posts: any[], offers: any[], releases: any[], indexers: any[], films: Record<number, any>, turnDown: string[], puts: any[], later: boolean, fetched: boolean, clientDown: boolean
+  let history: any[], removed: string[], mod: any, posts: any[], offers: any[], releases: any[], indexers: any[], films: Record<number, any>, turnDown: string[], puts: any[], later: boolean, fetched: boolean, clientDown: boolean
   beforeEach(async () => {
-    posts = []; releases = []; turnDown = []; puts = []; later = false; fetched = true; clientDown = false
+    history = []; removed = []; posts = []; releases = []; turnDown = []; puts = []; later = false; fetched = true; clientDown = false
     offers = [offer("Fern Signal 2026 1080p WEB-DL x264-MADE")]
     indexers = [{ name: "Tracker (Prowlarr)", fields: [{ name: "apiKey", value: KEY }, { name: "baseUrl", value: "http://prowlarr:9696/4/" }] }]
     films = { 7: { id: 7, title: "Fern Signal", year: 0, hasFile: false }, 8: { id: 8, title: "Moth Parade", year: 2019, hasFile: false } }
@@ -21,6 +21,7 @@ describe("media MCP: a film copy Radarr can't match", () => {
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const at = url.replace(/^http:\/\/\w+\/api\/v\d/u, "").split("?")[0]!
       if (url.startsWith("http://prowlarr/")) return json(offers)
+      if (init.method === "DELETE") { removed.push(at + new URL(url).search); return json({}) }
       if (init.method === "PUT") {
         const film = JSON.parse(init.body)
         puts.push({ monitored: film.monitored, minimumAvailability: film.minimumAvailability })
@@ -35,7 +36,7 @@ describe("media MCP: a film copy Radarr can't match", () => {
       if (at === "/release") return json(releases)
       if (at === "/indexer") return json(indexers)
       if (at.startsWith("/movie/")) { const film = films[Number(at.slice(7))]; return film ? json(film) : json({}, 404) }
-      if (at === "/history/movie") return json(!fetched ? [] : posts.map((p, n) => ({ id: 70 + n, eventType: "grabbed", downloadId: `DL-${n}`, date: new Date().toISOString(), data: { guid: p.at === "/release/push" ? `PUSH-${p.body.downloadUrl}` : p.body.guid } })))
+      if (at === "/history/movie") return json(!fetched ? history : [...history, ...posts.map((p, n) => ({ id: 70 + n, eventType: "grabbed", downloadId: `DL-${n}`, date: new Date().toISOString(), data: { guid: p.at === "/release/push" ? `PUSH-${p.body.downloadUrl}` : p.body.guid } }))])
       if (at === "/queue" && clientDown) { const records = posts.map((p, n) => ({ id: 900 + n, title: p.body.title, movieId: 7, status: "downloadClientUnavailable" })); return json({ records, totalRecords: records.length }) }
       if (at === "/queue") { const records = posts.map((_, n) => ({ id: 800 + n, downloadId: `DL-${n}`, movieId: Number(new URL(url).searchParams.get("movieIds") ?? 7), status: "queued" })); return json({ records, totalRecords: records.length }) }
       return json({ records: [], totalRecords: 0 })
@@ -210,5 +211,43 @@ describe("media MCP: a film copy Radarr can't match", () => {
     expect(await take(FERN, { movie_id: undefined })).toMatchObject({ result: "movie_id_required" })
     await take(FERN)
     expect(posts[1].body).toMatchObject({ movieId: 7, shouldOverride: true })
+  })
+
+  describe("whose torrent somebody turned down under another name", () => {
+    const quality = { quality: { id: 3, name: "WEBDL-1080p" } }
+    beforeEach(() => {
+      const audit = join(mkdtempSync(join(tmpdir(), "film-copy-audit-")), "audit.ndjson")
+      process.env.SANCTUARY_MEDIA_AUDIT = audit
+      writeFileSync(audit, `${JSON.stringify({ at: "2026-12-20T00:00:00Z", action: "turned_down", kind: "movie", download_ids: ["DL-0"] })}\n`)
+      history = [{ id: 3, eventType: "grabbed", downloadId: "dl-0", date: "2026-12-19T00:00:00Z", sourceTitle: "Fern.Signal.2026-OLDNAME", data: { guid: "g:old" } }]
+    })
+    afterEach(() => { delete process.env.SANCTUARY_MEDIA_AUDIT })
+
+    it.each(["Radarr's own search", "the indexers' search"])("isn't fetched from %s until somebody asks for that very one", async (from) => {
+      const listed = { ...offer(FERN), infoHash: "dl-0" }
+      if (from.startsWith("Radarr")) releases = [{ ...listed, mappedMovieId: 7, quality, languages: [{ id: 1 }] }]
+      offers = [listed]
+      if (from.startsWith("Radarr")) await mod.mediaReleaseSearch({ kind: "movie", service_id: 7 })
+      else await look()
+      expect(await take(FERN)).toMatchObject({ result: "turned_down_before", turned_down_as: "Fern.Signal.2026-OLDNAME", message: expect.stringContaining("Nothing was grabbed") })
+      expect(posts).toEqual([])
+      expect(await take(FERN, { turned_down_words: "yes, that very one" })).toMatchObject({ result: "grabbed" })
+      expect(posts).toHaveLength(1)
+      expect(posts[0].body).not.toHaveProperty("indexer") // Radarr refuses it when told which indexer it is from
+      expect(removed).toEqual([])
+    })
+
+    it("is taken back when only the download shows which torrent it is", async () => {
+      await look()
+      expect(await take(FERN)).toMatchObject({ result: "turned_down_before", turned_down_as: "Fern.Signal.2026-OLDNAME", message: expect.stringContaining("removed again") })
+      expect(removed).toEqual(["/queue/800?removeFromClient=true&blocklist=true&skipRedownload=true"])
+    })
+
+    it("stays, and he says which copy it is, when it was fetched again since", async () => {
+      history.push({ id: 4, eventType: "grabbed", downloadId: "DL-0", date: "2026-12-21T00:00:00Z", sourceTitle: "Fern.Signal.2026-ASKED", data: { guid: "g:asked" } })
+      await look()
+      expect(await take(FERN)).toMatchObject({ result: "grabbed", turned_down_as: "Fern.Signal.2026-OLDNAME", turned_down_note: expect.stringContaining("ask whether they want it") })
+      expect(removed).toEqual([])
+    })
   })
 })

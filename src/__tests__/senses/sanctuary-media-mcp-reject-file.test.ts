@@ -21,6 +21,7 @@ function radarrState() {
     ] as any[],
     blocklist: [] as any[],
     queue: [] as any[],
+    indexers: [] as any[],
     // What the app would do when a grab is marked failed with "redownload failed" on: search and grab again.
     redownloads: 0,
   }
@@ -52,11 +53,13 @@ describe("media MCP: media_blocklist reject_file", () => {
   let calls: Array<{ method: string; url: string; body?: any }>
   let radarr: ReturnType<typeof radarrState>
   let sonarr: ReturnType<typeof sonarrState>
+  let applications: any[]
   let failOn: ((method: string, path: string) => boolean) | null
 
   beforeEach(async () => {
     calls = []
     failOn = null
+    applications = []
     radarr = radarrState()
     sonarr = sonarrState()
     const dir = mkdtempSync(join(tmpdir(), "media-reject-"))
@@ -75,6 +78,9 @@ describe("media MCP: media_blocklist reject_file", () => {
       if (u.host === "radarr") {
         const r = radarr
         if (path === "/movie/313" && method === "GET") return json(r.movie)
+        if (path === "/indexer") return json(r.indexers)
+        const own = /^\/indexer\/(\d+)$/u.exec(path)
+        if (own && method === "PUT") { r.indexers = r.indexers.map((i) => (i.id === Number(own[1]) ? body : i)); return json(body) }
         if (path === "/tag") return json([{ id: 11, label: "runtime-ok" }])
         if (path === "/movie/404" && method === "GET") return fail(404)
         if (path === "/movie/313" && method === "PUT") { r.movie = body; return json(body) }
@@ -95,6 +101,7 @@ describe("media MCP: media_blocklist reject_file", () => {
       }
       if (u.host === "sonarr") {
         const s = sonarr
+        if (path === "/indexer") return json([])
         if (path === "/series/191") return json(s.series)
         if (path === "/episode") return json(s.episodes)
         const file = /^\/episodefile\/(\d+)$/u.exec(path)
@@ -113,6 +120,8 @@ describe("media MCP: media_blocklist reject_file", () => {
         if (path === "/queue") return json({ records: s.queue })
         if (path === "/command" && method === "POST") return json({ id: 32, name: body.name })
       }
+      if (u.host === "prowlarr" && u.pathname === "/api/v1/applications") return json(applications)
+      if (u.host === "prowlarr" && method === "PUT") { applications = applications.map((x) => (x.id === body.id ? body : x)); return json(body) }
       throw new Error(`unexpected ${method} ${url}`)
     })
     vi.resetModules()
@@ -327,6 +336,51 @@ describe("media MCP: media_blocklist reject_file", () => {
     expect(mod.grabForFile(history, { id: 5, path: "/x.mkv" })).toMatchObject({ id: 1 })
     expect(mod.grabForFile(undefined, { id: 5 })).toBeNull()
     expect(mod.grabForFile(history, { id: 6, path: "/y.mkv" })).toBeNull()
+  })
+
+  describe("the same torrent under another name", () => {
+    const HASHES = "rejectBlocklistedTorrentHashesWhileGrabbing", SYNCED = "syncRejectBlocklistedTorrentHashesWhileGrabbing"
+    const withField = (id: number, implementation: string, name: string) => ({ id, name: `${implementation} ${id}`, implementation, fields: [{ name: "baseUrl", value: "http://x" }, { name, value: false }] })
+    const value = (x: any, name: string) => x.fields.find((f: any) => f.name === name)?.value
+    const settingWrites = () => writes().filter((c) => /\/(indexer|applications)\//u.test(c.url)).map((c) => new URL(c.url).pathname + new URL(c.url).search)
+    beforeEach(() => {
+      radarr.indexers = [withField(4, "Torznab", HASHES), { id: 5, name: "Usenet", implementation: "Newznab", fields: [{ name: "baseUrl", value: "http://y" }] }]
+      applications = [withField(1, "Radarr", SYNCED), withField(2, "Sonarr", SYNCED)]
+    })
+
+    it("is refused from then on: Prowlarr's setting first, then Radarr's, before the file goes", async () => {
+      const out = await reject({ owner_words: OWNER, research: true })
+      expect(out).toMatchObject({ result: "rejected", same_torrent_setting: { turned_on_for: ["Torznab 4"] } })
+      expect(settingWrites()).toEqual(["/api/v1/applications/1?forceSave=true", "/api/v3/indexer/4?forceSave=true"])
+      expect([value(applications[0], SYNCED), value(applications[1], SYNCED), value(radarr.indexers[0], HASHES), value(radarr.indexers[0], "baseUrl")]).toEqual([true, false, true, "http://x"])
+      const order = writes().map((c) => new URL(c.url).pathname)
+      expect(order.indexOf("/api/v3/indexer/4")).toBeLessThan(order.indexOf("/api/v3/moviefile/1105"))
+    })
+
+    it("leaves it off once somebody has turned it off again, and says so", async () => {
+      await reject({ owner_words: OWNER })
+      radarr.indexers = [withField(4, "Torznab", HASHES)]
+      radarr.movie = radarrState().movie
+      calls = []
+      expect(await reject({ owner_words: OWNER })).toMatchObject({ result: "rejected", same_torrent_setting: { left_off_for: ["Torznab 4"] } })
+      expect(settingWrites()).toEqual([])
+    })
+
+    it("still takes the copy off when Prowlarr can't be changed, and tries the setting again next time", async () => {
+      failOn = (method, path) => method === "PUT" && path.includes("/applications/")
+      expect(await reject({ owner_words: OWNER })).toMatchObject({ result: "rejected", same_torrent_setting: { turned_on_for: ["Torznab 4"], not_set: [{ name: "Prowlarr" }] } })
+      failOn = null
+      radarr.indexers = [withField(4, "Torznab", HASHES)] // Prowlarr's sync
+      radarr.movie = radarrState().movie
+      expect((await reject({ owner_words: OWNER })).same_torrent_setting).toMatchObject({ turned_on_for: ["Torznab 4"] })
+      expect(value(applications[0], SYNCED)).toBe(true)
+    })
+
+    it("is turned on at the first look at the queue for a copy turned down before", async () => {
+      expect((await mod.mediaQueue({ kind: "movie", service_id: 313 }))).not.toHaveProperty("same_torrent_setting")
+      writeFileSync(auditPath, `${JSON.stringify({ at: "2026-12-20T00:00:00Z", action: "turned_down", kind: "movie", download_ids: ["HASH1"] })}\n`)
+      expect(await mod.mediaQueue({ kind: "movie", service_id: 313 })).toMatchObject({ same_torrent_setting: { turned_on_for: ["Torznab 4"] } })
+    })
   })
 
   it("lists as before, and the schema offers the action", async () => {
