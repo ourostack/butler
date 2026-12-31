@@ -129,6 +129,8 @@ describe("calling a connected app", () => {
     let config: Record<string, Fields | Fields[]>, broken: "" | "refuses" | "forgets" | "unreadable"
     /** What becomes of each change to a feed in turn: refused before or after SABnzbd changed the feed, or taken. */
     let turns: ("refused" | "half" | "taken" | "unreadable")[]
+    /** Which reading of the settings from now on fails, once. */
+    let unread: number
     const changes = () => seen.map((request) => new URL(request.url, "http://sab").searchParams).filter((query) => /^(?:set|del)_/u.test(query.get("mode")!))
     const sab = async (question: string) => {
       const { ok, text } = await callApp(file, "sabnzbd", `/api/?${question}`)
@@ -140,6 +142,7 @@ describe("calling a connected app", () => {
     beforeEach(async () => {
       broken = ""
       turns = []
+      unread = 0
       config = {
         misc: { bandwidth_perc: 100, api_key: "hush", email_pwd: "****", cleanup_list: ["nfo"], proxy: "socks5://robin:hush@proxy.example:1080" },
         servers: [
@@ -155,7 +158,8 @@ describe("calling a connected app", () => {
         const send = (body: unknown) => { response.end(JSON.stringify(body)) }
         if (pathname !== "/api") return void response.writeHead(303, { Location: "/api" }).end()
         if (query.get("apikey") !== "hush") return void response.writeHead(403).end("API Key Incorrect")
-        const mode = query.get("mode"), section = query.get("section")!, keyword = query.get("keyword")!
+        const mode = query.get("mode"), section = query.get("section")!, keyword = section === "rss" ? query.get("keyword")!.replace(/^[[\]]+|[[\]]+$/gu, "") : query.get("keyword")!
+        if (mode === "get_config" && unread) { unread -= 1; if (!unread) return void response.end("busy") }
         if (mode === "get_config") return broken === "unreadable" ? response.end("busy") : send({ config })
         if (mode === "requeue") return send({ status: false, error: "not implemented" })
         if (mode === "queue") return send({ queue: { slots: [] } })
@@ -400,7 +404,7 @@ describe("calling a connected app", () => {
         expect(answer).toEqual({ added: made(), note: expect.stringMatching(/on the filter only.*are the default ones\.$/u) })
         remove()
       }
-      expect((await create("cat=films&priority=1")).answer).toEqual({ added: made(), note: expect.stringMatching(/the feed's own\. Its one filter accepts everything\. The feed is off/u) })
+      expect((await create("cat=films&priority=1")).answer).toEqual({ added: made(), note: expect.stringMatching(/the feed's own\. Its one filter, 0, accepts everything\. .*index=0&filter_text=.* The feed is off/u) })
       expect(made()).toMatchObject({ cat: "films", priority: 1, enable: 0, filter0: ["", "", "", "A", "*", -100, "1"] })
       remove()
       expect((await create("filter_action=add&filter_text=c")).answer.note).toContain("The feed is off")
@@ -410,7 +414,50 @@ describe("calling a connected app", () => {
       expect((await create("filter_action=add&filter_text=c")).text).toMatch(/busy "New" can't be read back/u)
       expect(made()).toBeUndefined()
       turns = ["unreadable"]
-      expect((await create("filter_action=add&filter_text=c")).text).toMatch(/^SABnzbd took this\. "New" can't be read back/u)
+      expect((await create("filter_action=add&filter_text=c")).text).toMatch(/^SABnzbd took this\. "New" can't be read back.*The feed's own should be cat=&pp=&script=&priority=-100\./u)
+    })
+
+    it("leaves a new feed with its own defaults whatever SABnzbd makes of its name, or when it can't be read at first", async () => {
+      const own = { cat: "", pp: "", script: "", priority: -100, filter0: ["films", "", "", "A", "c", "1", "1"] }
+      const create = (name: string) => sab(`mode=set_config&section=rss&keyword=${encodeURIComponent(name)}&create=1&uri=https://a.example/r&filter_action=add&filter_text=c&cat=films&priority=1`)
+      for (const [name, saved] of [["[Anime]", "Anime"], ["[TV] Shows", "TV] Shows"]]) {
+        expect((await create(name)).answer.added).toMatchObject({ name: saved, ...own })
+        expect((config.rss as Fields[]).at(-1)).toMatchObject({ name: saved, ...own })
+      }
+      unread = 2
+      expect((await create("New")).answer.added).toMatchObject({ name: "New", ...own })
+    })
+
+    it("never changes a feed that exists when a new one is asked for", async () => {
+      const before = structuredClone(config.rss)
+      for (const name of ["Feed", "[Feed]"]) for (const more of ["cat=films", "filter_action=add&filter_text=c&cat=films"]) {
+        expect((await sab(`mode=set_config&section=rss&keyword=${name}&create=1&uri=https://a.example/r&${more}`)).text).toMatch(/^Nothing was changed\. There is a feed "Feed" already/u)
+      }
+      expect((await sab("mode=set_config&section=rss&keyword=[]&create=1&enable=1")).text).toContain("only brackets")
+      expect((await sab("mode=set_config&section=rss&keyword=Nope&enable=1")).text).toContain("add &create=1. Each filter is")
+      expect(config.rss).toEqual(before)
+    })
+
+    it("says when a filter has no effect because one before it accepts everything", async () => {
+      await sab("mode=set_config&section=rss&keyword=New&create=1&uri=https://a.example/r&cat=films&enable=1")
+      const made = (question: string) => sab(`mode=set_config&section=rss&keyword=New&${question}`)
+      const added = await made("filter_action=add&filter_text=c")
+      expect(added.answer.note).toMatch(/^Filter 1 has no effect: filter 0 comes before it/u)
+      expect((config.rss as Fields[]).at(-1)).toMatchObject({ filter0: ["", "", "", "A", "*", -100, "1"], filter1: ["", "", "", "A", "c", "-100", "1"] })
+      expect((await made("filter_action=update&index=1&enabled=0")).answer.note).toBeUndefined()
+      expect((await made("filter_action=update&index=1&enabled=1&new_index=0")).answer.note).toBeUndefined()
+      expect((await made("filter_action=update&index=1&enabled=0")).answer.note).toBeUndefined()
+      expect((await made("filter_action=add&filter_text=d")).answer.note).toBeUndefined()
+    })
+
+    it("takes a filter by age, and a field only a newer SABnzbd has", async () => {
+      expect((await rss(`filter_action=add&filter_type=g&filter_text=${encodeURIComponent("<3d")}`)).answer.now).toEqual({ filter2: ["", "", "", "G", "<3d", "-100", "1"] })
+      expect((await rss("filter_action=add&filter_type=accept&filter_text=c")).text).toContain("G for an age")
+      theFeed().later = 0
+      expect((await rss("later=1")).text).not.toContain("has no field")
+      delete theFeed().script
+      turns = ["refused", "refused", "refused"]
+      expect((await rss("filter_action=update&index=1&cat=films")).text).toContain("The feed's own settings are as they were")
     })
 
     it("survives losing SABnzbd between a filter's change and the feed's own", async () => {
