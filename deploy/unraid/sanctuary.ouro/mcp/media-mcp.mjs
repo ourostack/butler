@@ -5010,7 +5010,7 @@ export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
   }
   if (!fakes.length) return { kept: rows, cleared: [], failed: [] }
   // Before the rows go: Radarr and Sonarr search again as soon as one does.
-  await refuseSameTorrents(kind, "fake release check")
+  const sameTorrent = await refuseSameTorrents(kind, "fake release check")
   const cleared = []
   const failed = []
   const seen = new Set()
@@ -5030,7 +5030,7 @@ export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
       failed.push({ queue_id: r.id ?? null, title: r.title ?? null, reason, error: String(error?.message ?? error).slice(0, 200) })
     }
   }
-  return { kept: rows.filter((r) => !seen.has(keyOf(r)) || stuck.has(keyOf(r))), cleared, failed }
+  return { kept: rows.filter((r) => !seen.has(keyOf(r)) || stuck.has(keyOf(r))), cleared, failed, ...(sameTorrent ? { sameTorrent } : {}) }
 }
 
 const languageNames = (list) => [...new Set((Array.isArray(list) ? list : []).map((l) => l?.name).filter((n) => n && n !== "Unknown"))]
@@ -5184,8 +5184,9 @@ export async function mediaQueue(a) {
       unread = page === QUEUE_MAX_PAGES
     }
   }
-  const sameTorrent = await refuseEarlierTurnedDown(a.kind)
+  const earlier = await refuseEarlierTurnedDown(a.kind)
   const fakes = await clearFakeReleases(a.kind, rows, { unread })
+  const sameTorrent = earlier?.turned_on_for ? earlier : fakes.sameTorrent ?? earlier
   rows = fakes.kept
   total = Math.max((total ?? 0) - fakes.cleared.length, rows.length)
   const now = Date.now()
@@ -5227,7 +5228,7 @@ async function notOutYet(kind, serviceId, unreadable = () => null) { // unreadab
 }
 
 // A listing often doesn't say which torrent it is, and the apps then compare only its name with their blocklist. This setting, off by
-// default, has them compare the torrent too when they fetch one by themselves; a copy somebody picks isn't held back by it.
+// default, has them compare the torrent too, except for a copy somebody picks from their own search. A copy pushed to Radarr is compared.
 // Prowlarr writes its own value over the apps' at each sync, so it is set there as well.
 const SAME_TORRENT = "rejectBlocklistedTorrentHashesWhileGrabbing"
 const SAME_TORRENT_SYNCED = "syncRejectBlocklistedTorrentHashesWhileGrabbing"
@@ -5244,7 +5245,7 @@ async function refuseSameTorrents(kind, caller) {
   const attempt = async (name, fn) => { try { await fn(); return true } catch (e) { failed.push({ name, error: e.message }); return false } }
   let indexers = [], leftOff = []
   if (!await attempt(app, async () => {
-    const done = new Set(auditLines().filter((l) => l?.action === "refuse_same_torrents" && l.kind === kind).flatMap((l) => l.indexer_ids ?? []))
+    const done = new Set(auditLines().filter((l) => l?.action === "same_torrents_setting_on" && l.kind === kind).flatMap((l) => l.indexer_ids ?? []))
     const rows = await arrFor(kind)("/indexer")
     if (!Array.isArray(rows)) throw new Error("its answer wasn't a list of indexers")
     indexers = rows.filter(isOff(SAME_TORRENT))
@@ -5258,16 +5259,19 @@ async function refuseSameTorrents(kind, caller) {
   const set = []
   for (const x of indexers) if (await attempt(x.name, () => turnOn(arrFor(kind), "/indexer", x, SAME_TORRENT))) set.push(x)
   // Without Prowlarr's part a sync can turn it off again, so the indexers aren't noted as done and the next call looks again.
-  if (set.length) auditChange({ kind, caller }, "media_blocklist", { action: "refuse_same_torrents", indexers: set.map((x) => x.name), indexer_ids: kept ? set.map((x) => x.id) : [], setting: SAME_TORRENT, before: false, after: true })
+  if (set.length) auditChange({ kind, caller }, "media_blocklist", { action: "same_torrents_setting_on", indexers: set.map((x) => x.name), indexer_ids: kept ? set.map((x) => x.id) : [], setting: SAME_TORRENT, before: false, after: true })
   return { ...(set.length ? { turned_on_for: set.map((x) => x.name), note: `"Reject Blocklisted Torrent Hashes While Grabbing" is now on in ${app}, so it doesn't fetch a turned-down torrent by itself under another name.` } : {}), ...(failed.length ? { not_set: failed } : {}) }
 }
 
-/** The same, once for each app, for copies turned down before the Butler did this. */
-const earlierSeen = new Set()
+/** The same, once for each app, for copies turned down before the Butler did this. What couldn't be set is tried again after a while. */
+const earlierAgainAt = new Map()
+const EARLIER_AGAIN_MS = 30 * 60_000
 async function refuseEarlierTurnedDown(kind) {
-  if (earlierSeen.has(kind) || !turnedDownDownloads().size) return null
-  earlierSeen.add(kind)
-  return refuseSameTorrents(kind, "earlier turned-down copies")
+  if (Date.now() < (earlierAgainAt.get(kind) ?? 0) || !turnedDownDownloads().size) return null
+  earlierAgainAt.set(kind, Infinity)
+  const out = await refuseSameTorrents(kind, "earlier turned-down copies")
+  if (out?.not_set) earlierAgainAt.set(kind, Date.now() + EARLIER_AGAIN_MS)
+  return out
 }
 
 async function runSearch(kind, serviceId) {
@@ -5712,10 +5716,11 @@ async function linkFor(app, found) {
 }
 
 /**
- * Hands Radarr a copy its own search doesn't show, under the film's own name: Radarr matches a copy by name and year. A turned-down copy
- * that somebody `asked` for goes without its indexer, whose setting would have Radarr refuse it.
+ * Hands Radarr a copy its own search doesn't show, under the film's own name: Radarr matches a copy by name and year. A `picked`
+ * copy that Radarr has on its blocklist goes under an indexer name it doesn't know, because it would refuse it by the real one's setting.
+ * The name differs each time: a copy blocklisted again is then not refused for having the same one, as one without a name would be.
  */
-async function pushToRadarr(found, movieId, asked) {
+async function pushToRadarr(found, movieId, picked) {
   const film = await getItem("movie", movieId)
   if (!film) return { result: "movie_not_in_radarr", message: "Radarr has no film with that id. Nothing was grabbed." }
   const { year, rest } = readFilmCopy(found.title ?? "", film.title)
@@ -5726,7 +5731,7 @@ async function pushToRadarr(found, movieId, asked) {
   const { link, indexer } = await linkFor(radarr, found)
   if (!link) return { result: "no_download_link", message: "The indexer gave no link for this copy. Nothing was grabbed." }
   const before = await grabsSoFar("movie", movieId)
-  const { answer, held, kept } = await asPicked(film, () => radarr("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(indexer && !asked ? { indexer } : {}) } }), (reply) => isHeld(reply, film, title))
+  const { answer, held, kept } = await asPicked(film, () => radarr("/release/push", { method: "POST", body: { title, downloadUrl: link, protocol: found.protocol, publishDate: found.published, size: found.size_bytes, ...(picked ? { indexer: `${indexer ?? found.indexer ?? "Indexer"} (asked for ${new Date().toISOString()})` } : indexer ? { indexer } : {}) } }), (reply) => isHeld(reply, film, title))
   const about = { film: film.title, ...kept }
   if (held || !answer?.approved) {
     const why = { ...about, kind: "movie", title: found.title, reasons: answer?.approved ? ["Radarr can't reach its download client."] : rejectionTexts(answer ?? {}) }
@@ -5736,7 +5741,7 @@ async function pushToRadarr(found, movieId, asked) {
   const seen = await findGrab("movie", movieId, `PUSH-${link}`, before)
   // Radarr says a pushed copy is approved even when fetching it then fails.
   return seen.download_id ? { result: "grabbed", ...about, ...seen }
-    : { result: "not_seen", ...about, not_shown_yet: "Radarr's rules allow this copy, but no download of it has shown up, so fetching it may have failed, or Radarr knows the torrent from its blocklist under another name. If media_queue for this film doesn't show it in a minute, it wasn't taken." }
+    : { result: "not_seen", ...about, not_shown_yet: "Radarr's rules allow this copy, but no download of it has shown up, so fetching it may have failed, or Radarr has this torrent on its blocklist under another name. If media_queue for this film doesn't show it in a minute, it wasn't taken. If somebody asked for this very copy, call again then with turned_down_words set to their words, which gets past the blocklist." }
 }
 
 // Bookshelf's lookup services refuse most requests that come close together, know few self-published reprints, and often never answer a title.
@@ -5891,6 +5896,25 @@ async function grabBook(a, found) {
 const turnedDownWords = (title, as) => `${title ?? "This copy"} is the same torrent somebody turned down before${as && normalizeTitle(as) !== normalizeTitle(title ?? "") ? ` as ${as}` : ""}.`
 const ASK_FOR_IT = "Take another copy. If somebody asks for this very one, call again with turned_down_words set to their words."
 
+/**
+ * The torrents this film's blocklist stands for, and when each that somebody turned down for this film was. A refusal ends when its
+ * blocklist entry is taken off, or when somebody has picked the copy since. A push is a pick too: one that wasn't is refused anew.
+ */
+async function filmRefusals(movieId) {
+  const blocklist = await itemBlocklist("movie", movieId), blocked = new Set(), turnedDown = new Map()
+  if (!blocklist.length) return { blocked, turnedDown }
+  const names = new Set(blocklist.map((x) => normalizeTitle(x.sourceTitle)))
+  const when = turnedDownDownloads()
+  for (const [torrent, own] of Map.groupBy((await grabRecords("movie", movieId)).filter((h) => h.downloadId), (h) => upper(h.downloadId))) {
+    if (!blocklist.truncated && !own.some((h) => names.has(normalizeTitle(h.sourceTitle)))) continue
+    blocked.add(torrent)
+    const at = when.get(torrent)
+    const picked = (h) => ["InteractiveSearch", "ReleasePush"].includes(h.data?.releaseSource ?? "InteractiveSearch")
+    if (own.some((h) => eventTime(h) <= at) && !own.some((h) => eventTime(h) > at && picked(h))) turnedDown.set(torrent, at)
+  }
+  return { blocked, turnedDown }
+}
+
 /** The answer to a grab of a film copy whose torrent somebody turned down, or null when it wasn't, or the listing doesn't say. */
 async function refusedFilmCopy(listed, movieId, turnedDown) {
   if (!turnedDown.size || !listed.listing) return null
@@ -5903,7 +5927,7 @@ async function refusedFilmCopy(listed, movieId, turnedDown) {
 const turnedDownName = (movieId, torrent, turnedDown) => grabRecords("movie", movieId).then((rows) => rows.filter((h) => upper(h.downloadId) === torrent && eventTime(h) <= turnedDown.get(torrent))
   .sort((x, y) => eventTime(y) - eventTime(x))[0]?.sourceTitle ?? null, () => null)
 
-/** Takes back a film grab that turned out to be a turned-down torrent, unless it was fetched once more since: that may have been somebody's choice. */
+/** Takes back a film grab that turned out to be a turned-down torrent, unless Radarr had fetched it once more since: then it may be on the shelf already. */
 async function takeBackFilmGrab(answer, movieId, before, turnedDown) {
   const torrent = upper(answer.download_id)
   if (!turnedDown.has(torrent)) return answer
@@ -5912,6 +5936,7 @@ async function takeBackFilmGrab(answer, movieId, before, turnedDown) {
   const about = { turned_down_as: as }, words = turnedDownWords(answer.title, as)
   if (!fetchedSince && answer.queue_id !== undefined) {
     const removed = await radarr(`/queue/${answer.queue_id}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: true } }).then(() => true, () => false)
+    if (removed) noteTurnedDown({ kind: "movie", caller: "film copy check" }, "media_release_grab", [{ downloadId: answer.download_id }])
     if (removed) return { result: "turned_down_before", kind: "movie", title: answer.title, ...about, message: `${words} That showed only once it was fetched, so the download was removed again. ${ASK_FOR_IT}` }
   }
   return { ...answer, ...about, turned_down_note: `${words} It is being downloaded and Radarr will put it on the shelf. Say so, and ask whether they want it; media_blocklist_stalled with its queue_ids and go_ahead removes it.` }
@@ -5927,7 +5952,7 @@ export async function mediaReleaseGrab(a) {
   if (a.kind === "book") return grabBook(a, fresh(`indexer:${a.guid}`))
   const asked = typeof a.turned_down_words === "string" && a.turned_down_words.trim() !== ""
   // Radarr takes any copy it is told to, so a turned-down one is caught here. For a series, media_fill_missing does that.
-  const turnedDown = a.kind === "movie" && !asked ? turnedDownDownloads() : new Map()
+  const refusals = async (movieId) => (a.kind === "movie" && !asked ? filmRefusals(movieId) : { blocked: new Set(), turnedDown: new Map() })
   const searched = a.kind === "movie" ? fresh(`movie:${a.guid}`) : null
   // Radarr's search for one film can list a copy of another.
   const named = a.kind === "movie" && (!searched || a.movie_id !== undefined && Number(a.movie_id) !== Number(searched.service_id)) ? fresh(`indexer:${a.guid}`) : null
@@ -5935,10 +5960,12 @@ export async function mediaReleaseGrab(a) {
     if (Number(a.indexer_id) !== Number(named.indexer_id)) return { result: "indexer_mismatch", expected_indexer_id: named.indexer_id }
     if (a.movie_id === undefined) return { result: "movie_id_required", title: named.title, message: "Pass movie_id, Radarr's id of the film this copy is of." }
     const movieId = Number(a.movie_id)
+    const { blocked, turnedDown } = await refusals(movieId)
     const refused = await refusedFilmCopy(named, movieId, turnedDown)
     if (refused) return refused
+    const picked = asked || blocked.size > 0 && named.listing && blocked.has(await listedTorrent(named.listing, LINK_TIMEOUT_MS, new Map()))
     const before = turnedDown.size ? await grabsSoFar("movie", movieId) : null
-    const pushed = await pushToRadarr(named, movieId, asked)
+    const pushed = await pushToRadarr(named, movieId, picked)
     if (pushed.result !== "grabbed" && pushed.result !== "not_seen") return pushed
     return takeBackFilmGrab({ ...pushed, kind: "movie", title: named.title, seeders: named.seeders, waiting_for_seeders: named.seeders === 0 }, movieId, before, turnedDown)
   }
@@ -5980,6 +6007,7 @@ export async function mediaReleaseGrab(a) {
       if (a.download_client_id !== undefined && a.download_client_id !== null) body.downloadClientId = Number(a.download_client_id)
     }
   }
+  const { turnedDown } = await refusals(cached.service_id)
   const refused = await refusedFilmCopy(cached, cached.service_id, turnedDown)
   if (refused) return refused
   const before = await grabsSoFar(a.kind, cached.service_id)
@@ -9495,7 +9523,7 @@ const TOOL_LIST = [
       guid: { type: "string" },
       indexer_id: { type: "number" },
       movie_id: { type: "number", description: "Radarr's id of the film this copy is of." },
-      turned_down_words: { type: "string", description: "Films only: the asker's words asking for this very copy, after result turned_down_before said somebody turned it down." },
+      turned_down_words: { type: "string", description: "Films only: the asker's words asking for this very copy, after result turned_down_before said somebody turned it down, or not_seen said Radarr may have it on its blocklist." },
       series_id: { type: "number", description: "Required with episode_ids." },
       episode_ids: { type: "array", items: { type: "number" }, description: "Episodes this release really holds." },
       season_number: { type: "number", description: "Target season, checked against a season pack's parsed season when episode_ids is omitted." },

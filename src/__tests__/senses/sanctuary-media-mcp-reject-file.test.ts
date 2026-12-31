@@ -377,9 +377,23 @@ describe("media MCP: media_blocklist reject_file", () => {
     })
 
     it("is turned on at the first look at the queue for a copy turned down before", async () => {
-      expect((await mod.mediaQueue({ kind: "movie", service_id: 313 }))).not.toHaveProperty("same_torrent_setting")
+      expect((await mod.mediaQueue({ kind: "movie" }))).not.toHaveProperty("same_torrent_setting")
       writeFileSync(auditPath, `${JSON.stringify({ at: "2026-12-20T00:00:00Z", action: "turned_down", kind: "movie", download_ids: ["HASH1"] })}\n`)
-      expect(await mod.mediaQueue({ kind: "movie", service_id: 313 })).toMatchObject({ same_torrent_setting: { turned_on_for: ["Torznab 4"] } })
+      expect(await mod.mediaQueue({ kind: "movie" })).toMatchObject({ same_torrent_setting: { turned_on_for: ["Torznab 4"] } })
+    })
+
+    it("is tried again half an hour later when Radarr didn't answer that first look", async () => {
+      writeFileSync(auditPath, `${JSON.stringify({ at: "2026-12-20T00:00:00Z", action: "turned_down", kind: "movie", download_ids: ["HASH1"] })}\n`)
+      failOn = (_method, path) => path.endsWith("/indexer")
+      const look = () => mod.mediaQueue({ kind: "movie" })
+      expect(await look()).toMatchObject({ same_torrent_setting: { not_set: [{ name: "Radarr" }] } })
+      failOn = null
+      expect(await look()).not.toHaveProperty("same_torrent_setting")
+      vi.useFakeTimers({ toFake: ["Date"] })
+      try {
+        vi.setSystemTime(Date.now() + 31 * 60_000)
+        expect(await look()).toMatchObject({ same_torrent_setting: { turned_on_for: ["Torznab 4"] } })
+      } finally { vi.useRealTimers() }
     })
   })
 
