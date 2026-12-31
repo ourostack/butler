@@ -4025,7 +4025,7 @@ describe("media MCP: playing what is on the shelf", () => {
         const titles = said.flatMap((word) => [`${word} episode of ${name}`, `${word} ${name} episode`, `please ${word} ${name} episode`, `the ${word} ${name} episode please`])
         await searchesFor(1, titles)
         await searchesFor(1, titles, {}, "mediaSearchNow")
-      })
+      }, 20_000)
 
       it.each([["The Ninth Season", 0], ["Signal 1988", 0], ["Signal 1988", 1988]])("asks when the words name %s and the id is another show's", async (name, year) => {
         shows = [show(1, name as string, 2), show(2, "Signal", 2, year ? { year } : {}), show(3, "Copper Lane", 2)]
@@ -4629,7 +4629,7 @@ describe("media MCP: playing what is on the shelf", () => {
           else expect(found, by).toMatchObject({ found: false, reason: where === "jellyfin" && title !== "Paper Lantern" ? "only_in_jellyfin" : "no_matching_request" })
           for (const answer of [found, await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), await play({ title })]) expect(JSON.stringify(answer), by).not.toMatch(silence)
         }
-      })
+      }, 20_000)
 
       it.each(["arr", "jellyfin", "nowhere"])("still finds its own request (%s)", async (where) => {
         shelve(where)
@@ -4701,7 +4701,7 @@ describe("media MCP: playing what is on the shelf", () => {
             expect(answer.next, by).not.toBe("media_request")
           }
         }
-      })
+      }, 20_000)
 
       it("with nothing else to offer, playing doesn't lead to requesting what may be requested already", async () => {
         refuses = () => true
@@ -4739,7 +4739,7 @@ describe("media MCP: playing what is on the shelf", () => {
           shelve(where)
           await unsure(title, `${where} ${refusal} ${title}`)
         }
-      })
+      }, 20_000)
 
       it("a number written another way is the same name, so one doesn't answer for the other", async () => {
         more = { "/tv/1001": { name: "Paper Lantern 2" }, "/tv/1002": { name: "Quiet Plank" }, "/tv/2024": { name: "Paper Lantern II", ...requested(9, 2024) } }

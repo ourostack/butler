@@ -180,7 +180,7 @@ const isTimeout = (e) => /: timeout$/u.test(e.message)
 
 function appWaits(kept, service) {
   if (kept.apps.has(service)) return kept.apps.get(service)
-  const app = { late: new Map(), heard: false, gone: null, waiting: new Set(), lateInARow: 0, lateAt: -Infinity }
+  const app = { late: new Map(), heard: false, gone: null, waiting: new Set(), since: Date.now(), lateInARow: 0, lateAt: -Infinity }
   app.known = new Promise((done) => { app.settle = done })
   app.hears = () => { app.heard = true; app.settle() }
   app.giveUp = () => {
@@ -188,7 +188,6 @@ function appWaits(kept, service) {
     app.settle()
     for (const end of app.waiting) end(app.gone)
   }
-  AbortSignal.timeout(service === "jellyfin" ? JELLYFIN_SILENT_AFTER_MS : kept.silentMs).addEventListener("abort", () => { if (!app.heard) app.giveUp() })
   kept.apps.set(service, app)
   return app
 }
@@ -199,7 +198,11 @@ function greetAll(kept) {
   for (const [{ url, apiKey: key }, path, header] of [[SEERR, "/api/v1/status"], [SONARR, "/api/v3/system/status"], [RADARR, "/api/v3/system/status"], [PROWLARR, "/api/v1/system/status"], [JELLYFIN, "/System/Info/Public", "X-Emby-Token"]]) {
     if (!url) continue
     const app = appWaits(kept, serviceOf(url))
-    if (!app.heard && !app.gone) reqNow(url, path, { key, header, timeoutMs: kept.silentMs }).then(app.hears, (e) => { if (!isTimeout(e)) app.hears() })
+    if (app.heard || app.gone) continue
+    // Timed only from here, so an answer nobody was slow for leaves no timers behind.
+    const silentMs = url === JELLYFIN.url ? JELLYFIN_SILENT_AFTER_MS : kept.silentMs
+    AbortSignal.timeout(Math.max(1, app.since + silentMs - Date.now())).addEventListener("abort", () => { if (!app.heard) app.giveUp() })
+    reqNow(url, path, { key, header, timeoutMs: kept.silentMs }).then(app.hears, (e) => { if (!isTimeout(e)) app.hears() })
   }
 }
 
@@ -207,7 +210,10 @@ async function inPatience(base, path, { wholeList = false, ...opts }) {
   const kept = waits.getStore(), service = serviceOf(base)
   if (!kept || !["jellyseerr", "sonarr", "radarr", "prowlarr", "jellyfin"].includes(service)) return reqNow(base, path, opts)
   const app = appWaits(kept, service), question = wholeList ? "its whole list" : `${path} ${JSON.stringify(opts.query ?? {})}`
-  if (app.late.size) await app.known
+  if (app.late.size) {
+    greetAll(kept)
+    await app.known
+  }
   if (app.gone) throw app.gone
   const left = kept.until - Date.now()
   if (left <= 0) throw new ServiceError(`${service}_unreachable`, `${service} wasn't asked, because the rest of the answer had taken all the time there was`)
