@@ -306,6 +306,23 @@ describe("what the Butler is told when he edits one of his release's files (#480
       }
     })
 
+    it.each(REWRITTEN_FOLDERS)("and when %s, which holds a file the update rewrote, becomes a file", (folder) => {
+      rewriteOnHold()
+      if (held) hold()
+      const change = (): void => { FOLDERS["a file"]!(folder); put(TOOL, "missing") }
+      expect(toMend(check(change, folder, true))).toEqual(held ? [folder] : [])
+    })
+
+    it("and says nothing of a write to his own files, even while the check fails", () => {
+      rewriteOnHold()
+      if (held) hold()
+      put(TOOL, "missing")
+      for (const file of REWRITTEN) {
+        expect(told(() => edit(file, "\n"))).toBeUndefined()
+        expect(told(() => { fs.writeFileSync(at("new"), "mine"); fs.renameSync(at("new"), at(file)) })).toBeUndefined()
+      }
+    })
+
     it.each(["alone", "with a file missing"])("and when product/PRODUCT.md is a link or a folder, %s", (which) => {
       for (const make of [() => fs.symlinkSync("nowhere", at("product/PRODUCT.md")), () => fs.mkdirSync(at("product/PRODUCT.md"))]) {
         clear(); newHome()
