@@ -446,7 +446,7 @@ describe("run twice, or cut off anywhere", () => {
     const later = depsFor(bundle, { now: () => new Date("2027-01-03T10:00:00.000Z") })
     expect((await toV2(where, later)).state).toBe("v2")
     expect(json(OWNER_CHAT)).toHaveLength(3)
-    await backToV1(where, later)
+    await backToV1(where, depsFor(bundle, { now: () => new Date("2027-01-04T10:00:00.000Z") }))
     expect(v1Accepts()).toBe(true)
   })
 
