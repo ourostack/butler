@@ -14,6 +14,19 @@
   npm run build && npm test
   ```
 
+- **On a machine that can't reach public npm, such as a Dev Box,** `npm ci` stops with a 404: mirrors get new versions days late, and the pinned harness is usually hours old. Don't edit the lock file. Type check and build against the harness's source instead:
+
+  ```powershell
+  $v = (Get-Content package.json -Raw | ConvertFrom-Json).dependencies.'@ouro.bot/cli'
+  git clone --depth 1 --branch "v$v" https://github.com/ourostack/ouroboros .harness
+  cd .harness; npm ci --ignore-scripts --no-audit --no-fund; cd ..
+  New-Item -ItemType Junction node_modules -Target "$PWD\.harness\node_modules"
+  New-Item -ItemType Junction .harness\node_modules\@ouro.bot\cli -Target "$PWD\.harness"
+  cd .harness; npm run build; cd ..
+  npm run typecheck; npm run build
+  ```
+
+  His tests need Linux or a Mac, so write them here and read the result on your pull request. A run takes about six minutes and uses no Mac.
 - **The image** is `deploy/unraid/Dockerfile`. `scripts/smoke-image.sh <image>` checks a built one; it needs Linux and refuses a machine that has a Butler. After each release, `.github/workflows/try-release.yml` installs it and updates older homes to it with the public commands, then checks that he answers his owner; it opens an issue when that fails.
 - **Old paths still work.** Hosts and earlier releases run programs at `/opt/ouro/dist/…`; `scripts/forward-harness-paths.mjs` keeps those paths pointing at the harness.
 - **Ship to a server** with `npm run butler:ship -- <version>`. It takes his picture before and after, runs his live checks, and rolls back on any failure. Model evals never run on a live Butler's host.

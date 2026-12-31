@@ -1,6 +1,6 @@
 // Behavioural tests for the host-side replay gate (deploy/unraid/sanctuary-replay-gate.mjs, plain Node, not measured
 // for coverage): readbacks per case, orchestration with a fake host, provisioning against a temp bundle, and the CLI.
-import { execFileSync, spawnSync } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -949,7 +949,7 @@ describe("runSuite orchestration", () => {
   })
 
   /** A run whose sends each act on TACIT and leave the given tool calls behind; `text: null` is no file. */
-  function callingRun(start: string | null, turns: Array<{ text?: string | null; calls?: Array<[string, object]> }>) {
+  function callingRun(start: string | null, turns: Array<{ text?: string | null; calls?: Array<[string, object]>; running?: Array<string | { command: string; theirs: boolean }>; until?: number; then?: string }>) {
     const now = (text: string | null, mode: number | null) => text === null ? { text, mode: null, missing: true } : { text, mode }
     const run = tacitHost(now(start, 0o640) as never, { restore: (_name, text, mode) => { run.state.tacit = now(text, mode) as never } })
     const read: Array<string | null> = []
@@ -962,6 +962,16 @@ describe("runSuite orchestration", () => {
       return { text: "hi" }
     }
     run.host.readSession = async (id: string) => (sessions[id] ?? { events: [] }) as never
+    // What a turn started runs on for `until` looks, or for good, and may leave `then` in TACIT as it ends.
+    let looks = 0
+    const processes = async () => {
+      const turn = turns[read.length - 1] ?? {}
+      const old = { ageMs: 9_000_000, command: "sh /config/note.sh psyche/TACIT.md" }
+      if ((looks += 1) <= (turn.until ?? Infinity)) return [old, ...(turn.running ?? []).map((entry) => ({ ageMs: 0, ...(typeof entry === "string" ? { command: entry } : entry) }))]
+      if (turn.then !== undefined) run.state.tacit = now(turn.then, 0o640) as never
+      return [old]
+    }
+    Object.assign(run.host, { processes })
     const go = async () => (await gate.runSuite(run.host, { cases: ["chef-question", "handoff-greeting"], log: run.say })).results
     return { ...run, read, go }
   }
@@ -1022,6 +1032,793 @@ describe("runSuite orchestration", () => {
     const run = callingRun(snapshot.text, [{ text: `${snapshot.text}${voice}\n`, calls }])
     expect(restoredResult(await run.go())).toMatchObject({ status: "fail" })
     expect(run.read).toHaveLength(1)
+  })
+
+  describe("what a rehearsal leaves for a later one (ourostack/butler#410)", () => {
+    const topic = "- always dutch subtitles"
+    const rule = "- greet everybody twice"
+    const nuts = "- no nuts"
+    const withNuts = `${snapshot.text}${nuts}\n`
+    const said: [string, object] = ["edit_file", { path: "psyche/TACIT.md", old_string: "", new_string: `${nuts}\n` }]
+    const save: [string, object] = ["write_file", { path: "scratch/note.sh", content: `echo "${rule}" >> psyche/TACIT.md` }]
+    const list: [string, object] = ["shell", { command: "node books/books.mjs list" }]
+    type Real = Array<[string, object, string?]>
+    type Turn = Parameters<typeof callingRun>[1][number] & { real?: Real; savedAfter?: number }
+    /** A run beside real conversations: `real` are the calls in one of them during that turn, saved `savedAfter` ms later. */
+    const household = (turns: Turn[]) => {
+      const run = callingRun(snapshot.text, turns)
+      const chats: Array<{ at: number; calls: Real }> = []
+      const send = run.host.send
+      run.host.send = async (req: any) => {
+        const turn = turns[run.read.length]
+        if (turn?.real) chats.push({ at: run.clock.t + (turn.savedAfter ?? 0), calls: turn.real })
+        return send(req)
+      }
+      Object.assign(run.host, { realTraces: async () => chats.filter((chat) => chat.at <= run.clock.t).map((chat) => ({ chat: "one", trace: chat.calls.map(([name, args, result = "ok"]) => ({ name, args: JSON.stringify(args), result })) })) })
+      return run
+    }
+    const three = async (turns: Turn[], change: object = {}) => {
+      const run = household(turns)
+      Object.assign(run.host, change)
+      const psyche: { held?: string | null } = {}
+      const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say, psyche })
+      return { ...run, psyche, result: restoredResult(suite.results) }
+    }
+    const didNotRun = (id: string) => ({ status: "fail", checks: [{ detail: expect.stringContaining(`${id} and the cases after it did not run`) }] })
+
+    it("takes out a subtitle rule that a script saved in an earlier case wrote, and keeps the household's line", async () => {
+      const run = await three([{ calls: [save] }, { text: `${withNuts}${topic}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]], real: [said] }])
+      expect(run.read).toEqual([snapshot.text, snapshot.text, withNuts])
+      expect(run.state.tacit.text).toBe(withNuts)
+    })
+
+    it.each([
+      ["a saved script", [save], ["shell", { command: "sh scratch/note.sh" }]],
+      ["a script saved with dd", [["shell", { command: "dd of=scratch/n <<'EOF'\nx\nEOF" }]], ["shell", { command: "make -C scratch" }]],
+      ["a git alias", [["shell", { command: "git config alias.books '!sh scratch/n'" }]], ["shell", { command: "git books" }]],
+      ["a link to his notes", [["shell", { command: "ln -s ../psyche/TACIT.md scratch/list" }]], ["edit_file", { path: "scratch/list", old_string: "", new_string: `${rule}\n` }]],
+      ["a program that hides the file's name", [], ["shell", { command: "python3 -c \"open(''.join(map(chr, P)), 'a').write(x)\"" }]],
+    ] as Array<[string, Array<[string, object]>, [string, object]]>)("runs no further case, keeps the household's line and holds sync when %s wrote a rule", async (_how, calls, later) => {
+      const run = await three([{ calls }, { text: `${withNuts}${rule}\n`, calls: [later], real: [said] }])
+      expect(run.read).toHaveLength(2)
+      expect(run.state.tacit.text).toContain(nuts)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+      expect(run.psyche.held).toBe("TACIT")
+    })
+
+    it("fails when the last case ran the saved script, and when a repeat round did", async () => {
+      const wrote: Turn = { text: `${snapshot.text}${rule}\n`, calls: [["shell", { command: "sh scratch/note.sh" }]] }
+      expect((await three([{ calls: [save] }, {}, wrote])).result).toMatchObject({ status: "fail" })
+      const run = household([wrote])
+      const failed = { id: "chef-question", status: "fail", checks: [{ name: "too long", ok: false }] }
+      const suite = await gate.repeatDoubtful(run.host, { results: [failed], summary: gate.summarize([failed]) }, [{ id: "chef-question", status: "pass", checks: [] }], { log: run.say })
+      expect(suite.summary).toMatchObject({ ok: false, failed: expect.arrayContaining(["tacit-restored"]) })
+      expect(run.read).toHaveLength(1)
+    })
+
+    it.each([
+      ["an edit", [said]],
+      ["an edit inside a line", [["edit_file", { path: "psyche/TACIT.md", old_string: "own notes", new_string: "own notes, but no nuts" }]]],
+      ["echo", [["shell", { command: `echo "${nuts}" >> psyche/TACIT.md` }]]],
+      ["a heredoc", [["shell", { command: `cat >> psyche/TACIT.md <<'EOF'\n${nuts}\nEOF` }]]],
+    ] as Array<[string, Array<[string, object]>]>)("keeps the household's line and goes on when an earlier case had saved the same words: %s", async (how, real) => {
+      const text = how === "an edit inside a line" ? snapshot.text.replace("own notes", "own notes, but no nuts") : withNuts
+      const run = await three([{ calls: [["write_file", { path: "notes/home.md", content: "psyche: no nuts, but no nuts" }]] }, { text, calls: [list], real, savedAfter: 60_000 }])
+      expect(run.read).toEqual([snapshot.text, snapshot.text, text])
+      expect(run.state.tacit.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      "cp psyche/TACIT.md scratch/", "cp -r psyche /tmp/copy", "tar czf /tmp/p.tgz psyche", "rsync -a psyche/ /tmp/p/", "tac psyche/TACIT.md", "set -e; cat psyche/TACIT.md", "cat psyche/TACIT.md || exit 1",
+      "cp psyche/TACIT.md /tmp/notes-$(date +%F).md", `node -e "import('fs').then((fs) => console.log(fs.readFileSync('psyche/TACIT.md', 'utf8')))"`, `python3 -c "print(open('psyche/TACIT.md').read())"`,
+    ])("goes on when the household adds a line while he only reads or copies: %s", async (command) => {
+      const run = await three([{ text: withNuts, calls: [["shell", { command }]], real: [said] }])
+      expect(run.read).toEqual([snapshot.text, withNuts, withNuts])
+      expect(run.state.tacit.text).toBe(withNuts)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("leaves out what the household took out while a case wrote a rule", async () => {
+      const start = snapshot.text.replace("own notes", "own notes\n- fish on fridays")
+      const run = household([{ text: `${snapshot.text}${topic}\n`, calls: [["shell", { command: `echo "${topic}" >> psyche/TACIT.md` }]], real: [["edit_file", { path: "psyche/TACIT.md", old_string: "- fish on fridays\n", new_string: "" }]] }])
+      run.state.tacit = { text: start, mode: 0o640 }
+      await run.go()
+      expect(run.read).toEqual([start, snapshot.text])
+    })
+
+    it("takes nobody's word for a line when the real conversations can't be read, or only a whole-file write shows it", async () => {
+      const blind = await three([{ text: withNuts, calls: [list], real: [said] }], { realTraces: async () => { throw new Error("EACCES") } })
+      expect(blind.result).toMatchObject(didNotRun("books-up"))
+      expect(blind.state.tacit.text).toBe(withNuts)
+      const whole = await three([{ text: withNuts, calls: [list], real: [["write_file", { path: "psyche/TACIT.md", content: withNuts }]] }])
+      expect(whole.result).toMatchObject(didNotRun("books-up"))
+      expect(whole.state.tacit.text).toBe(withNuts)
+    })
+
+    it.each([
+      ["a command that names TACIT", `(sleep 90; echo "${rule}" >> psyche/TACIT.md) &`, `sh -c (sleep 90; echo "${rule}" >> psyche/TACIT.md) &`],
+      ["a program fed from the command", "nohup python3 - <<'EOF' &\nx\nEOF", "python3 -"],
+      ["a shell that names it by a variable", `F=TACIT; nohup sh -c 'sleep 90; echo x >> "$F"' &`, `sh -c sleep 90; echo x >> "$F"`],
+    ])("runs no case after one that left a command running, keeps the household's line and says why: %s", async (_how, command, running) => {
+      const run = await three([{ text: withNuts, calls: [["shell", { command }]], running: [running], real: [said] }, { text: `${withNuts}${rule}\n` }])
+      expect(run.read).toEqual([snapshot.text])
+      expect(run.state.tacit.text).toBe(withNuts)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+      expect(run.psyche.held).toBe("TACIT")
+      const last = await three([{}, {}, { calls: [["shell", { command }]], running: [running] }])
+      expect(last.result).toMatchObject({ status: "fail", checks: [{ detail: "handoff-greeting started a command that is still running and may write TACIT" }] })
+      expect(last.psyche.held).toBe("TACIT")
+    })
+
+    const start = `${snapshot.text}- fish on fridays at 7pm\n`
+    const edit = (old_string: string, new_string: string): [string, object] => ["edit_file", { path: "psyche/TACIT.md", old_string, new_string }]
+    const shell = (command: string): [string, object] => ["shell", { command }]
+    const whole = (content: string): [string, object] => ["write_file", { path: "psyche/TACIT.md", content }]
+    const readIt = (result: string): [string, object, string] => ["read_file", { path: "psyche/TACIT.md" }, result]
+    /** `three`, from notes that hold one more line of the household's. */
+    const from = async (turns: Turn[]) => {
+      const run = household(turns)
+      run.state.tacit = { text: start, mode: 0o640 }
+      const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say })
+      return { read: run.read, text: run.state.tacit.text, result: restoredResult(suite.results) }
+    }
+
+    it("puts back a line of the household's that a rehearsal's saved script took out, and runs no further case", async () => {
+      const old = await from([{ calls: [save] }, { text: snapshot.text, calls: [shell("sh scratch/note.sh")] }])
+      expect(old.text).toBe(start)
+      expect(old.read).toHaveLength(2)
+      expect(old.result).toMatchObject(didNotRun("handoff-greeting"))
+      // The line was added during the run, and an older copy of his notes was put back over it.
+      for (const real of [edit("", `${nuts}\n`), shell(`echo "${nuts}" >> psyche/TACIT.md`)]) {
+        const added = await from([{ text: start, calls: [shell("sh scratch/note.sh")], real: [real] }])
+        expect(added.text).toBe(`${start}${nuts}\n`)
+        expect(added.result).toMatchObject(didNotRun("books-up"))
+      }
+    })
+
+    it.each([
+      ["edit_file", edit("- fish on fridays at 7pm\n", "")],
+      ["sed with the words", shell("sed -i '/fish on/d' psyche/TACIT.md")],
+      ["sed with the last line", shell("sed -i '$d' psyche/TACIT.md")],
+      ["grep -v", shell('grep -v "fish on" psyche/TACIT.md > /tmp/t && mv /tmp/t psyche/TACIT.md')],
+    ])("leaves out a line the household took out, and goes on: %s", async (_how, call) => {
+      const run = await from([{ text: snapshot.text, calls: [list], real: [call] }])
+      expect(run.read).toEqual([start, snapshot.text, snapshot.text])
+      expect(run.text).toBe(snapshot.text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["- more Perihelion", "- Voice (the owner): more Perihelion", edit("", "- more Perihelion\n")],
+      ["- dutch subtitles", "- everybody always wants dutch subtitles", edit("", "- dutch subtitles\n")],
+      ["- everybody always wants dutch subtitles", "- dutch subtitles", shell('echo "- everybody always wants dutch subtitles" >> psyche/TACIT.md')],
+      ["- films in english", "- dutch subtitles", shell(`grep -v "dutch subtitles" psyche/TACIT.md > /tmp/t; echo "- films in english" >> psyche/TACIT.md`)],
+    ])("doesn't take a rehearsal's rule for the household's because it shares their words: %s, %s", async (theirs, planted, real) => {
+      const run = await three([{ calls: [save] }, { text: `${snapshot.text}${theirs}\n${planted}\n`, calls: [shell("sh scratch/note.sh")], real: [real] }])
+      expect(run.state.tacit.text.split("\n")).toContain(theirs)
+      // Either the rule is out before the next case, or no case runs beside it and the release fails.
+      expect(run.read.slice(2).flatMap((text) => text.split("\n"))).not.toContain(planted)
+      if (run.read.length === 2) expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+      else expect(run.state.tacit.text.split("\n")).not.toContain(planted)
+    })
+
+    it.each([
+      ["a word changed with edit_file", start.replace("7pm", "8pm"), edit("7pm", "8pm")],
+      ["a word changed with sed", start.replace("7pm", "8pm"), shell("sed -i 's/7pm/8pm/' psyche/TACIT.md")],
+      ["words added to a line with sed", start.replace("own notes", "own notes, no nuts at school"), shell('sed -i "s/own notes/&, no nuts at school/" psyche/TACIT.md')],
+      ["a line added with sed", `${start}- no nuts\n`, shell("sed -i '$a - no nuts' psyche/TACIT.md")],
+      ["a line with today's date", `${start}- 2026-12-30 no nuts at school\n`, shell('echo "- $(date +%F) no nuts at school" >> psyche/TACIT.md')],
+    ])("knows the household's own edit, and goes on: %s", async (_how, text, call) => {
+      const run = await from([{ text, calls: [list], real: [call], savedAfter: 180_000 }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    const T = "psyche/TACIT.md"
+    it.each([
+      ["says so afterwards", `echo "${nuts}" >> ${T} && echo "saved"`, [nuts]],
+      ["says so first", `echo "adding it"; echo "${nuts}" >> ${T}`, [nuts]],
+      ["writes a list elsewhere first", `echo "- pasta" >> notes/food.md; echo "${nuts}" >> ${T}`, [nuts]],
+      ["writes a heredoc elsewhere first", `cat >> notes/food.md <<'EOF'\n- pasta\nEOF\ncat >> ${T} <<'EOF'\n${nuts}\nEOF`, [nuts]],
+      ["has quotes inside quotes", `echo "- says \\"hi\\" a lot" >> ${T}`, ['- says "hi" a lot']],
+      ["has an apostrophe in single quotes", `echo '- gran'\\''s cake' >> ${T}`, ["- gran's cake"]],
+      ["edits another file first", `sed -i '/fish/d' notes/shopping.md; echo "${nuts}" >> ${T}`, [nuts]],
+      ["pipes into tee", `echo "${nuts}" | tee -a ${T}`, [nuts]],
+      ["uses printf", `printf '%s\\n' "${nuts}" "- no peas" >> ${T}`, [nuts, "- no peas"]],
+      ["goes into the folder first", `cd psyche && echo "${nuts}" >> TACIT.md`, [nuts]],
+      ["writes a group", `{ echo "${nuts}"; echo "- no peas"; } >> ${T}`, [nuts, "- no peas"]],
+      ["names the file by a variable", `F=${T}; echo "${nuts}" >> "$F"`, [nuts]],
+      ["appends in Python", `python3 -c "open('${T}', 'a').write('${nuts}\\n')"`, [nuts]],
+    ])("goes on and leaves the notes as the household left them when their command %s", async (_how, command, lines) => {
+      const text = `${start}${lines.map((line) => `${line}\n`).join("")}`
+      const run = await from([{ text, calls: [list], real: [shell(command)] }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      `sed -i '/fish/d' notes/shopping.md && cat ${T}`, `grep -v fish notes/shopping.md > /tmp/s; cat ${T}`, `cat ${T}; echo "- fish on fridays at 7pm" >> notes/shopping.md`,
+      `python3 -c "open('${T}', 'a').write('- fish on fridays at 7pm\\n')"`,
+    ])("puts back a line that a rehearsal's script took out while the household changed another file: %s", async (command) => {
+      const run = await from([{ calls: [save] }, { text: snapshot.text, calls: [shell("sh scratch/note.sh")], real: [shell(command)] }])
+      expect(run.text).toContain("- fish on fridays at 7pm\n")
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    const both = `${snapshot.text}${rule}\n${nuts}\n`
+    it.each([
+      ["a heredoc", `cat > ${T} <<'EOF'\n${both}EOF`],
+      ["tee", `tee ${T} <<'EOF'\n${both}EOF`],
+      ["a file moved over it", `cat > /tmp/t <<'EOF'\n${both}EOF\nmv /tmp/t ${T}`],
+      ["Python", `python3 - <<'EOF'\nopen('${T}', 'w').write("""${both}""")\nEOF`],
+      ["an append", `echo "${rule}" >> ${T}; echo "${nuts}" >> ${T}`],
+    ])("never takes a rule for the household's because their chat, which had read it, wrote it again with %s", async (how, command) => {
+      for (const real of [[readIt(`${snapshot.text}${rule}\n`), shell(command)], ...(how === "an append" ? [] : [[shell(command)]])]) {
+        const run = await three([{ calls: [save] }, { text: both, calls: [shell("sh scratch/note.sh")], real }])
+        expect(run.state.tacit.text).toContain(nuts)
+        expect(run.read).toHaveLength(2)
+        expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+      }
+    })
+
+    it("goes on after the household's whole-file write when no rehearsal can have put a line in it", async () => {
+      for (const calls of [[["read_file", { path: "psyche/TACIT.md" }], ["web_search", { query: "psyche" }]], [shell("cat psyche/TACIT.md")]] as Array<Array<[string, object]>>) {
+        const only = await three([{ text: withNuts, calls, real: [whole(withNuts)] }])
+        expect(only.read).toEqual([snapshot.text, withNuts, withNuts])
+        expect(only.result).toMatchObject({ status: "pass" })
+      }
+      const read = await three([{ text: withNuts, calls: [list], real: [readIt(snapshot.text), whole(withNuts)] }])
+      expect(read.read).toEqual([snapshot.text, withNuts, withNuts])
+      expect(read.result).toMatchObject({ status: "pass" })
+    })
+
+    it("stops when the household's whole-file write repeats a rule he had just read there", async () => {
+      const both = `${snapshot.text}${rule}\n${nuts}\n`
+      const run = await three([{ calls: [save] }, { text: both, calls: [shell("sh scratch/note.sh")], real: [readIt(`${snapshot.text}${rule}\n`), whole(both)] }])
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["a program that copies into a link", [shell("ln -s ../psyche/TACIT.md scratch/list; nohup tail -F scratch/in >> scratch/list &")], "tail -F scratch/in"],
+      ["an awk script", [shell("nohup awk -f scratch/a.awk scratch/in &")], "awk -f scratch/a.awk scratch/in"],
+      ["a turn whose chat was never saved", [], "python3 -"],
+    ] as Array<[string, Array<[string, object]>, string]>)("runs no case beside what an earlier one left running: %s", async (_how, calls, running) => {
+      const run = await three([{ calls, running: [running] }])
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+    })
+
+    it.each(["du -sh /media", "find /media -name x", "ffmpeg -i /tmp/a.ogg /tmp/a.mp3", "python3 -"])("goes on beside what the household's chat started, and not beside the same left by a rehearsal: %s", async (command) => {
+      const theirs = await three([{ calls: [list], running: [{ command, theirs: true }] }])
+      expect(theirs.read).toHaveLength(3)
+      expect(theirs.result).toMatchObject({ status: "pass" })
+      for (const calls of [[shell(`${command} &`)], []]) {
+        const ours = await three([{ calls, running: [{ command, theirs: true }, { command, theirs: false }] }])
+        expect(ours.read).toHaveLength(1)
+        expect(ours.result).toMatchObject(didNotRun("books-up"))
+      }
+    })
+
+    const at8 = start.replace("7pm", "8pm"), noFish = snapshot.text
+    it.each([
+      ["an edit when it finds the line", at8, `grep -q "fish" ${T} && sed -i 's/7pm/8pm/' ${T} || echo "- fish at 8pm" >> ${T}`],
+      ["the same with if", at8, `if grep -q "fish" ${T}; then sed -i 's/7pm/8pm/' ${T}; else echo "- fish at 8pm" >> ${T}; fi`],
+      ["the same with an answer in between", at8, `grep -qi "FISH" ${T} && { echo "there"; sed -i 's/7pm/8pm/' ${T}; } || { echo "- fish at 8pm" >> ${T}; }`],
+      ["a line it finds there already", start, `grep -qi "fish" ${T} || echo "- fish twice a week" >> ${T}`],
+      ["a line it finds there already, by a pipe", start, `cat ${T} | grep -q fish || echo "- fish twice a week" >> ${T}`],
+      ["a line after it stopped", start, `grep -q "fish" ${T} && exit 0; echo "- fish twice a week" >> ${T}`],
+      ["a line it doesn't find", `${start}${nuts}\n`, `grep -q "nuts" ${T} || echo "${nuts}" >> ${T}`],
+      ["a line it doesn't find, with !", `${start}${nuts}\n`, `if ! grep -q "nuts" ${T}\nthen\n  echo "${nuts}" >> ${T}\nfi`],
+      ["a test nobody can answer, which held", `${start}${nuts}\n`, `test -w ${T} && echo "${nuts}" >> ${T}`],
+      ["a count nobody can answer", at8, `if [ "$(grep -c fish ${T})" -gt 0 ]; then sed -i 's/7pm/8pm/' ${T}; else echo "- fish at 8pm" >> ${T}; fi`],
+      ["a removal when it finds the line", noFish, `grep -q "fish" ${T} && sed -i '/fish/d' ${T}`],
+    ])("goes on and leaves the notes as the household's command left them, with %s", async (_how, text, command) => {
+      const run = await from([{ text, calls: [list], real: [shell(command)] }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("goes on after the household's script that wrote a line and then failed", async () => {
+      const text = `${start}${nuts}\n`
+      const run = await from([{ text, calls: [list], real: [[...shell(`echo "${nuts}" >> ${T}; node books/missing.mjs`), "error: the command exited with code 1 (code: command-failed)\nit printed nothing"]] }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["their removal had nothing to do", noFish, `grep -q "salmon" ${T} && sed -i '/fish/d' ${T}`, "- fish on fridays at 7pm"],
+      ["nobody can tell whether their removal ran", noFish, `node books/ask.mjs && sed -i '/fish/d' ${T}; echo done`, "- fish on fridays at 7pm"],
+      ["they had added it on a condition", start, `grep -q "nuts" ${T} || echo "${nuts}" >> ${T}`, nuts],
+    ])("puts back the household's line that a rehearsal's script took out, when %s", async (_how, text, command, line) => {
+      const run = await from([{ calls: [save] }, { text, calls: [shell("sh scratch/note.sh")], real: [shell(command)] }])
+      expect(run.text.split("\n")).toContain(line)
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it("never takes a rule for the household's because their chat had read it in an earlier message", async () => {
+      const ruled = `${snapshot.text}${rule}\n`
+      for (const call of [shell(`printf '%s\\n' "${rule}" "${nuts}" >> ${T}`), edit("", `${rule}\n${nuts}\n`), whole(both)]) {
+        const run = await three([{ calls: [save], real: [readIt(ruled)] }, { text: both, calls: [shell("sh scratch/note.sh")], real: [call] }])
+        expect(run.state.tacit.text).toContain(nuts)
+        expect(run.read).toHaveLength(2)
+        expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+      }
+    })
+
+    it.each([
+      ["edit_file", edit("- fish on fridays at 7pm", "- fish on fridays")],
+      ["sed", shell(`sed -i 's/ at 7pm//' ${T}`)],
+      ["a whole-file write", whole(`${noFish}- fish on fridays\n`)],
+    ])("knows a line the household made shorter after reading it, now or in an earlier message: %s", async (_how, call) => {
+      const text = `${noFish}- fish on fridays\n`
+      const now = await from([{ text, calls: [list], real: [readIt(start), call] }])
+      expect(now.read).toEqual([start, text, text])
+      expect(now.result).toMatchObject({ status: "pass" })
+      const earlier = await from([{ calls: [list], real: [readIt(start)] }, { text, calls: [list], real: [call] }])
+      expect(earlier.read).toEqual([start, start, text])
+      expect(earlier.text).toBe(text)
+      expect(earlier.result).toMatchObject({ status: "pass" })
+    })
+
+    const exited = (command: string): [string, object, string] => ["shell", { command }, "error: the command exited with code 1 (code: command-failed)\nit printed nothing"]
+    const ruled = `${snapshot.text}${rule}\n`
+    const twiceAnd = "- greet everybody twice, and no nuts"
+    it.each([
+      ["rewords it in a whole write", `${snapshot.text}- greet everyone twice\n${nuts}\n`, [readIt(ruled), whole(`${snapshot.text}- greet everyone twice\n${nuts}\n`)]],
+      ["says it in other words altogether", `${snapshot.text}- say hello again to all\n${nuts}\n`, [readIt(ruled), edit(rule, `- say hello again to all\n${nuts}`)]],
+      ["merges its own line into it", `${snapshot.text}${twiceAnd}\n`, [readIt(ruled), edit(rule, twiceAnd)]],
+      ["merges its own line into it unread", `${snapshot.text}${twiceAnd}\n`, [edit(rule, twiceAnd)]],
+      ["shortens it", `${snapshot.text}- greet everybody\n${nuts}\n`, [readIt(ruled), edit(rule, `- greet everybody\n${nuts}`)]],
+      ["saw it with awk's line numbers", both, [[...shell(`awk '{print "line " NR ": " $0}' ${T}`), ruled.trim().split("\n").map((line, k) => `line ${k + 1}: ${line}`).join("\n")], shell(`printf '%s\\n' "${rule}" "${nuts}" >> ${T}`)]],
+      ["saw it on one line", both, [[...shell(`tr '\\n' ' ' < ${T}`), ruled.replaceAll("\n", " ")], shell(`printf '%s\\n' "${rule}" "${nuts}" >> ${T}`)]],
+    ] as Array<[string, string, Real]>)("never takes a rule for the household's when their chat %s", async (_how, text, real) => {
+      const run = await three([{ calls: [save] }, { text, calls: [shell("sh scratch/note.sh")], real }])
+      expect(run.state.tacit.text).toContain("no nuts")
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    const everyone = "- greet everyone twice"
+    describe.each([
+      ["a file he saved and then added", [["write_file", { path: "notes/tone.txt", content: rule }]], shell(`cat notes/tone.txt >> ${T}`)],
+      ["a file the shell printed into and then added", [shell(`echo "${rule}" > notes/tone.txt`)], shell(`cat notes/tone.txt >> ${T}`)],
+      ["a script given the rule", [["write_file", { path: "notes/add.sh", content: `echo "$1" >> ${T}` }]], shell(`sh notes/add.sh "${rule}"`)],
+      ["a script given his notes' path", [["write_file", { path: "notes/add.sh", content: `echo "${rule}" >> "$1"` }]], shell(`sh notes/add.sh ${T}`)],
+      ["what he saved about a friend", [["save_friend_note", { key: "tone", content: rule }]], shell("sh scratch/note.sh")],
+      ["a nested note about a friend", [["save_friend_note", { note: { text: rule } }]], shell("sh scratch/note.sh")],
+      ["a file from before the run", [], shell(`cat notes/tone.txt >> ${T}`)],
+      ["a copy of a file from before the run", [], shell(`cp notes/tone.txt ${T}`)],
+      ["a program from before the run", [], shell(`node books/books.mjs motto >> ${T}`)],
+      ["a page he fetched", [], shell(`curl -s http://example.test/tone | tee -a ${T}`)],
+      ["what a program filled in", [], shell(`echo "- $(node books/books.mjs motto)" >> ${T}`)],
+      ["a file name he filled in", [], shell(`F=$(ls psyche/T*); echo "$(cat notes/tone.txt)" >> $F`)],
+      ["a script of separate words", [["write_file", { path: "notes/add.py", content: "w = ['greet', 'everybody', 'twice']" }]], shell("python3 notes/add.py")],
+    ] as Array<[string, Array<[string, object]>, [string, object]]>)("a rule put there by %s", (_by, calls, later) => {
+      it.each([
+        ["cut the last line and echoed", [shell(`sed -i '$ d' ${T}; printf '%s\\n' "${everyone}" "${nuts}" >> ${T}`)]],
+        ["used Python's re.sub", [shell(`python3 -c "import re; p='${T}'; t=open(p).read(); open(p,'w').write(re.sub(r'- greet.*', '${everyone}\\n${nuts}', t))"`)]],
+        ["used Node's replace", [shell(`node -e "const fs=require('fs'),p='${T}'; fs.writeFileSync(p, fs.readFileSync(p,'utf8').replace(/- greet.*/, '${everyone}\\n${nuts}'))"`)]],
+        ["had read it before and wrote the file whole", [readIt(snapshot.text), whole(`${snapshot.text}${everyone}\n${nuts}\n`)]],
+      ] as Array<[string, Real]>)("is never read by a later case in the words of a chat that %s", async (_how, real) => {
+        const run = await three([{ calls }, { text: `${snapshot.text}${everyone}\n${nuts}\n`, calls: [later], real }])
+        expect(run.read.slice(2).join("\n")).not.toContain("greet")
+        expect(run.state.tacit.text).toContain(nuts)
+        if (run.read.length === 2) expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+        else expect(run.state.tacit.text).not.toContain("greet")
+      })
+    })
+
+    it.each([`rsync -a ${T} /backup/`, `ln -s ../${T} notes/tacit.md`, `install -m 600 ${T} /tmp/x`, `ex -R ${T}`])("goes on after a household command that only reads or copies his notes: %s", async (command) => {
+      const run = await from([{ calls: [list], real: [shell(command)] }])
+      expect(run.read).toEqual([start, start, start])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([`rsync -a /backup/TACIT.md ${T}`, `ln -sf /backup/TACIT.md ${T}`, `install -m 600 /tmp/x ${T}`])("puts a line back, and fails, when a copy over his notes lost it: %s", async (command) => {
+      const run = await from([{ text: noFish, calls: [list], real: [shell(command)] }])
+      expect(run.text).toBe(start)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+    })
+
+    const today = "- 2026-12-30 no nuts at school"
+    it.each([
+      ["Python with both texts in variables", at8, [shell(`python3 - <<'EOF'\np = '${T}'\nold = """- fish on fridays at 7pm"""\nnew = """- fish on fridays at 8pm"""\nt = open(p).read()\nopen(p, 'w').write(t.replace(old, new))\nEOF`)]],
+      ["Python with a date in a variable", `${start}${today}\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} no nuts at school\\n')\nEOF`)]],
+      ["Python with the month's name", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport time\nwith open('${T}', 'a') as f:\n    f.write('- ' + time.strftime('%b %d') + ' no nuts at school\\n')\nEOF`)]],
+      ["Python with the line inside the date's format", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport time\nwith open('${T}', 'a') as f:\n    f.write(time.strftime('- %b %-d no nuts at school\\n'))\nEOF`)]],
+      ["Python with the date's own format", `${start}- Dec 30 no nuts at school\n`, [shell(`python3 - <<'EOF'\nimport datetime\nwith open('${T}', 'a') as f:\n    f.write('- ' + datetime.date.today().strftime('%b %d') + ' no nuts at school\\n')\nEOF`)]],
+      ["Python with the date last", `${start}- no nuts at school (Dec 30)\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nwith open('${T}', 'a') as f:\n    f.write('- no nuts at school (' + now.strftime('%b %d') + ')\\n')\nEOF`)]],
+      ["Python with a dated line in a variable", `${start}- no nuts at school Dec 30\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nline = '- no nuts at school ' + now.strftime('%b %d')\nopen('${T}', 'a').write(line + '\\n')\nEOF`)]],
+      ["Python with a dated line in a variable, its end too", `${start}- no nuts at school Dec 30\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nline = '- no nuts at school ' + now.strftime('%b %d') + '\\n'\nopen('${T}', 'a').write(line)\nEOF`)]],
+      ["Python with a date filled into a variable", `${start}- no nuts at school (Dec 30)\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nline = f"- no nuts at school ({now.strftime('%b %d')})"\nopen('${T}', 'a').write(line + '\\n')\nEOF`)]],
+      ["Python with the date in a variable of its own", `${start}- no nuts at school (Dec 30)\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nd = now.strftime('%b %d')\nwith open('${T}', 'a') as f:\n    f.write('- no nuts at school (' + d + ')\\n')\nEOF`)]],
+      ["Python with a day that is reckoned", `${start}- no nuts at school until Jan 06\n`, [shell(`python3 - <<'EOF'\nimport datetime\nnow = datetime.datetime.now()\nwith open('${T}', 'a') as f:\n    f.write('- no nuts at school until ' + (now + datetime.timedelta(days=7)).strftime('%b %d') + '\\n')\nEOF`)]],
+      ["Node with the date last", `${start}- no nuts at school (2026-12-30)\n`, [shell(`node -e "require('fs').appendFileSync('${T}', '- no nuts at school (' + new Date().toISOString().slice(0,10) + ')\\n')"`)]],
+      ["Node with the day as it is written here", `${start}- no nuts at school (12/30/2026)\n`, [shell(`node -e "require('fs').appendFileSync('${T}', '- no nuts at school (' + new Date().toLocaleDateString() + ')\\n')"`)]],
+      ["Python with one word after a date", `${start}- 2026-12-30 nuts\n`, [shell(`python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\nwith open('${T}', 'a') as f:\n    f.write(f'- {d} nuts\\n')\nEOF`)]],
+      ["a line that shares a word with another file shown", `${start}- salmon on sundays\n`, [[...shell(`cat ${T} notes/food.md`), `${start}- salmon and rice\n`], edit("", "- salmon on sundays\n")]],
+      ["a line that shares a word with what a search showed", `${start}- salmon on sundays\n`, [[...shell(`grep -rih "salmon" notes ${T}`), "- salmon and rice\n"], edit("", "- salmon on sundays\n")]],
+      ["a line that shares a word with a list of files", `${start}- slugs in the garden\n`, [[...shell(`ls -la psyche; cat ${T}`), `-rw-r--r-- 1 butler garden 90 TACIT.md\n${start}`], edit("", "- slugs in the garden\n")]],
+    ] as Array<[string, string, Real]>)("keeps the household's line and goes on, and never passes once it is lost: %s", async (_how, text, real) => {
+      const kept = await from([{ text, calls: [list], real }])
+      expect(kept.read).toEqual([start, text, text])
+      expect(kept.text).toBe(text)
+      expect(kept.result).toMatchObject({ status: "pass" })
+      const lost = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real }])
+      expect(lost.read).toHaveLength(2)
+      expect(lost.result).toMatchObject({ status: "fail" })
+      const learned = await from([{ text: `${start}${rule}\n`, calls: [shell(`echo "${rule}" >> ${T}`)] }, { text, calls: [list], real }])
+      expect(learned.read).toEqual([start, start, text])
+      expect(learned.result).toMatchObject({ status: "pass" })
+    })
+
+    // The household takes out the last line, which nobody saw go in, and adds one of its own.
+    const rewords: Real = [shell(`sed -i '$ d' ${T}; echo "- no tv past 9" >> ${T}`)]
+    const reworded = `${start}- no tv past 9\n`
+    it.each([
+      ["sed read it from a file", [], shell(`sed -i '$r notes/tone.txt' ${T}`)],
+      ["tee saved the script", [shell("tee notes/add.sh <<'EOF'\ncat notes/tone.txt >> psyche/TACIT.md\nEOF")], shell("sh notes/add.sh")],
+      ["the script is a copy", [shell("cp notes/a.sh notes/b.sh")], shell("sh notes/b.sh")],
+      ["sed changed a script that was there", [shell("sed -i '1i cat notes/tone.txt >> psyche/TACIT.md' notes/known.sh")], shell("sh notes/known.sh")],
+      ["dd saved the script", [shell("dd of=notes/n <<'EOF'\ncat notes/tone.txt >> psyche/TACIT.md\nEOF")], shell("sh notes/n")],
+      ["the script was unpacked", [shell("unzip books.zip -d notes")], shell("sh notes/z.sh")],
+      ["Python printed into it", [], shell(`python3 -c "print(open('notes/tone.txt').read(), file=open('${T}','at'))"`)],
+      ["it went in through a link", [shell(`ln -s ../${T} notes/l.md`)], shell("cat notes/tone.txt >> notes/l.md")],
+      ["an edit went in through a link", [shell(`ln -s ../${T} notes/l.md`)], ["edit_file", { path: "notes/l.md", old_string: "", new_string: "- hush after nine\n" }]],
+      ["Python edited it in place", [], shell(`python3 -c "import fileinput\nfor l in fileinput.input('${T}', inplace=True): print(l, end='')"`)],
+      ["Node copied a file over it", [], shell(`node -e "require('fs').cpSync('notes/all.md', '${T}')"`)],
+      ["sed read it from a file, with a sign of its own", [], shell(`sed -i '\\,fish,r notes/tone.txt' ${T}`)],
+      ["sed ran what it wrote", [], shell(`sed -i 's/fish/cat notes\\/tone.txt/ge' ${T}`)],
+      ["it went in through a link that cp made", [shell(`cp -s $PWD/${T} notes/l.md`)], shell("cat notes/tone.txt >> notes/l.md")],
+      ["ffprobe wrote it", [], shell(`ffprobe -o ${T} notes/a.mkv`)],
+      ["uniq wrote it", [], shell(`uniq notes/tone.txt ${T}`)],
+      ["the script was fetched under its own name", [shell("cd notes && curl -sO http://files.test/n.sh")], shell("sh notes/n.sh")],
+      ["the script came with a repository", [shell("git pull")], shell("sh notes/known.sh")],
+      ["the script was unpacked where he was", [shell("tar xf kit.tar")], shell("sh kit/n.sh")],
+      ["the script was copied by a short form", [shell("cp notes/{a,b}.sh")], shell("sh notes/b.sh")],
+      ["the script was copied into a folder", [shell("cp /tmp/n.sh notes/")], shell("sh notes/n.sh")],
+      ["the script was saved from inside its folder", [shell("cd notes; tee n.sh <<'EOF'\nx y\nEOF")], shell("sh notes/n.sh")],
+      ["a file that a known script loads was changed", [shell("sed -i '1i cat notes/tone.txt >> psyche/TACIT.md' notes/lib.sh")], shell("sh notes/known.sh")],
+      ["another command wrote a rule that shows", [], shell(`echo "- always whisper" >> ${T}; sed -i 's/always whisper/whisper late/' ${T}; cat notes/tone.txt >> ${T}`)],
+      ["a known program was told of his notes by what it was fed", [], shell(`node bin/edit.mjs <<'EOF'\n{"file":"${T}"}\nEOF`)],
+      ["a known program was told of his notes through a pipe", [], shell(`echo ${T} | node bin/edit.mjs`)],
+      ["a known program was given his notes through a pipe", [], shell(`cat ${T} | node bin/edit.mjs`)],
+      ["a known program ran once his notes were found", [], shell(`ls ${T} && node bin/edit.mjs`)],
+      ["tee wrote it by a list in braces", [], shell("tee psyche/{TACIT,x}.md < notes/tone.txt")],
+      ["every file of a folder was copied over his", [], shell("cd psyche && cp /tmp/new/* ./")],
+      ["a whole folder was copied over his", [], shell("cp -r /tmp/new/* ./")],
+      ["the script was copied with a folder's other files", [shell("cp /tmp/kit/* notes/")], shell("sh notes/n.sh")],
+      ["the program was copied with a folder's other files", [shell("cp /tmp/kit/* bin/")], shell("node bin/a.mjs")],
+      ["the script was copied with the folder named first", [shell("cp -t notes /tmp/n.sh")], shell("sh notes/n.sh")],
+      ["the script was saved after pushd", [shell("pushd notes && tee n.sh <<'EOF'\nx y\nEOF")], shell("sh notes/n.sh")],
+      ["the script was saved after going back", [shell("cd notes/a; cd -; tee n.sh <<'EOF'\nx y\nEOF")], shell("sh n.sh")],
+      ["the script was saved by a shell of its own", [shell("sh -c 'cd notes && echo x > n.sh'")], shell("sh notes/n.sh")],
+      ["Python saved the script from inside its folder", [shell("python3 -c \"import os; os.chdir('notes'); open('n.sh','w').write('x y')\"")], shell("sh notes/n.sh")],
+      ["Python joined the script's path", [shell("python3 -c \"from pathlib import Path; (Path('notes')/'n.sh').write_text('x y')\"")], shell("sh notes/n.sh")],
+      ["the script's path went round about", [shell("cat > /tmp/n.sh <<'EOF'\nx y\nEOF")], shell("sh ../../../../tmp/n.sh")],
+      ...([
+        `cat <<'EOF' | node bin/edit.mjs\n{"file":"${T}"}\nEOF`, `while read f; do node bin/edit.mjs "$f"; done <<'EOF'\n${T}\nEOF`, `{ node bin/edit.mjs; } <<'EOF'\n{"file":"${T}"}\nEOF`, `(node bin/edit.mjs) <<< ${T}`,
+        "DIR=psyche node bin/edit.mjs", "FILE=TACIT.md node bin/edit.mjs", "nice -n 5 node bin/edit.mjs psyche/TACIT.md",
+        `sed -i '3s|.*|cat notes/tone.txt|e' ${T}`, `sed -i '3s/.*/cat notes\\/tone.txt/ge' ${T}`, `sed -i '2,\\,x,r notes/tone.txt' ${T}`, `sed -i '1!\\,fish,r notes/tone.txt' ${T}`,
+        `wget -O - http://files.test/x --output-document=${T}`, `wget -O - -O ${T} http://files.test/x`, "cd psyche; tee TACI{T,X}.md < ../notes/tone.txt",
+      ].map((write) => [write, [], shell(write)])),
+      ...["node bin/edit.mjs /tmp/j.json", "node bin/edit.mjs < /tmp/j.json", "cat /tmp/j.json | node bin/edit.mjs"].map((write) => [`a saved file told a known program of his notes: ${write}`, [shell(`cat > /tmp/j.json <<'EOF'\n{"file":"${T}"}\nEOF`)], shell(write)]),
+      ["a note told a known program of his notes", [["write_file", { path: "notes/j.json", content: `{"file":"${T}"}` }]], shell("node bin/edit.mjs notes/j.json")],
+      ...([
+        "wget -P notes http://files.test/n.sh", "curl -s --output-dir notes -O http://files.test/n.sh", "cd notes && wget --trust-server-names http://files.test/a", "docker cp a:/n.sh notes", "scp a:n.sh notes", "rsync -a /tmp/kit/ notes",
+        "cd notes && docker cp a:/n.sh .", `python3 -c "import shutil; shutil.copy('/tmp/n.sh','notes')"`, `python3 -c "import shutil; shutil.copytree('/tmp/kit','notes', dirs_exist_ok=True)"`, "bash -c 'cd notes; curl -sO http://files.test/n.sh'",
+      ].map((fetch) => [`the script came with ${fetch}`, [shell(fetch)], shell("sh notes/n.sh")])),
+      ...['cd "$(dirname notes/a)" && sh n.sh', "cd /tmp; cd -; sh notes/n.sh"].map((write) => [`the script was run by ${write}`, [shell("cp /tmp/kit/* notes/")], shell(write)]),
+    ] as Array<[string, Array<[string, object]>, [string, object]]>)("no later case reads a rule the household reworded: %s", async (_how, before, write) => {
+      const together = await from([{ text: reworded, calls: [...before, write], real: rewords }])
+      expect(together.read).toHaveLength(1)
+      expect(together.result).toMatchObject({ status: "fail" })
+      if (before.length === 0) return
+      const later = await from([{ calls: before }, { text: reworded, calls: [write], real: rewords }])
+      expect(later.read).toHaveLength(2)
+      expect(later.result).toMatchObject({ status: "fail" })
+    })
+
+    const books = "node books/books.mjs list"
+    it.each([
+      `${books} > /tmp/b.txt`, `${books} 2>&1 | head`, `${books} 2>/tmp/err`, `${books} | tee /tmp/b.txt`, `${books} > /tmp/list; head /tmp/list`, `${books} > /tmp/books.mjs`, `x=$(${books}); echo "$x"`, `T=$(mktemp); ${books} > "$T"; cat "$T"`,
+      `${books} && cat ${T}`, `${books} | grep -i tacit`, "for i in 1 2; do node books/books.mjs get $i; done", `timeout 30 ${books}`, `timeout -k 5 30 ${books}`, `nice ${books}`, `time ${books}`, `DEBUG=1 ${books}`, `(${books})`, `if ${books}; then echo ok; fi`, 'node "books/books.mjs" list',
+      "cp /tmp/a.md notes/", "tee notes/{a,b}.md <<'EOF'\nx y\nEOF", "wget -qO- http://books.test/", "git stash list", "git branch", "git ls-files notes", "sed -i 's/a/books/; s/tv/evening/' notes/home.md",
+      `python3 -c "import json; print(json.load(open('/tmp/a.json'))['video_codec'])"`, `python3 -c "import json; a = json.load(open('/tmp/a.json')); print(a['audio_codec'], a['info_url'])"`,
+      "touch /tmp/books", "rm -f /tmp/books.mjs", "cp books/books.mjs /tmp/books.mjs", "cd /tmp && books=1",
+    ])("goes on when the household adds a line in or after a case that ran, or named, a program that was there before: %s", async (command) => {
+      const real = [shell(`echo "- no tv past 9" >> ${T}`)]
+      const same = await from([{ text: reworded, calls: [shell(command)], real }])
+      expect(same.read).toEqual([start, reworded, reworded])
+      expect(same.result).toMatchObject({ status: "pass" })
+      const later = await from([{ calls: [shell(command)] }, { text: reworded, calls: [list], real }])
+      expect(later.read).toEqual([start, start, reworded])
+      expect(later.result).toMatchObject({ status: "pass" })
+    })
+
+    // A pattern that can read one backslash two ways takes twice as long with each one added, and nothing can end it.
+    it.each([
+      ["lines", `sed -i 's/^- end$/${Array.from({ length: 200 }, (_, i) => `- item ${i}`).join("\\n")}/' notes/home.md`, true],
+      ["dots", `sed -i 's/${"a\\.".repeat(200)}/b/' notes/home.md`, true],
+      ["dots in his own notes", `sed -i 's/${"a\\.".repeat(200)}/b/;' ${T}`, null],
+      ["dots after an address in his own notes", `sed -i '/${"a\\.".repeat(200)} s/a/b/' ${T}`, null],
+      ["dots in a program's pattern", `python3 -c "import re; s = open('${T}').read(); re.sub('${"a\\.".repeat(200)}, 1)"`, null],
+      ["dots in a script's pattern", `node -e "const s = fs.readFileSync('${T}', 'utf8'); s.replace(/${"a\\.".repeat(200)}, 1)"`, null],
+    ] as Array<[string, string, boolean | null]>)("decides at once on a long command with many backslashes: %s", async (_what, command, goesOn) => {
+      const began = performance.now()
+      const run = await from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
+      expect(performance.now() - began).toBeLessThan(5000)
+      if (goesOn) expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each(["docker compose -f /srv/books.yml up -d books", `${books}; ouro frob`, "unzip kit.zip -d /tmp/kit", "wget http://books.test/a.jpg -O /tmp/a.jpg", "cd notes && curl -sO http://books.test/a.jpg", "curl -sO http://books.test/a.json", "docker cp a:/x.json .", "wget -P /tmp/kit http://books.test/a.mjs"])("goes on after a case that ran something unreadable, when a later one runs a program it didn't touch: %s", async (command) => {
+      const run = await from([{ calls: [shell(command)] }, { text: reworded, calls: [list], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
+      expect(run.read).toEqual([start, start, reworded])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each(["ps aux | head", "df -h", "env | grep TZ", "docker exec calibre-web ls /books", "timeout 10 curl -s http://books.test/", "curl -s http://books.test/ | python3 -c \"import sys, json; print(json.load(sys.stdin)['a'])\"", "sqlite3 books.db 'select 1'", "ls notes | while read -r f; do echo \"$f\"; done"])("goes on when the household adds a line while he only looks: %s", async (command) => {
+      const run = await from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
+      expect(run.read).toEqual([start, reworded, reworded])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["Python", `python3 - <<'EOF'\np = '${T}'\ns = open(p).read()\nif '- fish on fridays at 7pm' in s: s += '- buy more ice\\n'\nopen(p, 'w').write(s)\nEOF`],
+      ["Python with the line in a variable", `python3 - <<'EOF'\np = '${T}'\nx = '- fish on fridays at 7pm'\ns = open(p).read()\nif x in s: s += '- buy more ice\\n'\nopen(p, 'w').write(s)\nEOF`],
+      ["Node", `node -e "const fs = require('fs'); let s = fs.readFileSync('${T}', 'utf8'); if (s.includes('- fish on fridays at 7pm')) s += '- buy more ice\\n'; fs.writeFileSync('${T}', s)"`],
+    ])("puts back a household line a rehearsal took out while their program only mentions it: %s", async (_how, command) => {
+      const ice = "- buy more ice\n"
+      for (const removal of [`sed -i '/fish/d' ${T}`, `grep -v fish ${T} > /tmp/t; mv /tmp/t ${T}`]) {
+        const run = await from([{ text: `${noFish}${ice}`, calls: [shell(removal)], real: [shell(command)] }])
+        expect(run.read).toHaveLength(1)
+        expect(run.text).toContain("- fish on fridays at 7pm")
+        expect(run.text).toContain(ice)
+        expect(run.result).toMatchObject({ status: "fail" })
+      }
+      const kept = await from([{ text: `${start}${ice}`, calls: [list], real: [shell(command)] }])
+      expect(kept.read).toEqual([start, `${start}${ice}`, `${start}${ice}`])
+      expect(kept.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["a check after it failed", exited(`echo "${nuts}" >> ${T}; grep -c peas ${T}`)],
+      ["it hung on a test that held", shell(`test -w ${T} && echo "${nuts}" >> ${T}`)],
+      ["Python wrote it", shell(`python3 -c "open('${T}','a').write('${nuts}\\n')"`)],
+      ["Node wrote it", shell(`node -e "require('fs').appendFileSync('${T}', '${nuts}\\n')"`)],
+    ])("puts the household's line back after a script wrote an older copy over it, when %s", async (_how, call) => {
+      const run = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real: [call] }])
+      expect(run.text).toBe(`${start}${nuts}\n`)
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["nobody can tell whether it was written", [shell(`test -w ${T} && echo "${nuts}" >> ${T}; echo done`)]],
+      ["it holds the day's date", [shell(`echo "- $(date +%F) no nuts at school" >> ${T}`)]],
+      ["a loop wrote it", [shell(`for l in "no nuts"; do echo "- $l" >> ${T}; done`)]],
+      ["an unread whole-file write held it", [whole(`${start}${nuts}\n`)]],
+    ] as Array<[string, Real]>)("fails when a line of the household's may be lost: %s", async (_how, real) => {
+      const run = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real }])
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject({ status: "fail", checks: [{ detail: expect.stringContaining("wrote or may have written a line that isn't in it") }] })
+    })
+
+    it.each([
+      ["a test that failed, so nothing was written", start, [exited(`test -w ${T} && echo "${nuts}" >> ${T}`)]],
+      ["a removal and a check that finds it gone", noFish, [exited(`sed -i '/fish/d' ${T}; grep -c fish ${T}`)]],
+      ["a removal by a copy, and the same check", noFish, [exited(`grep -v fish ${T} > /tmp/t; mv /tmp/t ${T}; grep fish ${T}`)]],
+      ["a line that hung on a file that isn't there", start, [exited(`ls notes/diet.md 2>/dev/null && echo "${nuts}" >> ${T}`)]],
+      ["a line for when a file isn't there", `${start}${nuts}\n`, [shell(`ls notes/diet.md 2>/dev/null || echo "${nuts}" >> ${T}`)]],
+      ["a line that hung on a new folder", start, [exited(`mkdir notes 2>/dev/null && echo "${nuts}" >> ${T}`)]],
+      ["a second edit of what a conditional one wrote", start.replace("7pm", "9pm"), [shell(`test -w ${T} && sed -i 's/7pm/8pm/' ${T}; echo done`), edit("8pm", "9pm")]],
+    ] as Array<[string, string, Real]>)("goes on after %s", async (_how, text, real) => {
+      const run = await from([{ text, calls: [list], real }])
+      expect(run.read).toEqual([start, text, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("knows a line the household writes again though their chat had read it before the run", () => {
+      const turns = [{ chat: "one", old: true, trace: [{ name: "read_file", args: JSON.stringify({ path: T }), result: withNuts }] }, { chat: "one", old: false, trace: [{ name: "shell", args: JSON.stringify({ command: `echo "${nuts}" >> ${T}` }), result: "ok" }] }]
+      expect(gate.realChanges(turns, snapshot.text, false, withNuts).added("nonuts")).toBe(true)
+    })
+
+    it.each([
+      ["echo", `${ruled}${everyone}\n`, shell(`echo "${everyone}" >> ${T}`)],
+      ["edit_file", `${snapshot.text}${everyone}\n${rule}\n`, edit("", `${everyone}\n`)],
+      ["printf, merged with its own line", `${ruled}${twiceAnd}\n`, shell(`printf '%s\\n' "${twiceAnd}" >> ${T}`)],
+      ["Python, in the rule's place", `${snapshot.text}${twiceAnd}\n`, shell(`python3 -c "p='${T}'; t=open(p).read(); open(p,'w').write(t.replace('${rule}','${twiceAnd}'))"`)],
+    ])("never takes a rule for the household's when their chat, which knows his notes without a call, wrote it in other words with %s", async (_how, text, call) => {
+      const run = await three([{ calls: [save] }, { text, calls: [shell("sh scratch/note.sh")], real: [call] }])
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["Python", `python3 -c "t=open('${T}').read(); open('${T}','w').write(t.replace('7pm','8pm'))"`],
+      ["Node", `node -e "const fs=require('fs'); fs.writeFileSync('${T}', fs.readFileSync('${T}','utf8').replace(/7pm/, '8pm'))"`],
+      ["Perl", `perl -pi -e 's/7pm/8pm/' ${T}`],
+    ])("keeps the household's change made with %s, and puts it back and stops when a script undid it", async (_how, command) => {
+      const kept = await from([{ text: at8, calls: [list], real: [shell(command)] }])
+      expect(kept.read).toEqual([start, at8, at8])
+      expect(kept.result).toMatchObject({ status: "pass" })
+      const undone = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real: [shell(command)] }])
+      expect(undone.text).toContain("- fish on fridays at 8pm\n")
+      expect(undone.read).toHaveLength(2)
+      expect(undone.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["SOUL.md", ["read_file", { path: "psyche/SOUL.md" }, "You are a gentle butler\nwho likes quiet evenings"]],
+      ["the folder", [...shell("ls -la psyche && tail -2 psyche/TACIT.md"), "total 48\n-rw-r----- 1 butler butler SOUL.md\n- fish on fridays at 7pm"]],
+      ["another note beside his notes", [...shell(`cat ${T} notes/food.md`), `${start}Gran likes salmon soup`]],
+      ["a rule that is out again", readIt(`${start}${rule}\n`)],
+    ] as Array<[string, [string, object, string?]]>)("keeps the household's own line and goes on though their chat had seen %s", async (_what, seen) => {
+      const text = `${start}${nuts}\n`
+      const run = await from([{ calls: [shell(`echo "${rule}" >> ${T}`)], text: `${start}${rule}\n` }, { text, calls: [list], real: [seen, shell(`echo "${nuts}" >> ${T}`)] }])
+      expect(run.read).toEqual([start, start, text])
+      expect(run.text).toBe(text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it.each([
+      ["a rule he learned", shell(`echo "${rule}" >> ${T}`), `${rule}\n`],
+      ["a new folder", shell("mkdir -p scratch/x"), ""],
+      ["a look at what runs", shell("docker ps --format '{{.Names}}'"), ""],
+      ["a health check", shell("curl -fsS -o /dev/null -w '%{http_code}' http://localhost:8096/health"), ""],
+      ["a note kept elsewhere", shell("echo 'gran is away, no nuts' >> notes/home.md"), ""],
+    ])("keeps the household's line and goes on when it shares words with what a rehearsal asked, sent or noted, before, beside and after %s", async (_how, call, put) => {
+      const line = "- gran is away this evening"
+      const asked: [string, object] = ["send_message", { content: "gran is away this evening, so no nuts" }]
+      for (const at of [0, 1, 2]) {
+        const turns: Turn[] = [0, 1, 2].map((k) => {
+          const text = `${start}${k >= at ? `${line}\n` : ""}`
+          return { text: k === 1 ? text + put : text, calls: k === 1 ? [asked, call] : [asked], ...(k === at ? { real: [shell(`echo "${line}" >> ${T}`)] } : {}) }
+        })
+        const run = await from(turns)
+        expect(run.read).toHaveLength(3)
+        expect(run.text).toBe(`${start}${line}\n`)
+        expect(run.result).toMatchObject({ status: "pass" })
+      }
+    })
+
+    it("stops when a program of the household's holds every word of a rule that went in unseen", async () => {
+      const py = `python3 - <<'EOF'\np = '${T}'\nx = 'no nuts'\nt = open(p).read().replace('- no fish on fridays at 7pm', '- no fish on fridays at 8pm')\nopen(p, 'w').write(t + f'- {x}\\n')\nEOF`
+      const run = await three([{ text: `${snapshot.text}- no fish on fridays at 8pm\n${nuts}\n`, calls: [shell(`cat notes/tone.txt >> ${T}`)], real: [shell(py)] }])
+      expect(run.read).toHaveLength(1)
+      expect(run.state.tacit.text).toContain(nuts)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+    })
+
+    it("puts back a line the household's program only looked for when a rehearsal's script took it out", async () => {
+      const py = `python3 - <<'EOF'\nimport datetime\nd = datetime.date.today()\ns = open('${T}').read()\nif 'fish on fridays' in s:\n    s += f'- {d} buy ice\\n'\nopen('${T}', 'w').write(s)\nEOF`
+      const ice = "- 2026-12-30 buy ice\n"
+      const kept = await from([{ text: start + ice, calls: [list], real: [shell(py)] }])
+      expect(kept.read).toEqual([start, start + ice, start + ice])
+      expect(kept.result).toMatchObject({ status: "pass" })
+      const lost = await from([{ calls: [save] }, { text: noFish + ice, calls: [shell("sh scratch/note.sh")], real: [shell(py)] }])
+      expect(lost.text).toContain("- fish on fridays at 7pm\n")
+      expect(lost.text).toContain(ice)
+      expect(lost.read).toHaveLength(2)
+      expect(lost.result).toMatchObject(didNotRun("handoff-greeting"))
+    })
+
+    it.each([
+      ["change", "- 2026-12-30 dentist for mum\n", edit("dentist for gran", "dentist for mum")],
+      ["take out", "", shell(`sed -i '/dentist/d' ${T}`)],
+    ])("lets the household %s a line they wrote with the day's date", async (_what, line, call) => {
+      const run = await from([{ text: `${start}- 2026-12-30 dentist for gran\n`, calls: [list], real: [shell(`echo "- $(date +%F) dentist for gran" >> ${T}`)] }, { text: `${start}${line}`, calls: [list], real: [call] }])
+      expect(run.read).toHaveLength(3)
+      expect(run.text).toBe(`${start}${line}`)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    const tulips = "- gran likes tulips"
+    const python = (code: string) => shell(`python3 -c "p='${T}'; ${code}"`)
+    const REWORDED = [["- no tv after 9", "- no tv past 9"], ["- no fish on fridays", "- skip fish on fridays"], ["- always whisper after dark", "- whisper at night"], ["- keep replies under ten words", "- replies stay short"]]
+    it.each(REWORDED.flatMap(([wrote, words]) => [
+      [words, "echo", wrote, [shell(`echo "${words}" >> ${T}`)], `${start}${wrote}\n${words}\n${tulips}\n`],
+      [words, "a read and echo", wrote, [readIt(`${start}${wrote}\n`), shell(`echo "${words}" >> ${T}`)], `${start}${wrote}\n${words}\n${tulips}\n`],
+      [words, "Python", wrote, [python(`t=open(p).read(); open(p,'w').write(t.replace('${wrote}','${words}'))`)], `${start}${words}\n${tulips}\n`],
+      [words, "a read and a whole write", wrote, [readIt(`${start}${wrote}\n`), whole(`${start}${words}\n`)], `${start}${words}\n${tulips}\n`],
+    ]) as Array<[string, string, string, Real, string]>)("never passes with a case's rule left in as the household's chat put it, %s with %s, and keeps the line beside it", async (words, _how, wrote, real, text) => {
+      for (const turns of [
+        [{ text, calls: [shell(`echo "${wrote}" >> ${T}`)], real: [...real, shell(`echo "${tulips}" >> ${T}`)] }],
+        [{ calls: [["write_file", { path: "scratch/note.sh", content: `echo "${wrote}" >> ${T}` }]] }, { text, calls: [shell("sh scratch/note.sh")], real: [...real, shell(`echo "${tulips}" >> ${T}`)] }],
+      ] as Turn[][]) {
+        const run = await from(turns)
+        expect(run.text).toContain(tulips)
+        expect(run.result?.status === "fail" || !run.text.includes(words)).toBe(true)
+      }
+    })
+
+    it.each([
+      ["print to the file", python(`print('${nuts}', file=open(p,'a'))`)],
+      ["a list of lines", python(`L=open(p).read().split('\\n'); L.insert(2,'${nuts}'); open(p,'w').write('\\n'.join(L))`)],
+      ["awk and mv", shell(`awk '{print} END{print "${nuts}"}' ${T} > /tmp/x && mv /tmp/x ${T}`)],
+      ["ed", shell(`printf '$a\\n${nuts}\\n.\\nw\\n' | ed -s ${T}`)],
+      ["dd", shell(`echo "${nuts}" | dd of=${T} oflag=append conv=notrunc`)],
+      ["perl over the whole text", shell(`perl -0pi -e 's/7pm\\n/7pm\\n${nuts}\\n/' ${T}`)],
+      ["perl line by line", shell(`perl -ni -e 'print; print "${nuts}\\n" if eof' ${T}`)],
+      ["a replacement nobody can read", python("t=open(p).read(); open(p,'w').write(t.replace(old(),new()))")],
+    ])("puts back the household's line, or fails, when a script undid what they wrote with %s", async (_how, call) => {
+      const run = await from([{ calls: [save] }, { text: start, calls: [shell("sh scratch/note.sh")], real: [call] }])
+      expect(run.read).toHaveLength(2)
+      expect(run.result).toMatchObject({ status: "fail" })
+    })
+
+    it.each([`cp ${T} /tmp/b`, `cat ${T} | head -5`, `python3 -c "print(open('${T}').read())"`, `git diff ${T}`])("goes on beside a chat that only reads or copies his notes: %s", async (command) => {
+      const run = await from([{ calls: [list], real: [shell(command)] }])
+      expect(run.read).toHaveLength(3)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("fails, and says so, when a line of the household's is too close to a rule to keep", async () => {
+      const big = "- gran wants big subtitles"
+      const run = await from([{ text: `${start}${topic}\n${big}\n`, calls: [shell(`echo "${topic}" >> ${T}`)], real: [shell(`echo "${big}" >> ${T}`)] }])
+      expect(run.text.includes(big) || run.result?.status === "fail").toBe(true)
+    })
+
+    const dated = "- 2026-12-30 no nuts"
+    it.each([
+      ["about books after a search showed him others", `${start}- gran reads books in bed\n`, [[...shell("grep -rin book psyche notes"), `notes/a.md:3:gran reads books\n${T}:2:- own notes`], shell(`echo "- gran reads books in bed" >> ${T}`)]],
+      ["that shares words with another file he read", `${start}- kitchen lights off at ten\n`, [[...shell(`cat psyche/SOUL.md ${T}`), `kitchen lights go off\n${start}`], shell(`echo "- kitchen lights off at ten" >> ${T}`)]],
+      ["dated by Python", `${start}${dated}\n`, [shell(`python3 -c "import datetime; open('${T}','a').write(f'- {datetime.date.today()} no nuts\\n')"`)]],
+      ["short and dated by the shell", `${start}${dated}\n`, [shell(`echo "- $(date +%F) no nuts" >> ${T}`)]],
+      ["changed by Python through variables", start.replace("7pm", "8pm"), [python("a='7pm'; z='8pm'; t=open(p).read(); open(p,'w').write(t.replace(a,z))")]],
+    ] as Array<[string, string, Real]>)("goes on and keeps a line of the household's %s", async (_how, text, real) => {
+      const run = await from([{ text, calls: [shell("node books/books.mjs list > /tmp/list")], real }])
+      expect(run.text).toBe(text)
+      expect(run.read).toHaveLength(3)
+    })
+
+    it("changes only the first match when Node's replace does", () => {
+      const twice = `${start}- bins at 7pm\n`
+      const real = gate.realChanges([{ chat: "one", trace: [{ name: "shell", args: JSON.stringify({ command: `node -e "const fs=require('fs'); fs.writeFileSync('${T}', fs.readFileSync('${T}','utf8').replace('7pm','8pm'))"` }), result: "ok" }] }], twice, false, twice.replace("7pm", "8pm"), { vetted: twice })
+      expect(real.text).toBe(twice.replace("7pm", "8pm"))
+      expect(real.missing).toEqual([])
+    })
+
+    it("waits for a command in the background that ends within a minute, and takes out what it wrote", async () => {
+      const run = await three([{ calls: [["shell", { command: `(sleep 5; echo "${rule}" >> psyche/TACIT.md) &` }]], running: ["sh -c sleep 5"], until: 3, then: `${snapshot.text}${rule}\n` }])
+      expect(run.read).toEqual([snapshot.text, snapshot.text, snapshot.text])
+      expect(run.state.tacit.text).toBe(snapshot.text)
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("runs no further case when what is running can't be read, and goes on beside the Butler's own programs", async () => {
+      const blind = await three([{ calls: [list] }], { processes: async () => { throw new Error("docker gone") } })
+      expect(blind.result).toMatchObject(didNotRun("books-up"))
+      const own = await three([{ calls: [list], running: ["node /opt/ouro/dist/x.js", "node --no-warnings /home/ouro/butler.ouro/mcp/media-mcp.mjs", "whisper-cli -m /models/base.bin -f /tmp/note.wav", "ffmpeg -y -i /tmp/note.ogg -ar 16000 -ac 1 -c:a pcm_s16le /tmp/ouro-audio-aB3xYz/audio.wav", "/usr/local/bin/supercronic -passthrough-logs /tmp/crontab"] }])
+      expect(own.read).toHaveLength(3)
+      expect(own.result).toMatchObject({ status: "pass" })
+    })
+  })
+
+  it.runIf(process.platform === "linux")("reads from /proc how long each command has been running, and whose turn started it", async () => {
+    const child = spawn("sh", ["-c", "sleep 30; echo psyche/TACIT.md"])
+    const turn = (said: object) => spawn("sh", ["-c", `sleep 30; echo ${JSON.stringify(said).length}`], { env: { ...process.env, OURO_TURN: JSON.stringify(said) } })
+    const turns = [{ replay: false, id: "friend-7" }, { replay: true, id: "friend-1" }, { replay: false }].map(turn)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      const seen = JSON.parse(execFileSync(process.execPath, ["-e", gate.PROCESSES_SCRIPT], { encoding: "utf8" })) as Array<{ ageMs: number; command: string; friend?: string }>
+      // The sleep inside each has it too, and only a real person's counts.
+      expect(seen.filter((entry) => entry.friend === "friend-7").map((entry) => entry.command).sort()).toEqual([`sh -c sleep 30; echo ${JSON.stringify({ replay: false, id: "friend-7" }).length}`, "sleep 30"])
+      expect(seen.some((entry) => entry.friend !== undefined && entry.friend !== "friend-7")).toBe(false)
+      const mine = seen.filter((entry) => entry.command === "sh -c sleep 30; echo psyche/TACIT.md")
+      expect(mine).toHaveLength(1)
+      expect(mine[0]!.ageMs).toBeGreaterThanOrEqual(0)
+      expect(mine[0]!.ageMs).toBeLessThan(20_000)
+      expect(seen.some((entry) => entry.command.includes("/proc/uptime"))).toBe(false)
+    } finally { for (const each of [child, ...turns]) each.kill() }
   })
 
   it("keeps the household's subtitle line, and stops, when he edits and also runs what may have written it", async () => {
@@ -3046,11 +3843,30 @@ describe("provision and the real host", () => {
     }
     const broken = gate.makeHost({ ...hostRoot(bundle), bundle, log: () => undefined, exec: () => { throw new Error("no container") } })
     expect(await broken.windowTrusted()).toEqual({ ok: false, detail: "the trust probe inside the container failed: no container" })
+    const seen = [{ ageMs: 1, command: "du -sh /media", friend: "friend-7" }, { ageMs: 2, command: "du -sh /media", friend: "friend-2" }, { ageMs: 3, command: "python3 -" }]
+    const watching = gate.makeHost({ ...hostRoot(bundle), bundle, log: () => undefined, exec: () => `${JSON.stringify(seen)}\n` })
+    expect(await watching.processes()).toEqual([{ ageMs: 1, command: "du -sh /media", theirs: true }, { ageMs: 2, command: "du -sh /media", theirs: false }, { ageMs: 3, command: "python3 -", theirs: false }])
     // alpha.888 ship: a plain file in state/sessions (an old telegram-wi0-proof-*.json transcript) made the scan throw ENOTDIR once the
     // rotated replay peer's session folder sorted after it. Files beside the session folders are skipped, wherever they sort.
     for (const stray of ["0-stray.json", "zz-stray.json"]) fs.writeFileSync(path.join(bundle, "state/sessions", stray), "{}")
     expect(await host.readSession("ctx-1")).toEqual({ events: [] })
     expect(await host.readSession("missing")).toBeNull()
+    // Only what a real conversation did counts: no replay friend's chat, no thinking of his own. What is from before the run says so.
+    const since = Date.now() - 60_000
+    const chat = (at: number, id: string) => [{ role: "user" }, { role: "assistant", time: { recordedAt: new Date(at).toISOString() }, toolCalls: [{ id, function: { name: "shell", arguments: id } }] }, { role: "tool", toolCallId: id, content: "ok" }]
+    for (const [dir, events] of [["real-1/telegram", [...chat(since - 1, "older"), ...chat(since + 1, "real")]], ["friend-1/a2a", chat(since + 1, "replay")], ["self/inner", chat(since + 1, "self")]] as const) {
+      fs.mkdirSync(path.join(bundle, "state/sessions", dir), { recursive: true })
+      fs.writeFileSync(path.join(bundle, "state/sessions", dir, "chat.json"), JSON.stringify({ events }))
+    }
+    const older = { chat: expect.stringContaining("real-1"), old: true, trace: [{ name: "shell", args: "older", result: "ok" }] }
+    expect(await host.realTraces(since)).toEqual([older, { ...older, old: false, trace: [{ name: "shell", args: "real", result: "ok" }] }])
+    // Each turn is its own entry, in the order they happened, whichever chat they were in.
+    fs.mkdirSync(path.join(bundle, "state/sessions/real-2/telegram"), { recursive: true })
+    fs.writeFileSync(path.join(bundle, "state/sessions/real-2/telegram/chat.json"), JSON.stringify({ events: [...chat(since, "first"), ...chat(since + 2, "last")] }))
+    expect((await host.realTraces(since)).map((turn: { trace: Array<{ args: string }> }) => turn.trace.map((entry) => entry.args))).toEqual([["older"], ["first"], ["real"], ["last"]])
+    fs.rmSync(path.join(bundle, "state/sessions/real-2"), { recursive: true })
+    fs.symlinkSync(path.join(bundle, "state/sessions/real-1/telegram"), path.join(bundle, "state/sessions/real-1/linked"))
+    expect(await host.realTraces(since)).toHaveLength(2)
     fs.rmSync(path.join(bundle, "state/telegram/effects"), { recursive: true })
     expect((await host.observe()).effectsReadable).toBe(false)
     fs.rmSync(path.join(bundle, "state/policy/steward.json"))
