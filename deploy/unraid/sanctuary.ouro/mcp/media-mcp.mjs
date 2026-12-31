@@ -100,7 +100,7 @@ async function counted(base, write, asking) {
 
 // `notDone` is called when the app certainly didn't do what was asked.
 async function ask(base, path, opts, notDone) {
-  const { key, header = "X-Api-Key", method = "GET", body, type = "application/json", query, timeoutMs = TIMEOUT_MS, stop } = opts
+  const { key, header = "X-Api-Key", method = "GET", body, type = "application/json", query, timeoutMs = TIMEOUT_MS } = opts
   let url = `${base}${path}`
   if (query) {
     const parts = Object.entries(query)
@@ -117,7 +117,7 @@ async function ask(base, path, opts, notDone) {
   const cutShort = (reason) => new ServiceError(`${serviceOf(base)}_${onlyAsks(opts) ? "unreachable" : "reply_cut_short"}`, `${serviceOf(base)} started to answer and didn't finish: ${reason}`)
   let res
   try {
-    res = await fetch(url, { method, headers, body: body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body), signal: stop ? AbortSignal.any([AbortSignal.timeout(timeoutMs), stop]) : AbortSignal.timeout(timeoutMs) })
+    res = await fetch(url, { method, headers, body: body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) })
   } catch (e) {
     const neverSent = /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)$/u.test(e.cause?.code ?? "")
     if (neverSent) notDone()
@@ -176,11 +176,10 @@ const ASK_IF_THERE_AFTER_MS = 3000, STILL_THERE_MS = { jellyfin: 6000 }, STILL_T
 const waitingOnce = (work, ms = ANSWER_WITHIN_MS) => (waits.getStore() ? work() : waits.run({ until: Date.now() + ms, apps: new Map() }, work))
 const waitedFor = (service) => waits.getStore()?.apps.get(service)
 const tooLate = (service) => new ServiceError(`${service}_unreachable`, `${service} did not respond: timeout`)
-const isThere = (base, service, { key, header }) => new Promise((done) => {
+const isThere = (base, service, { key, header }) => {
   const path = { jellyfin: "/System/Info/Public", jellyseerr: "/api/v1/status", prowlarr: "/api/v1/system/status" }[service] ?? "/api/v3/system/status"
-  const ms = STILL_THERE_MS[service] ?? STILL_THERE_DEFAULT_MS, timer = setTimeout(() => done(false), ms)
-  reqNow(base, path, { key, header, timeoutMs: ms }).then(() => true, (e) => !/: timeout$/u.test(e.message)).then((there) => { clearTimeout(timer); done(there) })
-})
+  return reqNow(base, path, { key, header, timeoutMs: STILL_THERE_MS[service] ?? STILL_THERE_DEFAULT_MS }).then(() => true, (e) => !/: timeout$/u.test(e.message))
+}
 async function inPatience(base, path, { wholeList = false, ...opts }) {
   const kept = waits.getStore(), service = serviceOf(base)
   if (!kept || service === "service") return reqNow(base, path, opts)
@@ -190,21 +189,20 @@ async function inPatience(base, path, { wholeList = false, ...opts }) {
   if (app.gone || app.late.has(question)) throw app.gone ?? app.late.get(question)
   const left = kept.until - Date.now()
   if (left <= 0) throw new ServiceError(`${service}_unreachable`, `${service} wasn't asked, because the rest of the answer had taken all the time there was`)
-  const stop = new AbortController()
+  const timeoutMs = Math.min(opts.timeoutMs ?? TIMEOUT_MS, app.late.size ? NEXT_WAIT_MS : FIRST_WAIT_MS, left)
   let giveUp
-  const late = new Promise((_, no) => { giveUp = () => { no(tooLate(service)); stop.abort(new DOMException("late", "TimeoutError")) } })
-  const timer = setTimeout(() => giveUp(), Math.min(opts.timeoutMs ?? TIMEOUT_MS, app.late.size ? NEXT_WAIT_MS : FIRST_WAIT_MS, left))
+  const late = new Promise((_, no) => { giveUp = () => no(tooLate(service)) })
   const look = setTimeout(() => {
     app.there ??= isThere(base, service, opts).then((there) => { if (!there) { app.gone ??= tooLate(service); for (const end of app.waiting) end() } })
   }, ASK_IF_THERE_AFTER_MS)
   app.waiting.add(giveUp)
-  try { return await Promise.race([reqNow(base, path, { ...opts, stop: stop.signal }), late]) } catch (e) {
+  try { return await Promise.race([reqNow(base, path, { ...opts, timeoutMs }), late]) } catch (e) {
     if (/: timeout$/u.test(e.message)) {
-      if (app.late.size && !app.late.has(question)) app.gone ??= e
+      if (!app.there || (app.late.size && !app.late.has(question))) app.gone ??= e
       app.late.set(question, e)
     }
     throw e
-  } finally { clearTimeout(timer); clearTimeout(look); app.waiting.delete(giveUp) }
+  } finally { clearTimeout(look); app.waiting.delete(giveUp) }
 }
 const seerrDown = (e) => /_unreachable$|_bad_reply$|_http_50[234]$/u.test(e.code ?? "")
 const seerr = async (path, opts = {}) => {
