@@ -3296,7 +3296,7 @@ async function startsIn(kind, title) {
   const late = new Promise((done) => { timer = setTimeout(() => done(notKnown(`${[...new Set(waiting)].join(" and ") || slowest()} took too long to answer, so what it starts with wasn't checked.`)), STARTS_IN_MS) })
   // An earlier question that Jellyfin was slow over says little about these, unless nothing answers at all. It can be waking up.
   const before = waits.getStore()
-  const silent = before?.jellyfin ? before.there.then((there) => (there ? late : notKnown("Jellyfin took too long to answer, so what it starts with wasn't checked."))) : late
+  const silent = before?.jellyfin ? (before.there ??= jellyfinThere()).then((there) => (there ? late : notKnown("Jellyfin took too long to answer, so what it starts with wasn't checked."))) : late
   const read = waits.run({ jellyfin: null, there: before?.there }, () => readStartsIn(kind, title, notKnown, from)).catch((e) => notKnown(`What it starts with couldn't be read: ${String(e?.message ?? e).slice(0, 200)}`))
   try { return await Promise.race([read, late, silent]) } finally { clearTimeout(timer) }
 }
@@ -4504,7 +4504,7 @@ const jellyfin = async (path, { wholeList = false, ...opts } = {}) => {
   if (waited?.jellyfin) throw waited.jellyfin
   const slow = waited && setTimeout(() => { waited.there ??= jellyfinThere() }, ASK_IF_THERE_AFTER_MS)
   try { return await req(JELLYFIN.url, path, { key: JELLYFIN.apiKey, header: "X-Emby-Token", ...opts }) } catch (e) {
-    if (waited && /: timeout$/u.test(e.message)) { waited.there ??= jellyfinThere(); waited.jellyfin ??= e }
+    if (waited && /: timeout$/u.test(e.message)) waited.jellyfin ??= e
     throw e
   } finally { if (slow) clearTimeout(slow) }
 }
