@@ -38,19 +38,17 @@ export const digestTool: ToolDefinition = {
 }
 
 async function handOut(house: House, { id, text, at }: HandedOut, again: boolean, turn: McpTurn | null): Promise<object> {
-  // One the owner asked for in their own chat goes there, whoever else takes the ones nobody asked for.
-  const first = turn?.owner ? null : noticesTo(house.agentRoot)
-  if (first) {
-    return {
-      sent: false, digest_id: id, to_send: text, send_to: `${first.sense}:${first.conversation}`,
-      next: `${again ? `This digest was handed to you at ${at} and never marked as sent. Look in that chat first: if it's there, don't send it again. If it isn't, send` : "Send"} to_send word for word to ${sendThere(first, "send it to the owner's Telegram chat")}. Then call house_digest_send with sent_digest_id ${id}. No other digest is made until then.`,
-    }
-  }
   const telegram = (await house.owner().catch(() => null))?.externalIds.find(({ provider, externalId }) => provider === "telegram-user" && /^\d+$/u.test(externalId))
+  const owner = `the owner's Telegram chat${telegram ? ` (telegram:${telegram.externalId})` : ""}`
+  const named = noticesTo(house.agentRoot)
+  // One the owner asks for in their own chat goes there, whoever else takes the ones nobody asked for.
+  const first = turn?.owner ? null : named
+  const to = first ? `${first.sense}:${first.conversation}` : telegram && `telegram:${telegram.externalId}`
+  // It may have gone to either: the owner can have asked for one that was made for the other, and the other can have been away.
+  const looked = named ? `your chat with ${named.name} (${named.sense}:${named.conversation}) and ${owner}` : owner
   return {
-    sent: false, digest_id: id, to_send: text,
-    ...(telegram ? { send_to: `telegram:${telegram.externalId}` } : {}),
-    next: `${again ? `This digest was handed to you at ${at} and never marked as sent. Look in the owner's Telegram chat first: if it's there, don't send it again. If it isn't, send` : "Send"} to_send word for word to the owner's Telegram chat with send_message. Then call house_digest_send with sent_digest_id ${id}. No other digest is made until then.`,
+    sent: false, digest_id: id, to_send: text, ...(to ? { send_to: to } : {}),
+    next: `${again ? `This digest was handed to you at ${at} and never marked as sent. Look in ${looked} first: if it's there, don't send it again. If it isn't, send` : "Send"} to_send word for word to ${first ? sendThere(first, `send it to ${owner}`) : `${owner} with send_message`}. Then call house_digest_send with sent_digest_id ${id}. No other digest is made until then.`,
   }
 }
 
