@@ -11,7 +11,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks"
 import { execFile } from "node:child_process"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { createHash, randomUUID } from "node:crypto"
@@ -125,7 +125,7 @@ async function ask(base, path, opts, notDone) {
   if (!res.ok) {
     if (res.status < 500) notDone()
     const text = await res.text().catch(() => "")
-    throw new ServiceError(`${serviceOf(base)}_http_${res.status}`, `${serviceOf(base)} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`)
+    throw Object.assign(new ServiceError(`${serviceOf(base)}_http_${res.status}`, `${serviceOf(base)} returned ${res.status}${text ? `: ${text.slice(0, 200)}` : ""}`), { body: text })
   }
   if (res.status === 204) return null
   // Sonarr/Radarr answer some DELETEs with 200 and an empty body; that is success, not a parse failure.
@@ -166,6 +166,9 @@ const keptFor = (name) => ({ getStore: () => answering.getStore()?.[name], run: 
 // use up the whole call.
 const outages = keptFor("outages")
 const noticing = (work) => (outages.getStore() ? work() : outages.run({ first: null, late: null, byNumber: new Map(), listed: new Map(), failed: new Set(), unread: new Set() }, work))
+// Jellyfin too is waited for once in an answer. A slow read of its whole list says nothing about its other answers.
+const waits = keptFor("waits")
+const waitingOnce = (work) => (waits.getStore() ? work() : waits.run({ jellyfin: null }, work))
 const seerrDown = (e) => /_unreachable$|_bad_reply$|_http_50[234]$/u.test(e.code ?? "")
 const seerr = async (path, opts = {}) => {
   const heard = onlyAsks(opts) ? outages.getStore() : null
@@ -405,7 +408,7 @@ const JELLYFIN_HISTORY_MS = 10_000
 // Jellyfin's own search finds no misspelled name, so its titles are read whole for those: once for each reading of the library.
 const jellyfinShelves = new WeakMap()
 function jellyfinShelf(tracked, ask) {
-  if (!jellyfinShelves.has(tracked)) jellyfinShelves.set(tracked, ask({}))
+  if (!jellyfinShelves.has(tracked)) jellyfinShelves.set(tracked, waits.getStore()?.jellyfin ? Promise.reject(waits.getStore().jellyfin) : ask({}, true))
   return jellyfinShelves.get(tracked)
 }
 
@@ -414,7 +417,7 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
   const items = [...tracked], notes = [...tracked.notes], aliases = new Map()
   if (knownShelf || (askJellyfin && JELLYFIN.url && JELLYFIN.apiKey)) {
     try {
-      const ask = async (query) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS,
+      const ask = async (query, wholeList) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, wholeList,
         query: { IncludeItemTypes: kind === "series" ? "Series" : kind === "movie" ? "Movie" : "Series,Movie", Recursive: true, Fields: "ProviderIds", ...query } }))?.Items ?? []
       const fits = (j) => matchKind(term, j.Name)
       // Each is compared with every title here, so the whole shelf would take minutes on a large one.
@@ -451,7 +454,7 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
   }
   const titled = rankCandidates(term, items, aliases)
   // Found by Jellyfin's name for it, which Sonarr or Radarr doesn't use.
-  const byAlias = new Map([...aliases].filter(([i, name]) => hasWords(term, name) && !hasWords(term, i.title)).map(([i, name]) => [candidateKey(i), name]))
+  const byAlias = new Map([...aliases].filter(([i, name]) => !hasWords(term, i.title) && (hasWords(term, name) || !matchKind(term, i.title))).map(([i, name]) => [candidateKey(i), name]))
   const ranked = [...titled, ...subjectMatches(term, items, titled)].map(({ overview, ...c }) => (c.match === "subject" ? c : bothNames(c, byAlias.get(candidateKey(c)))))
   if (notes.length) Object.defineProperty(ranked, "notes", { value: notes, enumerable: false })
   return ranked
@@ -920,7 +923,7 @@ async function spokenMatch({ title, kind }, tracked, notes, { askSeerr = true } 
   if (!title) return null
   const fits = (x, k) => (!kind || kind === "any" || k === kind) && (!x.kind || k === x.kind) && (!x.episode || k === "series")
   const askJellyfin = JELLYFIN.url && JELLYFIN.apiKey && !silentJellyfin(notes) && !notes.some((n) => n.startsWith("jellyfin_spelling_unchecked"))
-  const ask = async (query) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, query: { IncludeItemTypes: "Series,Movie", Recursive: true, Fields: "ProviderIds", ...query } }))?.Items ?? []
+  const ask = async (query, wholeList) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, wholeList, query: { IncludeItemTypes: "Series,Movie", Recursive: true, Fields: "ProviderIds", ...query } }))?.Items ?? []
   let silent = null
   const search = (query) => askSeerr ? seerr("/search", { query: { query, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).then((b) => b?.results ?? [], (e) => { silent = e; return [] }) : []
   // The likeliest have no such words left at the end: "The Last Harbour" in "The Last Harbour tv show all episodes".
@@ -974,7 +977,7 @@ async function nearlyNamed({ title, kind }, tracked, notes, { askSeerr = true } 
   if (!readings.length) return []
   const ofKind = (k) => !kind || kind === "any" || k === kind
   const askJellyfin = Boolean(JELLYFIN.url && JELLYFIN.apiKey) && !silentJellyfin(notes) && !notes.some((n) => n.startsWith("jellyfin_spelling_unchecked"))
-  const ask = async (query) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, query: { IncludeItemTypes: "Series,Movie", Recursive: true, Fields: "ProviderIds", ...query } }))?.Items ?? []
+  const ask = async (query, wholeList) => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, wholeList, query: { IncludeItemTypes: "Series,Movie", Recursive: true, Fields: "ProviderIds", ...query } }))?.Items ?? []
   const shelf = askJellyfin ? await jellyfinShelf(tracked, ask).catch((e) => { notes.push(jellyfinSilent(e)); return [] }) : []
   const here = [...tracked, ...shelf.map((j) => ({ kind: j.Type === "Series" ? "series" : "movie", title: j.Name }))].filter((c) => ofKind(c.kind))
   // Another number is another title: "Paper Moth 2" and "Paper Moth II".
@@ -1363,7 +1366,7 @@ function finaleOrShow(title, library) {
 
 // ------------------------------------------------------------- tool: search
 
-export const mediaSearch = (a) => noticing(() => searchFor(a))
+export const mediaSearch = (a) => waitingOnce(() => noticing(() => searchFor(a)))
 async function searchFor(a) {
   if (a.kind === "book") return bookSearch(a)
   if (a.author) throw new ServiceError("bad_arguments", "author is for books. Pass kind: \"book\" with it.")
@@ -1424,9 +1427,36 @@ async function searchFor(a) {
   }
   silent ??= outages.getStore().first
   if (silent && resolution && !resolution.notes?.some((n) => n.startsWith("requests_unavailable"))) resolution.notes = [...(resolution.notes ?? []), `requests_unavailable: Jellyseerr couldn't be asked (${silent.message}); search results may be incomplete.`]
+  let there = [], unread = false
+  const aside = [] // told at the end: what is only about other titles changes nothing before
+  if (library && resolution) {
+    const names = [{ title: a.query }, ...datedNames(a.query).filter((x) => !x.unsure), ...(asked.title === a.query ? [] : [asked])]
+    const catalogue = catalogueOf(names.map(({ title, year = null, episode = false }) => ({ title, year, episode, results: [...raw, ...more] })), kind, [])
+    const fitting = { catalogue, guess: catalogue.length ? null : firstGiven(a.query, raw, kind, asked.year) }
+    const told = [...(resolution.notes ?? []), ...(library.notes ?? [])], before = told.length, left = []
+    // With the very title found, the answer doesn't wait for what only Jellyfin's whole list has.
+    const found = onShelf === undefined && resolution.library_matches.some((c) => c.match === "exact")
+    const read = !found || await shelfReadBriefly(library)
+    const { here, known, guessed } = read ? await catalogueAside(fitting, resolution.library_matches, library, told) : { here: [], known: [], guessed: null }
+    resolution.library_matches = withHere(withOtherNames(tenOf(resolution.library_matches, [], left), fitting), here, left)
+    resolution.lookup_candidates = notKnown(resolution.lookup_candidates, known)
+    // Whatever else matched, a result isn't called missing when Jellyfin has it.
+    if (raw.concat(more).some((r) => ["movie", "tv"].includes(r.mediaType) && !shelfItem(r, [...library, ...resolution.library_matches]).on_shelf)) {
+      const late = !silentJellyfin(told) && !(read && (onShelf !== undefined || await shelfReadBriefly(library)))
+      if (late) { unread = true; told.push("Jellyfin was too slow to say what else it has, so an item whose on_shelf is null may be here under another name.") } else there = (await allHere(library, told)).filter(shelved)
+    }
+    aside.push(...told.slice(before), ...(guessed ? [guessed] : []), ...moreFit(left))
+  } else if (resolution) resolution.library_matches = tenOf(resolution.library_matches)
   const again = more.filter((r, i) => ![...raw, ...more.slice(0, i)].some((x) => x.id === r.id && x.mediaType === r.mediaType) && yearFits(shelfItem(r, library), asked.year))
 
-  let items = [...raw, ...again].filter((r) => r.mediaType !== "person").map((r) => shelfItem(r, library && [...library, ...(resolution?.library_matches ?? [])]))
+  let items = [...raw, ...again].filter((r) => r.mediaType !== "person").map((r) => {
+    const item = shelfItem(r, library && [...library, ...(resolution?.library_matches ?? [])])
+    if (item.on_shelf !== false) return item
+    const isIt = (x, m) => isCatalogued({ ...shelfItem(x, null), from: { result: x } }, m), mine = there.filter((m) => isIt(r, m))
+    // One in Jellyfin with neither number nor year can be any of the titles of that name.
+    const sure = mine.some((m) => m.tmdb_id || m.tvdb_id || m.year || [...raw, ...again].filter((x) => isIt(x, m)).length === 1)
+    return sure ? { ...item, on_shelf: true, shelf_state: "available" } : mine.length || (unread && item.shelf_state === "not_on_shelf") ? { ...item, on_shelf: null, shelf_state: "unknown_library_unreadable" } : item
+  })
   if (kind !== "any") items = items.filter((i) => i.kind === kind)
   if (a.year_range) {
     const [lo, hi] = a.year_range
@@ -1445,10 +1475,10 @@ async function searchFor(a) {
     ...(language ? { before_saying_ready: language } : {}),
     matched: items.length,
     items: items.slice(0, limit),
-    ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates, notes: resolution.notes } : {}),
+    ...(resolution ? { library_matches: resolution.library_matches, lookup_candidates: resolution.lookup_candidates, notes: [...(resolution.notes ?? []), ...aside] } : {}),
     applied_filters: { kind, year_range: a.year_range ?? null, genres: a.genres ?? [], keywords: a.keywords ?? [], on_shelf: onShelf ?? "any" },
     // So the agent never claims something is missing when the filter caused it:
-    note: resolution?.library_matches.length ? "library_matches lists items already tracked in Sonarr/Radarr (or on the Jellyfin shelf) whose titles match, best first, then any whose overview names what was asked. match: subject means the overview matched (matched_overview), not the title. match: other_year means the title fits but not the year they gave. match: other_kind means it is a film, and they named an episode or season."
+    note: resolution?.library_matches.length ? `library_matches lists items already tracked in Sonarr/Radarr (or on the Jellyfin shelf) whose titles match, best first, then any whose overview names what was asked. match: subject means the overview matched (matched_overview), not the title. match: other_year means the title fits but not the year they gave. match: other_kind means it is a film, and they named an episode or season. match: other_name means it is here under another name than the one they gave.${resolution.library_matches.some((c) => c.also_called) ? ` ${SAY_BOTH}` : ""}`
       : items.length === 0 && resolution?.lookup_candidates.length ? `Nothing in ${resolution.notes.length ? "the part of the library that answered (see notes)" : "the library"} matches; lookup_candidates are TVDB/TMDB titles that ${resolution.notes.length ? "may not be" : "are not"} in the library.`
       : items.length === 0 && silent ? "No matches in the sources that answered; Jellyseerr may know more." : items.length === 0 ? "No matches for these filters; looser year_range, genres or keywords may find more." : null,
   }
@@ -1733,21 +1763,67 @@ async function seasonsMissing(show) {
  * and stays "available" or "processing" after somebody deletes the files or turns the season off.
  */
 const seasonAsks = new Map()
+// Each of his channels runs its own copy of this server, so the turn is a file they all see. Whoever has it keeps the file new,
+// so one left by a process that died is soon free, and a slow one is never taken over. Null when it didn't come free in time.
+export const SHOW_TURN = { waitMs: 60_000, everyMs: 250, beatMs: 5_000, staleMs: 30_000 }
+async function acrossProcesses(tmdbId, ask) {
+  const path = besideAudit(`season-ask-${Number(tmdbId)}.lock`)
+  const lock = () => { try { return takeLock(path, SHOW_TURN.staleMs) } catch { return () => {} } }
+  let unlock = lock()
+  for (const until = Date.now() + SHOW_TURN.waitMs; !unlock && Date.now() < until; unlock = lock()) await new Promise((r) => setTimeout(r, SHOW_TURN.everyMs))
+  if (!unlock) return null
+  const beat = setInterval(() => { try { utimesSync(path, new Date(), new Date()) } catch { /* there is no file to keep */ } }, SHOW_TURN.beatMs)
+  try { return await ask() } finally { clearInterval(beat); unlock() }
+}
 // One ask at a time for a show: two that both find it gone would both add it, and Sonarr refuses the second.
 function inTurn(tmdbId, ask) {
-  const mine = (seasonAsks.get(tmdbId) ?? Promise.resolve()).catch(() => {}).then(ask)
+  const mine = (seasonAsks.get(tmdbId) ?? Promise.resolve()).catch(() => {}).then(() => acrossProcesses(tmdbId, ask))
   seasonAsks.set(tmdbId, mine)
   return mine.finally(() => { if (seasonAsks.get(tmdbId) === mine) seasonAsks.delete(tmdbId) })
 }
 const SONARR_READ = { waitMs: 20_000, everyMs: 1_000, lookMs: 4_000, afterAddingMs: 60 * 60_000 }
 /** Sonarr saves a show's seasons as they were when it began to read the show, so one turned on meanwhile goes off again. The wait is outside the show's turn, so nobody else's ask waits behind it. */
 async function requestSeason(season, media, about) {
-  const until = Date.now() + SONARR_READ.waitMs
+  let until = Date.now() + SONARR_READ.waitMs
+  let again = null // the first answer, once the season is asked for a second time
   for (;;) {
-    const got = await inTurn(about.tmdb_id, () => askForSeason(season, media, about))
-    if (got.reason !== "sonarr_busy" || Date.now() >= until) return got
+    const { sent, ...answer } = await inTurn(about.tmdb_id, async () => {
+      const got = await askForSeason(season, media, about)
+      return got.sending ? { ...got, sent: await reachedSonarr(season, media, about) } : got
+    }) ?? { resolved: false, reason: "show_busy", ...about, seasons_asked: [season], retryable: true, human_action_required: false,
+      note: `Nothing was requested for season ${season}: another request for ${about.title} is still being sent, and two at once can undo each other. Call this again in a few minutes. Until that says it is on or being searched for, don't say it is coming.` }
+    const { sending, ...rest } = answer, got = again && rest.resolved ? { ...rest, duplicate_of: null } : rest
+    if (sending && sent !== "on") {
+      const unseen = { ...got, note: `${got.note} ${sent === "off" ? `But season ${season} isn't on in Sonarr yet` : sent === "absent" ? `But Sonarr doesn't have ${about.title} yet` : `Whether it reached Sonarr couldn't be read`}. Call this again in a few minutes; until that says it is on or being searched for, don't say it is coming.` }
+      const fresh = sent === "off" && !again ? (await findExistingRequest(about.tmdb_id, "series", true).catch(() => null))?.media : null
+      if (fresh) {
+        media = fresh
+        again = unseen
+        until = Date.now() + SONARR_READ.waitMs
+        continue
+      }
+      return unseen
+    }
+    if (got.reason !== "sonarr_busy" || Date.now() >= until) return got.resolved ? got : again ?? got
     while (Date.now() < until && await isRefreshing(got.sonarr_id) !== false) await new Promise((r) => setTimeout(r, SONARR_READ.everyMs))
     media = (await findExistingRequest(about.tmdb_id, "series", true).catch(() => null))?.media ?? media
+  }
+}
+export const SEASON_ARRIVES = { forMs: 12_000, everyMs: 1_000 }
+/**
+ * What became of a season Jellyseerr was asked to send to Sonarr: "on", "off", "absent" when Sonarr doesn't have the show, or null when that can't be read.
+ * Jellyseerr answers before it sends. Of two requests on their way together, Sonarr refuses to add the show twice, or one turns the other's season off
+ * again, so this is part of the show's turn, and a season counts as on once it has stayed on.
+ */
+async function reachedSonarr(season, media, { tmdb_id }) {
+  const until = Date.now() + SEASON_ARRIVES.forMs
+  for (let before = null; ;) {
+    const shows = await sonarr("/series", { timeoutMs: SONARR_READ.lookMs }).catch(() => null)
+    const show = shows?.find((s) => (media?.tvdbId && s.tvdbId === media.tvdbId) || (s.tmdbId && s.tmdbId === tmdb_id))
+    const state = !shows ? null : !show ? "absent" : show.monitored && show.seasons?.some((s) => s.seasonNumber === season && s.monitored) ? "on" : "off"
+    if ((state === "on" && before === "on") || Date.now() + SEASON_ARRIVES.everyMs > until) return state
+    before = state
+    await new Promise((r) => setTimeout(r, SEASON_ARRIVES.everyMs))
   }
 }
 /** Whether Sonarr is reading this show from its source now, or null when it doesn't say. */
@@ -1891,7 +1967,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
     // Only one that failed can be sent again: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/subscriber/MediaRequestSubscriber.ts
     await seerr(`/request/${request.id}/approve`, { method: "POST" })
     const others = request.seasons.map((s) => s.seasonNumber).filter((n) => n !== season), server = await sonarrOf(request.serverId ?? media?.serviceId)
-    return requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}${server?.preventSearch ? `. ${NO_SEARCH}` : thenGrabs(server)}`)
+    return { sending: true, ...requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}${server?.preventSearch ? `. ${NO_SEARCH}` : thenGrabs(server)}`) }
   }
   // Without is4k, Jellyseerr compares its requests with "undefined" and files the same season twice. With it, a request it once made by itself for this user
   // blocks every other season (409). No open request covers this season when they could be read, so then it is safe to leave out.
@@ -1909,7 +1985,8 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
       const runs = `runs next${thenGrabs(server)}`
       return show ? `${counts}, and the indexer hunt for the other ${wanted} ${runs}` : `The indexer hunt ${runs}`
     })()
-  return { ...answer(REQUEST_STATUS[created.status] ?? "submitted", `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
+  // A season Sonarr doesn't list can't be on there yet.
+  return { ...(created.status === 2 && (!show || inSonarr) ? { sending: true } : {}), ...answer(REQUEST_STATUS[created.status] ?? "submitted", `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
 }
 
 // "Seasons 2 and 3" and "season 1-3": season_number takes one, and the whole show is more than they asked for.
@@ -2239,9 +2316,9 @@ async function searchRequestsOnce(title, kind, waitMs) {
   const ask = async (query, timeoutMs = waitMs) => (await seerr("/search", { query: { query, page: 1 }, timeoutMs }))?.results ?? []
   const dated = datedNames(title).filter((x) => !/[([{][^)\]}]*$/u.test(x.title))
   const results = await ask(title, SHORTER_SEARCH_MS).catch((e) => { if (e.code !== "jellyseerr_http_400" || !dated.length) throw e; return [] })
-  const added = new Set(), guesses = new Set(), names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
+  const added = new Set(), guesses = new Set(), nearby = [], names = [...new Set(dated.map((x) => x.title))].slice(0, 3)
   // "Blade Runner 2049" is a name of its own.
-  if (names.length && !yearSetApart(title) && results.some((r) => ["movie", "tv"].includes(r.mediaType) && (!kind || kind === kindOfResult(r)) && normalizeTitle(r.title ?? r.name) === normalizeTitle(title))) return { results, added, guesses, missed: null }
+  if (names.length && !yearSetApart(title) && results.some((r) => ["movie", "tv"].includes(r.mediaType) && (!kind || kind === kindOfResult(r)) && normalizeTitle(r.title ?? r.name) === normalizeTitle(title))) return { results, added, guesses, nearby, missed: null }
   // "Vive.la" and "the Vive la" can miss what "Vive la" finds, and then a longer title here would be taken for it.
   // Only a title of that very name counts, because a search for the bare words can find anything.
   const isIt = (r) => (r.mediaType === "movie" || r.mediaType === "tv") && (!kind || kind === (r.mediaType === "tv" ? "series" : "movie"))
@@ -2261,12 +2338,12 @@ async function searchRequestsOnce(title, kind, waitMs) {
     if (results.some((x) => x.id === r.id && x.mediaType === r.mediaType)) continue
     const called = dated.filter((x) => namesOf(r).includes(normalizeTitle(x.title)))
     const sure = called.some((x) => !x.unsure && !saysOther(x, { kind: r.mediaType === "tv" ? "series" : "movie", tmdb_id: r.id, tvdb_id: r.mediaInfo?.tvdbId }))
-    if (!called.length && !dated.some((x) => x.year === releasedIn(r) && (namedTitle(x.title, r.title ?? r.name) || matchKind(x.title, r.title ?? r.name)))) continue
+    if (!called.length && !dated.some((x) => x.year === releasedIn(r) && (namedTitle(x.title, r.title ?? r.name) || matchKind(x.title, r.title ?? r.name)))) { nearby.push(r); continue }
     added.add(r)
     if (!sure) guesses.add(r)
     results.push(r)
   }
-  return { results, added, guesses, missed, unlooked }
+  return { results, added, guesses, nearby, missed, unlooked }
 }
 const namesOf = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean).map(bareTitle)
 
@@ -2301,7 +2378,7 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     }
   }
   if (a.title) {
-    const { results, added, guesses, missed, unlooked } = await searchRequests(a.title, a.kind)
+    const { results, added, guesses, nearby, missed, unlooked } = await searchRequests(a.title, a.kind)
     const dated = datedNames(a.title), year = dated[0]?.year
     if (year) {
       // The year tells apart titles of one name. When the library has the very one, only its own request counts.
@@ -2361,10 +2438,16 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     const veryName = (wholeName.length ? wholeName : null) ?? (first ? named.filter((r) => readingsByName.some((t) => readingWeight(t) === readingWeight(first) && matchesReading(t, r))) : null)
       ?? named.filter((r) => year && called(r) && (releasedIn(r) === year || (!ownNumber && sameYear(releasedIn(r), year))))
     passed.guessed = veryName.some((r) => guesses.has(r))
-    passed.veryName = veryName.map((r) => ({ kind: r.mediaType === "tv" ? "series" : "movie", title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id }))
     // "Copper Lane S01E02" names a show too.
     passed.showOf = (x) => results.filter((r) => r.mediaType === "tv" && namesOf(r).includes(bareTitle(x.title)) && (!x.year || sameYear(releasedIn(r), x.year))).map((r) => ({ kind: "series", tmdb_id: r.id }))
-    passed.catalogue = veryName.length ? [] : catalogueOf([{ title: a.title }, ...dated.filter((x) => !x.unsure)].map((x) => ({ ...x, results })), a.kind, [])
+    // Asked for by its original name, that is the name of it to say beside the one it's kept under.
+    const nameSaid = (r) => [r.title, r.name, r.originalTitle, r.originalName].find((n) => n && readingsByName.some((t) => sameTitleReading(t, n))) ?? r.title ?? r.name
+    passed.named = veryName.flatMap((r) => catalogueResults({ title: nameSaid(r) }, [r], a.kind))
+    passed.veryName = passed.named.map(({ kind, title, original_title, year, tmdb_id }) => ({ kind, title, ...(original_title ? { original_title } : {}), year, tmdb_id }))
+    const steps = [{ title: a.title }, ...dated.filter((x) => !x.unsure)], fitting = catalogueOf(steps.map((x) => ({ ...x, results })), a.kind, [])
+    passed.catalogue = veryName.length ? [] : fitting
+    passed.quiet = [...(veryName.length ? fitting : []), ...catalogueOf(steps.map((x) => ({ ...x, results: [...results, ...nearby] })), a.kind, [])]
+    passed.guess = veryName.length || passed.quiet.length ? null : firstGiven(a.title, results, a.kind, year)
     const close = once(async () => (await matches().catch(() => [])).filter((c) => c.match !== "subject"))
     const nearest = once(async () => nearlyNamed(a, await library(), []).catch(() => []))
     const gap = (names, by) => Math.min(...names.flatMap((n) => by.map((t) => apart(t, n))))
@@ -2410,12 +2493,14 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       if (!own && !howWell(names, { kind: it.kind })) return false
       const asGood = (theirs, c) => (own ? howWell(theirs, c) >= own : howWell(theirs, { kind: c.kind }) > 0)
       if ((await close()).some((c) => !isIt(c) && asGood([c.title], c))) return true
+      if ((await renamed()).some((c) => !isIt(c) && asGood(spelledAs(c.from.result), c))) return true
       for (const r of results.filter((x) => x.mediaInfo && ["movie", "tv"].includes(x.mediaType) && ofKind(x))) {
         const other = { kind: kindOf(r), tmdb_id: r.id, title: r.title ?? r.name, year: releasedIn(r) }
         if (!isIt(other) && asGood(spelledAs(r), other) && (await findExistingRequest(r.id, other.kind))?.hasRequest) return true
       }
       return false
     }
+    const renamed = once(async () => (await catalogueAside(passed, [], await library(), [])).known)
     // Only titles Jellyseerr already knows about can have a request behind them.
     for (const pick of results.filter((r) => r.mediaInfo && ofKind(r)).sort((x, y) => rank(x) - rank(y) || veryName.includes(y) - veryName.includes(x))) {
       const kind = kindOf(pick)
@@ -2462,14 +2547,24 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
     passed.unlooked = unlooked
     // The library can have it under another name, so that one is offered too.
     const has = passed.veryName.length ? await library().catch(() => []) : []
-    passed.unshift(...has.filter((c) => passed.veryName.some((v) => sameTmdb(v, c)) && !passed.some((p) => sameTmdb(p, c))).map((c) => underOtherName(c, passed.veryName.find((v) => sameTmdb(v, c)).title)))
+    passed.unshift(...has.filter((c) => passed.veryName.some((v) => sameTmdb(v, c)) && !passed.some((p) => sameTmdb(p, c))).map((c) => underOtherName(c, nameGiven(passed.veryName.find((v) => sameTmdb(v, c))))))
   }
   return null
 }
 
 // A title that is here under another name than the one they know it by, which is said too.
-const bothNames = (c, name) => (name && normalizeTitle(name) !== normalizeTitle(c.title) ? { ...c, also_called: name } : c)
+const SAY_BOTH = "also_called is another name of that same title: say both."
+const bothNames = (c, name) => (name && normalizeTitle(name) !== normalizeTitle(c.title) && bareTitle(name) !== bareTitle(c.title) ? { ...c, also_called: name } : c)
 const underOtherName = ({ overview, ...c }, name) => bothNames({ ...c, match: "other_name" }, name)
+
+/** Of a title Jellyseerr knows, the name that has the words said. */
+const nameGiven = (c) => c.original_title ?? c.title
+/** The first title Jellyseerr's search gave when none has the words said. It can know a name it doesn't show, or have gone by one word. */
+function firstGiven(title, results, kind, year) {
+  const r = results.find((x) => ["movie", "tv"].includes(x.mediaType) && x.id)
+  if (!r || (kind && kind !== "any" && kind !== kindOfResult(r)) || (year && releasedIn(r) && !yearFits({ kind: kindOfResult(r), year: releasedIn(r) }, year))) return null
+  return Object.defineProperty({ kind: kindOfResult(r), title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id }, "from", { value: { result: r, title, fit: 0, wants: null }, enumerable: false })
+}
 
 const sameTmdb = (x, y) => x.kind === y.kind && x.tmdb_id === y.tmdb_id
 const kindOfResult = (r) => r.mediaType === "tv" ? "series" : "movie"
@@ -2517,36 +2612,69 @@ function isCatalogued(c, m) {
   if (mediaInfo?.tvdbId && m.tvdb_id) return mediaInfo.tvdbId === m.tvdb_id
   return namesOf(c.from.result).includes(bareTitle(m.title)) && sameYear(c.year, m.year)
 }
-/** What to name beside `offered`: none that is one of them, and none that fits less when one of them has the very name. `elsewhere` isn't in the library,
- *  and `here` is, under another name. Jellyfin's whole list says so by its numbers, and a note says when it couldn't be read. */
-async function catalogueAside(passed, offered, library, notes) {
-  const beside = (passed?.catalogue ?? []).filter((c, i, all) => !offered.some((m) => isCatalogued(c, m)) && all.findIndex((x) => sameTmdb(c, x)) === i
-    && (c.from.fit === 3 || !offered.some((m) => m.match !== "other_year" && (!c.from.wants || m.kind === c.from.wants) && hasWords(c.from.title, m.title) === 3)))
-  if (!beside.length) return { here: [], elsewhere: [] }
-  let shelf = []
-  if (JELLYFIN.url && JELLYFIN.apiKey && !silentJellyfin(notes)) {
-    const ask = async () => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, query: { IncludeItemTypes: "Series,Movie", Recursive: true, Fields: "ProviderIds" } }))?.Items ?? []
-    shelf = await jellyfinShelf(library, ask).catch((e) => { notes.push(jellyfinSilent(e)); return [] })
-  }
-  const there = [...library, ...shelf.map((j) => ({ kind: j.Type === "Series" ? "series" : "movie", source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
-    tmdb_id: Number(j.ProviderIds?.Tmdb ?? j.ProviderIds?.tmdb) || null, tvdb_id: Number(j.ProviderIds?.Tvdb) || null, in_library: true, in_jellyfin: true, has_file: true }))]
-  const here = [], elsewhere = []
-  for (const c of beside) {
-    const found = there.find((m) => isCatalogued(c, m))
-    if (!found) elsewhere.push(c)
-    else if (![...offered, ...here].some((m) => candidateKey(m) === candidateKey(found))) here.push(underOtherName(found, c.title))
-  }
-  return { here, elsewhere }
+const wholeShelf = (library) => jellyfinShelf(library, async () => (await jellyfin("/Items", { timeoutMs: JELLYFIN_TITLE_MS, wholeList: true, query: { IncludeItemTypes: "Series,Movie", Recursive: true, Fields: "ProviderIds" } }))?.Items ?? [])
+const BRIEFLY_MS = 500
+/** Whether Jellyfin's whole list is there within a moment, for an answer that is complete without it. */
+function shelfReadBriefly(library) {
+  if (!JELLYFIN.url || !JELLYFIN.apiKey) return true
+  let timer
+  return Promise.race([wholeShelf(library).then(() => true, () => false), new Promise((done) => { timer = setTimeout(() => done(false), BRIEFLY_MS) })]).finally(() => clearTimeout(timer))
 }
+/** Everything in the library and on Jellyfin's shelf. Jellyfin's whole list also has what goes by another name there; a note says when it couldn't be read. */
+async function allHere(library, notes) {
+  if (!JELLYFIN.url || !JELLYFIN.apiKey || silentJellyfin(notes)) return library
+  const shelf = await wholeShelf(library).catch((e) => { notes.push(jellyfinSilent(e)); return [] })
+  return [...library, ...shelf.map((j) => ({ kind: j.Type === "Series" ? "series" : "movie", source: "jellyfin", service_id: null, jellyfin_id: j.Id ?? null, title: j.Name, year: j.ProductionYear ?? null,
+    tmdb_id: Number(j.ProviderIds?.Tmdb ?? j.ProviderIds?.tmdb) || null, tvdb_id: Number(j.ProviderIds?.Tvdb) || null, in_library: true, in_jellyfin: true, has_file: true }))]
+}
+/**
+ * What to name beside `offered`: none that is one of them, and none that fits less when one of them has the very name. `here` is in the library
+ * under another name, and `elsewhere` isn't in it. The very titles they named come back as `missing` when they aren't here, and what only
+ * fits less than those (`quiet`) is told of only when it is. `known` is all of these that is here, as Jellyseerr has it. `maybe` is what
+ * its search gave for a name none of its titles shows, when that is here and nothing else is, and `guessed` says so: it can be unrelated.
+ */
+async function catalogueAside(passed, offered, library, notes) {
+  const named = passed?.named ?? [], quiet = passed?.quiet ?? [], isOffered = (c) => offered.some((m) => isCatalogued(c, m) || (!m.tmdb_id && m.kind === c.kind && m.also_called === c.title && sameYear(m.year, c.year)))
+  const all = [...named, ...(passed?.catalogue ?? []), ...quiet].filter((c, i, list) => list.findIndex((x) => sameTmdb(c, x)) === i), known = all.filter(isOffered)
+  const beside = all.filter((c) => !known.includes(c)
+    && (c.from.fit === 3 || !offered.some((m) => m.match !== "other_year" && (!c.from.wants || m.kind === c.from.wants) && hasWords(c.from.title, m.title) === 3)))
+  const guess = !beside.length && passed?.guess && offered.every((m) => m.match === "subject" || (m.match === "other_name" && isCatalogued(passed.guess, m))) ? passed.guess : null
+  const here = [], elsewhere = [], missing = []
+  let guessed = null, maybe = null
+  if (!beside.length && !guess) return { here, elsewhere, missing, known, guessed, maybe }
+  const there = await allHere(library, notes)
+  for (const c of guess ? [guess] : beside) {
+    const found = there.find((m) => isCatalogued(c, m))
+    if (found) {
+      known.push(c)
+      if (guess) {
+        guessed = `Jellyseerr's search gives "${c.title}" for "${c.from.title}", and that is here${bareTitle(found.title) === bareTitle(c.title) ? "" : ` as "${found.title}"`} (${c.kind}, tmdb_id ${c.tmdb_id}). It can be another name for it or an unrelated title: ask whether it's the one they mean. If it isn't, media_request gets what they asked for.`
+        if (!offered.some((m) => candidateKey(m) === candidateKey(found))) maybe = { ...found, match: "search" }
+      } else if (![...offered, ...here].some((m) => candidateKey(m) === candidateKey(found))) here.push(underOtherName(found, nameGiven(c)))
+    } else if (named.includes(c)) missing.push(c)
+    else if (!guess && passed?.catalogue?.includes(c)) elsewhere.push(c)
+  }
+  return { here, elsewhere, missing, known, guessed, maybe }
+}
+const ofItsOwn = (missing) => missing.slice(0, 3).map(({ kind, title, year, tmdb_id }) =>
+  `"${title}" is a ${kind === "series" ? "show" : "film"} of its own (${year ? `${year}, ` : ""}tmdb_id ${tmdb_id}), and it isn't on the shelf. If that's the one they mean, media_request gets it.`)
+/** What the lists don't show when more fit than they hold. */
+const moreFit = (all, left = all.filter((c) => c.match !== "subject")) => (left.length ? [`${left.length} more title${left.length === 1 ? "" : "s"} here fit${left.length === 1 ? "s" : ""} these words and ${left.length === 1 ? "isn't" : "aren't"} listed. More of the title narrows it down.`] : [])
+/** Without the ones that are one of `known`, which are here. */
+const notKnown = (candidates, known) => candidates.filter((x) => !known.some((c) => c.kind === x.kind && ((x.tmdb_id && x.tmdb_id === c.tmdb_id) || (x.tvdb_id && x.tvdb_id === c.from.result.mediaInfo?.tvdbId))))
 const withOtherNames = (offered, passed) => offered.map((m) => {
   if (m.also_called) return m
-  const c = (passed?.catalogue ?? []).find((x) => isCatalogued(x, m) && !hasWords(x.from.title, m.title))
+  const c = [...(passed?.catalogue ?? []), ...(passed?.quiet ?? [])].find((x) => isCatalogued(x, m) && !hasWords(x.from.title, m.title))
     ?? (passed?.veryName ?? []).find((v) => m.tmdb_id && sameTmdb(v, m) && !hasWords(v.title, m.title) && !hasWords(m.title, v.title))
-  return c ? bothNames(m, c.title) : m
+  return c ? bothNames(m, nameGiven(c)) : m
 })
 const partUnread = (notes) => notes.some((n) => /^(?:library_unavailable|jellyfin_unavailable|title_resolution_failed)/u.test(n))
-function withPassed(near, passed) {
-  const kept = near.filter((c) => c.tmdb_id || !c.service_id || !passed.some((p) => p.kind === c.kind && p.service_id === c.service_id)).slice(0, 10 - passed.length)
+// Ten of the library's own, and what is added to them (`beside`) never takes one of their places.
+// `left` gets those there was no place for.
+const tenOf = (offered, beside = [], left = []) => { let own = 0; return offered.filter((c) => beside.includes(c) || (own += 1) <= 10 || (left.push(c), false)) }
+const withHere = (offered, here, left = []) => { const places = Math.max(3, 10 - offered.length); left.push(...here.slice(places)); return [...offered, ...here.slice(0, places)] }
+function withPassed(near, passed, left) {
+  const kept = tenOf(near.filter((c) => c.tmdb_id || !c.service_id || !passed.some((p) => p.kind === c.kind && p.service_id === c.service_id)), [], left)
   return [...kept, ...passed.filter((p) => !kept.some((c) => sameTmdb(c, p)))]
 }
 
@@ -2571,9 +2699,9 @@ async function crossLibraryNumber(a, request, { library, titled, language, readO
 }
 
 // `titled` is one title search for the whole answer: a slow Jellyfin is waited for once.
-export const mediaRequestStatus = (a, how = {}) => withTitleSearches(() => noticing(() => requestStatus(a, how).catch((e) => {
+export const mediaRequestStatus = (a, how = {}) => waitingOnce(() => withTitleSearches(() => noticing(() => requestStatus(a, how).catch((e) => {
   throw Object.assign(e, { request_unread: outages.getStore().failed.has("request") }) // which question failed, for playing
-})))
+}))))
 async function requestStatus(a, { language = true, readOnce = once(() => readLibrary(a.kind)), titled = once(async () => findLibraryCandidates(a.title, a.kind, await readOnce())), requestedOnly = false } = {}) {
   const again = requestedOnly ? null : await byIdWithEpisode(a, (b) => mediaRequestStatus(b, { language, readOnce }), readOnce)
   if (again?.film) return { found: false, reason: "which_title", library_matches: [again.film], note: filmNotShow(again.film),
@@ -2705,8 +2833,8 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   if (onlyInJellyfin) {
     if (a.tmdb_id && namesOther(a.title, onlyInJellyfin[0].title, onlyInJellyfin[0].kind, onlyInJellyfin[0].year)) notes.push(idIsFor(a.title, onlyInJellyfin[0].title))
     return { found: false, reason: "only_in_jellyfin", ...(nearEpisode ? { episode_asked: nearEpisode } : {}), library_matches: onlyInJellyfin,
-             note: silent ? "It's on the shelf in Jellyfin, but Jellyseerr couldn't be asked whether it was requested. media_play_or_resolve says how to watch it."
-               : "It's on the shelf, and only Jellyfin knows it, so there is no request or download to report. media_play_or_resolve says how to watch it.",
+             note: (silent ? "It's on the shelf in Jellyfin, but Jellyseerr couldn't be asked whether it was requested. media_play_or_resolve says how to watch it."
+               : "It's on the shelf, and only Jellyfin knows it, so there is no request or download to report. media_play_or_resolve says how to watch it.") + (onlyInJellyfin.some((c) => c.also_called) ? ` ${SAY_BOTH}` : ""),
              ...(notes.length ? { notes: [...new Set(notes)] } : {}), diagnosis: { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false } }
   }
   const matchesByTitle = async () => {
@@ -2733,36 +2861,39 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       notes.push(...heard.filter((n) => !notes.includes(n) && !resolution.notes?.includes(n)))
       noticeSilence()
     }
-    if (resolution) resolution.library_matches = withPassed(resolution.library_matches, passed)
-    let unreadPart = false
-    if (resolution?.library_matches.length && !resolution.library_matches.some((c) => c.match === "exact")) {
+    const left = [], asides = []
+    if (resolution) resolution.library_matches = withPassed(resolution.library_matches, passed, left)
+    let unreadPart = false, aside = [], nowhere = []
+    const alone = !resolution?.library_matches.length // then it can still be here under another name
+    if (resolution && !(alone && (requestedOnly || a.tmdb_id)) && !resolution.library_matches.some((c) => c.match === "exact")) {
       const told = [...notes, ...(resolution.notes ?? []), ...((await library()).notes ?? [])], before = told.length
-      const { here, elsewhere } = await catalogueAside(passed, [...resolution.library_matches, ...resolution.lookup_candidates], await library(), told)
+      const { here, elsewhere, missing, known, guessed } = await catalogueAside(passed, alone ? [] : resolution.library_matches, await library(), told)
+      nowhere = missing
+      if (guessed) asides.push(guessed)
       notes.push(...told.slice(before))
+      if (!alone) aside = told.slice(before) // what they asked about was looked for, so this is only about the others
       unreadPart = partUnread(told)
-      resolution.library_matches = [...withOtherNames(resolution.library_matches, passed).slice(0, 10 - Math.min(here.length, 3)), ...here]
-      resolution.lookup_candidates = [...resolution.lookup_candidates, ...elsewhere.slice(0, 10).map((c) => ({ ...c, ...(unreadPart ? { in_library: null, not_in_library: null } : { in_library: false, not_in_library: true }) }))]
+      resolution.library_matches = withHere(withOtherNames(resolution.library_matches, passed), here, left)
+      resolution.lookup_candidates = notKnown(resolution.lookup_candidates, known)
+      if (!alone || here.length) resolution.lookup_candidates = [...resolution.lookup_candidates, ...elsewhere.filter((c) => !resolution.lookup_candidates.some((x) => isCatalogued(c, x))).slice(0, 10).map((c) => ({ ...c, ...(unreadPart ? { in_library: null, not_in_library: null } : { in_library: false, not_in_library: true }) }))]
     }
     if (!heard && passed.unlooked && !resolution?.library_matches.length) { // one that may exist under that name isn't called never requested
       if (requestedOnly) throw passed.unlooked
       silent ??= passed.unlooked
       noticeSilence()
     }
-    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.some((n) => !n.startsWith("requests_unavailable")) || said.some((n) => n.startsWith("jellyfin_unavailable"))
+    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.some((n) => !n.startsWith("requests_unavailable") && !aside.includes(n)) || said.some((n) => n.startsWith("jellyfin_unavailable") && !aside.includes(n))
     // Nobody requested this one title. With no kind, or another title given, that says nothing about any other, so name it.
     const [only] = numbered
     if (!silent && numbered.length === 1 && only.title && (!a.kind || misfit(only))) {
       said.push(`Jellyseerr has this number as the ${only.kind === "series" ? "show" : "film"} "${only.title}", and nobody has requested it.${misfit(only) ? ` The title given with it was "${a.title}".` : ""}`)
     }
-    if (some && !silentLibrary && !said.some((n) => n.startsWith("library_unavailable")) && !resolution.library_matches.some((c) => c.match === "exact")) {
-      const elsewhere = (passed.veryName ?? []).filter((v) => ![...resolution.library_matches, ...passed].some((c) => sameTmdb(c, v)))
-      said.push(...elsewhere.slice(0, 3).map(({ kind, title, year, tmdb_id }) =>
-        `"${title}" is a ${kind === "series" ? "show" : "film"} of its own (${year ? `${year}, ` : ""}tmdb_id ${tmdb_id}), and it isn't on the shelf. If that's the one they mean, media_request gets it.`))
-    }
+    if (!requestedOnly) said.push(...asides, ...moreFit(left))
+    if (!requestedOnly && some && !silentLibrary && !unreadPart && !said.some((n) => n.startsWith("library_unavailable"))) said.push(...ofItsOwn(nowhere))
     return { found: false, reason: silent ? "requests_unavailable" : "no_matching_request", ...(requestedOnly ? { passed, request_unread: outages.getStore().failed.has("request") } : {}), ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
-             ...(resolution ? { library_matches: resolution.library_matches.slice(0, 10), lookup_candidates: resolution.lookup_candidates } : {}),
-             ...(some ? { note: `None of these is surely the one asked for.${resolution.lookup_candidates.some((c) => c.source === "jellyseerr_search") ? ` lookup_candidates has other titles that may be what they meant, which ${unreadPart ? "may be in the part of the library that couldn't be read (see notes)" : "weren't found in the library"}.` : ""} Call again with ${near ? "the same title and" : "only"} the kind and tmdb_id of the one they mean, or use media_search_now with its service_id.` } : {}),
+             ...(resolution ? { library_matches: resolution.library_matches, lookup_candidates: resolution.lookup_candidates } : {}),
+             ...(some ? { note: `None of these is surely the one asked for.${resolution.lookup_candidates.some((c) => c.source === "jellyseerr_search") ? ` lookup_candidates has other titles that may be what they meant, which ${unreadPart ? "may be in the part of the library that couldn't be read (see notes)" : "weren't found in the library"}.` : ""}${resolution.library_matches.some((c) => c.also_called) ? ` ${SAY_BOTH}` : ""} Call again with ${near ? "the same title and" : "only"} the kind and tmdb_id of the one they mean, or use media_search_now with its service_id.` } : {}),
              ...(said.length ? { notes: said } : {}),
              diagnosis: { stuck_stage: silent || (some && !silentLibrary) ? null : "request", stuck_reason: silentLibrary ? "library_unreadable" : silent ? "requests_unavailable" : some ? null : "never_requested",
                           likely_fix: silent ? (some ? "Pick the one they mean from library_matches; request status can be checked when Jellyseerr answers." : "Try again when Jellyseerr answers; it may already be requested.") : some ? "Pick the one they mean from library_matches; if it is none of them, submit it with media_request." : silentLibrary ? "Try again when the library answers (see notes): it may be there already." : "Submit it with media_request.", human_action_required: false } }
@@ -3275,8 +3406,11 @@ async function startsIn(kind, title) {
     return Object.keys(all).sort((x, y) => all[y] - all[x])[0]
   }
   const late = new Promise((done) => { timer = setTimeout(() => done(notKnown(`${[...new Set(waiting)].join(" and ") || slowest()} took too long to answer, so what it starts with wasn't checked.`)), STARTS_IN_MS) })
-  const read = readStartsIn(kind, title, notKnown, from).catch((e) => notKnown(`What it starts with couldn't be read: ${String(e?.message ?? e).slice(0, 200)}`))
-  try { return await Promise.race([read, late]) } finally { clearTimeout(timer) }
+  // An earlier question that Jellyfin was slow over says little about these, unless nothing answers at all. It can be waking up.
+  const before = waits.getStore()
+  const silent = before?.jellyfin ? (before.there ??= jellyfinThere()).then((there) => (there ? late : notKnown("Jellyfin took too long to answer, so what it starts with wasn't checked."))) : late
+  const read = waits.run({ jellyfin: null, there: before?.there }, () => readStartsIn(kind, title, notKnown, from)).catch((e) => notKnown(`What it starts with couldn't be read: ${String(e?.message ?? e).slice(0, 200)}`))
+  try { return await Promise.race([read, late, silent]) } finally { clearTimeout(timer) }
 }
 
 // The files Sonarr or Radarr has for a title, newest import first, each named the way people name it.
@@ -3384,7 +3518,7 @@ function howItStarts(source, original) {
 const requestUnknown = { stuck_stage: null, stuck_reason: "requests_unavailable", likely_fix: "Try again when Jellyseerr answers; it may already be requested.", human_action_required: false }
 const withoutClaim = (note) => note.replace(", and nobody has requested it.", ".")
 // `unread` says that the request id given couldn't be looked up, for the second try without it.
-export const mediaPlayOrResolve = (a, how = {}) => withTitleSearches(() => playOrResolve(a, how))
+export const mediaPlayOrResolve = (a, how = {}) => waitingOnce(() => withTitleSearches(() => playOrResolve(a, how)))
 async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
   const again = await byIdWithEpisode(a, (b) => mediaPlayOrResolve(b, { readOnce }), readOnce, { whichOther: true })
   if (again?.film) return { ...whichTitle([{ ...again.film, match: "other_kind" }], again.film.notes ?? []), note: filmNotShow(again.film) }
@@ -3454,9 +3588,11 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   if (asked.found && a.tmdb_id && !a.request_id && asked.request.tmdb_id !== a.tmdb_id) asked = { found: false } // found by its name, and it is another title
   notes.push(...(asked.notes ?? []))
   // The library's own, then what Jellyseerr knows that has the same words.
-  const whichWith = async (offered, withEpisode = false) => {
-    const { here, elsewhere } = await catalogueAside(asked.passed, offered, await library(), notes)
-    return whichTitle([...withOtherNames(offered, asked.passed).slice(0, 10 - Math.min(here.length, 3)), ...here], notes, withEpisode, elsewhere)
+  const whichWith = async (offered, withEpisode = false, requested = []) => {
+    const { here, elsewhere, missing, guessed, maybe } = await catalogueAside(asked.passed, offered, await library(), notes), left = []
+    const all = withHere(withOtherNames(tenOf(offered, [...(asked.passed ?? []), ...requested], left), asked.passed), [...here, ...(maybe ? [maybe] : [])], left)
+    notes.push(...(guessed ? [guessed] : []), ...moreFit(left), ...(partUnread(notes) ? [] : ofItsOwn(missing)))
+    return whichTitle(all, notes, withEpisode, elsewhere, all.length)
   }
   const sameTitle = (m) => m.kind === asked.request.kind && ((m.tmdb_id && m.tmdb_id === asked.request.tmdb_id) || (m.service_id && m.service_id === (asked.request.sonarr_id ?? asked.request.radarr_id)))
   if (!exact.length && (!asked.found || episodeUnread(a, asked.request)) && !near.some((m) => m.match !== "subject")) {
@@ -3518,8 +3654,11 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   const requestedItself = Boolean(a.title && status) && [bareTitle(status.request?.title), normalizeTitle(status.request?.title)].some((n) => [a.title, ...datedNames(a.title).map((x) => x.title)].some((t) => normalizeTitle(t) === n))
   const awaited = asked.found && asked.request.tmdb_id && !near.some(sameTitle) ? [{ kind: asked.request.kind, title: asked.request.title ?? null, tmdb_id: asked.request.tmdb_id, match: "request" }] : []
   if (!exact.length && near.length && !requestedItself) {
-    const nearby = [...awaited, ...near]
-    return whichWith(nearby)
+    return whichWith([...awaited, ...near], false, awaited)
+  }
+  if (!exact.length && !near.length && !asked.found && a.title && !a.tmdb_id && !a.request_id && !a.jellyfin_id) {
+    const { here, maybe } = await catalogueAside(asked.passed, [], await library(), notes)
+    if (here.length || maybe) return whichWith([], allShorter(a.title).some((x) => x.episode))
   }
 
   const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
@@ -3535,11 +3674,11 @@ const withNotes = (list, notes) => Object.defineProperty(list, "notes", { value:
 const jellyfinSilent = (e) => `jellyfin_unavailable: ${e.message}, so anything only Jellyfin has is missing here.`
 
 // `catalogue` is what Jellyseerr knows and the library doesn't have. A few of those always have a place, and never one of the library's.
-function whichTitle(candidates, notes, withEpisode = false, catalogue = []) {
+function whichTitle(candidates, notes, withEpisode = false, catalogue = [], most = 10) {
   const beside = catalogue.slice(0, Math.max(3, 10 - candidates.length))
   const known = beside.length ? ` Those with source "jellyseerr_search" ${partUnread(notes) ? "may be in the part of the library that couldn't be read (see notes)" : "weren't found in the library"}.` : ""
-  const names = candidates.some((c) => c.also_called) ? " also_called is another name of that same title: say both." : ""
-  return { playable: false, reason: "which_title", candidates: [...candidates.slice(0, 10), ...beside], human_action_required: false, next: "media_play_or_resolve",
+  const names = candidates.some((c) => c.also_called) ? ` ${SAY_BOTH}` : ""
+  return { playable: false, reason: "which_title", candidates: [...candidates.slice(0, most), ...beside], human_action_required: false, next: "media_play_or_resolve",
            note: `${candidates[0].match === "exact" ? "More than one title on the shelf has this name" : "Nothing on the shelf is exactly that, and these come close"}.${known}${names} Call again with the kind and tmdb_id of the one they mean, or its jellyfin_id when it has no tmdb_id${withEpisode ? ", and the same title, so the episode is checked too" : ""}.`,
            ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
 }
@@ -4474,7 +4613,21 @@ export async function mediaMonitor(a, { andShow = false } = {}) {
 }
 
 const WATCH_STATES = ["all", "played", "in_progress"]
-const jellyfin = (path, opts = {}) => req(JELLYFIN.url, path, { key: JELLYFIN.apiKey, header: "X-Emby-Token", ...opts })
+// Whether Jellyfin answers anything at all, asked while a slow question is still waiting. Disks that were asleep can take this long.
+const ASK_IF_THERE_AFTER_MS = 3000, STILL_THERE_MS = 6000
+const jellyfinThere = () => new Promise((done) => {
+  const timer = setTimeout(() => done(false), STILL_THERE_MS)
+  req(JELLYFIN.url, "/System/Info/Public", { timeoutMs: STILL_THERE_MS }).then(() => true, (e) => !/: timeout$/u.test(e.message)).then((there) => { clearTimeout(timer); done(there) })
+})
+const jellyfin = async (path, { wholeList = false, ...opts } = {}) => {
+  const waited = onlyAsks(opts) && !wholeList ? waits.getStore() : null
+  if (waited?.jellyfin) throw waited.jellyfin
+  const slow = waited && setTimeout(() => { waited.there ??= jellyfinThere() }, ASK_IF_THERE_AFTER_MS)
+  try { return await req(JELLYFIN.url, path, { key: JELLYFIN.apiKey, header: "X-Emby-Token", ...opts }) } catch (e) {
+    if (waited && /: timeout$/u.test(e.message)) waited.jellyfin ??= e
+    throw e
+  } finally { if (slow) clearTimeout(slow) }
+}
 
 // One Jellyfin user's watched and half-watched items, newest first.
 export async function mediaWatchHistory(a) {
@@ -5578,7 +5731,7 @@ function pastOf(raw, ids, grabs, shelf, refused) {
     fetched: Math.max(0, ...ids.filter((id) => !lacks.includes(id)).map(times)), brought: brought.size, lacks,
     // The blocklist gives a copy's name and no hash, so a refusal counts for every torrent of that name.
     turnedDown: refused(hash) || grabs.some((h) => h.downloadId && (same(h) || sameName(h)) && refused(h.downloadId)),
-    names: new Set([raw.title, ...mine.map((h) => h.sourceTitle)].filter(Boolean).map(normalizeTitle)),
+    names: new Set([raw.title, ...mine.map((h) => h.sourceTitle)].filter(Boolean).map(normalizeTitle)), torrents,
   }
 }
 
@@ -5648,6 +5801,37 @@ async function importByTitle(seriesId, seriesTitle, downloadId, wantedEps, episo
            files: unique.map(({ row: r, ids }) => ({ file: r.name ?? r.path, episode_ids: ids })), ...(unmatched.length ? { unmatched_files: unmatched } : {}) }
 }
 
+/** A Sonarr command once it has ended, or null when it hasn't within `forMs`. */
+async function endedCommand(id, forMs) {
+  const until = Date.now() + forMs
+  for (;;) {
+    const c = await sonarr(`/command/${id}`).catch(() => null)
+    if (["completed", "failed", "aborted", "cancelled", "orphaned"].includes(c?.status)) return c
+    if (Date.now() + GRAB_LOOK.everyMs > until) return null
+    await new Promise((done) => setTimeout(done, GRAB_LOOK.everyMs))
+  }
+}
+
+/** Takes off the blocklist what reached the shelf again after it was marked, such as a file Sonarr was still importing when the asker was answered. Returns the titles. */
+async function liftArrived(seriesId, episodes) {
+  const entries = await itemBlocklist("series", seriesId)
+  const onShelf = new Set(episodes.filter((e) => e.hasFile).map((e) => e.id))
+  const possible = entries.filter((x) => Date.parse(x.date) && x.episodeIds?.length && x.episodeIds.every((id) => onShelf.has(id)))
+  if (!possible.length) return []
+  const [grabs, imports] = await Promise.all([seriesHistory(seriesId, "grabbed"), seriesHistory(seriesId, "downloadFolderImported")])
+  const newest = new Map()
+  for (const h of imports) if (!(eventTime(newest.get(h.episodeId) ?? {}) >= eventTime(h))) newest.set(h.episodeId, h)
+  const arrived = possible.filter((x) => {
+    const torrents = new Set(grabs.filter((h) => h.downloadId && normalizeTitle(h.sourceTitle) === normalizeTitle(x.sourceTitle)).map((h) => upper(h.downloadId)))
+    return x.episodeIds.every((id) => torrents.has(upper(newest.get(id)?.downloadId)) && eventTime(newest.get(id)) > Date.parse(x.date))
+  })
+  if (arrived.length) await sonarr("/blocklist/bulk", { method: "DELETE", body: { ids: arrived.map((x) => x.id) } })
+  return [...new Set(arrived.map((x) => x.sourceTitle ?? null))]
+}
+
+// How long a fill waits for Sonarr to put files back on the shelf.
+const PUT_BACK_MS = 60_000
+
 const pct = (row) => ((row.size ?? 0) > 0 ? Math.round((((row.size ?? 0) - (row.sizeleft ?? 0)) / row.size) * 1000) / 10 : null)
 const fillRunning = new Set()
 // When each season or episode of a series was last searched, so repeat calls reach the ones a deadline cut off.
@@ -5669,12 +5853,14 @@ export async function mediaFillMissing(a, opts = {}) {
     const held = []
     const repeated = []
     const queuedRepeats = new Set()
+    const notBack = []
+    const asked = {}
     let out
     let passes = 0
     while (passes < FILL_MAX_PASSES) {
       const leftMs = budgetMs - (Date.now() - startedAt)
       if (passes > 0 && leftMs < FILL_MIN_PASS_MS) break
-      out = await fillPass(a, seriesId, found.item.title, { ...opts, deadlineMs: leftMs, held, repeated, queuedRepeats })
+      out = await fillPass(a, seriesId, found.item.title, { ...opts, deadlineMs: leftMs, held, repeated, queuedRepeats, notBack, asked })
       passes += 1
       actions.push(...out.actions)
       held.push(...(out.held ?? []))
@@ -5689,7 +5875,7 @@ export async function mediaFillMissing(a, opts = {}) {
   }
 }
 
-async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadlineMs, held = [], repeated = [], queuedRepeats = new Set() }) {
+async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadlineMs, held = [], repeated = [], queuedRepeats = new Set(), notBack = [], asked = {} }) {
   const startedAt = Date.now()
   const remainingMs = () => deadlineMs - (Date.now() - startedAt)
   const timeLeft = () => remainingMs() > 0
@@ -5716,16 +5902,17 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
                  on_shelf: { count: have.length, of: scope.filter(aired).length },
                  ...(missing.length > wanted.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}),
                  ...(extras ? { extras_missing: extras } : {}) }
+  const arrived = (await liftArrived(seriesId, episodes).catch(() => [])).map((title) => ({ action: "removed_from_blocklist", title, note: "This copy is on the shelf again, so its mark is gone." }))
   if (!wanted.length) {
     saveChoices(seriesId, [], scope, nowMs)
-    return { ...base, goal_met: true, in_flight: [], not_found: [], actions: [],
+    return { ...base, goal_met: true, in_flight: [], not_found: [], actions: arrived,
              summary: extras ? `No regular episode that is monitored is missing: ${have.length} of ${base.on_shelf.of} aired are on the shelf. ${extras === 1 ? "One extra is" : `${extras} extras are`} missing.`
                : `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
              next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them."
                : extras ? "Goal met: only extras are left, and they stay monitored. If somebody wants them, season_number 0 looks for them." : "Goal met: nothing is left to get." }
   }
 
-  const actions = []
+  const actions = [...arrived]
   const byId = new Map(wanted.map((e) => [e.id, e]))
   const queue = await itemQueue("series", seriesId)
   const [history, failedRows] = await Promise.all([
@@ -5900,7 +6087,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       if (previousFailure) {
         rejected.set(r.guid, { title: r.title ?? null, seeders: r.seeders ?? null, reason: "same_torrent_failed_before", last_failure: failureView(previousFailure) })
         if (!again) torrentOf.set(r.guid, upper(previousFailure.downloadId))
-        if (!again) failedMatches.set(r.guid, { raw: r, ids: m.episode_ids, basis: m.basis, failedBefore: previousFailure })
+        if (!again) failedMatches.set(r.guid, { raw: r, ids: m.episode_ids, basis: m.basis, failedBefore: previousFailure, past })
         continue
       }
       cacheRelease(`series:${r.guid}`, { ...releaseRow("series", r), service_id: seriesId, season_number: null, quality_raw: r.quality ?? null, languages_raw: r.languages ?? null })
@@ -5939,22 +6126,66 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // release joins the candidates and its blocklist entry is lifted only once it is actually being
   // grabbed (an unseeded one then waits for peers and is kept); without, it is reported.
   const covers = (id) => [...candidates.values()].some((c) => c.ids.includes(id))
-  const blockedOnly = [...blockedMatches.values()].filter((b) => b.ids.some((id) => !covers(id)))
   // A yes to one copy is no yes to another that was turned down: that one is taken back only when it is named by its ids.
   const named = new Set(Array.isArray(a.retry_ids) ? a.retry_ids.map(Number) : [])
   const retryFailed = ownerRetry && !named.size
-  const mayTakeBack = (b, ids) => (named.size ? ids.some((id) => named.has(id)) : !b.past.turnedDown)
+  const isNamed = (ids) => (ids ?? []).some((id) => named.has(id))
+  const mayTakeBack = (b, ids) => (named.size ? isNamed(ids) : !b.past.turnedDown)
   const blockedLeft = new Map()
-  if (blockedOnly.length) {
-    const entries = blocklistNow ?? (await attempt("read blocklist", () => itemBlocklist("series", seriesId))) ?? []
-    for (const b of blockedOnly) {
-      const ids = entries.filter((x) => b.names.has(normalizeTitle(x.sourceTitle))).map((x) => x.id)
+  let unlisted = []
+  const uncovered = (b) => b.ids.some((id) => !covers(id))
+  const blocked = [...blockedMatches.values()]
+  if (named.size || blocked.some(uncovered)) {
+    const read = blocklistNow ?? (await attempt("read blocklist", () => itemBlocklist("series", seriesId)))
+    const entries = read ?? []
+    // Read once in a call, because taking a copy back changes the ids.
+    if (read) asked.absent ??= [...named].filter((id) => !read.some((x) => x.id === id))
+    const idsOf = (b) => entries.filter((x) => b.names.has(normalizeTitle(x.sourceTitle))).map((x) => x.id)
+    unlisted = entries.filter((x) => named.has(x.id) && !blocked.some((b) => b.names.has(normalizeTitle(x.sourceTitle))))
+    // The copy somebody named is the one they get, also when another would do.
+    for (const { b, ids } of blocked.map((b) => ({ b, ids: idsOf(b), only: uncovered(b) })).filter((x) => x.only || (ownerRetry && isNamed(x.ids)))) {
       blockedLeft.set(b.raw.guid, { b, blocklist_ids: ids })
       if (ownerRetry && ids.length && b.known && mayTakeBack(b, ids)) {
         cacheRelease(`series:${b.raw.guid}`, { ...releaseRow("series", b.raw), ...(b.over ? { over_size_limit: true } : {}), service_id: seriesId, season_number: null, quality_raw: b.raw.quality ?? null, languages_raw: b.raw.languages ?? null })
         candidates.set(b.raw.guid, { ...b, blocklistIds: ids })
       }
     }
+  }
+  // A copy asked for again leaves the blocklist only once it is on the shelf or on its way. Sonarr can refuse to fetch what is
+  // still listed there, so the entry may have to go first; when that doesn't help, `markAgain` puts it back.
+  const torrentsOf = (c) => new Set([torrentOf.get(c.raw.guid), ...(c.past?.torrents ?? [])].filter(Boolean))
+  const lifted = new Set()
+  const lift = async (c) => {
+    const ids = (c.blocklistIds ?? []).filter((id) => !lifted.has(id))
+    if (ids.length && !(await attempt("remove from blocklist", async () => { await sonarr("/blocklist/bulk", { method: "DELETE", body: { ids } }); return true }))) return false
+    ids.forEach((id) => lifted.add(id))
+    return ids.length > 0
+  }
+  const isLifted = (c) => Boolean(c.blocklistIds?.length) && c.blocklistIds.every((id) => lifted.has(id))
+  const isMarked = (c) => Boolean(c.blocklistIds?.length) && !isLifted(c)
+  const noteLift = (c) => actions.some((x) => x.action === "removed_from_blocklist" && x.title === (c.raw.title ?? null)) || actions.push({ action: "removed_from_blocklist", title: c.raw.title ?? null, owner_words: ownerRetry })
+  const liftFor = async (c) => { if (await lift(c)) noteLift(c) }
+  // Sonarr marks a copy through a grab in its history, one for each torrent of that name.
+  const marksOf = (c) => {
+    const own = history.filter((h) => h.downloadId && (torrentsOf(c).has(upper(h.downloadId)) || c.names?.has(normalizeTitle(h.sourceTitle))))
+    const died = own.filter((h) => failed.some((f) => upper(f.downloadId) === upper(h.downloadId)))
+    const newest = new Map()
+    for (const h of died.length ? died : own) if (!(eventTime(newest.get(upper(h.downloadId)) ?? {}) >= eventTime(h))) newest.set(upper(h.downloadId), h)
+    return [...newest.values()].map((h) => h.id)
+  }
+  let research = null
+  /** Puts back an entry that was lifted for nothing. */
+  const markAgain = async (c) => {
+    const mark = async () => { for (const id of marksOf(c)) await attempt("put back on blocklist", () => sonarr(`/history/failed/${id}`, { method: "POST" })) }
+    const setting = await withoutAutoRedownload(sonarr, mark).catch(async () => { await mark(); return null })
+    if (!setting) research ??= "Sonarr's setting to look for another copy after a failed download couldn't be changed first, so it may fetch another one by itself."
+    else if (setting.paused && !setting.restored) research = "Sonarr no longer looks for another copy by itself after a failed download, for any show: that setting was turned off for a moment and couldn't be turned on again. It is \"Redownload Failed\" in Sonarr's download client settings."
+    const entries = await attempt("read blocklist", () => itemBlocklist("series", seriesId))
+    c.markUnread = !entries
+    if (!entries) return
+    const idsFor = (names) => entries.filter((x) => names?.has(normalizeTitle(x.sourceTitle))).map((x) => x.id)
+    for (const x of candidates.values()) if (x.blocklistIds) x.blocklistIds = idsFor(x.names)
+    for (const x of blockedLeft.values()) x.blocklist_ids = idsFor(x.b.names)
   }
   // A torrent that failed before is fetched again only on the owner's words, and only for episodes nothing else covers.
   // One still in the client needs no new grab: from now on it counts as a download in progress.
@@ -5974,10 +6205,15 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     Object.assign(f.entry, { state: "retrying", episodes: [...new Set([...f.entry.episodes, ...episodes])], note: "This torrent failed before and is being tried again because the asker said to." })
     actions.push({ action: "retrying_failed_torrent", title: f.entry.title, download_id: f.entry.download_id, episodes, ...(f.failure ? { failed_before: failureView(f.failure) } : {}) })
   }
+  // Copies taken only on the owner's words.
+  const fresh = (c) => !c.failedBefore && !c.blocklistIds
   if (retryFailed) {
+    const freshly = (id) => [...candidates.values()].some((c) => fresh(c) && c.ids.includes(id))
     for (const [key, f] of failedAgain) {
       if (refused(key)) continue
-      const ids = f.ids.filter((id) => !covered.has(id) && answered.has(id) && !covers(id))
+      // One that is also on the blocklist waits for its turn below, where its file may only need putting back.
+      const listed = new Set([...candidates.values()].filter((c) => c.blocklistIds && torrentsOf(c).has(key)).flatMap((c) => c.ids))
+      const ids = f.ids.filter((id) => !covered.has(id) && answered.has(id) && !freshly(id) && !listed.has(id))
       if (ids.length) resume(key, f, ids)
     }
   }
@@ -5989,19 +6225,10 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       if (ids.length) candidates.set(guid, { ...f, ids })
     }
   }
-  const lifted = new Set()
-  const liftFor = async (c) => {
-    const ids = c.blocklistIds.filter((id) => !lifted.has(id))
-    if (ids.length && !(await attempt("remove from blocklist", async () => { await sonarr("/blocklist/bulk", { method: "DELETE", body: { ids } }); return true }))) return false
-    ids.forEach((id) => lifted.add(id))
-    if (ids.length) actions.push({ action: "removed_from_blocklist", title: c.raw.title ?? null, owner_words: ownerRetry })
-    return true
-  }
-
-  // Copies taken only on the owner's words last; then seeded releases first, then the ones that cover the most, then the best seeded.
-  const fresh = (c) => !c.failedBefore && !c.blocklistIds
+  const heldBy = (c) => [...failedAgain].find(([k]) => torrentsOf(c).has(k))
+  // A copy that was named first. Others taken only on the owner's words last, those still in the client before others; then seeded releases first, then the ones that cover the most, then the best seeded.
   const ranked = [...candidates.values()].sort((x, y) =>
-    Number(fresh(y)) - Number(fresh(x)) || Number((y.raw.seeders ?? 0) > 0) - Number((x.raw.seeders ?? 0) > 0) || y.ids.length - x.ids.length || (y.raw.seeders ?? 0) - (x.raw.seeders ?? 0))
+    Number(isNamed(y.blocklistIds)) - Number(isNamed(x.blocklistIds)) || Number(fresh(y)) - Number(fresh(x)) || (fresh(x) ? 0 : Number(Boolean(heldBy(y))) - Number(Boolean(heldBy(x)))) || Number((y.raw.seeders ?? 0) > 0) - Number((x.raw.seeders ?? 0) > 0) || y.ids.length - x.ids.length || (y.raw.seeders ?? 0) - (x.raw.seeders ?? 0))
   const remaining = new Set(need.map((e) => e.id).filter((id) => !resumed.has(id)))
   const stalledIds = new Set(stalled.flatMap((s) => s.ids))
   // Until a stall is confirmed on a later call, its episodes are not fetched a second time.
@@ -6021,6 +6248,121 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       await new Promise((done) => setTimeout(done, GRAB_LOOK.everyMs))
     }
   }
+  // The files a copy brought before, put on the shelf again from where the download client keeps them. Only an import after the
+  // torrent's last grab counts: Sonarr doesn't say whether one fetched since is finished. Asked by path, since Sonarr forgets a
+  // failed download when it restarts, and copied, so the client keeps seeding its own.
+  const putBack = async (c, ids) => {
+    const files = new Map()
+    const whys = new Map(ids.map((id) => [id, "Sonarr has no record of a finished file for it"]))
+    // One reason when it is the same for all, else one for each.
+    const why = (left) => {
+      const by = new Map()
+      for (const id of left) by.set(whys.get(id), [...(by.get(whys.get(id)) ?? []), sxe(byId.get(id))])
+      return [...by].map(([w, codes]) => (by.size > 1 ? `for ${codes.join(", ")} ${w}` : w)).join(", and ")
+    }
+    for (const id of ids) {
+      const h = (shelf ?? []).filter((x) => x.eventType === "downloadFolderImported" && x.episodeId === id && torrentsOf(c).has(upper(x.downloadId)) && x.data?.droppedPath)
+        .sort((x, y) => eventTime(y) - eventTime(x))[0]
+      if (!h || history.some((g) => upper(g.downloadId) === upper(h.downloadId) && eventTime(g) > eventTime(h))) continue
+      const path = h.data.droppedPath
+      files.set(path, { downloadId: h.downloadId, ids: [...(files.get(path)?.ids ?? []), id] })
+    }
+    if (!files.size) return { ids: [], why }
+    const rows = []
+    let late = false
+    for (const [path, f] of files) {
+      if (!mayAct()) { late = true; break }
+      const list = await sonarr("/manualimport", { query: { folder: path, filterExistingFiles: false } }).catch(() => [])
+      const r = (Array.isArray(list) ? list : []).find((x) => x.path === path && x.quality)
+      if (r) rows.push({ r, ...f })
+      else for (const id of f.ids) whys.set(id, "the file it brought before is no longer there")
+    }
+    if (!rows.length) return { ids: [], late, why }
+    const own = rows.flatMap((x) => x.ids)
+    const busy = (await sonarr("/command").catch(() => [])) ?? []
+    let running = Array.isArray(busy) && busy.some((x) => x.name === "ManualImport" && ["queued", "started"].includes(x.status) && (x.body?.files ?? []).some((f) => files.has(f.path)))
+    let ended
+    if (!running) {
+      const command = await attempt(`put back ${c.raw.title}`, () => sonarr("/command", { method: "POST", body: { name: "ManualImport", importMode: "copy", files: rows.map(({ r, downloadId, ids: episodeIds }) => ({
+        path: r.path, seriesId, episodeIds, quality: r.quality, languages: r.languages, releaseGroup: r.releaseGroup ?? "", indexerFlags: r.indexerFlags ?? 0, releaseType: r.releaseType ?? "unknown", downloadId })) } }))
+      if (!command?.id) { own.forEach((id) => whys.set(id, "Sonarr didn't take the file it brought before")); return { ids: [], late, why } }
+      ended = await endedCommand(command.id, Math.min(PUT_BACK_MS, remainingMs() + FILL_ACTION_GRACE_MS))
+      running = !ended
+    }
+    // The shelf decides, not the command: after a restart Sonarr imports the file and still calls the command failed.
+    const now = await attempt("read episodes", () => seriesEpisodes(seriesId)) ?? []
+    const back = own.filter((id) => now.some((e) => e.id === id && e.hasFile))
+    if (!running) for (const id of own) if (!back.includes(id)) whys.set(id, `Sonarr couldn't import the file it brought before${ended.message ? ` (${ended.message})` : ""}`)
+    return { ids: running ? own : back, late, why, running: running && back.length < own.length, downloadId: rows[0].downloadId }
+  }
+  // A client can accept a torrent it already has, while Sonarr goes on ignoring it as one that failed. False only when Sonarr
+  // looked at its clients again and still doesn't show it.
+  const followed = async (key) => {
+    const until = Date.now() + GRAB_LOOK.forMs
+    let looked = false
+    for (;;) {
+      const c = await sonarr("/command", { method: "POST", body: { name: "RefreshMonitoredDownloads" } }).catch(() => null)
+      const done = c?.id ? await endedCommand(c.id, Math.max(0, until - Date.now())) : null
+      const rows = await itemQueue("series", seriesId).catch(() => null)
+      if (!rows || rows.some((r) => upper(r.downloadId) === key)) return true
+      looked ||= done?.status === "completed"
+      if (!mayAct() || Date.now() + GRAB_LOOK.everyMs > until) break
+      await new Promise((r) => setTimeout(r, GRAB_LOOK.everyMs))
+    }
+    const known = new Set((shelf ?? []).map((h) => h.id))
+    return !looked || (await seriesHistory(seriesId, "downloadFolderImported").catch(() => [])).some((h) => upper(h.downloadId) === key && !known.has(h.id))
+  }
+  // What Sonarr's refusal says about the torrent. qBittorrent turns away one it already has without saying so, and Sonarr then
+  // reports a failed connection or a torrent that couldn't be added. Sonarr's own test of that client tells the first from an outage.
+  const unanswered = (e) => /_(?:no_reply|reply_cut_short)$/u.test(e.code ?? "")
+  const readRefusal = async (e, c) => {
+    if (unanswered(e)) return { kind: "unknown", said: e.message }
+    const said = (/"message":\s*"((?:[^"\\]|\\.)*)/u.exec(e.message)?.[1] ?? e.message).replace(/\\[\s\S]*$/u, "").replace(/[\s.]+$/u, "")
+    if (/already (?:in session|exist|added)|duplicate torrent/iu.test(e.message)) return { kind: "in_client", said }
+    if (e.code === "sonarr_http_409") return { kind: "indexer", said }
+    const unreached = /(?:failed|unable) to connect|authenticat|log ?in/iu.test(said)
+    if (!unreached && !/failed to add torrent/iu.test(said)) return { kind: "other", said }
+    const works = !unreached || (/to qBittorrent/iu.test(said) && await clientWorks("QBittorrent"))
+    if (works === false) return { kind: "client_down", said }
+    return { kind: works && [...torrentsOf(c)].some((k) => grabbedFor.has(k)) ? "maybe_in_client" : "not_taken", said }
+  }
+  // Sonarr answers 400 when any of its clients fails, with a result for each. Null when it doesn't tell.
+  const clientWorks = async (implementation) => {
+    const [clients, tests] = await Promise.all([sonarr("/downloadclient").catch(() => null),
+      sonarr("/downloadclient/testall", { method: "POST" }).catch((e) => { try { return JSON.parse(e.body) } catch { return null } })])
+    if (!Array.isArray(clients) || !Array.isArray(tests)) return null
+    const own = clients.filter((x) => x.enable && x.implementation === implementation).map((x) => tests.find((t) => t.id === x.id))
+    return own.length && own.every(Boolean) ? own.every((t) => t.isValid) : null
+  }
+  const ONCE_GONE = "It can be fetched again only once that torrent is gone from there, and this tool doesn't remove it. If none of your other tools reaches the download client, say so plainly and offer another copy. Never remove it unless the asker says to, and never send anybody to remove it by hand."
+  const whyRefused = ({ kind, said }, why) => ({
+    in_client: `Its torrent is still in the download client, which doesn't take the same one twice, and ${why}. ${ONCE_GONE}`,
+    maybe_in_client: `The download client didn't take it (Sonarr says: ${said}), most likely because it still has this torrent, and ${why}. If so: ${ONCE_GONE}`,
+    client_down: `Sonarr couldn't hand it to the download client: ${said}. That is about the client, not about this copy.`,
+    not_taken: `The download client didn't take it (Sonarr says: ${said}), and ${why}. Sonarr doesn't say whether the client is failing or already has this torrent.`,
+    indexer: `Sonarr couldn't get it from the indexer: ${said}, and ${why}. The link there may be dead, or the download client may still have its torrent; Sonarr doesn't say which.`,
+    unknown: `Sonarr didn't answer (${said}), and no download of it has been seen, so whether it is being fetched isn't known. Look again in a few minutes before anything else is fetched for this.`,
+    other: `Sonarr couldn't fetch it again: ${said}.`,
+  })[kind]
+  // Each copy is reported once, under whichever of its listings was tried last.
+  const triedFor = new Map()
+  const sameCopy = (x, c) => x.guid === c.raw.guid || normalizeTitle(x.title) === normalizeTitle(c.raw.title)
+  const forget = (c) => { for (let i = notBack.length - 1; i >= 0; i--) if (sameCopy(notBack[i], c)) notBack.splice(i, 1) }
+  const couldNot = (c, ids, why, more = {}) => {
+    forget(c)
+    rejected.delete(c.raw.guid)
+    const x = { guid: c.raw.guid, title: c.raw.title ?? null, episodes: ids.map((id) => sxe(byId.get(id))), why, ...more }
+    notBack.push(x)
+    triedFor.set(x, c)
+  }
+  const backOnShelf = new Set()
+  const settled = (c) => {
+    forget(c)
+    blockedLeft.delete(c.raw.guid)
+    for (const [g, x] of blockedLeft) if (normalizeTitle(x.b.raw.title) === normalizeTitle(c.raw.title)) blockedLeft.delete(g)
+  }
+  // Copies Sonarr may be fetching though its answer got lost.
+  const unsure = []
   let attempts = 0
   let grabs = 0
   for (const [rank, c] of ranked.entries()) {
@@ -6032,18 +6374,69 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const body = { guid: c.raw.guid, indexerId: c.raw.indexerId, seriesId, episodeIds: ids, shouldOverride: true, quality: c.raw.quality, languages: Array.isArray(c.raw.languages) ? c.raw.languages : [] }
     const post = async () => (await sonarr("/release", { method: "POST", body })) ?? {}
     let res
-    if (c.blocklistIds) {
-      // Grab first; lift the entry after it succeeds, or before one retry if Sonarr refused it as blocklisted.
-      try { res = await post() } catch { res = undefined }
-      const liftedOk = await liftFor(c)
-      if (!res && liftedOk) res = await attempt(`grab ${c.raw.title}`, post)
-      if (!res) continue
-      blockedLeft.delete(c.raw.guid)
-      for (const [g, x] of blockedLeft) if (normalizeTitle(x.b.raw.title) === normalizeTitle(c.raw.title)) blockedLeft.delete(g)
+    if (fresh(c)) {
+      res = await post().catch(async (e) => {
+        if (unanswered(e)) {
+          if ((await grabId(c.raw.guid)).id) return {}
+          unsure.push({ title: c.raw.title ?? null, episodes: ids.map((id) => sxe(byId.get(id))) })
+          ids.forEach((id) => remaining.delete(id))
+        }
+        errors.push({ step: `grab ${c.raw.title}`, error: e.code ?? "failed", message: e.message })
+        return undefined
+      })
     } else {
-      res = await attempt(`grab ${c.raw.title}`, post)
+      if (notBack.some((x) => x.guid === c.raw.guid)) continue
+      const back = await putBack(c, ids)
+      if (back.ids.length) {
+        const episodes = back.ids.map((id) => sxe(byId.get(id)))
+        if (back.running) inFlight.push({ title: c.raw.title ?? null, download_id: back.downloadId, episodes, state: "importing", note: "Its file is being put back on the shelf. It stays on the blocklist until then; the next media_fill_missing for this show takes it off once the file is there." })
+        else {
+          back.ids.forEach((id) => backOnShelf.add(id))
+          actions.push({ action: "put_back_on_shelf", title: c.raw.title ?? null, download_id: back.downloadId, episodes })
+          retried(upper(back.downloadId))
+        }
+        back.ids.forEach((id) => remaining.delete(id))
+        ids = ids.filter((id) => !back.ids.includes(id))
+        rejected.delete(c.raw.guid)
+        if (!ids.length) {
+          if (!back.running) { await liftFor(c); settled(c) }
+          continue
+        }
+        body.episodeIds = ids
+      }
+      if (back.late) { ids.forEach((id) => deferred.add(id)); cutShort = true; continue }
+      const [heldKey, inQueue] = heldBy(c) ?? []
+      if (inQueue) {
+        resume(heldKey, inQueue, ids)
+        await liftFor(c)
+        settled(c)
+        rejected.delete(c.raw.guid)
+        ids.forEach((id) => remaining.delete(id))
+        continue
+      }
+      let refusal
+      const fetchAgain = async () => {
+        try { return await post() } catch (e) {
+          refusal = await readRefusal(e, c)
+          refusal.error = e
+          // It may have gone through though the answer got lost.
+          return refusal.kind === "unknown" && (await grabId(c.raw.guid)).id ? {} : undefined
+        }
+      }
+      res = await fetchAgain()
+      // Sonarr can refuse what is still on its blocklist, so the entry goes first, unless the refusal was about something else.
+      if (!res && ["indexer", "other"].includes(refusal.kind) && await lift(c)) res = await fetchAgain()
+      if (!res) {
+        // A download that did start would end if its torrent were marked now.
+        if (isLifted(c) && refusal.kind !== "unknown") await markAgain(c)
+        if (["client_down", "not_taken", "unknown", "other"].includes(refusal.kind)) errors.push({ step: `grab ${c.raw.title}`, error: refusal.error.code ?? "failed", message: refusal.error.message })
+        couldNot(c, ids, whyRefused(refusal, back.why(ids)), /in_client$/u.test(refusal.kind) ? { in_client: true } : refusal.kind === "unknown" ? { outcome_unknown: true } : {})
+        // It may be on its way, so nothing else is fetched for these now.
+        if (refusal.kind === "unknown") ids.forEach((id) => remaining.delete(id))
+      }
     }
     if (!res) continue
+    if (!fresh(c)) forget(c)
     attempts += 1
     const { id: downloadId, grab } = await grabId(c.raw.guid)
     const key = String(downloadId ?? "").toUpperCase()
@@ -6053,6 +6446,19 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const retryIds = !(previousFailure || again) || !fresh(c) ? ids
       : ownerRetry && !refused(downloadId) ? ids.filter((id) => !ranked.slice(rank + 1).some((o) => fresh(o) && o.ids.includes(id))) : []
     const queued = queuedFor(downloadId) ?? (previousFailure || retryIds.length ? undefined : again)
+    if (key && grabbedFor.has(key) && (previousFailure || !fresh(c)) && retryIds.length && !again && !queued && !(await followed(key))) {
+      // The mark for a fill's own grab keeps this one from ending a refusal, and from counting as on its way.
+      saveRepeat(seriesId, key, grab, nowMs)
+      // Marking it now would end this download too, so an entry that had to go first stays off.
+      couldNot(c, retryIds, "The download client has its torrent, but Sonarr goes on ignoring that download, because it failed before, until Sonarr restarts. After a restart it reaches the shelf by itself once it is complete. Asking for it again before that changes nothing.", { waits_for_sonarr_restart: true })
+      retryIds.forEach((id) => remaining.delete(id))
+      continue
+    }
+    if (c.blocklistIds) {
+      if (isLifted(c)) noteLift(c)
+      else await liftFor(c)
+      settled(c)
+    }
     if (queued) {
       queuedRepeats.add(c.raw.guid)
       if (queued === again) saveRepeat(seriesId, key, grab, nowMs)
@@ -6081,6 +6487,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     else if (downloadId) saveRepeat(seriesId, downloadId, null, nowMs)
     grabs += 1
     rejected.delete(c.raw.guid)
+    for (const x of notBack) if (!sameCopy(x, c) && ids.some((id) => x.episodes.includes(sxe(byId.get(id))))) x.fetched_instead = c.raw.title ?? null
     ids.forEach((id) => remaining.delete(id))
     actions.push({ action: "grabbed", ...(previousFailure ? { failed_before: failureView(previousFailure) } : {}), title: c.raw.title ?? null, indexer: c.raw.indexer ?? null, seeders: c.raw.seeders ?? null, matched_by: c.basis,
                    episodes: ids.map((id) => sxe(byId.get(id))), download_id: downloadId, ...(seeded ? {} : { may_never_finish: true }),
@@ -6095,6 +6502,23 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       s.replaced = true
       actions.push({ action: "blocklisted_stalled", title: s.title, percent: s.percent, stall: s.stall })
     }
+  }
+  for (const [x, c] of triedFor) {
+    if (!notBack.includes(x) || !c.blocklistIds) continue
+    if (c.markUnread) { x.why += " Whether it is on the blocklist again couldn't be read."; continue }
+    const marked = isMarked(c)
+    if (!marked) noteLift(c)
+    Object.assign(x, { still_on_blocklist: marked, ...(c.past?.turnedDown ? { turned_down: marked } : {}) })
+  }
+  // Whoever named a copy hears that it is gone, also when another was fetched.
+  for (const x of unlisted) {
+    if (!grabs || notBack.some((y) => y.blocklist_id === x.id)) continue
+    const own = (x.episodeIds ?? []).filter((id) => byId.has(id)).map((id) => sxe(byId.get(id)))
+    const instead = actions.filter((y) => y.action === "grabbed" && (!own.length || own.some((code) => y.episodes.includes(code))))
+    const other = instead.filter((y) => normalizeTitle(y.title) !== normalizeTitle(x.sourceTitle))
+    notBack.push({ blocklist_id: x.id, title: x.sourceTitle ?? null, episodes: own.length ? own : [...new Set(instead.flatMap((y) => y.episodes))],
+      why: instead.length > other.length ? "That torrent wasn't among the copies this look could fetch. One with the same name, which seems to be another torrent, was fetched." : "It wasn't among the copies this look could fetch.",
+      still_on_blocklist: true, ...(other.length ? { fetched_instead: other.map((y) => y.title).join("; ") } : {}) })
   }
   // For an episode that was just fetched, a blocklisted copy is no longer the only one.
   for (const [guid, { b }] of blockedLeft) {
@@ -6161,15 +6585,22 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     .filter((x) => x.episodes.length).sort((x, y) => x.size_gb - y.size_gb)
   const cannotHold = without.map(({ title, brought, ids }) => ({ title, episodes_it_brought: brought, episodes: notFound.filter((e) => ids.includes(e.episode_id)).map((e) => e.code) })).filter((x) => x.episodes.length)
   const tooBigCodes = [...new Set(tooBig.flatMap((x) => x.episodes))]
-  const nowhere = notFound.filter((e) => !blockedCodes.has(e.code) && !tooBigCodes.includes(e.code))
+  const tried = new Set(notBack.filter((x) => !x.blocklist_id).flatMap((x) => x.episodes))
+  const nowhere = notFound.filter((e) => !blockedCodes.has(e.code) && !tried.has(e.code) && !tooBigCodes.includes(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0
   const moving = inFlight.filter((x) => x.state !== "stalled" && x.state !== "failed_before").length
   const unseeded = actions.filter((x) => x.action === "grabbed" && x.may_never_finish)
   const knownFailures = [...rejected.values()].filter((r) => r.reason === "same_torrent_failed_before")
   const retriedFailures = actions.filter((x) => x.failed_before)
   const sameFailure = (title, f) => `${title ?? "A release"} is the same torrent that failed before${f.date ? ` on ${f.date}` : ""}${f.reason ? `: ${f.reason}` : ""}`
+  const onShelf = have.length + backOnShelf.size
+  const stillMissing = wanted.length - backOnShelf.size
   const summary = [
-    `${have.length} of ${base.on_shelf.of} aired episodes are on the shelf; ${wanted.length} monitored ${wanted.length === 1 ? "episode is" : "episodes are"} missing.`,
+    `${onShelf} of ${base.on_shelf.of} aired episodes are on the shelf; ${stillMissing} monitored ${stillMissing === 1 ? "episode is" : "episodes are"} missing.`,
+    ...actions.filter((x) => x.action === "put_back_on_shelf").map((x) => `Put ${x.title} back on the shelf for ${x.episodes.join(", ")}: its file was still there, so nothing was downloaded.`),
+    ...notBack.map((x) => `${x.title} couldn't be taken back${x.episodes.length ? ` for ${x.episodes.join(", ")}` : ""}. ${x.why}${x.still_on_blocklist === undefined ? "" : x.turned_down ? " It is still marked as turned down." : x.still_on_blocklist ? " It is still on the blocklist." : " It is no longer on the blocklist."}${x.fetched_instead ? ` Another copy was fetched instead: ${x.fetched_instead}.` : ""}`),
+    ...unsure.map((x) => `Sonarr didn't answer when asked to fetch ${x.title} for ${x.episodes.join(", ")}, so whether it is being fetched isn't known.`),
+    research ?? "",
     grabs ? `Grabbed ${grabs} release${grabs === 1 ? "" : "s"} now.` : "",
     retriedFailures.length ? `${retriedFailures.map((x) => sameFailure(x.title, x.failed_before)).join("; ")}; tried again because the asker said to.` : "",
     repeated.length ? `${repeated.map((r) => sameFailure(r.title, r.last_failure)).join("; ")}. It was not removed from the download client; no data was removed.` : "",
@@ -6186,10 +6617,15 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     deferred.size || unsearched.length ? `${deferred.size + unsearched.length} episode(s) not handled yet in this pass.` : "",
     errors.length ? `${errors.length} step(s) failed: ${errors.map((x) => x.step).join("; ")}.` : "",
   ].filter(Boolean).join(" ")
-  const nextStep = incomplete && errors.length
+  const nextStep = !stillMissing ? "Goal met: nothing is left to get."
+    : unsure.length || notBack.some((x) => x.outcome_unknown)
+    ? `Whether ${[...unsure, ...notBack.filter((x) => x.outcome_unknown)].map((x) => x.title).join("; ")} is being fetched isn't known. Wait a few minutes, then call media_fill_missing again to see; that also retries the steps that failed.`
+    : incomplete && errors.length
     ? "Some steps failed (listed in errors); calling media_fill_missing again retries them."
     : incomplete
     ? "Time ran out before every episode was handled; calling media_fill_missing again continues from the ones listed as deferred or unsearched."
+    : notBack.some((x) => x.waits_for_sonarr_restart || x.in_client)
+      ? `What could be requested is requested.${notBack.some((x) => x.in_client) ? " Calling this again for a copy whose torrent is still in the download client changes nothing." : ""}`
     : timing.length
       ? "Calling media_fill_missing again in 30 minutes to 6 hours swaps in the seeded copy if the download still hasn't moved; an await_condition watch can bring this back."
     : stuck.length || notFound.length
@@ -6200,18 +6636,22 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // One left alone because the yes wasn't for it is no failure.
   const notTaken = [...blockedLeft.values()].some(({ b, blocklist_ids }) => !b.known || mayTakeBack(b, blocklist_ids))
   const blockedHint = !blockedReport.length ? ""
-    : ownerRetry ? !notTaken ? "" : " The owner's retry could not take the blocklisted release back (see errors and blocklisted_matches)."
+    : ownerRetry ? !notTaken ? "" : " The owner's retry could not take the blocklisted release back (see errors, could_not_take_back and blocklisted_matches)."
     : blockedReport.every((x) => x.turned_down) ? ""
     : " The only matching release is on the blocklist; media_fill_missing with retry_blocklisted set to the asker's own words takes it off and grabs it."
-  const turnedDownHint = blockedReport.some((x) => x.turned_down) ? " A copy marked turned_down is taken back only when the asker means that very copy: call media_fill_missing with retry_blocklisted set to their words and retry_ids set to its blocklist_ids." : ""
-  const strayIds = named.size && !grabs && !held.length && ![...lifted].some((id) => named.has(id)) && ![...blockedLeft.values()].some(({ blocklist_ids }) => blocklist_ids.some((id) => named.has(id)))
-    ? ` No copy listed now has the id ${[...named].join(" or ")} from retry_ids, so none was fetched for it; a call without retry_blocklisted gives the current ones.` : ""
+  const turnedDownHint = blockedReport.some((x) => x.turned_down && !notBack.some((n) => n.title === x.title)) ? " A copy marked turned_down is taken back only when the asker means that very copy: call media_fill_missing with retry_blocklisted set to their words and retry_ids set to its blocklist_ids." : ""
+  const putBackNow = actions.some((x) => x.action === "put_back_on_shelf") || inFlight.some((x) => x.state === "importing" && x.note)
+  const noneFor = named.size && !grabs && !held.length && !notBack.length && !putBackNow && ![...lifted].some((id) => named.has(id)) && ![...blockedLeft.values()].some(({ blocklist_ids }) => blocklist_ids.some((id) => named.has(id)))
+  const stray = asked.absent?.length ? asked.absent : noneFor ? [...named] : []
+  const strayIds = stray.length ? ` No copy listed now has the id ${stray.join(" or ")} from retry_ids, so none was fetched for it; a call without retry_blocklisted gives the current ones.` : ""
   const failedHint = !ownerRetry && [...failedOnly.map(([, f]) => f), ...[...failedAgain].filter(([key]) => !refused(key)).map(([, f]) => f)].some((f) => f.ids.some((id) => openIds.has(id)))
     ? " The only copy left is a torrent that failed before; media_fill_missing with retry_blocklisted set to the asker's own words fetches it again." : ""
   // The answer comes before the lists: a long series lists hundreds of unmonitored episodes.
-  return { summary, next_step: nextStep + blockedHint + turnedDownHint + strayIds + failedHint, ...base, goal_met: false, in_flight: inFlight, not_found: notFound, actions,
+  const waiting = notBack.filter((x) => x.waits_for_sonarr_restart)
+  const restartHint = waiting.length ? ` ${waiting.map((x) => x.title).join("; ")} is only waiting for Sonarr to restart: unraid_restart_container on Sonarr's container does that, with the owner's yes. Then call media_fill_missing again.` : ""
+  return { summary, next_step: nextStep + blockedHint + turnedDownHint + strayIds + failedHint + restartHint, ...base, on_shelf: { ...base.on_shelf, count: onShelf }, goal_met: !stillMissing, in_flight: inFlight, not_found: notFound, actions,
            ...(deferred.size ? { deferred: need.filter((e) => deferred.has(e.id)).map(code) } : {}), ...(unsearched.length ? { unsearched: unsearched.map(code) } : {}),
-           searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(cannotHold.length ? { copies_without_them: cannotHold } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
+           searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(notBack.length ? { could_not_take_back: notBack } : {}), ...(unsure.length ? { outcome_unknown: unsure } : {}), ...(cannotHold.length ? { copies_without_them: cannotHold } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
            ...(errors.length ? { errors } : {}), ...(incomplete ? { incomplete: true } : {}), held: passHeld }
 }
 
@@ -7208,14 +7648,15 @@ async function unlessTurnedOff(l, overtaken, write) {
 
 // Several Butler processes each run this server, and Unmanic only takes a plugin's settings all at once.
 const LOCK_STALE_MS = 10 * 60_000
-function lockAudioRule() {
-  const path = besideAudit("audio-rule.lock")
+const lockAudioRule = () => takeLock(besideAudit("audio-rule.lock"), LOCK_STALE_MS)
+/** Takes a lock other processes see too, or returns null while somebody holds it. */
+function takeLock(path, staleMs) {
   const mine = randomUUID()
   const holder = () => { try { return readFileSync(path, "utf8") } catch { return null } }
   mkdirSync(dirname(path), { recursive: true })
   try {
     const held = holder()
-    if (held !== null && Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS && holder() === held) rmSync(path, { force: true })
+    if (held !== null && Date.now() - statSync(path).mtimeMs > staleMs && holder() === held) rmSync(path, { force: true })
     writeFileSync(path, mine, { flag: "wx" })
   } catch (e) { if (["EEXIST", "ENOENT"].includes(e.code)) return null; throw e }
   return () => { try { if (holder() === mine) rmSync(path, { force: true }) } catch { /* goes stale */ } }
@@ -7588,7 +8029,7 @@ const TOOL_LIST = [
     name: "media_search",
     _meta: { [TIMEOUT_META_KEY]: 180_000 },
     annotations: { readOnlyHint: true },
-    description: "For a book, pass kind 'book' with its title as query: in_library says whether the household's book library has it (null when nobody can say, and note says why), and when it doesn't, lookup_candidates are copies that can be added. For films and series: search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles, or a title with an episode or year, are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. An empty result is not proof a title is missing when notes say a source could not be asked. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. episode_asked, when the query names an episode or season, says whether that one is on the shelf. before_saying_ready, when a title was searched by name, is what to tell them about the language it starts in. Items carry their tmdb_id so a follow-up media_request needs no second lookup.",
+    description: "For a book, pass kind 'book' with its title as query: in_library says whether the household's book library has it (null when nobody can say, and note says why), and when it doesn't, lookup_candidates are copies that can be added. For films and series: search or browse the household media catalogue. Use `query` for a title lookup: partial and misspelled titles, or a title with an episode or year, are matched against the library first (Sonarr, Radarr, Jellyfin) and returned as `library_matches` with their kind, service id, has_file and monitored, and when nothing in the library matches, `lookup_candidates` (TVDB/TMDB) cover titles not in the library. An empty result is not proof a title is missing when notes say a source could not be asked. Use `genres`/`keywords`/`year_range` to browse by mood (e.g. keywords ['autumn','thanksgiving'] for cozy fall films). `on_shelf: true` restricts to what is already downloaded, `false` to what is not, omit for both. Every item carries on_shelf and shelf_state, read from Radarr/Sonarr this call (library_matches show the has_file and queued they come from): available (a file is on disk), downloading (a queue row), in_radarr_not_downloading/in_sonarr_not_downloading, not_on_shelf, or unknown_library_unreadable. episode_asked, when the query names an episode or season, says whether that one is on the shelf. before_saying_ready, when a title was searched by name, is what to tell them about the language it starts in. Items carry their tmdb_id so a follow-up media_request needs no second lookup. also_called is another name of that same title: say both.",
     inputSchema: { type: "object", properties: {
       query: { type: "string", description: "Title or free text. Omit to browse by filters." },
       kind: { type: "string", enum: ["movie", "series", "any", "book"], description: "Default any, which is films and series. Books only with book." },
@@ -7620,7 +8061,7 @@ const TOOL_LIST = [
   {
     name: "media_request_status",
     annotations: { readOnlyHint: true },
-    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it. A null request.id can also mean Jellyseerr could not be asked: check jellyseerr_status and notes before saying it was never requested. One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. When the title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check.",
+    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it. A null request.id can also mean Jellyseerr could not be asked: check jellyseerr_status and notes before saying it was never requested. One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. When the title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check. also_called is another name of that same title: say both.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string", description: "e.g. jellyseerr:42" },
       tmdb_id: { type: "number" },
@@ -7648,7 +8089,7 @@ const TOOL_LIST = [
   {
     name: "media_play_or_resolve",
     _meta: { [TIMEOUT_META_KEY]: 240_000 }, // a Sonarr that hangs is waited for more than once
-    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. When a title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show, and reason episode_not_on_shelf means the show is here without it. reason which_title lists candidates: ask which, then call again with that one's id.",
+    description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. When a title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show, and reason episode_not_on_shelf means the show is here without it. reason which_title lists candidates: ask which, then call again with that one's id. also_called is another name of that same title: say both.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
       kind: { type: "string", enum: ["series", "movie"], description: "When a film and a show share the title or tmdb_id." },
@@ -7696,7 +8137,7 @@ const TOOL_LIST = [
       series: { type: "string", description: "Series title as the owner said it." },
       service_id: { type: "number", description: "Sonarr series id, when known." },
       season_number: { type: "number", description: "Limit to one season. Omit for the whole series without its extras, which are season 0." },
-      retry_blocklisted: { type: "string", description: "The asker's words asking for the episodes whose only matching release is on the blocklist (reported in blocklisted_matches). Takes those releases off the blocklist and grabs them, except one marked turned_down. Also fetches again a torrent that failed before (same_torrent_failed_before in rejected_releases) when no other copy is left." },
+      retry_blocklisted: { type: "string", description: "The asker's words asking for the episodes whose only matching release is on the blocklist (reported in blocklisted_matches). Puts their files back on the shelf when the download client still has them finished, and otherwise grabs them, except one marked turned_down. They leave the blocklist only when that works; could_not_take_back says which didn't, and why. Also fetches again a torrent that failed before (same_torrent_failed_before in rejected_releases) when no other copy is left." },
       retry_ids: { type: "array", items: { type: "number" }, description: "With retry_blocklisted: the blocklist_ids of the copies the asker means, from blocklisted_matches of a call without retry_blocklisted. Only those are fetched again. Needed when they said yes to one copy or episode and more than one is listed, and for a copy marked turned_down." },
     } },
   },
