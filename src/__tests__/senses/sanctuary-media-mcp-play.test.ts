@@ -4558,13 +4558,13 @@ describe("media MCP: playing what is on the shelf", () => {
           return failing ? json({}, 503) : json({ results: [newer, ...(await (await answers(url, init)).json()).results] })
         })
         for (refusal of [500, 503, "hang"] as const) for (const title of [...words.slice(1), "Paper Lantern season 1"]) {
-          // After a hang the second search is never sent. Playing asks afresh, so there it has to fail.
+          // Jellyseerr is still there after one hung question, so it is asked again (#450): when that answers, every tool finds the request.
           for (failing of refusal === "hang" ? [false, true] : [true]) for (const [tool, answer] of Object.entries({ status: await mod.mediaRequestStatus({ title }), fix: await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), play: await play({ title }) }) as [string, any][]) {
             const by = `${tool} ${title} ${refusal} ${failing}`
-            if (tool === "play" && !failing) expect(answer, by).toMatchObject({ tmdb_id: 2024, next: "media_diagnose_and_fix" })
-            else expect(JSON.stringify(answer), by).toMatch(silence)
+            if (failing) expect(JSON.stringify(answer), by).toMatch(silence)
+            else expect(answer, by).toMatchObject(tool === "status" ? { found: true, request: { id: "jellyseerr:9", tmdb_id: 2024 } } : tool === "fix" ? { before: { found: true, request: { id: "jellyseerr:9" } } } : { tmdb_id: 2024, next: "media_diagnose_and_fix" })
             expect(JSON.stringify(answer), by).not.toMatch(offersIt)
-            if (tool !== "play" || failing) expect(answer.next, by).not.toBe("media_request")
+            expect(answer.next, by).not.toBe("media_request")
           }
         }
       })
