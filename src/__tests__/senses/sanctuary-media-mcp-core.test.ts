@@ -625,19 +625,24 @@ describe("media MCP — search_now and blocklist_stalled", () => {
     // ourostack/butler#447: one 293 MB readme.mkv beside a .zip was sold as two episodes that were weeks from airing.
     describe("a finished download of an episode that hasn't aired", () => {
       const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString()
-      const row = (id: number, extra: Record<string, unknown> = {}) => stalledRow(id, { episodeId: 70 + id, seasonNumber: 2, downloadId: "UNAIRED", title: "Tidewater.S02E01.1080p", size: 5 * GB, sizeleft: 0, status: "completed",
+      const row = (id: number, extra: Record<string, unknown> = {}) => stalledRow(id, { episodeId: 70 + id, seasonNumber: 2, downloadId: "UNAIRED", title: "Tidewater.S02E01.1080p", outputPath: "/downloads/readme", size: 5 * GB, sizeleft: 0, status: "completed",
         trackedDownloadState: "importPending", trackedDownloadStatus: "warning", statusMessages: [{ title: "readme.mkv", messages: ["Sample"] }], ...extra })
-      const episode = (id: number, airDateUtc: string | undefined) => ({ id: 70 + id, seasonNumber: 2, episodeNumber: id, title: `Tide ${id}`, hasFile: false, airDateUtc })
+      const episode = (id: number, airDateUtc: string | undefined, hasFile = false) => ({ id: 70 + id, seasonNumber: 2, episodeNumber: id, title: `Tide ${id}`, hasFile, airDateUtc })
       const video = (path: string, ...reasons: string[]) => ({ path, name: path, downloadId: "UNAIRED", series: { id: 7, title: "Tidewater" }, seasonNumber: 2, episodes: [], rejections: reasons.map((reason) => ({ reason, type: "permanent" })) })
       const readme = video("/downloads/readme/readme.mkv", "Sample")
-      const sonarrHas = (episodes: unknown[], inside: unknown[] | "unreadable") => {
+      const file = (path: string, size: number) => ({ type: "file", name: path.split("/").at(-1), path, size })
+      const sample = file(readme.path, 293e6)
+      type Folders = Record<string, { directories: unknown[]; files: unknown[] }>
+      const only: Folders = { "/downloads/readme/": { directories: [], files: [sample, file("/downloads/readme/readme.zip", 4 * GB), file("/downloads/readme/readme.nfo", 2000)] } }
+      const unread = { ok: false, status: 500, json: async () => ({}), text: async () => "no" }
+      const sonarrHas = (episodes: unknown[] | "unreadable", inside: unknown[] | "unreadable", folders: Folders | "unreadable" = only) => {
         const base = (globalThis as any).fetch
         const show = { id: 7, title: "Tidewater", tmdbId: 95396, monitored: true, statistics: { episodeFileCount: 0, episodeCount: 0 } }
         vi.stubGlobal("fetch", async (url: string, init: any) => {
           if ((init?.method ?? "GET") !== "GET") return base(url, init)
-          if (url.includes("/manualimport") && inside === "unreadable") return { ok: false, status: 500, json: async () => ({}), text: async () => "no" }
-          if (url.includes("/manualimport")) return json(inside)
-          if (url.includes("/api/v3/episode")) return json(episodes)
+          if (url.includes("/manualimport")) return inside === "unreadable" ? unread : json(inside)
+          if (url.includes("/api/v3/filesystem")) return folders === "unreadable" ? unread : json(folders[new URL(url).searchParams.get("path")!] ?? { parent: "/", directories: [], files: [] })
+          if (url.includes("/api/v3/episode")) return episodes === "unreadable" ? unread : json(episodes)
           if (url.startsWith("http://seerr") && url.includes("/tv/95396")) return json({ name: "Tidewater", mediaInfo: { status: 3, tmdbId: 95396, externalServiceId: 7, requests: [{ id: 9, status: 2 }] } })
           if (url.startsWith("http://seerr")) return json({ id: 9, status: 2, type: "tv", media: { status: 3, tmdbId: 95396, externalServiceId: 7 } })
           if (url.startsWith("http://sonarr/api/v3/series/7")) return json(show)
@@ -653,8 +658,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         const out = await mod.mediaQueue({ kind: "series" })
         expect(changes()).toEqual([expect.objectContaining({ method: "DELETE", url: expect.stringContaining("/api/v3/queue/1?") })])
         expect(Object.fromEntries(new URL(deletes()[0].url).searchParams)).toMatchObject({ removeFromClient: "true", blocklist: "true", skipRedownload: "true" })
-        expect(out.cleared_fakes).toEqual([{ title: "Tidewater.S02E01.1080p", not_aired: true, reason: `Sonarr finds only a sample in it, and S02E01 hasn't aired (it airs ${inDays(25).slice(0, 10)})` }])
-        expect(out.cleared_note).toMatch(/it stays wanted, no search was started.*no decision is needed/u)
+        expect(out.cleared_fakes).toEqual([{ title: "Tidewater.S02E01.1080p", not_aired: true, on_shelf: false, reason: `Sonarr finds only a sample in it, and S02E01 hasn't aired (it airs ${inDays(25).slice(0, 10)})` }])
+        expect(out.cleared_note).toMatch(/no search was started.*otherwise the episode stays wanted.*no decision is needed/u)
         expect(out.cleared_note).not.toContain("will look for a real copy")
         expect(out.queue).toEqual([])
       })
@@ -690,10 +695,65 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         queues.sonarr = [row(1)]
         sonarrHas([episode(1, inDays(25))], [readme])
         for (const mode of ["preview", "import"]) {
-          const out = await mod.mediaManualImport({ mode, service_id: 7, download_id: "UNAIRED", mappings: [{ path: readme.path, episode_ids: [71] }] })
+          const out = await mod.mediaManualImport({ mode, service_id: 7, download_id: "UNAIRED", files: [{ path: readme.path, episode_ids: [71] }] })
           expect(out).toMatchObject({ result: "fake_release", message: expect.stringMatching(/Nothing was imported: this is a fake\..*don't offer to add it/u) })
         }
         expect(changes()).toEqual([])
+      })
+
+      const packed: Folders = { "/downloads/readme/": { directories: [{ path: "/downloads/readme/cd1/" }], files: [sample] }, "/downloads/readme/cd1/": { directories: [], files: [file("/downloads/readme/cd1/tide.r00", 3 * GB)] } }
+      const early = [episode(1, inDays(25))]
+      it.each<[string, unknown[] | "unreadable", Folders | "unreadable"]>([
+        ["the episode is still packed beside the sample", early, { "/downloads/readme/": { directories: [], files: [sample, file("/downloads/readme/tide.rar", 3 * GB)] } }],
+        ["the packed episode is in a folder of its own", early, packed],
+        ["Sonarr can't open its folder, which it lists as empty", early, {}],
+        ["its folder can't be read", early, "unreadable"],
+        ["its air date can't be read", "unreadable", only],
+      ])("is neither cleared nor offered for adding by hand when %s", async (_why, episodes, folders) => {
+        queues.sonarr = [row(1)]
+        sonarrHas(episodes, [readme], folders)
+        const queue = await mod.mediaQueue({ kind: "series" })
+        expect(queue).not.toHaveProperty("cleared_fakes")
+        expect(queue.queue).toHaveLength(1)
+        for (const mode of ["preview", "import"]) {
+          expect(await mod.mediaManualImport({ mode, service_id: 7, download_id: "UNAIRED", files: [{ path: readme.path, episode_ids: [71] }] }))
+            .toMatchObject({ result: "may_be_fake", message: expect.stringMatching(/Nothing was imported.*Don't offer to add it by hand/u) })
+        }
+        const { diagnosis } = await mod.mediaRequestStatus({ tmdb_id: 95396 }, { language: false })
+        expect(diagnosis).toMatchObject({ stuck_reason: "import_blocked", likely_fix: null, summary: expect.stringMatching(/may be a fake: .*Don't add it by hand/u) })
+        expect(diagnosis).not.toHaveProperty("next")
+        expect(changes()).toEqual([])
+      })
+
+      it("isn't added by hand when Sonarr's queue can't be read", async () => {
+        sonarrHas(early, [readme])
+        const base = (globalThis as any).fetch
+        vi.stubGlobal("fetch", async (url: string, init: any) => (url.includes("/api/v3/queue") ? unread : base(url, init)))
+        expect((await mod.mediaManualImport({ mode: "import", service_id: 7, download_id: "UNAIRED", files: [{ path: readme.path, episode_ids: [71] }] })).result).toBe("may_be_fake")
+        expect(changes()).toEqual([])
+      })
+
+      it("is cleared when the download is the sample file itself, which has no folder to list", async () => {
+        queues.sonarr = [row(1, { outputPath: readme.path })]
+        sonarrHas(early, [readme], {})
+        expect((await mod.mediaQueue({ kind: "series" })).cleared_fakes).toHaveLength(1)
+      })
+
+      it.each([[25, "true"], [-3, "false"]])("known by its name starts a search only once the episode has aired (%s days)", async (days, skipRedownload) => {
+        queues.sonarr = [row(1, { title: "Tidewater.S02E01.1080p.zip", statusMessages: [] })]
+        sonarrHas([episode(1, inDays(days))], [])
+        const out = await mod.mediaQueue({ kind: "series" })
+        expect(new URL(deletes()[0].url).searchParams.get("skipRedownload")).toBe(skipRedownload)
+        expect(out.cleared_note.includes("will look for a real copy")).toBe(days < 0)
+      })
+
+      it("doesn't say the episode stays wanted when a copy is already on the shelf", async () => {
+        queues.sonarr = [row(1)]
+        sonarrHas([episode(1, inDays(25), true)], [readme])
+        const { diagnosis } = await mod.mediaRequestStatus({ tmdb_id: 95396 }, { language: false })
+        expect(diagnosis.summary).toContain("already on the shelf and can be watched now")
+        expect(diagnosis.summary).not.toContain("stays wanted")
+        expect((await mod.mediaQueue({ kind: "series" })).cleared_fakes).toEqual([expect.objectContaining({ on_shelf: true })])
       })
 
       it("is still offered for adding by hand when it is a real episode out early", async () => {

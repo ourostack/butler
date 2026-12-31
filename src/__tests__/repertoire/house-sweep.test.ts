@@ -63,8 +63,9 @@ function fakeFetch(routes: { sonarr?: Routes; radarr?: Routes; fail?: "sonarr" |
     const service = url.startsWith("http://sonarr") ? "sonarr" : "radarr"
     if (routes.fail === service) return { ok: false, status: routes.status ?? 500, json: async () => ({}) }
     const table = (routes[service] ?? {}) as Routes
-    if (url.includes("/manualimport") && table.inside === "unreadable") return { ok: false, status: 500, json: async () => ({}) }
-    const key = url.includes("/manualimport") ? "inside" : url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
+    const key = url.includes("/manualimport") ? "inside" : url.includes("/filesystem?") ? "folder" : url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
+    if (table[key] === "unreadable") return { ok: false, status: 500, json: async () => ({}) }
+    if (key === "folder") return { ok: true, status: 200, json: async () => (table.folder as Record<string, unknown> | undefined)?.[new URL(url).searchParams.get("path")!] ?? { parent: "/", directories: [], files: [] } }
     return { ok: true, status: 200, json: async () => table[key] ?? { records: [] } }
   }) as unknown as typeof fetch
 }
@@ -174,20 +175,22 @@ describe("runHouseSweep queue findings", () => {
   })
   // ourostack/butler#447: he asked his owner whether to add a fake of an episode that was weeks from airing.
   describe("a finished download Sonarr calls a sample", () => {
-    const row = (id: number) => ({ id, downloadId: "UNAIRED", seriesId: 5, episodeId: 50 + id, series: { title: "Lantern Road" }, title: "Lantern.Road.S02E01.1080p", size: 1000, sizeleft: 0, status: "completed",
+    const row = (id: number) => ({ id, downloadId: "UNAIRED", seriesId: 5, episodeId: 50 + id, series: { title: "Lantern Road" }, title: "Lantern.Road.S02E01.1080p", outputPath: "/downloads/x", size: 1000, sizeleft: 0, status: "completed",
       trackedDownloadState: "importPending", trackedDownloadStatus: "warning", statusMessages: [{ title: "readme.mkv", messages: ["Sample"] }] })
-    const episode = (id: number, airDateUtc?: string) => ({ id: 50 + id, seasonNumber: 2, episodeNumber: id, hasFile: false, airDateUtc })
-    const video = (reason: string) => ({ path: "/downloads/x.mkv", downloadId: "UNAIRED", rejections: [{ reason, type: "permanent" }] })
-    const found = async (rows: object[], episodes: object[], inside: unknown) => sweep({}, { sonarr: { queue: { records: rows }, episodes, inside } })
+    const episode = (id: number, airDateUtc?: string, hasFile = false) => ({ id: 50 + id, seasonNumber: 2, episodeNumber: id, hasFile, airDateUtc })
+    const video = (reason: string) => ({ path: "/downloads/x/x.mkv", downloadId: "UNAIRED", rejections: [{ reason, type: "permanent" }] })
+    const file = (path: string, size: number) => ({ type: "file", name: path.split("/").at(-1), path, size })
+    const sample = file("/downloads/x/x.mkv", 293e6)
+    const only = { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.zip", 4e9), file("/downloads/x/x.nfo", 2000)] } }
+    const found = async (rows: object[], episodes: unknown, inside: unknown, folder: unknown = only) => sweep({}, { sonarr: { queue: { records: rows }, episodes, inside, folder } })
 
     it.each<[string, object[], object[], unknown]>([
       ["it holds only a sample", [row(1)], [episode(1, iso(25 * DAY))], [video("Sample")]],
       ["it is a pack and none of it has aired", [row(1), row(2)], [episode(1, iso(25 * DAY)), episode(2, iso(32 * DAY))], [video("Sample")]],
-      ["what is in it can't be read, because the tool looks again before it clears anything", [row(1)], [episode(1, iso(25 * DAY))], "unreadable"],
     ])("is his to clear, and never a question for the owner, when the episode hasn't aired and %s", async (_why, rows, episodes, inside) => {
       const report = await found(rows, episodes, inside)
       expect(report.findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "fix", summary: "a download of Lantern Road that hasn't aired yet holds only a sample, so it's a fake (Lantern.Road.S02E01.1080p)",
-        fix: { tool: "media_queue", args: { kind: "series", service_id: 5 }, note: expect.stringContaining("Never add it by hand") } })])
+        fix: { tool: "media_queue", args: { kind: "series", service_id: 5 }, note: expect.stringMatching(/the episode stays wanted\. Never add it by hand/u) } })])
       expect(report.findings[0]).not.toHaveProperty("why")
       expect(report.digest_due).toBe(false)
     })
@@ -197,17 +200,45 @@ describe("runHouseSweep queue findings", () => {
       ["the episode has aired", [row(1)], [episode(1, iso(-DAY))], [video("Sample")]],
       ["Sonarr has no air date", [row(1)], [episode(1)], [video("Sample")]],
       ["part of the pack has aired", [row(1), row(2)], [episode(1, iso(-DAY)), episode(2, iso(6 * DAY))], [video("Sample")]],
-      ["Sonarr lists no video in it", [row(1)], [episode(1, iso(25 * DAY))], []],
     ])("is still the owner's choice when %s", async (_why, rows, episodes, inside) => {
-      expect((await found(rows, episodes, inside)).findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "owner" })])
+      expect((await found(rows, episodes, inside)).findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "owner", why: expect.stringContaining("I can try to add it by hand") })])
+    })
+
+    const early = [episode(1, iso(25 * DAY))]
+    it.each<[string, unknown, unknown, unknown, string]>([
+      ["the episode is still packed beside the sample", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.rar", 3e9)] } }, "It hasn't aired yet"],
+      ["a file beside the sample has no size", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, { path: "/downloads/x/x.rar" }] } }, "It hasn't aired yet"],
+      ["the packed episode is in a folder of its own", early, [video("Sample")], { "/downloads/x/": { directories: [{ path: "/downloads/x/cd1/" }], files: [sample] }, "/downloads/x/cd1/": { directories: [], files: [file("/downloads/x/cd1/x.r00", 3e9)] } }, "It hasn't aired yet"],
+      ["Sonarr can't open its folder, which it lists as empty", early, [video("Sample")], {}, "It hasn't aired yet"],
+      ["its folder can't be read", early, [video("Sample")], "unreadable", "It hasn't aired yet"],
+      ["what is in it can't be read", early, "unreadable", only, "It hasn't aired yet"],
+      ["it has more folders than he opens", early, [video("Sample")], { "/downloads/x/": { directories: Array.from({ length: 30 }, (_, i) => ({ path: `/downloads/x/${i}/` })), files: [sample] } }, "It hasn't aired yet"],
+      ["Sonarr lists no video in it", early, [], only, "It hasn't aired yet"],
+      ["its air date can't be read", "unreadable", [video("Sample")], only, "I couldn't read whether it has aired yet"],
+    ])("is told to the owner as unproven, with no offer to add it, when %s", async (_why, episodes, inside, folder, why) => {
+      const { findings } = await found([row(1)], episodes, inside, folder)
+      expect(findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "owner", why: expect.stringContaining(why) })])
+      expect(findings[0]!.summary).not.toContain("fake")
+      expect(findings[0]!.why).not.toContain("add it by hand")
+    })
+
+    it("is proven a fake when the download is the sample file itself, and not when Sonarr gives no folder", async () => {
+      expect((await found([{ ...row(1), outputPath: "/downloads/x/x.mkv" }], early, [video("Sample")], {})).findings).toEqual([expect.objectContaining({ next: "fix" })])
+      expect((await found([{ ...row(1), outputPath: undefined }], early, [video("Sample")])).findings).toEqual([expect.objectContaining({ next: "owner" })])
+    })
+
+    it("doesn't say an episode stays wanted when a copy is already there", async () => {
+      const { findings } = await found([row(1)], [episode(1, iso(25 * DAY), true)], [video("Sample")])
+      expect(findings[0]!.fix!.note).toContain("a copy is already there to watch")
+      expect(findings[0]!.fix!.note).not.toContain("stays wanted")
     })
 
     it("starts no search for an unaired episode whose fake was cleared, and still does for one that has aired", async () => {
       const failed = (id: number, airDateUtc: string) => ({ id, seriesId: id, eventType: "downloadFailed", date: iso(-2 * HOUR), sourceTitle: `R${id}`, series: { title: `Show ${id}` }, episode: { seasonNumber: 1, episodeNumber: 1, airDateUtc } })
       const report = await sweep({}, { sonarr: { history: { records: [failed(1, iso(25 * DAY)), failed(2, iso(-3 * DAY))] } } })
       const text = JSON.stringify(report.findings)
-      expect(text).toContain("Show 2")
-      expect(text).not.toContain("Show 1")
+      expect(text).toContain("a download failed: R2")
+      expect(text).not.toContain("a download failed: R1")
     })
   })
   it("gives a refused season pack one line, which names the episodes with no other copy", async () => {

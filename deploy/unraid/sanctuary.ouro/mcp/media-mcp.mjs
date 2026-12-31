@@ -3003,18 +3003,20 @@ function diagnoseBlocked(all, kind, serviceId) {
   if (!blocked.length) {
     return {
       stuck_stage: "import", stuck_reason: "fake_release", likely_fix: "media_queue", human_action_required: false, detail: all, next: { tool: "media_queue", arguments: { kind, service_id: serviceId } },
-      summary: `${all.map((b) => `The finished download "${b.title}" is a fake: ${b.fake}.`).join(" ")} media_queue, with the arguments in next, clears and blocklists it. Nobody has to decide anything, it is never added by hand, and the episode stays wanted.`,
+      summary: `${all.map((b) => `The finished download "${b.title}" is a fake: ${b.fake}.`).join(" ")} media_queue, with the arguments in next, clears and blocklists it. Nobody has to decide anything, and it is never added by hand. ${all.every((b) => b.on_shelf) ? "Another copy is already on the shelf and can be watched now." : "The episode stays wanted."}`,
     }
   }
   const reasons = [...new Set(blocked.flatMap((b) => b.reasons))].slice(0, 3)
-  const first = blocked[0]
-  const next = kind === "series" && first.download_id ? { tool: "media_manual_import", arguments: { mode: "preview", service_id: serviceId, download_id: first.download_id } } : null
+  const unsure = blocked.filter((b) => b.may_be_fake)
+  const first = blocked.find((b) => !b.may_be_fake)
+  const next = kind === "series" && first?.download_id ? { tool: "media_manual_import", arguments: { mode: "preview", service_id: serviceId, download_id: first.download_id } } : null
   const waited = Math.max(...blocked.map((b) => b.hours_since_added ?? -1))
   return {
     stuck_stage: "import", stuck_reason: "import_blocked", likely_fix: next?.tool ?? null, human_action_required: false, detail: blocked, ...(next ? { next } : {}),
     summary: `${finishedSummary(blocked).trim()}${reasons.length ? ` ${kind === "series" ? "Sonarr" : "Radarr"}'s reason: ${reasons.join("; ")}` : ""}${/[.!?]$/.test(reasons.at(-1) ?? ".") ? "" : "."}`
       + (blocked.some((b) => b.on_shelf || b.episodes?.some((e) => e.on_shelf)) ? " Compare the languages, quality and size of the two copies before choosing one; how long this one runs isn't known until it's imported." : "")
-      + (next ? " media_manual_import puts it on the shelf: preview it first, with the arguments in next." : ` No tool here imports it by hand${kind === "movie" ? "; Radarr does, under Activity, Manual Import" : ""}.`)
+      + (next ? " media_manual_import puts it on the shelf: preview it first, with the arguments in next." : !first ? "" : ` No tool here imports it by hand${kind === "movie" ? "; Radarr does, under Activity, Manual Import" : ""}.`)
+      + unsure.map((b) => ` "${b.title}" may be a fake: ${b.may_be_fake}. Don't add it by hand or offer to; somebody has to look at what is in it.`).join("")
       + `${waited >= 0 ? ` It was added ${waited} hours ago.` : ""} Settle it now: a server that clears out old downloads takes this copy too.`,
   }
 }
@@ -4124,23 +4126,59 @@ const serviceName = (r) => (r.seriesId !== undefined ? "Sonarr" : "Radarr")
 const refusedAsSample = (files) => files.length > 0 && files.every((f) => rejectionTexts(f).some((reason) => reason.trim().toLowerCase() === "sample"))
 const saysSample = (r) => (r.statusMessages ?? []).some((m) => (m?.messages ?? []).some((line) => String(line).trim().toLowerCase() === "sample"))
 
+// What a download may hold beside its videos (subtitles, an .nfo, pictures) before some of it could be the episode itself.
+const UNLISTED_MAX_BYTES = 50 * 1024 * 1024
+const FOLDERS_MAX = 20
+
 /**
- * Why a finished download is a fake copy of episodes still to air, or null. `rows` are all of its queue rows. Real episodes do come
- * out early, so the date alone is never enough: Sonarr must also have refused every video in it as a sample. house-sweep.ts applies
- * the same rule. An answer that can't be read proves nothing.
+ * Whether a finished download holds more than the videos Sonarr listed and files of a known fake kind, such as an episode still
+ * packed in .rar files. Null when that can't be told: Sonarr answers for a folder it can't open as if it were empty, so each
+ * listed video has to be seen there first.
  */
-async function unairedSampleReason(rows, files) {
-  const { seriesId, downloadId } = rows[0] ?? {}
-  if (!downloadId || !rows.every((r) => r.seriesId === seriesId && r.episodeId && (r.size ?? 0) > 0 && (r.sizeleft ?? 0) === 0) || !rows.some(saysSample)) return null
+async function holdsMore(outputPath, videos) {
+  if (!outputPath) return null
+  const unseen = new Set(videos.map((v) => v.path))
+  if (unseen.size === 1 && unseen.has(outputPath)) return false
+  let bytes = 0
+  const folders = [outputPath]
+  for (let i = 0; i < folders.length; i += 1) {
+    if (i === FOLDERS_MAX) return null
+    const inside = await sonarr("/filesystem", { query: { path: `${folders[i].replace(/\/+$/u, "")}/`, includeFiles: true } })
+    folders.push(...(inside?.directories ?? []).map((d) => d.path))
+    for (const file of inside?.files ?? []) {
+      if (!unseen.delete(file.path) && !FAKE_RELEASE_FILE.test(file.name ?? file.path)) bytes += Number(file.size)
+    }
+  }
+  return unseen.size ? null : !(bytes <= UNLISTED_MAX_BYTES)
+}
+
+/** Which of a download's episodes are on record, when all of them are still to air; null when any has aired or has no air date. */
+async function unairedEpisodes(rows) {
+  const episodes = await sonarr("/episode", { query: { seriesId: rows[0].seriesId } })
+  const own = rows.map((r) => (Array.isArray(episodes) ? episodes : []).find((e) => e.id === r.episodeId))
+  return own.length && own.every((e) => Date.parse(e?.airDateUtc) > Date.now()) ? own : null
+}
+
+/**
+ * A finished download of episodes still to air that Sonarr refused as a sample: `fake` says why it is one, `unsure` says what
+ * couldn't be checked, and null means it is neither. `rows` are all of its queue rows. Real episodes do come out early, so it is a
+ * fake only when every video in it is a sample and nothing else in it could be the episode. house-sweep.ts applies the same rule.
+ */
+async function unairedSample(rows, files) {
+  const { seriesId, downloadId, outputPath } = rows[0] ?? {}
+  if (!downloadId || !rows.every((r) => r.seriesId === seriesId && r.episodeId && (r.size ?? 0) > 0 && (r.sizeleft ?? 0) === 0) || !(files ? refusedAsSample(files) : rows.some(saysSample))) return null
+  let own
+  try { own = await unairedEpisodes(rows) } catch { return { unsure: "whether it has aired yet couldn't be read" } }
+  if (!own) return null
+  const first = own.map((e) => e.airDateUtc.slice(0, 10)).sort()[0]
+  const airs = own.length > 1 ? `none of its episodes has aired (the first airs ${first})` : `${sxe(own[0])} hasn't aired (it airs ${first})`
   try {
-    const episodes = await sonarr("/episode", { query: { seriesId } })
-    const own = rows.map((r) => (Array.isArray(episodes) ? episodes : []).find((e) => e.id === r.episodeId))
-    if (!own.every((e) => Date.parse(e?.airDateUtc) > Date.now())) return null
     const inside = files ?? await previewRows(seriesId, downloadId).then(({ rows: named, others }) => [...named, ...others])
-    if (!refusedAsSample(inside)) return null
-    const first = own.map((e) => e.airDateUtc.slice(0, 10)).sort()[0]
-    return `Sonarr finds only a sample in it, and ${own.length > 1 ? `none of its episodes has aired (the first airs ${first})` : `${sxe(own[0])} hasn't aired (it airs ${first})`}`
-  } catch { return null }
+    if (inside.length && !refusedAsSample(inside)) return null
+    const more = inside.length ? await holdsMore(outputPath, inside) : null
+    if (more === false) return { fake: `Sonarr finds only a sample in it, and ${airs}`, onShelf: own.every((e) => e.hasFile === true) }
+    return { unsure: `${airs}, and ${more ? "beside the sample it holds files Sonarr can't read, which may be the episode still packed" : "what else is in it couldn't be read"}` }
+  } catch { return { unsure: `${airs}, and what is in it couldn't be read` } }
 }
 
 /** Clears and blocklists the fake releases among rows, so the app looks for a real copy; returns what it cleared. One of an episode still to air has no real copy to look for. */
@@ -4148,9 +4186,14 @@ export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
   const fakes = rows.map((r) => ({ r, reason: fakeReleaseReason(r) })).filter((f) => f.reason)
   if (kind === "series" && !unread) { // a pack's other episodes may be in the part that couldn't be read
     for (const own of Map.groupBy(rows.filter((r) => r.downloadId), (r) => r.downloadId).values()) {
-      if (own.some((r) => fakes.some((f) => f.r === r))) continue
-      const reason = await unairedSampleReason(own)
-      if (reason) fakes.push({ r: own[0], reason, unaired: true })
+      const named = fakes.filter((f) => own.includes(f.r))
+      if (named.length) {
+        const early = own.every((r) => r.episodeId && r.seriesId === own[0].seriesId) ? await unairedEpisodes(own).catch(() => null) : null
+        if (early) for (const f of named) Object.assign(f, { unaired: true, onShelf: early.every((e) => e.hasFile === true) })
+        continue
+      }
+      const sample = await unairedSample(own)
+      if (sample?.fake) fakes.push({ r: own[0], reason: sample.fake, unaired: true, onShelf: sample.onShelf })
     }
   }
   if (!fakes.length) return { kept: rows, cleared: [], failed: [] }
@@ -4160,13 +4203,13 @@ export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
   const stuck = new Set()
   const keyOf = (r) => r.downloadId ?? `row-${r.id}`
   // Rows of one season pack share a download: removing one removes it, so each download is removed once.
-  for (const { r, reason, unaired } of fakes) {
+  for (const { r, reason, unaired, onShelf } of fakes) {
     const key = keyOf(r)
     if (seen.has(key)) continue
     seen.add(key)
     try {
       await arrFor(kind)(`/queue/${r.id}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: Boolean(unaired) } })
-      cleared.push({ title: r.title ?? null, reason, ...(unaired ? { not_aired: true } : {}) })
+      cleared.push({ title: r.title ?? null, reason, ...(unaired ? { not_aired: true, on_shelf: onShelf } : {}) })
       noteTurnedDown({ kind, caller: "fake release check" }, "media_queue", [r])
     } catch (error) {
       stuck.add(key)
@@ -4279,10 +4322,10 @@ function finishedSummary(finished) {
 // The finished downloads Sonarr or Radarr won't import, one for each download, with the copy on the shelf beside each.
 async function blockedImports(kind, rows, nowMs) {
   const blocked = finishedByDownload(await finishedDownloads(kind, rows)).filter(({ entry }) => entry.import_blocked)
-  const fakes = await Promise.all(blocked.map((b) => (kind === "series" ? unairedSampleReason(b.rows) : null)))
+  const samples = await Promise.all(blocked.map((b) => (kind === "series" ? unairedSample(b.rows) : null)))
   return blocked.map(({ row: r, entry }, i) => (
     { queue_id: r.id ?? null, download_id: r.downloadId ?? null, title: r.title ?? null, added_at: r.added ?? null,
-      hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...entry, ...(fakes[i] ? { fake: fakes[i] } : {}) }))
+      hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...entry, ...(samples[i]?.fake ? { fake: samples[i].fake } : {}), ...(samples[i]?.unsure ? { may_be_fake: samples[i].unsure } : {}) }))
 }
 
 // The Sonarr/Radarr download queue (torrent and usenet alike). Its only write is the standing fake-release rule above.
@@ -4336,7 +4379,7 @@ export async function mediaQueue(a) {
   return {
     kind: a.kind, ...(item ? { service_id: item.id, title: item.title } : {}),
     count: total, shown: shown.length, ...(total > shown.length ? { truncated: true } : {}), queue: shown,
-    ...(fakes.cleared.length ? { cleared_fakes: fakes.cleared, cleared_note: `These were fake releases. Each is removed from the download client and blocklisted${fakes.cleared.some((f) => !f.not_aired) ? `, and Sonarr/Radarr will look for a real copy${fakes.cleared.some((f) => f.not_aired) ? " of any without not_aired" : ""}` : ""}.${fakes.cleared.some((f) => f.not_aired) ? " One with not_aired is of an episode still to air: it stays wanted, no search was started, and none is needed." : ""} Tell the person in one line which title and why; no decision is needed.` } : {}),
+    ...(fakes.cleared.length ? { cleared_fakes: fakes.cleared, cleared_note: `These were fake releases. Each is removed from the download client and blocklisted${fakes.cleared.some((f) => !f.not_aired) ? `, and Sonarr/Radarr will look for a real copy${fakes.cleared.some((f) => f.not_aired) ? " of any without not_aired" : ""}` : ""}.${fakes.cleared.some((f) => f.not_aired) ? " One with not_aired is of an episode still to air: no search was started, and none is needed. With on_shelf true a copy is already there and can be watched now; otherwise the episode stays wanted." : ""} Tell the person in one line which title and why; no decision is needed.` } : {}),
     ...(fakes.failed.length ? { fakes_not_cleared: fakes.failed } : {}),
     summary: !total ? "Nothing for this is in the Sonarr/Radarr queue."
       : `${total} queue row${total === 1 ? "" : "s"}${total > shown.length ? ` (showing ${shown.length})` : ""}; ${shown.filter((r) => r.stalled).length} stalled${shown.some((r) => r.stall?.state === "suspected") ? `, ${shown.filter((r) => r.stall?.state === "suspected").length} suspected (no ETA, to be confirmed by a check 30 minutes later)` : ""}.${finishedSummary(downloads.map((d) => d.entry))}${unread ? " The rest of the queue could not be read, so a download may hold more than is named here; don't clear one as a leftover on this answer." : ""}`,
@@ -5303,8 +5346,14 @@ export async function mediaManualImport(a) {
     return { result: "no_files_in_download", series_id: seriesId, download_id: a.download_id,
              message: "Sonarr has no files for this download: it isn't in Sonarr's queue any more, or it hasn't finished. media_queue shows what is there." }
   }
-  const fake = refusedAsSample(rows) ? await itemQueue("series", seriesId).then((queued) => unairedSampleReason(queued.filter((r) => String(r.downloadId ?? "").toUpperCase() === String(a.download_id).toUpperCase()), [...rows, ...others])).catch(() => null) : null
-  if (fake) return { result: "fake_release", series_id: seriesId, download_id: a.download_id, files: previewReport(rows), message: `Nothing was imported: this is a fake. ${fake}. media_queue for this show clears and blocklists it; don't offer to add it.` }
+  const sameDownload = (r) => String(r.downloadId ?? "").toUpperCase() === String(a.download_id).toUpperCase()
+  const sample = !refusedAsSample(rows) ? null : await itemQueue("series", seriesId)
+    .then((queued) => unairedSample(queued.filter(sameDownload), [...rows, ...others]), () => ({ unsure: "Sonarr's queue couldn't be read, so whether it has aired yet isn't known" }))
+  if (sample) {
+    return { result: sample.fake ? "fake_release" : "may_be_fake", series_id: seriesId, download_id: a.download_id, files: previewReport(rows),
+             message: sample.fake ? `Nothing was imported: this is a fake. ${sample.fake}. media_queue for this show clears and blocklists it; don't offer to add it.`
+               : `Nothing was imported: Sonarr takes every video in it for a sample, and ${sample.unsure}. Don't offer to add it by hand. If a read failed, ask again later; otherwise somebody has to look at what is in it.` }
+  }
   if (a.mode !== "import") return { mode: "preview", series_id: seriesId, download_id: a.download_id, files: previewReport(rows) }
   if (!Array.isArray(a.files) || !a.files.length || a.files.some((f) => !f || typeof f.path !== "string")) return { result: "files_required" }
   const paths = a.files.map((f) => f.path)
