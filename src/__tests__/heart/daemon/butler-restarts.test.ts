@@ -116,6 +116,17 @@ describe("what the Butler can read about his restarts", () => {
     expect(said().split("\n")[1]).not.toContain("edited before it")
   })
 
+  it.each(["a call", "a health check"])("tells of an edit %s saw after a start that came while the clock was ahead, and only once", (who) => {
+    const now = Date.now()
+    start(now + 3_600_000)
+    if (who === "a call") noteEditByCall([mcp], now)
+    else noteEditedFiles([mcp], now)
+    start(now + 1, "1.0.1")
+    expect(said().split("\n").slice(0, 2).join()).toContain("edited before it: mcp/media-mcp.mjs (changed)")
+    start(now + 2, "1.0.2")
+    expect(said().split("\n").slice(0, 2).join()).not.toContain("edited before it")
+  })
+
   it("isn't misled by a look from before the clock was set back", () => {
     const now = Date.now(), hour = 3_600_000
     start(now - hour)

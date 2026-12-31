@@ -173,7 +173,7 @@ export function noteButlerStart(input: { version: string; differs: ManagedFileDi
     const open = failures().filter((failure) => !failure.ended && !(before && failure.last < before.at)), last = open.at(-1)?.last
     // Another release's files differ without anyone's edit, and an update may have put them back already, so there only what a check saw counts.
     const edited = before?.version === input.version ? input.differs
-      : lastSeenEdits(input.at).filter((edit) => !(before && edit.seen < before.at)).map(({ file, was }) => ({ file, was }))
+      : lastSeenEdits(input.at).map(({ file, was }) => ({ file, was }))
     writeList(startsFile(), withStart(kept, {
       at: when, earlier: [], version: input.version, edited,
       ...(before && before.version !== input.version ? { updatedFrom: before.version } : {}),
@@ -181,6 +181,8 @@ export function noteButlerStart(input: { version: string; differs: ManagedFileDi
       ...(recent(cutOff) ? { cutOff: new Date(cutOff).toISOString() } : {}),
     }))
     fs.rmSync(beganFile(), { force: true })
+    // What was seen before this start is told now. Going by the time instead would miss an edit once the clock is set back.
+    for (const file of [editsFile(), lookedFile(), ...callLooks().map((look) => inFolder(look.name))]) fs.rmSync(file, { force: true })
   }, undefined)
 }
 
