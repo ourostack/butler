@@ -41,12 +41,13 @@ function check(argv: string[], now: () => number): void {
   const packageManagement = resolveSanctuaryPackageManagementActivation({ mode: "production", argv, managedAgents: [agent], repoRoot: butlerPackageRoot(), bundlesRoot: getAgentBundlesRoot(), runtimePackageVersion: butlerPackageVersion() })
   if (packageManagement.kind !== "active") fail("invalid package-managed Sanctuary activation")
   let installState
+  const lookedAt = now()
   try {
     installState = inspectSanctuaryPackageManagedBundle(packageManagement)
   } catch {
     fail("package-managed Sanctuary inspection unavailable")
   }
-  if (installState.ok) noteEditedFiles(installState.data.parity === "mismatch" ? managedFilesThatDiffer(packageManagement) : [], now())
+  if (installState.ok) noteEditedFiles(installState.data.parity === "mismatch" ? managedFilesThatDiffer(packageManagement) : [], lookedAt)
   // Failing over his own edit would have the host restart him in the middle of his turn, and undo it.
   if (!installState.ok || !(installState.data.ready || onlyEditedSinceStart(installState))) fail("package-managed Sanctuary bundle is not ready")
   const healthPath = path.join(os.homedir(), ".ouro-cli", "daemon-health.json")
