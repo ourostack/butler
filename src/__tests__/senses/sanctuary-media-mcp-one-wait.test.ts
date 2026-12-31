@@ -70,7 +70,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     const began = Date.now()
     let took = Infinity
     const answer = ask().then((x) => { took = Date.now() - began; return x })
-    await vi.advanceTimersByTimeAsync(200_000)
+    await vi.advanceTimersByTimeAsync(400_000)
     return { answer: await answer, took, text: JSON.stringify(await answer) }
   }
   const TOOLS: Array<[string, (title: string, more?: object) => Promise<any>]> = [
@@ -86,7 +86,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       hangs = only(app)
       for (const [title, more] of [["Copper Lane", {}], ["Copper Lane", { kind: "series" }], ["Copper Lane 2019", {}]] as const) {
         const { took, text } = await timed(() => ask(title, more))
-        expect(took, title).toBeLessThan(12_000)
+        expect(took, title).toBeLessThan(28_000)
         expect(text.toLowerCase(), title).toContain(`${app} did`)
         expect(text, title).not.toMatch(TELLS_TO_REQUEST)
       }
@@ -136,7 +136,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
   it("a Prowlarr that says nothing isn't said to have no indexers", async () => {
     hangs = only("prowlarr")
     const { answer, took } = await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))
-    expect(took).toBeLessThan(12_000)
+    expect(took).toBeLessThan(28_000)
     expect(answer.chain).toMatchObject({ healthy: null, problems: [{ service: "prowlarr", message: expect.stringContaining("did not respond") }] })
   })
 
@@ -261,6 +261,10 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       expect(text).toMatch(/French/u)
       expect(took).toBeLessThan(28_000)
     }
+    // And when Radarr takes 5 seconds a reply.
+    vi.stubGlobal("fetch", slowList)
+    takes = (host) => (host === "radarr" ? 5000 : 0)
+    for (const [, ask] of TOOLS) expect((await timed(() => ask("Red Barn"))).text).toMatch(/French/u)
   })
 
   it.each([["series", "Slate Harbor", "sonarr", "/history/series"], ["movie", "Tin Orchard", "radarr", "/history/movie"]])("never says a %s was never grabbed when its history wasn't read", async (kind, title, app, path) => {
@@ -291,6 +295,95 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     const alone = await browse({ kind: app === "sonarr" ? "series" : "movie", on_shelf: true })
     expect(alone.notes.join()).toContain(app)
     expect(alone.note).not.toContain("No matches for these filters")
+  })
+
+  // A slow service isn't a silent one: however long each reply takes, up to what a fix can wait for, the answer is the same.
+  describe.each([["sonarr", "Slate Harbor", "series"], ["radarr", "Red Barn", "movie"]])("%s answers slowly", (app, title, kind) => {
+    const page = app === "sonarr" ? "/series" : "/movie"
+    // Which language it starts in has a limit of its own, 8 seconds, and says so when that runs out.
+    const but = (text: string) => ({ ...JSON.parse(text), before_saying_ready: undefined })
+    const slowly = (ms: number, at?: string) => { takes = (host, path) => (host === app && (!at || at === path) ? ms : 0) }
+    it.each(TOOLS)("%s says the same at 9 seconds a reply", async (_name, ask) => {
+      const fast = (await timed(() => ask(title, { kind }))).text
+      slowly(9000)
+      expect(but((await timed(() => ask(title, { kind }))).text)).toEqual(but(fast))
+    })
+    it.each(TOOLS)("%s says the same when its list takes 22 seconds", async (_name, ask) => {
+      const fast = (await timed(() => ask(title))).text
+      slowly(22_000, page)
+      expect(but((await timed(() => ask(title))).text)).toEqual(but(fast))
+    })
+    it.each(TOOLS)("%s says the same when only its status page is silent", async (_name, ask) => {
+      const fast = (await timed(() => ask(title))).text
+      slowly(9000)
+      hangs = (host, at) => host === app && at === "/system/status"
+      expect(but((await timed(() => ask(title))).text)).toEqual(but(fast))
+    })
+    it("a fix still searches at 20 seconds a reply, before the Butler stops waiting", async () => {
+      if (kind === "movie") pages = { "radarr /movie": [{ ...film, hasFile: false }], "radarr /movie/7": { ...film, hasFile: false } }
+      slowly(20_000)
+      const { answer, took } = await timed(() => fix({ title, kind }))
+      expect(answer.result).toBe("queued_for_search")
+      expect(answer.after.diagnosis.stuck_reason).not.toBe("library_unreadable")
+      expect(searches()).toEqual([`POST ${app} /command`])
+      expect(took).toBeLessThan(mod.answerBy("media_diagnose_and_fix"))
+    })
+  })
+
+  it.each([["prowlarr", () => true], ["sonarr", (at: string) => at === "/history/series"]] as Array<[string, (at: string) => boolean]>)("a fix waits once for what is silent before and after it (%s)", async (app, over) => {
+    hangs = (host, at) => host === app && over(at)
+    const { answer, took } = await timed(() => fix())
+    expect(answer.result).toBe("queued_for_search")
+    expect(took).toBeLessThan(24_000 + 12_000 + 2000)
+  })
+
+  describe("a title that was taken out of Sonarr or Radarr after it was requested", () => {
+    const approved = (type: string) => ({ id: 11, status: 2, type, media: type === "tv" ? { tmdbId: 1001, tvdbId: 2001, externalServiceId: 5 } : { tmdbId: 3007, externalServiceId: 5 } })
+    const gone = (type: string) => { const was = globalThis.fetch as any; pages["jellyseerr /request/11"] = approved(type)
+      vi.stubGlobal("fetch", async (url: string, init: any) => (/\/(?:series|movie)\/5$/u.test(new URL(url).pathname) ? json({ message: "NotFound" }, 404) : was(url, init))) }
+    const ask = { request_id: "jellyseerr:11", title: undefined }
+
+    it.each([["tv", "Sonarr", "series", "media_request"], ["movie", "Radarr", "movie", null]])("says a %s isn't there any more, and what gets it back", async (type, app, kind, next) => {
+      gone(type)
+      shows = []
+      pages["radarr /movie"] = []
+      const { answer } = await timed(() => mod.mediaRequestStatus(ask))
+      expect(answer.request.shelf_state).toBe("not_on_shelf")
+      expect(answer.diagnosis).toMatchObject({ stuck_reason: "removed_from_library", next, summary: expect.stringContaining(`${app} no longer has it`) })
+      expect(JSON.stringify(answer)).not.toContain("couldn't be read")
+      expect((await timed(() => fix({ ...ask, kind }))).answer).toMatchObject({ result: "removed_from_library", next })
+      expect(searches()).toEqual([])
+      expect((await timed(() => mod.mediaPlayOrResolve(ask))).answer).toMatchObject({ playable: false, reason: "not_on_shelf", next })
+    })
+
+    it.each([["tv", "series", "sonarr_id", 1, "Slate Harbor"], ["movie", "movie", "radarr_id", 7, "Red Barn"]])("finds a %s that was added again under a new number", async (type, _kind, id, number, title) => {
+      gone(type)
+      expect((await timed(() => mod.mediaRequestStatus(ask))).answer.request).toMatchObject({ title, [id]: number })
+    })
+
+    it("doesn't say it was taken out when the list couldn't be read either", async () => {
+      gone("movie")
+      breaks = (host, at) => host === "radarr" && at === "/movie"
+      expect((await timed(() => mod.mediaRequestStatus(ask))).answer.diagnosis.stuck_reason).toBe("library_unreadable")
+    })
+  })
+
+  it.each([["sonarr", "Sonarr"], ["radarr", "Radarr"], ["prowlarr", "Prowlarr"]])("the chain isn't called healthy while %s's own health page is silent", async (app, name) => {
+    hangs = (host, at) => host === app && at === "/health"
+    const { answer, took } = await timed(() => mod.mediaChainHealth())
+    expect(answer).toMatchObject({ healthy: null, not_known: [expect.stringContaining(`${name} couldn't be asked`)], summary: expect.stringContaining(name) })
+    expect(took).toBeLessThan(28_000)
+    hangs = () => false
+    expect((await timed(() => mod.mediaChainHealth())).answer.healthy).toBe(true)
+  })
+
+  it("a candidate one lookup gives can be requested though the other failed, and the answer says the list may be short", async () => {
+    pages = { "radarr /movie/lookup": [{ title: "Copper Lane", year: 2020, tmdbId: 9002 }] }
+    breaks = (host, at) => host === "sonarr" && at === "/series/lookup"
+    const { answer } = await timed(() => mod.mediaRequestStatus({ title: "Copper Lane" }))
+    expect(answer.lookup_candidates).toMatchObject([{ title: "Copper Lane", not_in_library: true }])
+    expect(answer.diagnosis).toMatchObject({ stuck_reason: "never_requested", likely_fix: "Submit it with media_request." })
+    expect(answer.notes.join()).toContain("one may be missing from this answer")
   })
 
   it("a title nobody has can still be requested when everything answers", async () => {
