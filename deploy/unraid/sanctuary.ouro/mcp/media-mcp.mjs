@@ -5781,12 +5781,13 @@ export async function mediaFillMissing(a, opts = {}) {
     const repeated = []
     const queuedRepeats = new Set()
     const notBack = []
+    const asked = {}
     let out
     let passes = 0
     while (passes < FILL_MAX_PASSES) {
       const leftMs = budgetMs - (Date.now() - startedAt)
       if (passes > 0 && leftMs < FILL_MIN_PASS_MS) break
-      out = await fillPass(a, seriesId, found.item.title, { ...opts, deadlineMs: leftMs, held, repeated, queuedRepeats, notBack })
+      out = await fillPass(a, seriesId, found.item.title, { ...opts, deadlineMs: leftMs, held, repeated, queuedRepeats, notBack, asked })
       passes += 1
       actions.push(...out.actions)
       held.push(...(out.held ?? []))
@@ -5801,7 +5802,7 @@ export async function mediaFillMissing(a, opts = {}) {
   }
 }
 
-async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadlineMs, held = [], repeated = [], queuedRepeats = new Set(), notBack = [] }) {
+async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadlineMs, held = [], repeated = [], queuedRepeats = new Set(), notBack = [], asked = {} }) {
   const startedAt = Date.now()
   const remainingMs = () => deadlineMs - (Date.now() - startedAt)
   const timeLeft = () => remainingMs() > 0
@@ -6062,7 +6063,10 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const uncovered = (b) => b.ids.some((id) => !covers(id))
   const blocked = [...blockedMatches.values()]
   if (named.size || blocked.some(uncovered)) {
-    const entries = blocklistNow ?? (await attempt("read blocklist", () => itemBlocklist("series", seriesId))) ?? []
+    const read = blocklistNow ?? (await attempt("read blocklist", () => itemBlocklist("series", seriesId)))
+    const entries = read ?? []
+    // Read once in a call, because taking a copy back changes the ids.
+    if (read) asked.absent ??= [...named].filter((id) => !read.some((x) => x.id === id))
     const idsOf = (b) => entries.filter((x) => b.names.has(normalizeTitle(x.sourceTitle))).map((x) => x.id)
     unlisted = entries.filter((x) => named.has(x.id) && !blocked.some((b) => b.names.has(normalizeTitle(x.sourceTitle))))
     // The copy somebody named is the one they get, also when another would do.
@@ -6237,30 +6241,32 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   // What Sonarr's refusal says about the torrent. qBittorrent turns away one it already has without saying so, and Sonarr then
   // reports a failed connection or a torrent that couldn't be added. Sonarr's own test of that client tells the first from an outage.
+  const unanswered = (e) => /_(?:no_reply|reply_cut_short)$/u.test(e.code ?? "")
   const readRefusal = async (e, c) => {
-    if (/_(?:no_reply|reply_cut_short)$/u.test(e.code ?? "")) return { kind: "unknown", said: e.message }
+    if (unanswered(e)) return { kind: "unknown", said: e.message }
     const said = (/"message":\s*"((?:[^"\\]|\\.)*)/u.exec(e.message)?.[1] ?? e.message).replace(/\\[\s\S]*$/u, "").replace(/[\s.]+$/u, "")
     if (/already (?:in session|exist|added)|duplicate torrent/iu.test(e.message)) return { kind: "in_client", said }
     if (e.code === "sonarr_http_409") return { kind: "indexer", said }
     const unreached = /(?:failed|unable) to connect|authenticat|log ?in/iu.test(said)
     if (!unreached && !/failed to add torrent/iu.test(said)) return { kind: "other", said }
-    const mayHaveIt = [...torrentsOf(c)].some((k) => grabbedFor.has(k))
-    if (!mayHaveIt || (unreached && !(/to qBittorrent/iu.test(said) && await clientWorks("QBittorrent")))) return { kind: "client_down", said }
-    return { kind: "maybe_in_client", said }
+    const works = !unreached || (/to qBittorrent/iu.test(said) && await clientWorks("QBittorrent"))
+    if (works === false) return { kind: "client_down", said }
+    return { kind: works && [...torrentsOf(c)].some((k) => grabbedFor.has(k)) ? "maybe_in_client" : "refused", said }
   }
-  // Sonarr answers 400 when any of its clients fails, with a result for each.
+  // Sonarr answers 400 when any of its clients fails, with a result for each. Null when it doesn't tell.
   const clientWorks = async (implementation) => {
     const [clients, tests] = await Promise.all([sonarr("/downloadclient").catch(() => null),
       sonarr("/downloadclient/testall", { method: "POST" }).catch((e) => { try { return JSON.parse(e.body) } catch { return null } })])
-    if (!Array.isArray(clients) || !Array.isArray(tests)) return false
-    const own = clients.filter((x) => x.enable && x.implementation === implementation)
-    return own.length > 0 && own.every((x) => tests.some((t) => t.id === x.id && t.isValid))
+    if (!Array.isArray(clients) || !Array.isArray(tests)) return null
+    const own = clients.filter((x) => x.enable && x.implementation === implementation).map((x) => tests.find((t) => t.id === x.id))
+    return own.length && own.every(Boolean) ? own.every((t) => t.isValid) : null
   }
   const ONCE_GONE = "It can be fetched again only once that torrent is gone from there, and this tool doesn't remove it. If none of your other tools reaches the download client, say so plainly and offer another copy. Never remove it unless the asker says to, and never send anybody to remove it by hand."
   const whyRefused = ({ kind, said }, why) => ({
     in_client: `Its torrent is still in the download client, which doesn't take the same one twice, and ${why}. ${ONCE_GONE}`,
     maybe_in_client: `The download client didn't take it (Sonarr says: ${said}), most likely because it still has this torrent, and ${why}. If so: ${ONCE_GONE}`,
     client_down: `Sonarr couldn't hand it to the download client: ${said}. That is about the client, not about this copy.`,
+    refused: `The download client didn't take it (Sonarr says: ${said}), and ${why}. Sonarr doesn't say whether the client is failing or already has this torrent.`,
     indexer: `Sonarr couldn't get it from the indexer: ${said}, and ${why}. The link there may be dead, or the download client may still have its torrent; Sonarr doesn't say which.`,
     unknown: `Sonarr didn't answer (${said}), and no download of it has been seen, so whether it is being fetched isn't known. Look again in a few minutes before anything else is fetched for this.`,
     other: `Sonarr couldn't fetch it again: ${said}.`,
@@ -6282,6 +6288,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     blockedLeft.delete(c.raw.guid)
     for (const [g, x] of blockedLeft) if (normalizeTitle(x.b.raw.title) === normalizeTitle(c.raw.title)) blockedLeft.delete(g)
   }
+  // Copies Sonarr may be fetching though its answer got lost.
+  const unsure = []
   let attempts = 0
   let grabs = 0
   for (const [rank, c] of ranked.entries()) {
@@ -6294,7 +6302,15 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const post = async () => (await sonarr("/release", { method: "POST", body })) ?? {}
     let res
     if (fresh(c)) {
-      res = await attempt(`grab ${c.raw.title}`, post)
+      res = await post().catch(async (e) => {
+        if (unanswered(e)) {
+          if ((await grabId(c.raw.guid)).id) return {}
+          unsure.push({ title: c.raw.title ?? null, episodes: ids.map((id) => sxe(byId.get(id))) })
+          ids.forEach((id) => remaining.delete(id))
+        }
+        errors.push({ step: `grab ${c.raw.title}`, error: e.code ?? "failed", message: e.message })
+        return undefined
+      })
     } else {
       if (notBack.some((x) => x.guid === c.raw.guid)) continue
       const back = await putBack(c, ids)
@@ -6340,8 +6356,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       if (!res) {
         // A download that did start would end if its torrent were marked now.
         if (isLifted(c) && refusal.kind !== "unknown") await markAgain(c)
-        if (["client_down", "unknown", "other"].includes(refusal.kind)) errors.push({ step: `grab ${c.raw.title}`, error: refusal.error.code ?? "failed", message: refusal.error.message })
-        couldNot(c, ids, whyRefused(refusal, back.why(ids)), /in_client$/u.test(refusal.kind) ? { in_client: true } : {})
+        if (["client_down", "refused", "unknown", "other"].includes(refusal.kind)) errors.push({ step: `grab ${c.raw.title}`, error: refusal.error.code ?? "failed", message: refusal.error.message })
+        couldNot(c, ids, whyRefused(refusal, back.why(ids)), /in_client$/u.test(refusal.kind) ? { in_client: true } : refusal.kind === "unknown" ? { outcome_unknown: true } : {})
         // It may be on its way, so nothing else is fetched for these now.
         if (refusal.kind === "unknown") ids.forEach((id) => remaining.delete(id))
       }
@@ -6423,8 +6439,13 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   // Whoever named a copy hears that it is gone, also when another was fetched.
   for (const x of unlisted) {
-    const instead = actions.filter((y) => y.action === "grabbed" && (!x.episodeIds?.length || x.episodeIds.some((id) => byId.has(id) && y.episodes.includes(sxe(byId.get(id))))))
-    if (instead.length) notBack.push({ title: x.sourceTitle ?? null, episodes: [...new Set(instead.flatMap((y) => y.episodes))], why: "It wasn't among the copies this look could fetch.", still_on_blocklist: true, fetched_instead: instead.map((y) => y.title).join("; ") })
+    if (!grabs || notBack.some((y) => y.blocklist_id === x.id)) continue
+    const own = (x.episodeIds ?? []).filter((id) => byId.has(id)).map((id) => sxe(byId.get(id)))
+    const instead = actions.filter((y) => y.action === "grabbed" && (!own.length || own.some((code) => y.episodes.includes(code))))
+    const other = instead.filter((y) => normalizeTitle(y.title) !== normalizeTitle(x.sourceTitle))
+    notBack.push({ blocklist_id: x.id, title: x.sourceTitle ?? null, episodes: own.length ? own : [...new Set(instead.flatMap((y) => y.episodes))],
+      why: instead.length > other.length ? "That torrent wasn't among the copies this look could fetch. One with the same name, which seems to be another torrent, was fetched." : "It wasn't among the copies this look could fetch.",
+      still_on_blocklist: true, ...(other.length ? { fetched_instead: other.map((y) => y.title).join("; ") } : {}) })
   }
   // For an episode that was just fetched, a blocklisted copy is no longer the only one.
   for (const [guid, { b }] of blockedLeft) {
@@ -6491,7 +6512,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     .filter((x) => x.episodes.length).sort((x, y) => x.size_gb - y.size_gb)
   const cannotHold = without.map(({ title, brought, ids }) => ({ title, episodes_it_brought: brought, episodes: notFound.filter((e) => ids.includes(e.episode_id)).map((e) => e.code) })).filter((x) => x.episodes.length)
   const tooBigCodes = [...new Set(tooBig.flatMap((x) => x.episodes))]
-  const tried = new Set(notBack.flatMap((x) => x.episodes))
+  const tried = new Set(notBack.filter((x) => !x.blocklist_id).flatMap((x) => x.episodes))
   const nowhere = notFound.filter((e) => !blockedCodes.has(e.code) && !tried.has(e.code) && !tooBigCodes.includes(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0
   const moving = inFlight.filter((x) => x.state !== "stalled" && x.state !== "failed_before").length
@@ -6504,7 +6525,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const summary = [
     `${onShelf} of ${base.on_shelf.of} aired episodes are on the shelf; ${stillMissing} monitored ${stillMissing === 1 ? "episode is" : "episodes are"} missing.`,
     ...actions.filter((x) => x.action === "put_back_on_shelf").map((x) => `Put ${x.title} back on the shelf for ${x.episodes.join(", ")}: its file was still there, so nothing was downloaded.`),
-    ...notBack.map((x) => `${x.title} couldn't be taken back for ${x.episodes.join(", ")}. ${x.why}${x.still_on_blocklist === undefined ? "" : x.turned_down ? " It is still marked as turned down." : x.still_on_blocklist ? " It is still on the blocklist." : " It is no longer on the blocklist."}${x.fetched_instead ? ` Another copy was fetched instead: ${x.fetched_instead}.` : ""}`),
+    ...notBack.map((x) => `${x.title} couldn't be taken back${x.episodes.length ? ` for ${x.episodes.join(", ")}` : ""}. ${x.why}${x.still_on_blocklist === undefined ? "" : x.turned_down ? " It is still marked as turned down." : x.still_on_blocklist ? " It is still on the blocklist." : " It is no longer on the blocklist."}${x.fetched_instead ? ` Another copy was fetched instead: ${x.fetched_instead}.` : ""}`),
+    ...unsure.map((x) => `Sonarr didn't answer when asked to fetch ${x.title} for ${x.episodes.join(", ")}, so whether it is being fetched isn't known.`),
     research ?? "",
     grabs ? `Grabbed ${grabs} release${grabs === 1 ? "" : "s"} now.` : "",
     retriedFailures.length ? `${retriedFailures.map((x) => sameFailure(x.title, x.failed_before)).join("; ")}; tried again because the asker said to.` : "",
@@ -6523,6 +6545,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     errors.length ? `${errors.length} step(s) failed: ${errors.map((x) => x.step).join("; ")}.` : "",
   ].filter(Boolean).join(" ")
   const nextStep = !stillMissing ? "Goal met: nothing is left to get."
+    : unsure.length || notBack.some((x) => x.outcome_unknown)
+    ? `Whether ${[...unsure, ...notBack.filter((x) => x.outcome_unknown)].map((x) => x.title).join("; ")} is being fetched isn't known. Wait a few minutes, then call media_fill_missing again to see; that also retries the steps that failed.`
     : incomplete && errors.length
     ? "Some steps failed (listed in errors); calling media_fill_missing again retries them."
     : incomplete
@@ -6544,8 +6568,9 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     : " The only matching release is on the blocklist; media_fill_missing with retry_blocklisted set to the asker's own words takes it off and grabs it."
   const turnedDownHint = blockedReport.some((x) => x.turned_down && !notBack.some((n) => n.title === x.title)) ? " A copy marked turned_down is taken back only when the asker means that very copy: call media_fill_missing with retry_blocklisted set to their words and retry_ids set to its blocklist_ids." : ""
   const putBackNow = actions.some((x) => x.action === "put_back_on_shelf") || inFlight.some((x) => x.state === "importing" && x.note)
-  const strayIds = named.size && !grabs && !held.length && !notBack.length && !putBackNow && ![...lifted].some((id) => named.has(id)) && ![...blockedLeft.values()].some(({ blocklist_ids }) => blocklist_ids.some((id) => named.has(id)))
-    ? ` No copy listed now has the id ${[...named].join(" or ")} from retry_ids, so none was fetched for it; a call without retry_blocklisted gives the current ones.` : ""
+  const noneFor = named.size && !grabs && !held.length && !notBack.length && !putBackNow && ![...lifted].some((id) => named.has(id)) && ![...blockedLeft.values()].some(({ blocklist_ids }) => blocklist_ids.some((id) => named.has(id)))
+  const stray = asked.absent?.length ? asked.absent : noneFor ? [...named] : []
+  const strayIds = stray.length ? ` No copy listed now has the id ${stray.join(" or ")} from retry_ids, so none was fetched for it; a call without retry_blocklisted gives the current ones.` : ""
   const failedHint = !ownerRetry && [...failedOnly.map(([, f]) => f), ...[...failedAgain].filter(([key]) => !refused(key)).map(([, f]) => f)].some((f) => f.ids.some((id) => openIds.has(id)))
     ? " The only copy left is a torrent that failed before; media_fill_missing with retry_blocklisted set to the asker's own words fetches it again." : ""
   // The answer comes before the lists: a long series lists hundreds of unmonitored episodes.
@@ -6553,7 +6578,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const restartHint = waiting.length ? ` ${waiting.map((x) => x.title).join("; ")} is only waiting for Sonarr to restart: unraid_restart_container on Sonarr's container does that, with the owner's yes. Then call media_fill_missing again.` : ""
   return { summary, next_step: nextStep + blockedHint + turnedDownHint + strayIds + failedHint + restartHint, ...base, on_shelf: { ...base.on_shelf, count: onShelf }, goal_met: !stillMissing, in_flight: inFlight, not_found: notFound, actions,
            ...(deferred.size ? { deferred: need.filter((e) => deferred.has(e.id)).map(code) } : {}), ...(unsearched.length ? { unsearched: unsearched.map(code) } : {}),
-           searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(notBack.length ? { could_not_take_back: notBack } : {}), ...(cannotHold.length ? { copies_without_them: cannotHold } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
+           searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(notBack.length ? { could_not_take_back: notBack } : {}), ...(unsure.length ? { outcome_unknown: unsure } : {}), ...(cannotHold.length ? { copies_without_them: cannotHold } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
            ...(errors.length ? { errors } : {}), ...(incomplete ? { incomplete: true } : {}), held: passHeld }
 }
 

@@ -4233,6 +4233,7 @@ describe("media MCP — media_fill_missing", () => {
           expect(grabs()).toHaveLength(1)
           expect(out.could_not_take_back).toEqual([expect.objectContaining({ why: expect.stringContaining("isn't known") })])
           expect(out.summary).not.toContain("only once that torrent is gone")
+          expect(out.next_step).toMatch(/isn't known\. Wait a few minutes/u)
         })
 
         it("is still spoken of when it isn't listed any more and another copy is fetched", async () => {
@@ -4242,6 +4243,65 @@ describe("media MCP — media_fill_missing", () => {
           expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
           expect(out.could_not_take_back).toEqual([expect.objectContaining({ title: "The Kite Show [Season 2] (2020) [WEB-DL 1080p]", episodes: s2, fetched_instead: "The Kite Show [Season 2] (2020) [WEB DL 720p]" })])
           expect(out.summary).toContain("wasn't among the copies")
+        })
+
+        const OTHER = "The Kite Show [Season 2] (2020) [WEB DL 720p]"
+        it("isn't blamed on the client, or on the torrent, when nothing shows which it is", async () => {
+          for (const message of [QBIT, "Download client failed to add torrent magnet"]) {
+            turnedDown([])
+            history = history.filter((h) => h.eventType !== "grabbed")
+            answers(500, message, false)
+            const out = await fill(yes)
+            expect(out.could_not_take_back).toEqual([expect.objectContaining({ still_on_blocklist: true, why: expect.stringContaining("doesn't say whether the client is failing or already has this torrent") })])
+            expect(out.could_not_take_back[0].why).not.toContain("not about this copy")
+          }
+        })
+
+        it("is still spoken of when only another episode's copy is fetched", async () => {
+          turnedDown([])
+          const e1 = { ...episodes[0], id: 14001, seasonNumber: 1, episodeNumber: 1, hasFile: false, monitored: true, title: "Lift Off" }
+          episodes = [...episodes.filter((e) => e.seasonNumber !== 1), e1]
+          releases["seasonNumber=2"] = []
+          releases["seasonNumber=1"] = [rel("g-one", "The Kite Show S01E01 1080p", 50, { seasonNumber: 1, episodeNumbers: [1], mappedEpisodeInfo: [{ id: e1.id }] })]
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-one"])
+          expect(out.could_not_take_back).toEqual([expect.objectContaining({ blocklist_id: 77, why: "It wasn't among the copies this look could fetch." })])
+          expect(out.could_not_take_back[0]).not.toHaveProperty("fetched_instead")
+        })
+
+        it("is still spoken of when its id is gone and another copy is fetched", async () => {
+          turnedDown([])
+          releases["seasonNumber=2"] = [{ ...listing(), guid: "g-other", title: OTHER, rejections: [] }]
+          const out = await fill({ ...yes, retry_ids: [9999] })
+          expect(grabs()).toHaveLength(1)
+          expect(out.next_step).toContain("has the id 9999")
+        })
+
+        it("isn't called both missing and fetched when another torrent has its name", async () => {
+          turnedDown([])
+          history = []
+          releases["seasonNumber=2"] = [{ ...listing(), guid: "g-same-name", infoHash: "d".repeat(40), rejections: [] }]
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-same-name"])
+          expect(out.could_not_take_back[0].why).toContain("same name, which seems to be another torrent, was fetched")
+          expect(out.summary).not.toContain("Another copy was fetched instead")
+        })
+
+        it("lets nothing else be fetched while an ordinary copy may be on its way", async () => {
+          turnedDown([])
+          releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: OTHER, seeders: 900, rejections: [] }, { ...listing(), guid: "g-third", title: "The Kite Show [Season 2] (2020) [WEB DL 480p]", seeders: 9, rejections: [] })
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            if (!refuses(init.method, url)) return base(url, init)
+            const { guid } = JSON.parse(init.body)
+            calls.push({ method: "POST", url, body: { guid } })
+            if (guid === "g-other") throw new Error("fetch failed")
+            return { ok: false, status: 500, text: async () => "Torrent already in session" }
+          })
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-2020", "g-other"])
+          expect(out.outcome_unknown).toEqual([{ title: OTHER, episodes: s2 }])
+          expect(out.next_step).toMatch(/isn't known\. Wait a few minutes/u)
         })
 
         it("has one outcome when one indexer's link is dead and another's works", async () => {
