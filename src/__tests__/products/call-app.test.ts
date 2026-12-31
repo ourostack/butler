@@ -428,12 +428,16 @@ describe("calling a connected app", () => {
         expect(answer).toEqual({ added: made(), note: expect.stringMatching(/on the filter only.*are the default ones\.$/u) })
         remove()
       }
-      expect((await create("cat=films&priority=1")).answer).toEqual({ added: made(), note: expect.stringMatching(/the feed's own\. If they said cat.* only of a filter, take it off the feed again with cat=&pp=&script=&priority=-100 .*Its one filter, 0, accepts everything\. .*index=0&filter_text=.* The feed is off/u) })
+      expect((await create("cat=films&priority=1")).answer).toEqual({ added: made(), note: expect.stringMatching(/the feed's own\. If they said any of it only of a filter, take just that off the feed again, without filter_action: cat= or priority=-100\. .*Its one filter, 0, accepts everything\. .*index=0&filter_text=.* The feed is off/u) })
       expect(made()).toMatchObject({ cat: "films", priority: 1, enable: 0, filter0: ["", "", "", "A", "*", -100, "1"] })
       remove()
       expect((await create("filter_action=add&filter_text=c")).answer.note).toContain("The feed is off")
       remove()
       expect((await create("enable=1")).answer.note).not.toContain("only of a filter")
+      remove()
+      await create("cat=films&priority=1")
+      await sab("mode=set_config&section=rss&keyword=New&cat=")
+      expect(made()).toMatchObject({ cat: "", priority: 1 })
       remove()
       for (const wrong of ["filter_action=add&index=1&filter_text=c", "filter_action=delete&index=0"]) expect((await create(wrong)).text).toContain("A new feed's first filter is number 0")
       turns = ["refused"]
@@ -464,6 +468,15 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=rss&keyword=[]&create=1&enable=1")).text).toContain("only brackets")
       expect((await sab("mode=set_config&section=rss&keyword=Nope&enable=1")).text).toContain("add &create=1. Each filter is")
       expect(config.rss).toEqual(before)
+    })
+
+    it("says when a filter that keeps things out comes after all that accept", async () => {
+      const made = async (question: string) => (await sab(`mode=set_config&section=rss&keyword=New&${question}`)).answer.note
+      await made("create=1&uri=https://a.example/r&enable=1&filter_action=add&filter_text=c")
+      expect(await made("filter_action=add&filter_type=R&filter_text=cam")).toMatch(/^Filter 1 has no effect: .*index=1&new_index=0/u)
+      expect(await made("filter_action=update&index=1&new_index=0")).toBeUndefined()
+      expect(await made("filter_action=add&new_index=0&filter_type=<&filter_text=5G")).toBeUndefined()
+      expect(await made("filter_action=add&filter_text=d")).toBeUndefined()
     })
 
     it("says when a filter has no effect because one before it accepts everything", async () => {

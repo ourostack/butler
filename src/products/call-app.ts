@@ -78,10 +78,13 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
 function effect(feed: Entry, asked: URLSearchParams): string {
   const filters = Object.keys(feed).filter((field) => /^filter\d+$/u.test(field)).map((_, i) => feed[`filter${i}`] as unknown[])
   const on = (filter: unknown[]) => filter[6] !== "0"
-  if (filters.every((filter) => !on(filter) || /^[RMC<>FG]$/u.test(String(filter[3])))) return "No filter that is on accepts anything, so the feed downloads nothing. If that isn't what they want, add one that accepts what the others let through: filter_action=add&filter_type=A&filter_text=*."
+  const accepts = (filter: unknown[]) => !/^[RMC<>FG]$/u.test(String(filter[3]))
+  if (filters.every((filter) => !on(filter) || !accepts(filter))) return "No filter that is on accepts anything, so the feed downloads nothing. If that isn't what they want, add one that accepts what the others let through: filter_action=add&filter_type=A&filter_text=*."
   const at = Number(asked.get("new_index") ?? asked.get("index"))
   const all = filters.findIndex((filter) => filter[3] === "A" && on(filter) && /^(?:\*+|re:\.\*)$/u.test(String(filter[4]).trim()))
-  if (asked.get("filter_action") === "delete" || !on(filters[at]) || all < 0 || all >= at) return ""
+  if (asked.get("filter_action") === "delete" || !on(filters[at])) return ""
+  if (!accepts(filters[at]) && !filters.slice(at + 1).some((filter) => on(filter) && accepts(filter))) return `Filter ${at} has no effect: the first filter that fits a title decides, and none after this one accepts anything. Tell them. To let it keep things out, move it before every other with filter_action=update&index=${at}&new_index=0.`
+  if (all < 0 || all >= at) return ""
   const move = (to: number) => `filter_action=update&index=${at}&new_index=${to}`
   const how = /^[AS]$/u.test(String(filters[at][3])) ? `If only what filter ${at} accepts should download, switch ${all} off with filter_action=update&index=${all}&enabled=0. If everything else should too, move it before that one with ${move(all)}.` : `To let it keep things out, move it before every other with ${move(0)}, and leave ${all} on.`
   return `Filter ${at} has no effect: filter ${all} comes before it and accepts everything, so the feed still downloads everything. Tell them. ${how}`
@@ -277,7 +280,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const now = await entryNow()
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
   if (found) return changed(name, found, now, new Map(fields.filter((field) => asked.has(field)).map((field) => [field, asked.getAll(field).join()])), section)
-  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own.${SHARED.some((field) => asked.has(field)) ? ` If they said cat, pp, script or priority only of a filter, take it off the feed again with cat=&pp=&script=&priority=-100 and no filter_action.` : ""} Its one filter, 0, accepts everything. To download only certain titles, change it with filter_action=update&index=0&filter_text=<them>. To keep some out, by title, size, age or episode, leave it and add one before it with filter_action=add&new_index=0&filter_type=<type>&filter_text=<what>.${now.enable ? "" : OFF}` }) }) }
+  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own.${SHARED.some((field) => asked.has(field)) ? ` If they said any of it only of a filter, take just that off the feed again, without filter_action: ${SHARED.filter((field) => asked.has(field)).map((field) => `${field}=${NEW_FEED[field]}`).join(" or ")}. Leave what they want for the whole feed.` : ""} Its one filter, 0, accepts everything. To download only certain titles, change it with filter_action=update&index=0&filter_text=<them>. To keep some out, by title, size, age or episode, leave it and add one before it with filter_action=add&new_index=0&filter_type=<type>&filter_text=<what>.${now.enable ? "" : OFF}` }) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
