@@ -439,6 +439,34 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     expect(answer.notes.join()).toContain("one may be missing from this answer")
   })
 
+  describe("play of a title Jellyseerr has already said nobody requested", () => {
+    const FAILS: Array<[string, (when: (host: string, at: string) => boolean) => void]> = [["breaks", (when) => { breaks = when }], ["hangs", (when) => { hangs = when }]]
+    const searches = () => asked.filter((x) => x === "jellyseerr /search").length
+
+    it.each(FAILS)("still offers to request it when a later search %s", async (_how, fail) => {
+      found = [{ id: 4100, mediaType: "movie", title: "Tin Orchard", releaseDate: "2001-01-01" }]
+      const search = (host: string, at: string) => host === "jellyseerr" && at === "/search"
+      for (const [more, failing] of [[{ tmdb_id: 4100, kind: "movie" }, search], [{}, (host: string, at: string) => search(host, at) && searches() > 1]] as const) {
+        asked = []
+        fail(failing)
+        const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", ...more }))
+        expect(searches()).toBeGreaterThan("tmdb_id" in more ? 0 : 1)
+        expect(answer).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
+        expect(text).not.toContain("requests_unavailable")
+      }
+    })
+
+    it.each(FAILS)("says it isn't known when what would settle it %s", async (_how, fail) => {
+      found = [{ id: 4100, mediaType: "movie", title: "Tin Orchard", releaseDate: "2001-01-01" }]
+      fail((host, at) => host === "jellyseerr" && at !== "/status")
+      for (const more of [{ tmdb_id: 4100, kind: "movie" }, {}]) {
+        const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", ...more }))
+        expect(answer.next).toBeNull()
+        expect(text).not.toMatch(TELLS_TO_REQUEST)
+      }
+    })
+  })
+
   it("a title nobody has can still be requested when everything answers", async () => {
     expect(await mod.mediaPlayOrResolve({ title: "Copper Lane" })).toMatchObject({ playable: false, next: "media_request" })
   })

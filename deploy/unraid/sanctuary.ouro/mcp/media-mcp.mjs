@@ -2805,6 +2805,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   let heard = false
   const misfit = (c) => Boolean(a.title && c.title) && [c.title, c.original].every((n) => !n || namesOther(a.title, n, c.kind, c.year))
   const unasked = (c) => Boolean(heardAbout(c)) && !heardAbout(c).mediaInfo?.requests?.length
+  const neverAsked = (c) => { const { listed } = outages.getStore(); return Boolean(c.tmdb_id) && (unasked(c) || (!heardAbout(c) && listed.has(numberPath(c)) && !listed.get(numberPath(c)).mediaInfo)) }
   const answeredAbout = async (titles) => {
     const { listed, failed } = outages.getStore(), unread = [...notes, ...((await library()).notes ?? [])].some((n) => /^(?:library|jellyfin)_unavailable/u.test(n))
     if (!a.tmdb_id || unread || !titles.length || !titles.every(unasked) || failed.has("request")) return
@@ -2839,7 +2840,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       theirs.push(...(passed.showOf?.(x) ?? []), ...shows)
     }
     if ([...notes, ...seen, ...((await library()).notes ?? [])].some((n) => /^(?:library|jellyfin)_unavailable/u.test(n))) return
-    if (theirs.length && theirs.every((c) => c.tmdb_id && (unasked(c) || (!heardAbout(c) && listed.has(numberPath(c)) && !listed.get(numberPath(c)).mediaInfo)))) {
+    if (theirs.length && theirs.every(neverAsked)) {
       settled()
       // A similar one that Jellyseerr knows and didn't answer about may be requested, and the one they mean, so it's still offered.
       const unanswered = [...listed.values()].filter((r) => r.mediaInfo).map((r) => ({ kind: r.mediaType === "tv" ? "series" : "movie", title: r.title ?? r.name ?? null, tmdb_id: r.id, ...(releasedIn(r) ? { year: releasedIn(r) } : {}), match: "request", request_state: "unknown" }))
@@ -2979,6 +2980,8 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     }
     if (!requestedOnly) said.push(...asides, ...moreFit(left))
     if (!requestedOnly && some && !silentLibrary && !unreadPart && !said.some((n) => n.startsWith("library_unavailable"))) said.push(...ofItsOwn(nowhere))
+    // For playing, which asks more after this: nobody requested the very title, so nothing that fails later makes that unknown.
+    passed.nobodyAsked = !silent && (a.tmdb_id ? heard && !numbered.some(misfit) : heard || (!passed.guessed && Boolean(passed.veryName?.length) && passed.veryName.every(neverAsked)))
     return { found: false, reason: silent ? "requests_unavailable" : "no_matching_request", ...(requestedOnly ? { passed, request_unread: outages.getStore().failed.has("request") } : {}), ...(nearEpisode ? { episode_asked: nearEpisode } : {}),
              searched: { request_id: a.request_id ?? null, tmdb_id: a.tmdb_id ?? null, title: a.title ?? null },
              ...(resolution ? { library_matches: resolution.library_matches, lookup_candidates: resolution.lookup_candidates } : {}),
@@ -3786,10 +3789,10 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
            next: couldNotCheck || nobodyKnows ? null : status?.request.id ? "media_diagnose_and_fix" : !nothing ? "media_search_now" : "media_request" }
 
   // Jellyseerr knows a title's other names and what was requested, so without it nobody can say to request one. What failed
-  // about other titles only, before the request status settled theirs, doesn't count.
+  // about other titles only, before the request status settled theirs, doesn't count, nor does anything once it said nobody asked for theirs.
   function unheard() {
     const { first, failures, excused } = outages.getStore()
-    if (first && failures > excused && seerrDown(first) && !notes.some((n) => n.startsWith("requests_unavailable"))) notes.push(`requests_unavailable: Jellyseerr couldn't be asked (${first.message}), so this may be here under another name, or requested already.`)
+    if (first && !asked.passed?.nobodyAsked && failures > excused && seerrDown(first) && !notes.some((n) => n.startsWith("requests_unavailable"))) notes.push(`requests_unavailable: Jellyseerr couldn't be asked (${first.message}), so this may be here under another name, or requested already.`)
     return notes.some((n) => n.startsWith("requests_unavailable"))
   }
 }
