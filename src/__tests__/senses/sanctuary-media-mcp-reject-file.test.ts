@@ -396,6 +396,21 @@ describe("media MCP: media_blocklist reject_file", () => {
       } finally { vi.useRealTimers() }
     })
 
+    it("is turned on again after a sync when Prowlarr isn't connected, and blames nobody", async () => {
+      const { prowlarr: _left, ...rest } = JSON.parse(readFileSync(process.env.SANCTUARY_MEDIA_CREDENTIALS!, "utf8"))
+      writeFileSync(process.env.SANCTUARY_MEDIA_CREDENTIALS!, JSON.stringify(rest))
+      vi.resetModules()
+      mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+      for (let n = 0; n < 2; n += 1) {
+        radarr.indexers = [withField(4, "Torznab", HASHES)]
+        radarr.indexers[0].name = "Kite (Prowlarr)"
+        radarr.movie = radarrState().movie
+        const { same_torrent_setting: setting } = await reject({ owner_words: OWNER })
+        expect(setting).toMatchObject({ turned_on_for: ["Kite (Prowlarr)"], not_set: [{ name: "Prowlarr", error: expect.stringContaining("isn't connected") }] })
+        expect(setting).not.toHaveProperty("left_off_for")
+      }
+    })
+
     it("is tried again for Prowlarr too, when only that didn't answer", async () => {
       writeFileSync(auditPath, `${JSON.stringify({ at: "2026-12-20T00:00:00Z", action: "turned_down", kind: "movie", download_ids: ["HASH1"] })}\n`)
       failOn = (_method, path) => path.includes("/applications")

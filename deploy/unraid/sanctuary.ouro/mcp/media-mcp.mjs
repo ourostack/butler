@@ -5256,7 +5256,9 @@ async function refuseSameTorrents(kind, caller) {
   // With the app's own part on, Prowlarr's can still be missing from an earlier try.
   if (!indexers.length && (!able.length || able.some((x) => done.has(x.id)))) return null
   let synced = 0
-  const kept = !PROWLARR.url || await attempt("Prowlarr", async () => {
+  // Prowlarr names the indexers it syncs like this. Without its address its part can't be set, so one found off again may be its doing.
+  const kept = (!PROWLARR.url && !able.some((x) => /\(Prowlarr\)$/u.test(x.name ?? ""))) || await attempt("Prowlarr", async () => {
+    if (!PROWLARR.url) throw new Error(`Prowlarr isn't connected here, and its next sync can turn this off again in ${app}. It is turned on again at a later look.`)
     for (const x of (await prowlarr("/applications")).filter((y) => y.implementation === app).filter(isOff(SAME_TORRENT_SYNCED))) {
       await turnOn(prowlarr, "/applications", x, SAME_TORRENT_SYNCED)
       synced += 1
