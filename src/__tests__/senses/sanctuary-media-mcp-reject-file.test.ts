@@ -409,6 +409,15 @@ describe("media MCP: media_blocklist reject_file", () => {
         expect(setting).toMatchObject({ turned_on_for: ["Kite (Prowlarr)"], not_set: [{ name: "Prowlarr", error: expect.stringContaining("isn't connected") }] })
         expect(setting).not.toHaveProperty("left_off_for")
       }
+      // Still on: nothing is said, and a later look still notices the next sync.
+      const look = () => mod.mediaQueue({ kind: "movie" })
+      expect(await look()).not.toHaveProperty("same_torrent_setting")
+      radarr.indexers = [{ ...withField(4, "Torznab", HASHES), name: "Kite (Prowlarr)" }]
+      vi.useFakeTimers({ toFake: ["Date"] })
+      try {
+        vi.setSystemTime(Date.now() + 31 * 60_000)
+        expect(await look()).toMatchObject({ same_torrent_setting: { turned_on_for: ["Kite (Prowlarr)"] } })
+      } finally { vi.useRealTimers() }
     })
 
     it("is tried again for Prowlarr too, when only that didn't answer", async () => {
