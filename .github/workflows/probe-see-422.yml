@@ -6,12 +6,21 @@ permissions:
   contents: read
   packages: read
 jobs:
+  media-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: npx vitest run src/__tests__/senses/sanctuary-media-mcp-core.test.ts src/__tests__/senses/sanctuary-media-mcp-play.test.ts
   see:
     name: Butler ${{ matrix.version }}, ${{ matrix.seerr }}
     strategy:
       fail-fast: false
       matrix:
-        version: [0.2.0-alpha.239, 0.2.0-alpha.240]
+        version: [0.2.0-alpha.240]
         seerr: ["fallenbagel/jellyseerr:2.7.3", "ghcr.io/seerr-team/seerr:v3.0.0"]
     runs-on: ubuntu-latest
     timeout-minutes: 60

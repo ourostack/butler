@@ -87,6 +87,10 @@ await seerr(`/settings/sonarr/${made.id}`, "PUT", { ...server, tagRequests: fals
 
 say("\n######## #422, a show only Jellyfin has")
 await clear(); await sonarr(`/series/${h.show.id}?deleteFiles=false`, "DELETE"); await until("Breaking Bad gone", async () => !(await sonarr("/series")).some((s) => s.id === h.show.id)); await rescan(5)
-const since = await newest(), r = await ask("media_request", { tmdb_id: 1396, kind: "series", title: "Breaking Bad", season_number: 1 }).catch((e) => ({ threw: e.message })); await sleep(30_000)
-say(`\n== Episodes 1 to 5 of 7 are here, and Sonarr doesn't have the show\n${JSON.stringify(r, null, 1)}\n  Sonarr has the show: ${(await sonarr("/series")).some((s) => s.tvdbId === 81189)}; commands since: ${(await sonarr("/command")).filter((c) => c.id > since).map((c) => c.name)}`)
+for (const again of ["", ", asked again at once"]) {
+  const since = await newest(), t0 = Date.now(), r = await ask("media_request", { tmdb_id: 1396, kind: "series", title: "Breaking Bad", season_number: 1 }).catch((e) => ({ threw: e.message })), took = Date.now() - t0; await sleep(30_000)
+  const s = (await sonarr("/series")).find((x) => x.tvdbId === 81189), eps = s ? (await sonarr(`/episode?seriesId=${s.id}`)) : []
+  const cmds = (await sonarr("/command")).filter((c) => c.id > since && /Search/u.test(c.name)).map((c) => `${c.name} ${(c.body.episodeIds ?? []).map((id) => { const e = eps.find((x) => x.id === id); return e ? `S${e.seasonNumber}E${e.episodeNumber}` : id })}`)
+  say(`\n== Episodes 1 to 5 of 7 are here, and Sonarr didn't have the show${again} (${took} ms)\n${JSON.stringify(r, null, 1)}\n  Sonarr has the show: ${Boolean(s)}, seasons on: ${s?.seasons.filter((x) => x.monitored).map((x) => x.seasonNumber)}; tags ${s && await labels(s)}\n  season 1: on ${eps.filter((e) => e.seasonNumber === 1 && e.monitored).map((e) => e.episodeNumber)}; with files ${eps.filter((e) => e.seasonNumber === 1 && e.hasFile).map((e) => e.episodeNumber)}\n  searches: ${cmds.join("; ") || "none"}\n  queue: ${[...new Set((await sonarr("/queue?pageSize=200")).records.map((x) => nameOf(x.downloadId)))]}`)
+}
 process.exit(0)

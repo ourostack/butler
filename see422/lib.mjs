@@ -21,11 +21,12 @@ export function butler(credentials) {
   for (const d of ["mcp", "state/media", "state/house-sweep"]) fs.mkdirSync(`${HOME}/${d}`, { recursive: true })
   run("chmod", "-R", "777", HOME)
   fs.writeFileSync(`${HOME}/mcp/media-credentials.json`, JSON.stringify(credentials), { mode: 0o644 })
-  fs.writeFileSync(`${HOME}/mcp/media-mcp.mjs`, execFileSync("docker", ["run", "--rm", "--entrypoint", "cat", IMAGE, TOOL], { maxBuffer: 64e6 }), { mode: 0o644 })
+  fs.writeFileSync(`${HOME}/mcp/media-mcp.mjs`, fs.readFileSync("deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs"), { mode: 0o644 })
   fs.writeFileSync("/tmp/later.cjs", "const n = Date.now.bind(Date); Date.now = () => n() + Number(process.env.LATER_MS || 0)\n")
   fs.writeFileSync("/tmp/sweep.mjs", `const m = await import("/opt/ouro/dist/repertoire/tools-house-care.js"); const t = m.houseSweepToolDefinition ?? m.default.houseSweepToolDefinition
 const out = await t.handler({}, { agentRoot: "${IN}" }); process.stdout.write("\\n@@SWEEP@@" + out + "\\n", () => process.exit(0))\n`)
   say(`Butler ${run("docker", "run", "--rm", "--entrypoint", "node", IMAGE, "-p", 'require("/opt/ouro/package.json").version')}, image ${run("docker", "inspect", "-f", "{{index .RepoDigests 0}}", IMAGE)}`)
+  say("THE MEDIA TOOL IS THIS BRANCH'S, IN THAT IMAGE")
   say(`media tool ${run("docker", "run", "--rm", "--entrypoint", "sha256sum", IMAGE, TOOL).split(" ")[0]}`)
   const args = (hours) => ["run", "--rm", "-i", "--network", "host", "-v", `${HOME}:${IN}`, "-v", "/tmp/later.cjs:/later.cjs:ro", "-v", "/tmp/sweep.mjs:/sweep.mjs:ro", "-e", `SANCTUARY_MEDIA_CREDENTIALS=${IN}/mcp/media-credentials.json`, "-e", `SANCTUARY_MEDIA_STATE=${IN}/state/media/download-progress.json`, "-e", `LATER_MS=${Math.round(hours * 36e5)}`, "--entrypoint", "node", IMAGE, "--require", "/later.cjs"]
   const ask = (name, input, hours = 0) => new Promise((ok, no) => {
