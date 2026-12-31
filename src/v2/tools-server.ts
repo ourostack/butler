@@ -50,8 +50,9 @@ const V1_WORDS: [string, string][] = [
   ["(await_condition)", "(schedule_task)"],
 ]
 
-function installState(): string {
-  const { ouroEngine } = JSON.parse(fs.readFileSync(path.join(butlerPackageRoot(), "package.json"), "utf8")) as { ouroEngine?: string }
+/** What runs. v1's answer compares his bundle with the release, and on v2 the move has changed it on purpose. */
+export function installState(packageRoot = butlerPackageRoot()): string {
+  const { ouroEngine } = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8")) as { ouroEngine?: string }
   return JSON.stringify({
     ok: true,
     data: {
