@@ -2358,7 +2358,8 @@ async function bookAdd(a) {
 // forever. That must be a first-class, named answer — never something the agent
 // has to infer from an empty release list.
 async function chainHealth(kind) {
-  const out = { indexers: { total: 0, enabled: 0, failing: [], ok: [] }, apps: [], problems: [], not_known: [], healthy: true }
+  // null is a page that wasn't read; 0 and [] are what Prowlarr said.
+  const out = { indexers: { total: null, enabled: null, failing: null, ok: null }, apps: null, problems: [], not_known: [], healthy: true }
   const arrs = Promise.all([["sonarr", sonarr], ["radarr", radarr]].map(async ([name, call]) => ({ name, ...await call("/health").then((pages) => ({ pages }), (error) => ({ error })) })))
   // A page that wasn't read says nothing either way, so it's named as unknown and never taken for an outage.
   const page = (path, what) => prowlarr(path).catch((e) => { out.not_known.push(`Prowlarr couldn't be asked ${what} (${e.message})`); return null })
@@ -2367,17 +2368,17 @@ async function chainHealth(kind) {
     out.indexers.total = list.length
     out.indexers.enabled = list.filter((i) => i.enable).length
     const status = await page("/indexerstatus", "which indexers are failing")
-    const disabled = new Set((status ?? []).map((s) => s.indexerId))
-    for (const i of list) {
-      if (!i.enable || !status) continue
-      ;(disabled.has(i.id) ? out.indexers.failing : out.indexers.ok).push(i.name)
+    if (status) {
+      const disabled = new Set(status.map((s) => s.indexerId))
+      const named = (failing) => list.filter((i) => i.enable && disabled.has(i.id) === failing).map((i) => i.name)
+      Object.assign(out.indexers, { failing: named(true), ok: named(false) })
     }
     const health = await page("/health", "for its own warnings")
     for (const h of health ?? []) {
       if (h.type === "error" && /indexer/i.test(h.source ?? "")) out.problems.push({ service: "prowlarr", message: h.message })
     }
     const apps = await page("/applications", "whether it's connected to Sonarr and Radarr")
-    out.apps = (apps ?? []).map((x) => ({ name: x.name, sync: x.syncLevel }))
+    out.apps = apps?.map((x) => ({ name: x.name, sync: x.syncLevel })) ?? null
     const down = (message) => { out.healthy = false; out.problems.push({ service: "prowlarr", message }) }
     if (out.indexers.total === 0) down("Prowlarr has zero indexers configured. Nothing can ever be found or downloaded until indexers are added.")
     else if (status && out.indexers.ok.length === 0) down("Every enabled indexer is currently failing. Searches will return nothing.")

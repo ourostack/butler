@@ -182,6 +182,17 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     })
 
     it.each([
+      ["/indexer", { total: null, enabled: null, failing: null, ok: null }],
+      ["/indexerstatus", { total: 1, enabled: 1, failing: null, ok: null }],
+      ["/applications", { total: 1, enabled: 1, failing: [], ok: ["Idx"] }],
+    ])("and what %s would have said isn't counted as none (#485)", async (page, indexers) => {
+      breaks = (host, at) => host === "prowlarr" && at === page
+      const app_sync = page === "/applications" || page === "/indexer" ? null : [{ name: "Sonarr", sync: "fullSync" }]
+      expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: null, indexers, app_sync })
+      expect((await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))).answer.chain).toMatchObject({ healthy: null, indexers, apps: app_sync })
+    })
+
+    it.each([
       ["no indexers", { "prowlarr /indexer": [] }, "zero indexers"],
       ["every indexer failing", { "prowlarr /indexerstatus": [{ indexerId: 1 }] }, "currently failing"],
       ["no apps connected", { "prowlarr /applications": [] }, "not syncing"],
