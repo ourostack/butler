@@ -35,7 +35,7 @@ const FEED = ["uri", ...SHARED, "enable", "fetch_duplicates"]
 /** What SABnzbd gives a new feed: nothing of its own, and one filter that accepts everything. */
 const NEW_FEED: Entry = { cat: "", pp: "", script: "", priority: -100, filter0: ["", "", "", "A", "*", -100, "1"] }
 const OFF = " The feed is off: enable=1 without filter_action switches it on."
-const TYPES = 'filter_type is A to accept, R to reject, M for must contain, C for must be in the category, > for at least and < for at most a size, F for from an episode on, or S for from an episode of a show on.'
+const TYPES = 'filter_type is A to accept, R to reject, M for must contain, C for must be in the category, > for at least and < for at most a size, F for from an episode on, S for from an episode of a show on, or G for an age, such as <3d for at most three days or >3d for at least.'
 const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
 /** Without this he read -100 as low, and set 0 when they asked for high. */
 const PRIORITY = "For a category or a feed, priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
@@ -52,7 +52,7 @@ function withoutSecrets(value: unknown): unknown {
 }
 
 /** What a change did, as SABnzbd reads now: each field asked for, and any other that changed with it. */
-function changed(name: string, before: Entry, now: Entry, asked: Map<string, string>, section: string): Answer {
+function changed(name: string, before: Entry, now: Entry, asked: Map<string, string>, section: string, more = ""): Answer {
   const differs = (field: string) => json(before[field]) !== json(now[field])
   // A removed feed filter is in what was there before, and not in what is there now.
   const fields = Object.keys({ ...before, ...now }).filter((field) => asked.has(field) || differs(field))
@@ -66,8 +66,18 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
     other.length && `SABnzbd didn't take what was sent for ${other.join(", ")} as it is: see now.`,
     fields.includes("priority") && section !== "servers" && PRIORITY,
     differs("quota") && "The quota changed, so SABnzbd counts its use from now on. Tell them.",
+    more,
   ].filter(Boolean)
   return { ok: true, text: json({ name, before: pick(before), now: pick(now), ...(notes.length && { note: notes.join(" ") }) }) }
+}
+
+/** The first filter that decides wins, so says when a changed one never gets to: an earlier one that is on already accepts everything. */
+function neverReached(feed: Entry, asked: URLSearchParams): string {
+  const at = Number(asked.get("new_index") ?? asked.get("index"))
+  const filter = (i: number) => feed[`filter${i}`] as unknown[]
+  const all = [...Array(at).keys()].find((i) => filter(i)[3] === "A" && filter(i)[6] !== "0" && /^(?:\*+|re:\.\*)$/u.test(String(filter(i)[4]).trim()))
+  if (asked.get("filter_action") === "delete" || asked.get("enabled") === "0" || all === undefined) return ""
+  return `Filter ${at} has no effect: filter ${all} comes before it, is on and accepts everything, so the feed still downloads everything. Tell them. If filter ${at} is to accept only some, switch ${all} off with filter_action=update&index=${all}&enabled=0. If it is to keep some out, move it first with filter_action=update&index=${at}&new_index=0.`
 }
 
 const isOff = (word: string) => /^(?:0|false|no|off)$/iu.test(word)
@@ -79,7 +89,7 @@ const isOn = (word: string) => /^(?:1|true|yes|on)$/iu.test(word)
  */
 function asMeant(asked: URLSearchParams, fields: string[], found: Entry | undefined): string | undefined {
   const own = ["filter_action", "index", "new_index", "filter_type", "filter_text", "enabled"]
-  const strange = fields.filter((field) => ![...FEED, ...own].includes(field) && !(found && field in found))
+  const strange = fields.filter((field) => ![...FEED, ...own, ...Object.keys({ ...found })].includes(field))
   if (strange.length) return `A feed has no field ${strange.join(", ")}. It has ${FEED.join(", ")}. ${FILTERS}`
   const action = asked.get("filter_action")
   if (action === null) {
@@ -113,7 +123,7 @@ function asMeant(asked: URLSearchParams, fields: string[], found: Entry | undefi
   }
   const text = asked.get("filter_text"), type = asked.get("filter_type")?.toUpperCase()
   if (text?.trim() === "" || (!filter && text === null)) return "A filter needs its filter_text, such as * for everything. Leave it out of a change and it stays as it is."
-  if (type !== undefined && !/^[ARMC<>FS]$/u.test(type)) return TYPES
+  if (type !== undefined && !/^[ARMC<>FSG]$/u.test(type)) return TYPES
   if (type !== undefined) asked.set("filter_type", type)
   asked.set("index", String(at))
   FILTER.forEach((field, i) => {
@@ -173,7 +183,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
 
   const entries = (config[section] ?? []) as Entry[]
-  const wanted = section === "categories" ? keyword.toLowerCase() : keyword
+  // SABnzbd drops these from the ends of a name, so a new "[Feed]" would be the "Feed" there is.
+  const wanted = section === "categories" ? keyword.toLowerCase() : section === "rss" ? keyword.replace(/^[[\]]+|[[\]]+$/gu, "") : keyword
+  if (!wanted) return refuse("A feed's name can't be only brackets.")
   // SABnzbd's own pages show a server's display name, but its API takes that for the name of a new server.
   const shown = entries.filter((entry) => String(entry.displayname).toLowerCase() === wanted.toLowerCase())
   const found = entries.find((entry) => entry.name === wanted) ?? (shown.length === 1 ? shown[0] : undefined)
@@ -182,6 +194,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     return refuse(`There is no "${keyword}" in ${section}. It has: ${names.join(", ") || "nothing"}.${mode === "set_config" ? ` Only if they asked for a new one, add &create=1.${section === "rss" ? ` ${FILTERS}` : ""}` : ""}`)
   }
   if (mode === "get_config") return shows(found)
+  if (found && create && section === "rss") return refuse(`There is a feed "${wanted}" already. Give the new one another name, or leave out create to change that one.`)
   const name = String(found?.name ?? wanted)
   asked.delete("name")
   asked.set("keyword", name)
@@ -222,19 +235,21 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (shared.length) {
     const reached = <T>(call: Promise<T>) => call.catch((error: Error) => no(`It couldn't be reached (${error.name}).`))
     const answer = await reached(ask(asked))
-    // To put back a feed that was never made would make it.
-    if (!found && !await entryNow().catch(() => undefined)) return no(`${answer.ok ? "SABnzbd took this." : answer.text} "${name}" can't be read back. Read the feeds before you say what became of it.`)
+    const feedNow = () => entryNow().catch(() => undefined)
     const feed = found ?? NEW_FEED, was = Object.fromEntries(shared.map((field) => [field, String(feed[field] ?? "")]))
+    const shouldBe = (wrong: string[]) => `The feed's own should be ${wrong.map((field) => `${field}=${was[field]}`).join("&")}`
+    // To put back a feed that was never made would make it.
+    if (!found && !await feedNow() && !await feedNow()) return no(`${answer.ok ? "SABnzbd took this." : answer.text} "${name}" can't be read back. If it was made, the feed may have been given what was meant for its filter. ${shouldBe(shared)}. Read the feeds before you say what became of it, and send those without filter_action if it differs.`)
     let now: Entry | undefined, wrong = shared
     for (let tries = 0; tries < 2 && wrong.length; tries += 1) {
       // A filter's change without its text changes no filter, and has SABnzbd judge what the feed lists again.
       await reached(ask(new URLSearchParams({ mode, section, keyword: name, filter_action: "update", ...was })))
-      now = await entryNow().catch(() => undefined)
+      now = await feedNow()
       wrong = shared.filter((field) => !now || String(now[field] ?? "") !== was[field])
     }
-    if (wrong.length) return no(`${answer.ok ? "" : `${answer.text} `}SABnzbd may have given the feed "${name}" what was meant for its filter, and it couldn't be put back. The feed's own should be ${wrong.map((field) => `${field}=${was[field]}`).join("&")}${now ? `, and now it has ${wrong.map((field) => `${field}=${String(now![field])}`).join("&")}` : ""}. Read the feed, and send those without filter_action. Tell them if that fails too.`)
+    if (wrong.length) return no(`${answer.ok ? "" : `${answer.text} `}SABnzbd may have given the feed "${name}" what was meant for its filter, and it couldn't be put back. ${shouldBe(wrong)}${now ? `, and now it has ${wrong.map((field) => `${field}=${String(now![field])}`).join("&")}` : ""}. Read the feed, and send those without filter_action. Tell them if that fails too.`)
     if (!answer.ok) return no(`${answer.text} The feed's own settings are as they were. Read the feed before you say what became of the filter.`)
-    if (found) return changed(name, found, now!, new Map(), section)
+    if (found) return changed(name, found, now!, new Map(), section, neverReached(now!, asked))
     return { ok: true, text: json({ added: withoutSecrets(now), note: `What was sent is on the filter only. The feed's own category, processing, script and priority are the default ones.${now!.enable ? "" : OFF}` }) }
   }
   const answer = await ask(asked)
@@ -242,7 +257,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const now = await entryNow()
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
   if (found) return changed(name, found, now, new Map(fields.filter((field) => asked.has(field)).map((field) => [field, asked.getAll(field).join()])), section)
-  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own. Its one filter accepts everything.${now.enable ? "" : OFF}` }) }) }
+  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own. Its one filter, 0, accepts everything. If only some of it is wanted, change that one with filter_action=update&index=0&filter_text=<what is wanted>, because one added after it has no effect.${now.enable ? "" : OFF}` }) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
