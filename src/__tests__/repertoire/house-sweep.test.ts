@@ -1107,6 +1107,41 @@ describe("a newer Butler", () => {
     expect(report.butler).toEqual({ running: "0.2.0-alpha.99", newest: "0.2.0-alpha.102", changes: ["The newest thing", "The middle thing", "The oldest thing"], more_changes: 0, how_to_update: "github.com/ourostack/butler#updates" })
     expect(asked).toHaveLength(1)
   })
+  describe("with automatic updates on", () => {
+    const since = (hours: number) => ({ on: "0.2.0-alpha.99", since: iso(-hours * HOUR) })
+    const updates = (kept: object) => {
+      const autoUpdateFile = path.join(root, "auto-update.json")
+      fs.writeFileSync(autoUpdateFile, JSON.stringify({ on: true, lookedAt: iso(-HOUR), behind: null, failed: [], log: [{ at: iso(-9 * HOUR), said: "Waiting.", times: 2, last: iso(-HOUR) }], ...kept }))
+      return look(three, { autoUpdateFile })
+    }
+    const own = (report: Awaited<ReturnType<typeof look>>) => report.findings.find((f) => f.id === "butler:own-update")
+
+    it("doesn't ask the owner to update him, and can say what the server last did", async () => {
+      const report = await updates({})
+      expect(report.findings.filter((f) => f.area === "butler")).toEqual([])
+      expect(report.butler).toMatchObject({ changes: ["The newest thing", "The middle thing", "The oldest thing"], how_to_update: expect.stringContaining("by myself"), automatic_updates: [`${iso(-HOUR)}: Waiting.`] })
+      expect((await updates({ log: [{ at: iso(-HOUR), said: "He runs it." }] })).butler!.automatic_updates).toEqual([`${iso(-HOUR)}: He runs it.`])
+    })
+    it("leaves it to the owner again when it is off, or nothing has looked for a day", async () => {
+      for (const kept of [{ on: false }, { lookedAt: iso(-25 * HOUR) }, { lookedAt: null }]) {
+        const report = await updates(kept)
+        expect(line(report)).toBeDefined()
+        expect(report.butler!.how_to_update).toBe("github.com/ourostack/butler#updates")
+      }
+    })
+    it("tells once that an update failed, however many fail after it", async () => {
+      const failed = [{ version: "0.2.0-alpha.101", why: "he didn't start." }]
+      const first = await updates({ behind: since(7), failed })
+      expect(own(first)).toMatchObject({ next: "owner", alreadyReported: false, summary: "I tried to update myself to 0.2.0-alpha.101, but it didn't work, so I'm still on 0.2.0-alpha.99", why: expect.stringContaining("What went wrong: he didn't start.") })
+      writeLedger(root, { "butler:own-update": { fingerprint: own(first)!.fingerprint, reportedAt: iso(0) } })
+      expect(own(await updates({ behind: since(7), failed: [...failed, { version: "0.2.0-alpha.102", why: "again." }] }))).toMatchObject({ alreadyReported: true })
+      expect(own(await updates({ behind: since(72), failed }))).toMatchObject({ alreadyReported: false, severity: "warn", summary: expect.stringContaining("none of my automatic updates has worked since"), why: expect.stringContaining("The last look said: Waiting.") })
+    })
+    it("doesn't repeat what the server had to say while he was down, and is quiet while all is well", async () => {
+      expect(own(await updates({ behind: since(7), failed: [{ version: "0.2.0-alpha.101", why: "x", told: true }] }))).toBeUndefined()
+      expect(own(await updates({ behind: since(7) }))).toBeUndefined()
+    })
+  })
   it("orders releases by number, not by letter", async () => {
     expect((await look([release(100, 80, "Hundred"), release(10, 190, "Ten"), release(9, 200, "Nine")], { butlerVersion: "0.2.0-alpha.9" })).butler).toMatchObject({ newest: "0.2.0-alpha.100", changes: ["Hundred", "Ten"] })
     expect((await look([{ ...release(1, 100, "The finished one"), version: "0.2.0" }, release(99, 200, "His")])).butler).toMatchObject({ newest: "0.2.0", changes: ["The finished one"] })

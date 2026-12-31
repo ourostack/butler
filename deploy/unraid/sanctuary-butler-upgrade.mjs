@@ -1849,6 +1849,9 @@ function fail(m) {
   console.error(`\nREFUSING: ${m}`); process.exit(1)
 }
 
+// For auto-update.mjs, which runs beside this file.
+export { CONTAINER, JOURNAL, ROOT, UPGRADE_JOURNAL }
+
 // ---- entry ----------------------------------------------------------------
 
 export function parseUpgradeArgs(argv) {

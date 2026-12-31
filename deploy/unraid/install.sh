@@ -6,6 +6,8 @@
 #   bash /tmp/ouro-butler-install.sh
 # Later, move an installed Butler to the newest release:
 #   bash /tmp/ouro-butler-install.sh --update
+# Or let him move to newer releases by himself:
+#   bash /tmp/ouro-butler-install.sh --auto-update on
 # Connect your media apps, or change how he reaches them:
 #   bash /tmp/ouro-butler-install.sh --media
 # Or take him off this server:
@@ -23,6 +25,7 @@
 #
 # Options:
 #   --update                    move the installed Butler to the newest release; he goes back to the old one if it fails
+#   --auto-update <on|off>      whether he moves to newer releases by himself; off until you switch it on
 #   --media                     connect Sonarr, Radarr, Prowlarr, Jellyseerr, Jellyfin, SABnzbd and Deluge; every one is optional
 #   --uninstall                 remove him and everything this installer set up; it asks before deleting his files
 #   --version <0.2.0-alpha.N>   use this release instead of the newest one
@@ -53,6 +56,7 @@ VERSION=""
 UPDATE=""
 UNINSTALL=""
 MEDIA=""
+AUTO_UPDATE=""
 VAULT_SERVER=""
 
 say() { printf '\n== %s\n' "$*"; }
@@ -84,13 +88,17 @@ while (($# > 0)); do
     --update) UPDATE=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --media) MEDIA=1; shift ;;
+    --auto-update)
+      AUTO_UPDATE="${2:-}"; [[ $AUTO_UPDATE = on || $AUTO_UPDATE = off ]] || die "say --auto-update on or --auto-update off"
+      shift 2 ;;
     --version) VERSION="${2:?--version needs a value, for example 0.2.0-alpha.3}"; shift 2 ;;
     --vault-server) VAULT_SERVER="${2:?--vault-server needs a URL}"; shift 2 ;;
     --help|-h) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
-test "$UPDATE$MEDIA$UNINSTALL" = "" || test "$UPDATE$MEDIA$UNINSTALL" = 1 || die "choose one of --update, --media and --uninstall"
+CHOSEN=$UPDATE$MEDIA$UNINSTALL${AUTO_UPDATE:+1}
+test "$CHOSEN" = "" || test "$CHOSEN" = 1 || die "choose one of --update, --auto-update, --media and --uninstall"
 
 # The ouro CLI from the Butler image, run against the Butler's own files as the Butler's user.
 ouro() {
@@ -189,6 +197,8 @@ start_vault() {
 # ---------------------------------------------------------------------------------------------------------------
 say "1. checking this host"
 test "$(id -u)" = 0 || die "run this as root (the Unraid web terminal is root)"
+# An update asks nothing, so it needs no terminal: cron runs one too.
+test -z "$UPDATE" || { : > "$TTY"; } 2>/dev/null || TTY=/dev/null
 test -r "$TTY" || die "this installer needs a terminal for its questions; run it in the Unraid web terminal"
 test -r /etc/unraid-version || die "this is not Unraid (no /etc/unraid-version)"
 UNRAID_VERSION=$(sed -n 's/^version="\([0-9.]*\).*/\1/p' /etc/unraid-version)
@@ -199,6 +209,16 @@ command -v node >/dev/null || die "node is missing (Unraid 7.2 ships it at /usr/
 command -v unraid-api >/dev/null || die "unraid-api is missing (Unraid 7.2 ships it)"
 docker info >/dev/null 2>&1 || die "Docker is not running; start it in Settings > Docker"
 ok "node, unraid-api and Docker are available"
+
+if test -n "$AUTO_UPDATE"; then
+  # The program that does it came with the release he runs.
+  AUTO_UPDATER=$AUTHORITY/package/deploy/unraid/auto-update.mjs
+  test -e "$AUTHORITY/active.json" || die "no installed Butler; run this without --auto-update to install one"
+  test -f "$AUTO_UPDATER" || die "the release he runs can't update itself yet; run this with --update first, then again with --auto-update $AUTO_UPDATE"
+  say "2. switching automatic updates $AUTO_UPDATE"
+  node "$AUTO_UPDATER" "$AUTO_UPDATE" || die "automatic updates were not switched $AUTO_UPDATE (above)"
+  exit 0
+fi
 
 # An install or update that didn't finish needs attention before any question is asked.
 JOURNAL=/boot/config/custom/ouro-butler/docker-man-template-transaction.json
@@ -311,6 +331,8 @@ if test -n "$UNINSTALL"; then
   REMOTE_VAULT=$(as_butler node -e 'try { console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl) } catch {}' "$BUNDLE/agent.json" | grep -v '^http://127\.0\.0\.1:' || true)
 
   say "2. stopping him"
+  AUTO_UPDATER=$AUTHORITY/package/deploy/unraid/auto-update.mjs
+  test ! -f "$AUTO_UPDATER" || node "$AUTO_UPDATER" off >/dev/null || left "the ouro-butler-auto-update lines in root's crontab and $FLASH/go"
   # The flag and the schedule go first: the watchdog would start the service again.
   touch /run/ouro-authority-shutdown
   if CRON=$(crontab -l 2>/dev/null); then

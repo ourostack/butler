@@ -42,6 +42,32 @@ describe("Unraid first-install script", () => {
     expect(unknown.stderr).toContain("unknown option --frobnicate")
   })
 
+  it("switches automatic updates with the program that came with the release he runs", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "butler-auto-"))
+    try {
+      const block = between('if test -n "$AUTO_UPDATE"; then', "# An install or update that didn't finish")
+      const run = () => spawnSync("bash", ["-c", `set -euo pipefail\nAUTO_UPDATE=on AUTHORITY=${root}\nsay() { echo "== $*"; }\ndie() { echo "STOPPED: $*"; exit 1; }\nnode() { echo "node $*"; }\n${block}\necho went on`], { encoding: "utf8" }).stdout
+      expect(run()).toContain("STOPPED: no installed Butler")
+      fs.writeFileSync(path.join(root, "active.json"), "{}")
+      expect(run()).toContain("STOPPED: the release he runs can't update itself yet; run this with --update first, then again with --auto-update on")
+      fs.mkdirSync(path.join(root, "package/deploy/unraid"), { recursive: true })
+      fs.writeFileSync(path.join(root, "package/deploy/unraid/auto-update.mjs"), "")
+      expect(run()).toBe(`== 2. switching automatic updates on\nnode ${root}/package/deploy/unraid/auto-update.mjs on\n`)
+      for (const [options, said] of [[["--auto-update"], "say --auto-update on or --auto-update off"], [["--auto-update", "maybe"], "say --auto-update on or --auto-update off"], [["--auto-update", "on", "--update"], "choose one of"]] as const) {
+        const refused = spawnSync("bash", [INSTALLER, ...options], { encoding: "utf8" })
+        expect(refused.status).toBe(1)
+        expect(refused.stderr).toContain(said)
+      }
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it("needs a terminal for its questions, and none for an update, which cron can run", () => {
+    const block = between("# An update asks nothing", "test -r /etc/unraid-version")
+    const run = (update: string) => spawnSync("bash", ["-c", `set -euo pipefail\nTTY=/nowhere/tty UPDATE=${update}\ndie() { echo "STOPPED: $*"; exit 1; }\n${block}\nprintf hello > "$TTY"; echo "on $TTY"`], { encoding: "utf8" }).stdout
+    expect(run("1")).toBe("on /dev/null\n")
+    expect(run("")).toContain("STOPPED: this installer needs a terminal")
+  })
+
   it("names the Butler from the image it pulled, with sanctuary for an image that says neither", () => {
     const start = source.indexOf("AGENT=$(docker image inspect")
     const end = source.indexOf("esac", start) + 4
