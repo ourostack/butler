@@ -758,17 +758,19 @@ function automaticUpdates(file: string, nowMs: number): Dict | null {
 }
 
 /** Tells once that updates fail here, and once more when none has worked for days. The updater goes on trying by itself. */
-function ownUpdateFinding(kept: Dict, nowMs: number): Omit<Finding, "alreadyReported">[] {
-  const behind = dict(kept.behind), since = text(behind.since)
+function ownUpdateFinding(kept: Dict, running: string, newerOut: boolean, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  const behind = dict(kept.behind)
+  // The updater hears of an update by hand only at its next look. And it may be waiting for something that keeps it from looking at all.
+  const since = behind.on === running ? text(behind.since) : newerOut ? text(kept.waitingSince) : ""
   if (!since) return []
   const finding = (kind: string, severity: FindingSeverity, summary: string, why: string) => [{ id: OWN_UPDATE_FINDING, area: "butler" as const, severity, next: "owner" as const, summary, fingerprint: fingerprintOf(OWN_UPDATE_FINDING, `${kind}:${since}`), why: safe(clip(why, 600)) }]
   const failures = list(kept.failed).map(dict)
   if (nowMs - Date.parse(since) >= RELEASE_GRACE_DAYS * DAY_MS) {
-    return finding("stuck", "warn", `I'm still on ${text(behind.on)}: newer versions are out, but none of my automatic updates has worked since ${since.slice(0, 10)}`, `${failures.length ? `Tried and put back: ${failures.map((one) => text(one.version)).join(", ")}.` : `The last look said: ${text(dict(list(kept.log).at(-1)).said)}`} I keep trying. To update me by hand: ${HOW_TO_UPDATE}`)
+    return finding("stuck", "warn", `I'm still on ${running}: newer versions are out, but none of my automatic updates has worked since ${since.slice(0, 10)}`, `${failures.length ? `Tried and put back: ${failures.map((one) => text(one.version)).join(", ")}.` : `The last look said: ${text(dict(list(kept.log).at(-1)).said)}`} I keep trying. To update me by hand: ${HOW_TO_UPDATE}`)
   }
   // One the server had to tell the owner about, because I wasn't running, isn't told again.
   const failed = failures.filter((one) => one.told !== true).at(-1)
-  return failed ? finding("failed", "info", `I tried to update myself to ${text(failed.version)}, but it didn't work, so I'm still on ${text(behind.on)}`, "The server put me back as I was. I skip that version and try the next one, so you don't have to do anything. Ask me if you want the details.") : []
+  return failed ? finding("failed", "info", `I tried to update myself to ${text(failed.version)}, but it didn't work, so I'm still on ${running}`, "The server put me back as I was. I skip that version and try the next one, so you don't have to do anything. Ask me if you want the details.") : []
 }
 
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
@@ -967,7 +969,8 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
 
   // Read beside the house, so a slow answer holds nothing up. A replay asks about the house while a release is being tried,
   // so whether an even newer one is out isn't its business.
-  const releasesRead = deps.replay ? null : newerReleases(deps.butlerVersion ?? butlerPackageVersion(), fetchImpl)
+  const running = deps.butlerVersion ?? butlerPackageVersion()
+  const releasesRead = deps.replay ? null : newerReleases(running, fetchImpl)
   const credentials = readCredentials(deps.credentialsPath ?? path.join(deps.agentRoot, "mcp", "media-credentials.json"))
   const progress = dict(readJson(progressPath(deps.agentRoot)).items)
   const nextProgress: Dict = {}
@@ -1029,7 +1032,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   // sent while the house was being read has added to it, and it's written back below.
   const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
   const updates = deps.replay ? null : automaticUpdates(deps.autoUpdateFile ?? autoUpdateFile(deps.agentRoot), nowMs)
-  findings.push(...(updates ? ownUpdateFinding(updates, nowMs) : newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs)))
+  findings.push(...(updates ? ownUpdateFinding(updates, running, (releases?.version.changes.length ?? 0) > 0, nowMs) : newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs)))
   const ordered = findings
     .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id))

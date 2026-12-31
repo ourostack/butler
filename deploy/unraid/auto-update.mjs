@@ -51,13 +51,14 @@ export const newerThan = (version, releases) => releases.filter((release) => ord
 
 // ---- what it keeps ------------------------------------------------------------
 
-const EMPTY = { on: false, lookedAt: null, nextLookAt: null, behind: null, attempt: null, failed: [], log: [] }
+const EMPTY = { on: false, lookedAt: null, nextLookAt: null, waitingSince: null, behind: null, attempt: null, failed: [], log: [] }
+/** A file that can't be read counts as off, so switching it on or off mends it; until then he tells his owner of newer versions. */
 export function readState(file = STATE) {
-  return existsSync(file) ? { ...EMPTY, ...JSON.parse(readFileSync(file, "utf8")) } : EMPTY
+  try { return { ...EMPTY, ...JSON.parse(readFileSync(file, "utf8")) } } catch { return EMPTY }
 }
 export function writeState(state, file = STATE) {
   const next = `${file}.${process.pid}.tmp`
-  writeFileSync(next, `${JSON.stringify(state, null, 2)}\n`)
+  writeFileSync(next, `${JSON.stringify(state, null, 2)}\n`, { flush: true })
   chmodSync(next, 0o644)
   renameSync(next, file)
 }
@@ -74,7 +75,8 @@ export async function look(host) {
   const { on, nextLookAt } = host.read()
   if (!on || (nextLookAt && host.now() < Date.parse(nextLookAt)) || host.down()) return
   const iso = () => new Date(host.now()).toISOString()
-  const note = (said, changes = {}) => host.write({ ...host.read(), ...changes, lookedAt: iso(), log: logged(host.read().log, said, iso()) })
+  // A look that ends without setting the next one is waiting for something. How long that has gone on is what he tells his owner.
+  const note = (said, changes = {}) => host.write({ ...host.read(), waitingSince: changes.nextLookAt ? null : host.read().waitingSince ?? iso(), ...changes, lookedAt: iso(), log: logged(host.read().log, said, iso()) })
   const later = () => ({ nextLookAt: new Date(host.now() + LOOK_EVERY).toISOString() })
   const didNotWork = ({ from, to }, why, told = false) => note(`The update from ${from} to ${to} didn't work: ${why} ${to} won't be tried here again.`,
     { attempt: null, ...later(), failed: [...host.read().failed, { version: to, from, at: iso(), why, ...(told ? { told } : {}) }] })
@@ -116,14 +118,16 @@ export async function look(host) {
   const before = host.containers()
   const { ok, said } = host.install(next, installer)
   if (ok) return note(`He runs ${next}.`, { attempt: null, behind: null, ...later() })
-  if (host.containers() === before) return note(`Couldn't begin the update to ${next}, and nothing was changed: ${said}`, { attempt: null, ...later() })
+  if (host.containers() === before) {
+    host.forget(next)
+    return note(`Couldn't begin the update to ${next}, and nothing was changed: ${said}`, { attempt: null, ...later() })
+  }
   const after = await host.settled()
-  if (after?.version === next) {
+  if (after?.version === next && after.healthy) {
     note(`He runs ${next}, but the check after the update found a problem: ${said}`, { attempt: null, behind: null, ...later() })
     return host.tell(`The Butler was updated to ${next}, but the check afterwards found a problem`, said)
   }
-  const told = !after?.healthy
-  if (told) host.tell("The Butler is not running", `Updating him from ${move.from} to ${next} failed, and he did not come back. The server tries again by itself within the hour. If he still doesn't answer you then, run this in the Unraid terminal: node /mnt/user/appdata/ouro-butler/installer/sanctuary-butler-upgrade.mjs recover`)
+  const told = !after?.healthy && host.tell("The Butler is not running", `Updating him from ${move.from} to ${next} failed, and he did not come back. The server tries again by itself within the hour. If he still doesn't answer you then, run this in the Unraid terminal: node /mnt/user/appdata/ouro-butler/installer/sanctuary-butler-upgrade.mjs recover`)
   didNotWork(move, said, told)
   host.forget(next)
 }
@@ -253,9 +257,10 @@ export function realHost({ releases = process.env.OURO_BUTLER_RELEASES ?? RELEAS
       return live()
     },
     forget(version) { try { docker(["rmi", imageReference(version)]) } catch { /* something still uses it */ } },
+    /** True when Unraid took it. */
     tell(subject, text) {
-      try { execFileSync("/usr/local/emhttp/webGui/scripts/notify", ["-e", "Butler", "-s", subject, "-d", text, "-i", "alert"], { stdio: "ignore", timeout: MINUTE }) }
-      catch (error) { writeState({ ...readState(), log: logged(readState().log, `Couldn't show this in Unraid's notifications: ${subject}. ${error.message}`, new Date().toISOString()) }) }
+      try { execFileSync("/usr/local/emhttp/webGui/scripts/notify", ["-e", "Butler", "-s", subject, "-d", text, "-i", "alert"], { stdio: "ignore", timeout: MINUTE }); return true }
+      catch (error) { writeState({ ...readState(), log: logged(readState().log, `Couldn't show this in Unraid's notifications: ${subject}. ${error.message}`, new Date().toISOString()) }); return false }
     },
   }
 }

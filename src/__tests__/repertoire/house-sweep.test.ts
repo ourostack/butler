@@ -1109,10 +1109,10 @@ describe("a newer Butler", () => {
   })
   describe("with automatic updates on", () => {
     const since = (hours: number) => ({ on: "0.2.0-alpha.99", since: iso(-hours * HOUR) })
-    const updates = (kept: object) => {
+    const updates = (kept: object, releases: unknown = three) => {
       const autoUpdateFile = path.join(root, "auto-update.json")
       fs.writeFileSync(autoUpdateFile, JSON.stringify({ on: true, lookedAt: iso(-HOUR), behind: null, failed: [], log: [{ at: iso(-9 * HOUR), said: "Waiting.", times: 2, last: iso(-HOUR) }], ...kept }))
-      return look(three, { autoUpdateFile })
+      return look(releases, { autoUpdateFile })
     }
     const own = (report: Awaited<ReturnType<typeof look>>) => report.findings.find((f) => f.id === "butler:own-update")
 
@@ -1138,9 +1138,17 @@ describe("a newer Butler", () => {
       expect(own(await updates({ behind: since(72), failed }))).toMatchObject({ alreadyReported: false, severity: "warn", summary: expect.stringContaining("none of my automatic updates has worked since"), why: expect.stringContaining("Tried and put back: 0.2.0-alpha.101.") })
       expect(own(await updates({ behind: since(72) }))!.why).toContain("The last look said: Waiting.")
     })
+    it("speaks up too when something has kept the server from looking for days, but only if he is missing something", async () => {
+      const waiting = { waitingSince: iso(-72 * HOUR) }
+      expect(own(await updates(waiting))).toMatchObject({ severity: "warn", why: expect.stringContaining("The last look said: Waiting.") })
+      expect(own(await updates(waiting, [three[3]]))).toBeUndefined()
+      expect(own(await updates(waiting, "unreadable"))).toBeUndefined()
+    })
     it("doesn't repeat what the server had to say while he was down, and is quiet while all is well", async () => {
       expect(own(await updates({ behind: since(7), failed: [{ version: "0.2.0-alpha.101", why: "x", told: true }] }))).toBeUndefined()
       expect(own(await updates({ behind: since(7) }))).toBeUndefined()
+      // The owner updated him by hand since the last look.
+      expect(own(await updates({ behind: { ...since(80), on: "0.2.0-alpha.98" } }))).toBeUndefined()
     })
   })
   it("orders releases by number, not by letter", async () => {

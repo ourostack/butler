@@ -85,6 +85,7 @@ jobs:
       # A release that came out meanwhile may have been the newest for some of the ways. Its own run tries it whole.
       - run: |
           tried=$(cat tries/*/version | sort -u)
+          if test "$(ls tries/*/version | wc -l)" != "$(ls -d tries/*/ | wc -l)"; then echo "::notice::A way was left out, because the release before this one can't be installed or can't update itself, so $tried isn't marked. The next release will be."; exit 0; fi
           if test "$(wc -l <<< "$tried")" != 1; then echo "::notice::Not every way tried the same release, so none is marked: $(paste -sd ' ' <<< "$tried")"; exit 0; fi
           jq -n --arg version "$tried" --arg run "$RUN" '{ version: $version, run: $run }' > tried.json
           gh release upload "v$tried" tried.json --clobber --repo "$GITHUB_REPOSITORY"

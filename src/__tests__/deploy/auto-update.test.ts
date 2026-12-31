@@ -36,7 +36,7 @@ function server(over: Record<string, unknown> = {}) {
     install: (version: string, installer: string) => { did.push(`install ${version} with ${installer}`); live = { version, healthy: true }; container += 1; return { ok: true, said: "" } },
     settled: async () => live,
     forget: (version: string) => { did.push(`forget ${version}`) },
-    tell: (subject: string, text: string) => { did.push(`tell ${subject}: ${text}`) },
+    tell: (subject: string, text: string) => { did.push(`tell ${subject}: ${text}`); return true },
     ...over,
   }
   return {
@@ -56,7 +56,7 @@ describe("one look for a newer release", () => {
     await s.look()
     expect(s.did).toEqual([`download ${v(12)}`, `install ${v(12)} with the installer`])
     expect(s.said).toEqual([`Moving from ${v(10)} to ${v(12)}.`, `He runs ${v(12)}.`])
-    expect(s.state).toMatchObject({ attempt: null, behind: null, lookedAt: "2026-12-30T08:00:00.000Z", nextLookAt: "2026-12-30T14:00:00.000Z" })
+    expect(s.state).toMatchObject({ attempt: null, behind: null, waitingSince: null, lookedAt: "2026-12-30T08:00:00.000Z", nextLookAt: "2026-12-30T14:00:00.000Z" })
     s.at.ms += 6 * HOUR - 1
     await s.look()
     expect(s.said).toHaveLength(2)
@@ -79,9 +79,10 @@ describe("one look for a newer release", () => {
   ])("waits, and looks again at the next run, when %s", async (_when, over, said) => {
     const s = server(over)
     await s.look()
+    s.at.ms += HOUR
     await s.look()
     expect(s.did).toEqual([])
-    expect(s.state.nextLookAt).toBeNull()
+    expect(s.state).toMatchObject({ nextLookAt: null, waitingSince: "2026-12-30T08:00:00.000Z" })
     expect(s.state.log).toEqual([expect.objectContaining({ said, times: 2 })])
   })
 
@@ -134,6 +135,11 @@ describe("one look for a newer release", () => {
     await s.look()
     expect(s.did[2]).toMatch(/^tell The Butler is not running: Updating him from 0\.2\.0-alpha\.10 to 0\.2\.0-alpha\.12 failed.*recover$/u)
     expect(s.state.failed).toMatchObject([{ version: v(12), told: true }])
+    // He was left on the new one, which doesn't run: that is a failure too, and it isn't tried again.
+    const stuck = server({ tell: () => false })
+    stuck.installs({ version: v(12), healthy: false }, "ROLLBACK FAILED: no space.")
+    await stuck.look()
+    expect(stuck.state.failed).toEqual([{ version: v(12), from: v(10), at: "2026-12-30T08:00:00.000Z", why: "ROLLBACK FAILED: no space." }])
     const gone = server()
     gone.installs(null, "ROLLBACK FAILED: no space.")
     await gone.look()
@@ -145,6 +151,7 @@ describe("one look for a newer release", () => {
     s.installs({ version: v(10), healthy: true }, "REFUSING: Telegram is not reachable.", false)
     await s.look()
     expect(s.state).toMatchObject({ failed: [], attempt: null, nextLookAt: "2026-12-30T14:00:00.000Z" })
+    expect(s.did.at(-1)).toBe(`forget ${v(12)}`)
     expect(s.said.at(-1)).toBe(`Couldn't begin the update to ${v(12)}, and nothing was changed: REFUSING: Telegram is not reachable.`)
     const download = server({ download: async () => { throw new Error("no space left on device") } })
     await download.look()
@@ -182,6 +189,8 @@ describe("what it works from", () => {
     expect(readState(file)).toMatchObject({ on: true, log: [{ at: "1", said: "one", times: 2, last: "2" }] })
     expect(fs.statSync(file).mode & 0o777).toBe(0o644)
     expect(fs.readdirSync(folder)).toEqual(["auto-update.json"])
+    fs.writeFileSync(file, "")
+    expect(readState(file)).toMatchObject({ on: false, log: [] })
     expect(logged(Array.from({ length: 200 }, (_, i) => ({ at: "1", said: `line ${i}` })), "newest", "2")).toHaveLength(200)
   })
 

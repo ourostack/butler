@@ -99,7 +99,7 @@ curl -fsSLo /tmp/ouro-butler-install.sh https://ouroboros.bot/butler/install.sh
 bash /tmp/ouro-butler-install.sh --auto-update on
 ```
 
-`--auto-update off` switches it off again. If the installer says the release he runs can't update itself yet, run it with `--update` first.
+`--auto-update off` switches it off again. If the installer says the release he runs can't update itself, run it with `--update` first.
 
 - **When:** he looks every six hours. An update downloads up to a gigabyte and takes him away for a few minutes, so it waits while he is busy, and until nobody has written to him for ten minutes.
 - **What:** the newest release that GitHub's machines have installed, updated to and talked to. Those machines aren't Unraid servers, and they use stand-ins for Telegram and the model, so a release can still go wrong on yours.

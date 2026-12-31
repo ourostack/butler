@@ -214,7 +214,7 @@ if test -n "$AUTO_UPDATE"; then
   # The program that does it came with the release he runs.
   AUTO_UPDATER=$AUTHORITY/package/deploy/unraid/auto-update.mjs
   test -e "$AUTHORITY/active.json" || die "no installed Butler; run this without --auto-update to install one"
-  test -f "$AUTO_UPDATER" || die "the release he runs can't update itself yet; run this with --update first, then again with --auto-update $AUTO_UPDATE"
+  test -f "$AUTO_UPDATER" || die "the release he runs can't update itself; run this with --update first, then again with --auto-update $AUTO_UPDATE"
   say "2. switching automatic updates $AUTO_UPDATE"
   node "$AUTO_UPDATER" "$AUTO_UPDATE" || die "automatic updates were not switched $AUTO_UPDATE (above)"
   exit 0
@@ -319,7 +319,7 @@ if test -n "$UNINSTALL"; then
         if (/^Butler R[OW] [0-9]{14}$/.test(name)) console.log(name)
       }' "$FLASH/plugins/dynamix.my.servers/keys"
   }
-  ! pgrep -f '[s]anctuary-butler-upgrade.mjs' >/dev/null || die "an install or update is still running; let it finish, then run this again"
+  ! pgrep -f '[s]anctuary-butler-upgrade.mjs|[a]uto-update.mjs run' >/dev/null || die "an install or update is still running; let it finish, then run this again"
   printf '\nThis stops the Butler and removes his container, his root service, its start-up hooks, and his Unraid API keys.\n' > "$TTY"
   confirm "Remove the Butler from this server" || die "nothing was removed"
   DELETE_FILES=""
@@ -331,12 +331,11 @@ if test -n "$UNINSTALL"; then
   REMOTE_VAULT=$(as_butler node -e 'try { console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).vault.serverUrl) } catch {}' "$BUNDLE/agent.json" | grep -v '^http://127\.0\.0\.1:' || true)
 
   say "2. stopping him"
-  AUTO_UPDATER=$AUTHORITY/package/deploy/unraid/auto-update.mjs
-  test ! -f "$AUTO_UPDATER" || node "$AUTO_UPDATER" off >/dev/null || left "the ouro-butler-auto-update lines in root's crontab and $FLASH/go"
+  rm -f "$APPDATA/trust/sanctuary/auto-update.json"
   # The flag and the schedule go first: the watchdog would start the service again.
   touch /run/ouro-authority-shutdown
   if CRON=$(crontab -l 2>/dev/null); then
-    printf '%s\n' "$CRON" | sed '/gateway-keeper-watchdog/d' | crontab - || left "the gateway-keeper-watchdog line in root's crontab"
+    printf '%s\n' "$CRON" | sed '/gateway-keeper-watchdog/d; /ouro-butler-auto-update/d' | crontab - || left "the gateway-keeper-watchdog and ouro-butler-auto-update lines in root's crontab"
   fi
   pkill -f "^/bin/sh $FLASH/custom/ouro-authority/[g]ateway-supervisor" || true
   pkill -f "$AUTHORITY/[p]ackage/" || true
@@ -349,7 +348,7 @@ if test -n "$UNINSTALL"; then
 
   say "3. removing what the installer set up"
   if test -f "$FLASH/go"; then
-    sed -i.butler -e '\#/custom/ouro-authority/#d' -e '\#/custom/ouro-events/bootstrap-spool\.sh#d' "$FLASH/go" && rm -f "$FLASH/go.butler" || left "the ouro lines in $FLASH/go"
+    sed -i.butler -e '\#/custom/ouro-authority/#d' -e '\#/custom/ouro-events/bootstrap-spool\.sh#d' -e '/ouro-butler-auto-update/d' "$FLASH/go" && rm -f "$FLASH/go.butler" || left "the ouro lines in $FLASH/go"
   fi
   # Unraid runs this file at shutdown. The owner's own is left alone, or put back if the install moved it aside.
   if grep -q '^# Ouro authority stop hook' "$FLASH/stop" 2>/dev/null; then
