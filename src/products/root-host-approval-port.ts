@@ -28,6 +28,8 @@ export interface RootHostApprovalPort {
   refresh(): Promise<boolean>
   isHealthy(): boolean
   acceptsObservation(metadata: TelegramAuthorityTransportMetadata): boolean
+  /** The owner's message a proposal can name right now, or null when there is none or root isn't known to be healthy. */
+  ownerMessage(): TelegramAuthorityTransportMetadata | null
   register(proposal: HostProposalRequestV1): Promise<RootHostRegistration>
   status(registration: RootHostRegistration): Promise<RootHostStatus>
   execute(correlation: RootHostCorrelation): Promise<void>
@@ -280,9 +282,13 @@ export function createRootHostApprovalPort(
         && metadata.updateClass === "message"
         && fresh(time(metadata.observedAt), OBSERVATION_TTL)
     },
-    async register(proposal) {
+    ownerMessage() {
       const metadata = observations.current()
-      requireValid(metadata && port.acceptsObservation(metadata))
+      return metadata && port.acceptsObservation(metadata) ? metadata : null
+    },
+    async register(proposal) {
+      const metadata = port.ownerMessage()
+      requireValid(metadata)
       validateHostProposalRequest(proposal, pins.expectedTargetHost)
       same(proposal.ownerObservation, { digest: metadata.observationDigest, updateId: metadata.updateId, userId: metadata.userId, chatId: metadata.chatId, messageId: metadata.messageId })
       const result = registration(await client.request("host.approval", { proposal }))

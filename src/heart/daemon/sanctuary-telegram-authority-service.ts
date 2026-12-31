@@ -29,6 +29,9 @@ const DEFAULT_CONNECTION_TIMEOUT_MS = 65_000
 const MAX_TELEGRAM_ATTACHMENT_BYTES = 20_000_000
 const SAFE_TELEGRAM_FILE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]{1,512}$/u
 
+/** Runs work in its turn among all other requests, and gives back what it returns. */
+export type SanctuaryAuthorityLine = <T>(work: () => T | Promise<T>) => Promise<T>
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
@@ -166,45 +169,22 @@ export class SanctuaryTelegramAuthorityService {
     return this.#hostExecutor !== undefined && (this.#hostExecutor.isHealthy?.() ?? true)
   }
 
-  async dispatch(method: string, params: Record<string, unknown>): Promise<unknown> {
+  /** Marks approvals nobody answered in time as expired, on their cards too. */
+  async #expireHostCards(): Promise<void> {
+    for (const registrationId of this.#hostAuthority?.expireRegistrations() ?? []) await this.#maintainHostCard(registrationId)
+  }
+
+  /** `inLine` comes with a poll only: the server runs a poll beside the other requests, which are in the line already. */
+  async dispatch(method: string, params: Record<string, unknown>, inLine: SanctuaryAuthorityLine = async (work) => work()): Promise<unknown> {
     emitNervesEvent({ component: "daemon", event: "daemon.sanctuary_authority_request_received", message: "Sanctuary authority protocol request received; validation pending" })
-    if (this.#hostAuthority) {
-      for (const registrationId of this.#hostAuthority.expireRegistrations()) {
-        await this.#maintainHostCard(registrationId)
-      }
-    }
+    await inLine(() => this.#expireHostCards())
     if (method === "telegram.poll") {
       if (!emptyParams(params)) throw new Error("Sanctuary Telegram poll params are invalid")
       const updates = await this.#pollUpdates()
       if (!Array.isArray(updates)) throw new Error("Sanctuary Telegram poll result must be an array")
-      this.#gateway.capture(updates)
-      const observation = this.#gateway.poll()
-      if (!observation) return null
-      const record = this.#gateway.record(observation.payload.updateId)
-      if (!record || record.disposition !== "dispatch") {
-        throw new Error("Sanctuary Telegram pending observation state is unavailable")
-      }
-      const callback = record.rawUpdate.callback_query
-      let hostCallback: SignedAuthorityPayload<Record<string, unknown>> | null = null
-      if (callback && callback.message && this.#hostAuthority) {
-        hostCallback = this.#hostAuthority.claimCallback({
-          callbackQueryId: callback.id,
-          callbackData: callback.data ?? "",
-          telegramMessageId: callback.message.message_id,
-          userId: String(callback.from.id),
-          chatId: String(callback.message.chat.id),
-          callbackObservationDigest: authorityArtifactDigest(observation.domain, observation.payload),
-          decidedAt: observation.payload.observedAt,
-        })
-        if (hostCallback) await this.#maintainHostCard(hostCallback.payload.registrationId as string)
-      }
-      return {
-        observation, update: record.deliveryUpdate ?? record.rawUpdate,
-        ...(hostCallback ? {
-          hostClaimed: true, hostCallback,
-          ...(hostCallback.payload.decision ? { hostDecision: hostCallback.payload.decision } : {}),
-        } : {}),
-      }
+      // Only the wait for Telegram above is outside the line. What came of it is taken in turn: a tap is never judged
+      // while its card is still being sent, and an older card text never lands on top of a newer one.
+      return inLine(() => this.#deliver(updates))
     }
     if (method === "telegram.settle") {
       this.#gateway.settle(params as unknown as SanctuaryTelegramSettlement)
@@ -554,6 +534,38 @@ export class SanctuaryTelegramAuthorityService {
     throw new Error("Sanctuary authority method is not available")
   }
 
+  /** Records what Telegram gave and hands over the oldest update nobody has settled, or null. */
+  async #deliver(updates: TelegramUpdate[]): Promise<Record<string, unknown> | null> {
+    this.#gateway.capture(updates)
+    const observation = this.#gateway.poll()
+    if (!observation) return null
+    const record = this.#gateway.record(observation.payload.updateId)
+    if (!record || record.disposition !== "dispatch") {
+      throw new Error("Sanctuary Telegram pending observation state is unavailable")
+    }
+    const callback = record.rawUpdate.callback_query
+    let hostCallback: SignedAuthorityPayload<Record<string, unknown>> | null = null
+    if (callback && callback.message && this.#hostAuthority) {
+      hostCallback = this.#hostAuthority.claimCallback({
+        callbackQueryId: callback.id,
+        callbackData: callback.data ?? "",
+        telegramMessageId: callback.message.message_id,
+        userId: String(callback.from.id),
+        chatId: String(callback.message.chat.id),
+        callbackObservationDigest: authorityArtifactDigest(observation.domain, observation.payload),
+        decidedAt: observation.payload.observedAt,
+      })
+      if (hostCallback) await this.#maintainHostCard(hostCallback.payload.registrationId as string)
+    }
+    return {
+      observation, update: record.deliveryUpdate ?? record.rawUpdate,
+      ...(hostCallback ? {
+        hostClaimed: true, hostCallback,
+        ...(hostCallback.payload.decision ? { hostDecision: hostCallback.payload.decision } : {}),
+      } : {}),
+    }
+  }
+
   #replyMarkupContainsHostHandle(value: unknown): boolean {
     if (typeof value === "string") return this.#hostAuthority?.ownsHandle(value) ?? false
     if (Array.isArray(value)) return value.some((entry) => this.#replyMarkupContainsHostHandle(entry))
@@ -621,7 +633,8 @@ export interface SanctuaryTelegramAuthorityServer {
 
 export function createSanctuaryTelegramAuthorityServer(options: {
   socketPath: string
-  dispatch(method: string, params: Record<string, unknown>): unknown | Promise<unknown>
+  /** A `telegram.poll` runs beside the others, and `inLine` puts what it does with the answer among them. */
+  dispatch(method: string, params: Record<string, unknown>, inLine?: SanctuaryAuthorityLine): unknown | Promise<unknown>
   maxRequestBytes?: number
   connectionTimeoutMs?: number
 }): SanctuaryTelegramAuthorityServer {
@@ -635,7 +648,15 @@ export function createSanctuaryTelegramAuthorityServer(options: {
     throw new Error("Sanctuary authority connection timeout is invalid")
   }
   const connections = new Set<net.Socket>()
-  let dispatchTail = Promise.resolve()
+  // Every request waits for the ones before it. A poll waits up to 50 seconds for Telegram, so it has a line of its own:
+  // one poll at a time, since Telegram refuses two, and nothing else waits for it.
+  let dispatchTail: Promise<unknown> = Promise.resolve()
+  let pollTail: Promise<unknown> = Promise.resolve()
+  const inLine: SanctuaryAuthorityLine = (work) => {
+    const turn = dispatchTail.then(work)
+    dispatchTail = turn.catch(() => undefined)
+    return turn
+  }
   const server = net.createServer({ allowHalfOpen: true }, (connection) => {
     connections.add(connection)
     connection.setEncoding("utf8")
@@ -701,9 +722,10 @@ export function createSanctuaryTelegramAuthorityServer(options: {
           })}\n`)
           return
         }
-        const response = dispatchTail.then(async () => {
+        const poll = frame.method === "telegram.poll"
+        const answer = async () => {
           try {
-            const result = await options.dispatch(frame.method as string, frame.params as Record<string, unknown>)
+            const result = await options.dispatch(frame.method as string, frame.params as Record<string, unknown>, ...(poll ? [inLine] : []))
             if (!connection.destroyed) connection.write(`${JSON.stringify({
               protocolVersion: PROTOCOL_VERSION,
               id: frame.id,
@@ -718,8 +740,9 @@ export function createSanctuaryTelegramAuthorityServer(options: {
               error: { message: "Sanctuary authority request failed" },
             })}\n`)
           }
-        })
-        dispatchTail = response
+        }
+        if (poll) pollTail = pollTail.then(answer)
+        else void inLine(answer)
       }
     })
   })
@@ -752,11 +775,12 @@ export function createSanctuaryTelegramAuthorityServer(options: {
       })
     }),
     close: async () => {
-      for (const connection of connections) connection.destroy()
-      await dispatchTail
-      await new Promise<void>((resolve, reject) => {
+      const stopped = new Promise<void>((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve())
       })
+      for (const connection of connections) connection.destroy()
+      // The poll first: what it brings in still takes its turn in the line.
+      await Promise.all([stopped, pollTail.then(() => dispatchTail)])
       /* v8 ignore start -- Node removes the bound Unix socket on ordinary close; changed-path cleanup is a live race defense @preserve */
       if (fs.existsSync(options.socketPath)) {
         const socketStat = fs.lstatSync(options.socketPath)

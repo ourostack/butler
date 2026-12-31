@@ -453,7 +453,7 @@ export async function startSanctuaryTelegramAuthority(options: StartOptions): Pr
     })
     server = (options.createServer ?? ((value) => createSanctuaryTelegramAuthorityServer({
       socketPath: value.socketPath,
-      dispatch: (method, params) => value.service.dispatch(method, params),
+      dispatch: (method, params, inLine) => value.service.dispatch(method, params, inLine),
     })))({ socketPath: config.socketPath, service, gateway })
     await server.listen()
     const residentPinsPath = path.join(path.dirname(config.socketPath), "resident.json")

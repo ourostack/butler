@@ -143,6 +143,13 @@ function verifyObservation(
 export function createSanctuaryTelegramAuthorityTransport(
   client: SanctuaryTelegramAuthorityProtocolClient,
   verification: SanctuaryTelegramAuthorityVerification,
+  options: {
+    /**
+     * For an agent that settles a message as soon as it has it: a host command proposal can name the owner's newest
+     * message, settled or not. Without it only the update being worked on counts, as the v1 agent expects.
+     */
+    ownerMessageOutlivesSettlement?: boolean
+  } = {},
 ): ButlerGatewayTransport {
   emitNervesEvent({ component: "senses", event: "senses.sanctuary_authority_transport_created", message: "Tokenless Sanctuary Telegram authority transport created" })
   verification = Object.freeze({ ...verification })
@@ -150,6 +157,7 @@ export function createSanctuaryTelegramAuthorityTransport(
   const metadata = new Map<number, TelegramAuthorityTransportMetadata>()
   const callbacks = new Map<number, unknown>()
   let currentObservation: SignedAuthorityPayload<TelegramTransportObservationV1> | null = null
+  let ownerMessage: TelegramAuthorityTransportMetadata | null = null
   let stopped = false
   const api: TelegramBotApi = {
     async request<T>(method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
@@ -198,6 +206,7 @@ export function createSanctuaryTelegramAuthorityTransport(
       metadata.set(update.update_id, verifiedMetadata)
       callbacks.set(update.update_id, result.hostCallback)
       currentObservation = observation
+      if (verifiedMetadata.ownerEligible && verifiedMetadata.updateClass === "message") ownerMessage = verifiedMetadata
       return [update] as T
     },
     stop() {
@@ -255,7 +264,7 @@ export function createSanctuaryTelegramAuthorityTransport(
     },
   }
   transport.hostApproval = createRootHostApprovalPort(client, verification, {
-    current: () => currentObservation ? metadata.get(currentObservation.payload.updateId)! : null,
+    current: () => options.ownerMessageOutlivesSettlement ? ownerMessage : currentObservation ? metadata.get(currentObservation.payload.updateId)! : null,
     lookup: (update) => {
       const value = transport.metadataForUpdate(update)
       return value ? { metadata: value, hostCallback: callbacks.get(update.update_id) } : null

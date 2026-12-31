@@ -12,6 +12,7 @@ export function openSanctuaryResidentAuthority(runtime: Record<string, unknown>,
   expectedUid?: number
   expectedGid?: number
   createClient?: (socketPath: string) => SanctuaryTelegramAuthorityProtocolClient
+  ownerMessageOutlivesSettlement?: boolean
 } = {}) {
   if ([runtime, machineRuntime].some((config) => Object.prototype.hasOwnProperty.call(config, "telegramBotToken"))) {
     throw new Error("Sanctuary resident Telegram token residue must be removed by the root migration")
@@ -47,7 +48,7 @@ export function openSanctuaryResidentAuthority(runtime: Record<string, unknown>,
   const authorityTransport = createSanctuaryTelegramAuthorityTransport(client, {
     expectedTargetHost: config.targetHost, expectedBotId: credentials.botId, expectedOwnerUserId: credentials.authorizedUserId,
     expectedOwnerChatId: credentials.authorizedChatId, expectedKeyId: config.keyId, expectedPublicKeyDigest: config.publicKeyDigest, publicKey,
-  })
+  }, { ownerMessageOutlivesSettlement: options.ownerMessageOutlivesSettlement })
   async function cursorSnapshot(at?: number): Promise<SanctuaryTelegramCursorSnapshot> {
     const snapshot = verifyAuthorityPayload<SanctuaryTelegramCursorSnapshot>({
       artifact: await client.request("telegram.cursor.snapshot", {}), expectedDomain: "ouro.sanctuary.telegram-cursor.v1", expectedKeyId: config.keyId as string, publicKey,

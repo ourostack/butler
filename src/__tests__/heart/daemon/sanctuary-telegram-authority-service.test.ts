@@ -149,7 +149,7 @@ describe("Sanctuary Telegram authority service", () => {
     try {
       const polled = f.service.dispatch("telegram.poll", {})
       void polled.catch(() => undefined)
-      expect(timeout).toHaveBeenCalledWith(60_000)
+      await vi.waitFor(() => expect(timeout).toHaveBeenCalledWith(60_000))
       controller.abort(new Error("bounded root request"))
       await expect(polled).rejects.toThrow("bounded root request")
     } finally { timeout.mockRestore() }
@@ -959,6 +959,140 @@ describe("Sanctuary Telegram authority service", () => {
     expect(result).toMatchObject({ observation: { payload: { updateId: 10 } }, update: message(10) })
     client.close()
     await server.close()
+  })
+
+  describe("a poll beside the other requests", () => {
+    /** A server over the real service, with every Telegram call held until the test answers it. */
+    async function live() {
+      const f = fixture()
+      const calls: Array<{ method: string; body: any; answer(value: unknown): void }> = []
+      vi.mocked(f.api.request).mockImplementation((method, body) => new Promise((resolve) => {
+        calls.push({ method, body, answer: resolve as (value: unknown) => void })
+      }))
+      const socketPath = path.join(root(), "authority.sock")
+      const server = createSanctuaryTelegramAuthorityServer({ socketPath, dispatch: (method, params, inLine) => f.service.dispatch(method, params, inLine) })
+      await server.listen()
+      const clients: SocketSanctuaryTelegramAuthorityClient[] = []
+      const client = () => {
+        const value = new SocketSanctuaryTelegramAuthorityClient(socketPath)
+        clients.push(value)
+        return value
+      }
+      /** Waits for the nth Telegram call of a method, counted from 0. */
+      const call = (method: string, index = 0) => vi.waitFor(() => {
+        const found = calls.filter((entry) => entry.method === method)[index]
+        expect(found).toBeDefined()
+        return found!
+      })
+      const count = (method: string) => calls.filter((entry) => entry.method === method).length
+      const stop = async () => { for (const value of clients) value.close(); await server.close() }
+      return { ...f, server, client, call, count, stop }
+    }
+    const send = (text: string) => ({ method: "sendMessage", body: { chat_id: "42", text } })
+    const settlement = (polled: any) => ({
+      updateId: polled.observation.payload.updateId,
+      observationDigest: authorityArtifactDigest(polled.observation.domain, polled.observation.payload),
+      outcome: "completed",
+    })
+
+    it("answers sends while polls wait, and never asks Telegram for two polls at once", async () => {
+      const f = await live()
+      const agent = f.client()
+      const first = agent.request("telegram.poll", {})
+      const flood = Array.from({ length: 20 }, () => f.client().request("telegram.poll", {}))
+      const polling = await f.call("getUpdates")
+      for (const [index, text] of ["one", "two"].entries()) {
+        const sent = agent.request("telegram.request", send(text))
+        ;(await f.call("sendMessage", index)).answer({ message_id: 900 + index })
+        await expect(sent).resolves.toEqual({ message_id: 900 + index })
+      }
+      expect(f.count("getUpdates")).toBe(1)
+      polling.answer([message(10)])
+      await expect(first).resolves.toMatchObject({ update: { update_id: 10 } })
+      for (let index = 1; index <= flood.length; index += 1) {
+        const next = await f.call("getUpdates", index)
+        expect(f.count("getUpdates")).toBe(index + 1)
+        next.answer([])
+      }
+      for (const poll of flood) await expect(poll).resolves.toMatchObject({ update: { update_id: 10 } })
+      await f.stop()
+    })
+
+    it("keeps sends in the order they were asked for", async () => {
+      const f = await live()
+      const agent = f.client()
+      const sent = ["one", "two"].map((text) => agent.request("telegram.request", send(text)))
+      const one = await f.call("sendMessage")
+      expect(one.body.text).toBe("one")
+      expect(f.count("sendMessage")).toBe(1)
+      one.answer({ message_id: 1 })
+      ;(await f.call("sendMessage", 1)).answer({ message_id: 2 })
+      await expect(Promise.all(sent)).resolves.toEqual([{ message_id: 1 }, { message_id: 2 }])
+      await f.stop()
+    })
+
+    it("doesn't hand over again what was settled while the poll waited", async () => {
+      const f = await live()
+      const agent = f.client()
+      const first = agent.request("telegram.poll", {})
+      ;(await f.call("getUpdates")).answer([message(10)])
+      const observed = await first as any
+      const second = agent.request("telegram.poll", {})
+      const waiting = await f.call("getUpdates", 1)
+      expect(waiting.body.offset).toBe(10)
+      await expect(agent.request("telegram.settle", settlement(observed))).resolves.toEqual({ settled: true, cursor: 11 })
+      waiting.answer([message(10)])
+      await expect(second).resolves.toBeNull()
+      expect(f.gateway.cursor()).toBe(11)
+      await f.stop()
+    })
+
+    it("counts a tap that arrives before Telegram has answered the card's send, and shows the card's states in order", async () => {
+      const f = await live()
+      const agent = f.client()
+      const first = agent.request("telegram.poll", {})
+      ;(await f.call("getUpdates")).answer([message(10)])
+      const observed = await first as any
+      await agent.request("telegram.settle", settlement(observed))
+      const second = agent.request("telegram.poll", {})
+      const waiting = await f.call("getUpdates", 1)
+      const asked = agent.request("host.approval", { proposal: hostProposal(settlement(observed).observationDigest) })
+      const card = await f.call("sendMessage")
+      waiting.answer([{ update_id: 11, callback_query: {
+        id: "quick-tap", from: { id: 42 }, message: { message_id: 501, chat: { id: 42, type: "private" } },
+        data: card.body.reply_markup.inline_keyboard[0][0].callback_data,
+      } }])
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      card.answer({ message_id: 501 })
+      const { registrationId } = await asked as any
+      const approvedEdit = await f.call("editMessageText")
+      expect(approvedEdit.body.text).toContain("Approved.")
+      // The agent learns of the yes, and can have it run, only once the card says "Approved".
+      let answered = false
+      const status = agent.request("host.status", { registrationId }).then((value) => { answered = true; return value })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(answered).toBe(false)
+      approvedEdit.answer(true)
+      await expect(second).resolves.toMatchObject({ hostClaimed: true, hostDecision: { payload: { decision: "approve" } } })
+      await expect(status).resolves.toMatchObject({ state: "approved", cardPending: false })
+      await f.stop()
+    })
+
+    it("closes only when a waiting poll has finished and its update is kept", async () => {
+      const f = await live()
+      const agent = f.client()
+      const poll = agent.request("telegram.poll", {})
+      void poll.catch(() => undefined)
+      const waiting = await f.call("getUpdates")
+      let closed = false
+      const closing = f.server.close().then(() => { closed = true })
+      await expect(poll).rejects.toThrow(/closed/u)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(closed).toBe(false)
+      waiting.answer([message(10)])
+      await closing
+      expect(f.gateway.poll()?.payload.updateId).toBe(10)
+    })
   })
 
   it.each([["answers", false], ["fails", true]])("survives a client that disconnects before the dispatch %s", async (_name, throws) => {
