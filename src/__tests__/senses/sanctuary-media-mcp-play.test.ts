@@ -4293,7 +4293,7 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it("a number written another way is the same name, so one doesn't answer for the other", async () => {
-        more = { "/tv/1001": { name: "Paper Lantern 2" }, "/tv/2024": { name: "Paper Lantern II", ...requested(9, 2024) } }
+        more = { "/tv/1001": { name: "Paper Lantern 2" }, "/tv/1002": { name: "Quiet Plank" }, "/tv/2024": { name: "Paper Lantern II", ...requested(9, 2024) } }
         refuses = (path) => path === "/tv/2024"
         for (refusal of [500, 503, "hang"] as const) for (const title of ["Paper Lantern 2", "Paper Lantern 2 S01E02"]) await unsure(title, `${title} ${refusal}`)
       })
