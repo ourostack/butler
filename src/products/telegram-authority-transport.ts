@@ -3,11 +3,11 @@ import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { authorityArtifactDigest, verifyAuthorityPayload, type SignedAuthorityPayload } from "../heart/daemon/sanctuary-authority-codec"
 import type { TelegramTransportObservationV1 } from "../heart/daemon/sanctuary-telegram-authority-gateway"
 import { TELEGRAM_ALLOWED_UPDATES, isTelegramInputFile, telegramUpdateMessageCoordinates, type TelegramAuthorityTransportMetadata, type TelegramBotApi, type TelegramGatewayTransport, type TelegramUpdate } from "@ouro.bot/cli/senses/telegram-client"
-import { createRootHostApprovalPort, type RootHostApprovalPort } from "./root-host-approval-port"
+import { createRootHostApprovalPort, type RootHostOwnerPort } from "./root-host-approval-port"
 
 /** Core sees `hostApproval` as an opaque object; the Butler's own code knows it as this port. */
 export interface ButlerGatewayTransport extends TelegramGatewayTransport {
-  hostApproval?: RootHostApprovalPort
+  hostApproval?: RootHostOwnerPort
 }
 
 export interface SanctuaryTelegramAuthorityProtocolClient {
