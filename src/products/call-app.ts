@@ -71,13 +71,20 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
   return { ok: true, text: json({ name, before: pick(before), now: pick(now), ...(notes.length && { note: notes.join(" ") }) }) }
 }
 
-/** The first filter that decides wins, so says when a changed one never gets to: an earlier one that is on already accepts everything. */
-function neverReached(feed: Entry, asked: URLSearchParams): string {
+/**
+ * Says when a changed filter doesn't do what it seems to: an earlier one already accepts everything, or none is left that accepts anything.
+ * The first filter that decides wins, and only A and S accept. The others only keep things out.
+ */
+function effect(feed: Entry, asked: URLSearchParams): string {
+  const filters = Object.keys(feed).filter((field) => /^filter\d+$/u.test(field)).map((_, i) => feed[`filter${i}`] as unknown[])
+  const on = (filter: unknown[]) => filter[6] !== "0"
+  if (filters.every((filter) => !on(filter) || /^[RMC<>FG]$/u.test(String(filter[3])))) return "No filter that is on accepts anything, so the feed downloads nothing. If that isn't what they want, add one that accepts what the others let through: filter_action=add&filter_type=A&filter_text=*."
   const at = Number(asked.get("new_index") ?? asked.get("index"))
-  const filter = (i: number) => feed[`filter${i}`] as unknown[]
-  const all = [...Array(at).keys()].find((i) => filter(i)[3] === "A" && filter(i)[6] !== "0" && /^(?:\*+|re:\.\*)$/u.test(String(filter(i)[4]).trim()))
-  if (asked.get("filter_action") === "delete" || asked.get("enabled") === "0" || all === undefined) return ""
-  return `Filter ${at} has no effect: filter ${all} comes before it, is on and accepts everything, so the feed still downloads everything. Tell them. If filter ${at} is to accept only some, switch ${all} off with filter_action=update&index=${all}&enabled=0. If it is to keep some out, move it first with filter_action=update&index=${at}&new_index=0.`
+  const all = filters.findIndex((filter) => filter[3] === "A" && on(filter) && /^(?:\*+|re:\.\*)$/u.test(String(filter[4]).trim()))
+  if (asked.get("filter_action") === "delete" || !on(filters[at]) || all < 0 || all >= at) return ""
+  const move = `move it before that one with filter_action=update&index=${at}&new_index=${all}`
+  const how = /^[AS]$/u.test(String(filters[at][3])) ? `If only what filter ${at} accepts should download, switch ${all} off with filter_action=update&index=${all}&enabled=0. If everything else should too, ${move}.` : `To let it keep things out, ${move}, and leave ${all} on.`
+  return `Filter ${at} has no effect: filter ${all} comes before it and accepts everything, so the feed still downloads everything. Tell them. ${how}`
 }
 
 const isOff = (word: string) => /^(?:0|false|no|off)$/iu.test(word)
@@ -249,15 +256,15 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     }
     if (wrong.length) return no(`${answer.ok ? "" : `${answer.text} `}SABnzbd may have given the feed "${name}" what was meant for its filter, and it couldn't be put back. ${shouldBe(wrong)}${now ? `, and now it has ${wrong.map((field) => `${field}=${String(now![field])}`).join("&")}` : ""}. Read the feed, and send those without filter_action. Tell them if that fails too.`)
     if (!answer.ok) return no(`${answer.text} The feed's own settings are as they were. Read the feed before you say what became of the filter.`)
-    if (found) return changed(name, found, now!, new Map(), section, neverReached(now!, asked))
-    return { ok: true, text: json({ added: withoutSecrets(now), note: `What was sent is on the filter only. The feed's own category, processing, script and priority are the default ones.${now!.enable ? "" : OFF}` }) }
+    if (found) return changed(name, found, now!, new Map(), section, effect(now!, asked))
+    return { ok: true, text: json({ added: withoutSecrets(now), note: `What was sent is on the filter only. The feed's own category, processing, script and priority are the default ones. ${effect(now!, asked)}${now!.enable ? "" : OFF}`.trim() }) }
   }
   const answer = await ask(asked)
   if (!answer.ok) return answer
   const now = await entryNow()
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
   if (found) return changed(name, found, now, new Map(fields.filter((field) => asked.has(field)).map((field) => [field, asked.getAll(field).join()])), section)
-  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own. Its one filter, 0, accepts everything. If only some of it is wanted, change that one with filter_action=update&index=0&filter_text=<what is wanted>, because one added after it has no effect.${now.enable ? "" : OFF}` }) }) }
+  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own. Its one filter, 0, accepts everything. To download only certain titles, change it with filter_action=update&index=0&filter_text=<them>. To keep some out, by title, size, age or episode, leave it and add one before it with filter_action=add&new_index=0&filter_type=<type>&filter_text=<what>.${now.enable ? "" : OFF}` }) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */

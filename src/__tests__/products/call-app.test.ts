@@ -450,6 +450,44 @@ describe("calling a connected app", () => {
       expect((await made("filter_action=add&filter_text=d")).answer.note).toBeUndefined()
     })
 
+    it.each([..."ASMC<>FGR"])("gives advice that makes the feed download just what was asked for, for a filter of type %s", async (type) => {
+      const latest = () => (config.rss as Fields[]).at(-1)!
+      /** What the first filter that decides says, where a filter's text names only what is wanted, or for R what isn't. */
+      const downloads = (wanted: boolean) => {
+        for (const [, , , type, text, , enabled] of Object.entries(latest()).filter(([field]) => /^filter\d/u.test(field)).map(([, filter]) => filter as string[])) {
+          const fits = text === "*" || wanted !== (type === "R")
+          if (enabled !== "0" && "AS".includes(type) && fits) return true
+          if (enabled !== "0" && !"AS".includes(type) && fits === (type === "R")) return false
+        }
+        return false
+      }
+      const both = () => [downloads(true), downloads(false)]
+      const change = async (question: string) => String((await sab(`mode=set_config&section=rss&keyword=${latest().name}&${question}`)).answer.note)
+      const create = async (name: string, more: string) => String((await sab(`mode=set_config&section=rss&keyword=${name}&create=1&uri=https://a.example/r&enable=1&${more}`)).answer.note)
+      const calls = (note: string) => note.match(/filter_action=[^\s,]*[^\s,.]/gu)!
+      const filter = `filter_type=${encodeURIComponent(type)}&filter_text=x`, accepts = "AS".includes(type)
+      const first = calls(await create(`N${type.codePointAt(0)}`, "cat=films"))
+      const note = await change(`filter_action=add&${filter}`)
+      expect(both()).toEqual([true, true])
+      expect(note).toMatch(/^Filter 1 has no effect/u)
+      await change(calls(note)[0])
+      expect(both()).toEqual([true, false])
+      if (accepts) {
+        await change("filter_action=update&index=0&enabled=1")
+        await change(calls(note)[1])
+        expect(both()).toEqual([true, true])
+        expect(latest().filter0).toEqual(["", "", "", type, "x", "-100", "1"])
+      }
+      await create(`F${type.codePointAt(0)}`, "cat=films")
+      await change(first[accepts ? 0 : 1].replace("<them>", "x").replace("<type>", encodeURIComponent(type)).replace("<what>", "x"))
+      expect(both()).toEqual([true, false])
+      if (accepts) return
+      const alone = await create(`L${type.codePointAt(0)}`, `filter_action=add&${filter}`)
+      expect(alone).toContain("the feed downloads nothing")
+      await change(calls(alone)[0])
+      expect(both()).toEqual([true, false])
+    })
+
     it("takes a filter by age, and a field only a newer SABnzbd has", async () => {
       expect((await rss(`filter_action=add&filter_type=g&filter_text=${encodeURIComponent("<3d")}`)).answer.now).toEqual({ filter2: ["", "", "", "G", "<3d", "-100", "1"] })
       expect((await rss("filter_action=add&filter_type=accept&filter_text=c")).text).toContain("G for an age")
