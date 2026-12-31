@@ -32,6 +32,20 @@ RUN find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.m
   && find "$HARNESS/node_modules" -type f \( -name '*.md' -o -name '*.markdown' \) -delete \
   && rm -rf "$HARNESS/vendor/desk" "$HARNESS/deploy"
 
+# The Ouroboros v2 engine and the two senses he uses, from the release package.json names, checked against its published checksums.
+FROM node:22-bookworm-slim AS engine
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+WORKDIR /engine
+COPY package.json ./
+RUN tag="$(node -p 'require("./package.json").ouroEngine')" \
+  && case "$TARGETARCH" in amd64) cpu=x86_64 ;; arm64) cpu=aarch64 ;; *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac \
+  && archive="ouro-v2-$tag-$cpu-unknown-linux-gnu.tar.gz" \
+  && curl -fsSL --retry 5 --remote-name-all "https://github.com/ourostack/ouroboros/releases/download/$tag/$archive" "https://github.com/ourostack/ouroboros/releases/download/$tag/SHA256SUMS.txt" \
+  && grep -F "  $archive" SHA256SUMS.txt | sha256sum -c - \
+  && tar -xzf "$archive" --strip-components=1 \
+  && install -D -m 0755 -t /engine/bin ouro-v2 sense-telegram sense-a2a
+
 FROM node:22-bookworm-slim
 
 LABEL org.opencontainers.image.source="https://github.com/ourostack/butler"
@@ -57,6 +71,8 @@ RUN apt-get update \
 
 COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
 RUN whisper-cli --help >/dev/null 2>&1 && ffmpeg -version >/dev/null
+# Nothing starts these yet: he still runs on the harness in /opt/ouro.
+COPY --from=engine /engine/bin/ /usr/local/bin/
 WORKDIR /opt/ouro
 COPY --from=packages /opt/ouro ./
 RUN ln -s /opt/ouro/node_modules/@ouro.bot/cli/node_modules/.bin/bw /usr/local/bin/bw
