@@ -116,6 +116,9 @@ export interface SanctuaryHostAuthorityOptions {
   beforeWrite?: () => void
 }
 
+/** This key already stands for another ask. What came of that one may matter, so it isn't told as a plain refusal. */
+export class HostRequestKeyUsedError extends Error {}
+
 interface PreparedRecord {
   schemaVersion: typeof SCHEMA_VERSION
   state: "prepared"
@@ -582,8 +585,9 @@ export class FileSanctuaryHostAuthority {
   } | null {
     const record = this.#read().records[`hostreg-${requestNonce(requestKey)}`]
     if (!record) return null
-    if (!("registration" in record) || canonicalAuthorityJson({ ...request, expiresAt: record.expiresAt }) !== canonicalAuthorityJson(record.proposal)) {
-      throw new Error("Sanctuary host request key is already used")
+    if (!("registration" in record)) throw new Error("Sanctuary host card for this request key never became valid")
+    if (canonicalAuthorityJson({ ...request, expiresAt: record.expiresAt }) !== canonicalAuthorityJson(record.proposal)) {
+      throw new HostRequestKeyUsedError("Sanctuary host request key is already used")
     }
     return { registration: record.registration, registrationId: record.registrationId, telegramMessageId: record.telegramMessageId, expiresAt: record.expiresAt }
   }

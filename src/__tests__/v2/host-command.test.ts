@@ -150,6 +150,23 @@ describe("a command on the server, with the owner's yes", () => {
     expect(back.port.registerOnce.mock.calls).toEqual([away.port.registerOnce.mock.calls[0]])
   })
 
+  it("doesn't say that nothing ran for a key whose earlier outcome is gone", async () => {
+    const f = fixture()
+    f.port.registerOnce.mockRejectedValueOnce(Object.assign(new Error("used"), { code: "request_key_used" }))
+    await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "invalid", ran: null, uncertain: expect.stringContaining("may have run") })
+  })
+
+  it("runs nothing it couldn't write down, and gives the owner's answer even if it can't be kept", async () => {
+    const f = fixture([{ state: "denied" }])
+    const block = () => { fs.rmSync(f.filePath, { force: true }); fs.mkdirSync(f.filePath) }
+    const give = f.port.registerOnce.getMockImplementation()!
+    f.port.registerOnce.mockImplementationOnce(async (...input) => { block(); setTimeout(() => fs.rmdirSync(f.filePath), 20); return give(...input) })
+    f.port.status.mockImplementationOnce(async () => { block(); return { state: "denied" } })
+    await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "denied", ran: false })
+    expect(f.port.registerOnce.mock.calls.length).toBeGreaterThan(1)
+    expect(f.port.execute).not.toHaveBeenCalled()
+  })
+
   it("says what is uncertain, and looks again when asked with the same key", async () => {
     const lost = fixture([{ state: "permitted", execution: "reconciliation_required" }])
     await expect(lost.commands.ask(request)).resolves.toMatchObject({ decision: "approved", ran: null, uncertain: expect.stringContaining("can't say yet"), message: expect.stringContaining("never runs it twice") })

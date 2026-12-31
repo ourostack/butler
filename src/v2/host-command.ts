@@ -190,12 +190,19 @@ export function createHostCommands(options: {
     while (!registration) {
       try {
         if (!await answered(port.refresh())) throw new Error("the root service isn't healthy")
-        registration = await answered(port.registerOnce(record.proposal, digest(key)))
-        record = { ...record, registration }
-        save(key, record)
+        const found = { ...record, registration: await answered(port.registerOnce(record.proposal, digest(key))) }
+        // On disk first: a card that isn't on record is never followed, so "nothing ran" stays true after a restart.
+        save(key, found)
+        record = found
+        registration = found.registration
       } catch (error) {
+        const code = String((error as { code?: unknown }).code)
+        if (code === "request_key_used") {
+          forget(key)
+          return { key, decision: "invalid", ran: null, uncertain: "This key was used for an earlier ask, and what came of that isn't on record here any more. It may have run.", message: "This key was used for an earlier ask, which may have run. Nothing was asked now. Check the server, and use a new key for a new ask." }
+        }
         // An answer from root itself is final. Anything else may be a lost answer to a card that is up, so the same ask goes again.
-        if (/^(?:request_failed|telegram_)/u.test(String((error as { code?: unknown }).code))) {
+        if (/^(?:request_failed|telegram_)/u.test(code)) {
           forget(key)
           return { key, decision: "unavailable", ran: false, message: "Root didn't put the question to the owner. Nothing ran. If a card shows up all the same, a yes on it does nothing. Ask again in five minutes, with a new key." }
         }
@@ -206,7 +213,10 @@ export function createHostCommands(options: {
       }
     }
     const settle = (answer: HostCommandAnswer): HostCommandAnswer => {
-      save(key, { ...record, answer })
+      // The owner's answer counts even if it can't be kept. Asked again, root gives it again.
+      try { save(key, { ...record, answer }) } catch (error) {
+        emitNervesEvent({ level: "error", component: "senses", event: "senses.v2_host_command_not_kept", message: "a host command's outcome could not be written down", meta: { reason: (error as Error).message } })
+      }
       return answer
     }
     const giveUpAt = Date.parse(registration.expiresAt) + YES_LASTS_MS + Number(registration.registration.payload.timeoutMs) + CLEAN_UP_MS
