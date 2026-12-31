@@ -141,6 +141,8 @@ function asMeant(asked: URLSearchParams, fields: string[], found: Entry | undefi
   return undefined
 }
 
+const ONE_FILTER = "Switch a filter off or on with mode=set_config&filter_action=update&index=<its number>&enabled=0 or 1, and change it with the fields to change in place of enabled. Only if they asked to remove it, use mode=set_config&filter_action=delete&index=<its number>."
+
 async function sabnzbd(send: Send, base: string, key: string, path: string, body: string): Promise<Answer> {
   const ask = async (question: URLSearchParams): Promise<Answer> => {
     const all = new URLSearchParams(question)
@@ -204,16 +206,21 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (found && create && section === "rss") return refuse(`There is a feed "${wanted}" already. Give the new one another name, or leave out create to change that one.`)
   const name = String(found?.name ?? wanted), other = asked.get("name")
   // SABnzbd would make a feed called "add" of keyword=add&name=Docs, and say nothing of the name.
-  if (mode === "set_config" && other && ![name, wanted, keyword].some((one) => one.toLowerCase() === other.toLowerCase())) return refuse(`keyword is the entry's name, so send keyword=${other} for "${other}". The name of one that is there can't be changed.`)
+  if (mode === "set_config" && other && ![name, wanted, keyword, String(found?.displayname)].some((one) => one.toLowerCase() === other.toLowerCase())) return refuse(!found ? `keyword is the entry's name, so send keyword=${other} for "${other}".`
+    : `The name "${name}" can't be changed.${section === "servers" ? " displayname is the name it is shown by, and that can." : ""} Leave name out to change something else of it.`)
   asked.delete("name")
   asked.set("keyword", name)
+  const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
   if (mode === "del_config") {
+    if (fields.length) return refuse(`mode=del_config removes all of "${name}", so it takes only section and keyword.${section === "rss" ? ` ${ONE_FILTER}` : ""}`)
     const answer = await ask(asked)
     return answer.ok ? { ok: true, text: json({ removed: withoutSecrets(found) }) } : answer
   }
 
-  const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
-  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Switch one off or on with filter_action=update&index=<its number>&enabled=0 or 1, and change it with the fields to change in place of enabled. Only if they asked to remove it, use filter_action=delete&index=<its number>.")
+  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse(`Sent like that, a filter replaces all the feed's others. ${ONE_FILTER}`)
+  if (section === "rss" && asked.get("filter_action") === "delete" && fields.some((field) => /^enabled?$/u.test(field))) return refuse(`That would remove the filter, not switch it. ${ONE_FILTER}`)
+  // SABnzbd would save a feed's address as a news server.
+  if (section === "servers" && (name.includes("://") || asked.get("host")?.includes("/") || fields.some((field) => ["uri", "url"].includes(field)))) return refuse("These are news servers, and a server's host is a name such as news.example.com. An RSS feed, with its address in uri, is in section=rss.")
   // Of most words SABnzbd makes off for an entry, "true" too, and on for a filter, "false" too.
   for (const field of ["enable", ...(section === "rss" ? ["enabled", "fetch_duplicates"] : [])]) {
     const word = asked.get(field)
@@ -227,7 +234,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   // A new entry has the fields the others have. SABnzbd makes one without those it doesn't know, so a feed's address would make a server with none.
   const known = [...new Set((found ? [found] : entries).flatMap((entry) => Object.keys(entry)))]
   const strange = known.length && section !== "rss" ? fields.filter((field) => !known.includes(field)) : []
-  if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${known.length ? ` It has ${known.join(", ")}.` : ""}${strange.length && section === "servers" ? " These are news servers. RSS feeds are in section=rss." : ""}`)
+  if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${known.length ? ` It has ${known.join(", ")}.` : ""}`)
   // A filter may have no priority of its own.
   const priority = asked.get("priority") ?? "0"
   if (["categories", "rss"].includes(section) && !PRIORITIES.includes(priority) && !(ofFilter && ["", "None"].includes(priority))) return refuse(PRIORITY)
@@ -268,7 +275,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const now = await entryNow()
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
   if (found) return changed(name, found, now, new Map(fields.filter((field) => asked.has(field)).map((field) => [field, asked.getAll(field).join()])), section)
-  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own. Its one filter, 0, accepts everything. To download only certain titles, change it with filter_action=update&index=0&filter_text=<them>. To keep some out, by title, size, age or episode, leave it and add one before it with filter_action=add&new_index=0&filter_type=<type>&filter_text=<what>.${now.enable ? "" : OFF}` }) }) }
+  return { ok: true, text: json({ added: withoutSecrets(now), ...(section === "rss" && { note: `What was sent is the feed's own.${SHARED.some((field) => asked.has(field)) ? ` If they said cat, pp, script or priority only of a filter, take it off the feed again with cat=&pp=&script=&priority=-100 and no filter_action.` : ""} Its one filter, 0, accepts everything. To download only certain titles, change it with filter_action=update&index=0&filter_text=<them>. To keep some out, by title, size, age or episode, leave it and add one before it with filter_action=add&new_index=0&filter_type=<type>&filter_text=<what>.${now.enable ? "" : OFF}` }) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
