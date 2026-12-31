@@ -3719,9 +3719,9 @@ export async function mediaDiagnoseAndFix(a) {
   }
   // What was silent before the change isn't waited for again after it. A slow app gets all its time: what it doesn't say can stop a fix.
   const kept = newWaits({ ms: FIX_READS_WITHIN_MS, questionMs: TIMEOUT_MS, nextMs: Infinity, silentMs: TIMEOUT_MS }), patiently = (work) => waits.run(kept, work)
-  const { title: named } = await patiently(async () => byItsNameNow(withRequest(a, await readRequest(a)), readOnce))
-  a = { ...a, title: named }
-  const before = await patiently(() => mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind, [NAMED_NOW]: true }, { language: false, readOnce }))
+  const named = a.title ? await patiently(async () => byItsNameNow(withRequest(a, await readRequest(a)), readOnce)) : a
+  a = { ...a, title: named.title }
+  const before = await patiently(() => mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind, [NAMED_NOW]: true, ...(READ in named ? { [READ]: named[READ] } : {}) }, { language: false, readOnce }))
   kept.until = startedAt + FIX_WITHIN_MS
   // The number and the title disagree, whoever answered: they have to say which, and then this can go ahead.
   if (!before.found && before.reason === "which_title") return { result: "which_title", before, after: null, message: `Nothing was changed. ${before.note}`,
