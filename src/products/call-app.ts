@@ -32,6 +32,20 @@ const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
 const PRIORITY = "For a category or a feed, priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
+const ORDER_PRIORITY = {
+  servers: "0 is the highest server priority; lower numbers are used first, and higher numbers are used later.",
+  indexers: "1 is the highest indexer priority; lower numbers are searched first, and higher numbers are searched later.",
+}
+
+function explainOrderPriority(value: unknown, kind: keyof typeof ORDER_PRIORITY): unknown {
+  if (Array.isArray(value)) return value.map((entry) => explainOrderPriority(entry, kind))
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(Object.entries(value).flatMap(([field, inner]) => [
+    [field, inner],
+    ...(field === "priority" && (typeof inner === "number" || (typeof inner === "string" && /^\d+$/u.test(inner))) ? [["priority_meaning", ORDER_PRIORITY[kind]]] : []),
+  ]))
+}
+
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
 const STAND_IN = /(?:\[|%5B)hidden(?:[\]:]|%5D|%3A)/iu
 
@@ -47,7 +61,10 @@ function changed(name: string, before: Entry, now: Entry, asked: Map<string, str
   const differs = (field: string) => json(before[field]) !== json(now[field])
   // A removed feed filter is in what was there before, and not in what is there now.
   const fields = Object.keys({ ...before, ...now }).filter((field) => asked.has(field) || differs(field))
-  const pick = (from: Entry) => withoutSecrets(Object.fromEntries(fields.map((field) => [field, from[field] ?? null])))
+  const pick = (from: Entry) => {
+    const values = withoutSecrets(Object.fromEntries(fields.map((field) => [field, from[field] ?? null])))
+    return section === "servers" ? explainOrderPriority(values, "servers") : values
+  }
   // SABnzbd drops the spaces around the commas of a list.
   const plain = (value: unknown) => String(value).replace(/\s*,\s*/gu, ",")
   const other = fields.filter((field) => asked.has(field) && !SECRET.test(field) && plain(now[field]) !== plain(asked.get(field)))
@@ -84,7 +101,12 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (!section || !["get_config", "set_config", "del_config"].includes(mode)) {
     const answer = await ask(asked)
     // All the settings at once hold the categories and feeds too. It comes first, because only the start of a long answer is shown.
-    return answer.body?.config && mode === "get_config" ? { ...answer, text: json({ note: PRIORITY, ...(withoutSecrets(answer.body) as Entry) }) } : answer
+    if (answer.body?.config && mode === "get_config") {
+      const safe = withoutSecrets(answer.body) as Entry
+      const config = safe.config as Entry
+      return { ...answer, text: json({ note: PRIORITY, ...safe, config: { ...config, ...("servers" in config && { servers: explainOrderPriority(config.servers, "servers") }) } }) }
+    }
+    return answer
   }
 
   const settings = () => ask(new URLSearchParams({ mode: "get_config" }))
@@ -94,7 +116,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const named = NAMED.includes(section), keyword = asked.get("keyword") ?? (named ? asked.get("name") : null)
   const refuse = (why: string) => no(mode === "get_config" ? why : `Nothing was changed. ${why}`)
   if (!named && !(section in config)) return refuse(`SABnzbd has no section "${section}". It has ${[...new Set([...NAMED, ...Object.keys(config)])].join(", ")}.`)
-  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(withoutSecrets(value))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}` })
+  const shows = (value: unknown): Answer => ({ ok: true, text: `${json(section === "servers" ? explainOrderPriority(withoutSecrets(value), "servers") : withoutSecrets(value))}${["categories", "rss"].includes(section) ? `\n${PRIORITY}` : ""}` })
   if (!keyword) return mode === "get_config" ? shows(config[section] ?? []) : refuse(`Add &keyword= with the name of the ${named ? "entry" : "setting"}.`)
 
   // Saved, either would replace the real password; SABnzbd itself ignores stars, which would look like a change that worked.
@@ -124,7 +146,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   asked.set("keyword", name)
   if (mode === "del_config") {
     const answer = await ask(asked)
-    return answer.ok ? { ok: true, text: json({ removed: withoutSecrets(found) }) } : answer
+    return answer.ok ? { ok: true, text: json({ removed: section === "servers" ? explainOrderPriority(withoutSecrets(found), "servers") : withoutSecrets(found) }) } : answer
   }
 
   const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
@@ -151,7 +173,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if (forFilter.length) await ask(new URLSearchParams({ mode, section, keyword: name, ...Object.fromEntries(forFilter.map((field) => [field, String(found![field])])) }))
   const now = ((await settings()).body?.config as Record<string, Entry[]> | undefined)?.[section]?.find((entry) => entry.name === name)
   if (!now) return no(`SABnzbd took the change, but "${name}" can't be read back. Read it again before you say it worked.`)
-  return found ? changed(name, found, now, new Map(fields.filter((field) => !forFilter.includes(field)).map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: withoutSecrets(now) }) }
+  return found ? changed(name, found, now, new Map(fields.filter((field) => !forFilter.includes(field)).map((field) => [field, asked.getAll(field).join()])), section) : { ok: true, text: json({ added: section === "servers" ? explainOrderPriority(withoutSecrets(now), "servers") : withoutSecrets(now) }) }
 }
 
 /** Deluge takes calls only from a session, which its password opens. */
@@ -184,11 +206,14 @@ export async function callApp(credentialsPath: string, app: string, path: string
     if (app === "sabnzbd") return await sabnzbd(send, base, apiKey, within, body)
     if (app === "deluge") return await deluge(send, base, password, body)
     if (method === "GET" && body) return no("Nothing was sent. GET takes no body. If this path reads what you ask from a body, send the same call again with method POST. Otherwise put the question in the path.")
-    return await answerOf(await send(base + within, {
+    const answer = await answerOf(await send(base + within, {
       method: method || (body ? "POST" : "GET"),
       headers: { Accept: "application/json", [app === "jellyfin" ? "X-Emby-Token" : "X-Api-Key"]: apiKey, ...(body && { "Content-Type": "application/json" }) },
       ...(body && { body }),
     }))
+    return answer.ok && answer.body && ["sonarr", "radarr"].includes(app) && /^\/api\/v3\/indexer(?:\/\d+)?(?:\?.*)?$/iu.test(within)
+      ? { ...answer, text: json(explainOrderPriority(answer.body, "indexers")) }
+      : answer
   } catch (error) {
     // Its message can hold the address it tried, and SABnzbd's has the key in it.
     const { name, cause } = error as Error & { cause?: { code?: string } }
