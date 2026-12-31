@@ -3789,11 +3789,20 @@ const withoutClaim = (note) => note.replace(", and nobody has requested it.", ".
 export const mediaPlayOrResolve = (a, how = {}) => waitingOnce(() => withTitleSearches(() => keepingSeerr(async () => {
   const byRequest = await readRequest(a)
   if (a.request_id) a = { ...a, [READ]: byRequest.request ?? null }
-  if (!byRequest.unread) return playOrResolve(a, how)
+  if (!byRequest.unread) return filmInstead(a, await playOrResolve(a, how))
   // Said on whatever the answer turns out to be, because it's no reason not to ask Jellyseerr about the title.
-  const note = `requests_unavailable: ${requestUnread}`, played = await playOrResolve(a, { ...how, unread: note })
+  const note = `requests_unavailable: ${requestUnread}`, played = filmInstead(a, await playOrResolve(a, { ...how, unread: note }))
   return { ...played, notes: [...new Set([...(played.notes ?? []), note])] }
 })), { ms: 230_000 })
+/** They named an episode, and Jellyseerr has said the number is a film. However little else it answered, that film isn't
+ *  what to request, so they are asked. */
+function filmInstead(a, played) {
+  if (!a.title || !a.tmdb_id || a.kind === "series" || !isAbsent(played)) return played
+  const { numbers } = seerrSaid.getStore(), [film, show] = ["movie", "series"].map((kind) => numbers.get(numberPath({ kind, tmdb_id: a.tmdb_id })))
+  if (!film || show || !namesEpisode(a.title, film.title ?? "")) return played
+  const itself = { kind: "movie", title: film.title ?? null, tmdb_id: a.tmdb_id, in_library: false }
+  return { ...whichTitle([{ ...itself, match: "other_kind" }], (played.notes ?? []).map(withoutClaim)), note: filmNotShow(itself) }
+}
 async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), unread = null } = {}) {
   const again = await byIdWithEpisode(a, (b) => mediaPlayOrResolve(b, { readOnce, unread }), readOnce, { whichOther: true })
   if (again?.film) {
@@ -3991,7 +4000,7 @@ async function requestKnown(a, notes, unread) {
   if (!a.tmdb_id) {
     const lookedAgain = a.title ? await searchBarest(a.title) : false
     // One such note is enough for an answer, so with the old request's there, a later silence may have none of its own.
-    if (!noted && !lookedAgain && !(unread && said.silent) && !refusedTheirs()) return { state: "unrequested", settled: Boolean(unread) }
+    if (!noted && !lookedAgain && !said.silent && !refusedTheirs()) return { state: "unrequested", settled: Boolean(unread) }
     const found = a.title ? await requestsNamed(a) : null
     return found ?? (said.silent || said.failed.size ? { state: "unknown" } : { state: "unrequested", settled: true })
   }
