@@ -321,6 +321,85 @@ describe("media MCP — search_now and blocklist_stalled", () => {
   const deletes = () => calls.filter((c) => c.method === "DELETE")
   const stalledRow = (id: number, extra: Record<string, unknown> = {}) => ({ id, seriesId: 7, movieId: 3, downloadId: `d${id}`, title: `Rel.${id}`, status: "downloading", size: 2 * GB, sizeleft: 2 * GB, added: hoursAgo(now, 30), ...extra })
 
+  describe("a sample-only film not yet released", () => {
+    const date = (days: number) => new Date(now + days * 86_400_000).toISOString()
+    const film = { id: 3, title: "A Film", hasFile: false, inCinemas: date(10), digitalRelease: date(20), physicalRelease: date(30) }
+    const row = { id: 1, movieId: 3, downloadId: "FILM", title: "A.Film", outputPath: "/downloads/x", sizeleft: 0,
+      statusMessages: [{ messages: ["Sample"] }] }
+    const sample = { path: "/downloads/x/sample.mkv", name: "sample.mkv", size: 1000 }
+    const video = { path: sample.path, downloadId: "FILM", rejections: [{ reason: "Sample" }] }
+    const setup = (movie: unknown = film, inside: unknown = [video], files: unknown[] = [sample]) => {
+      const base = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        if ((init?.method ?? "GET") === "GET" && url.includes("/api/v3/movie/3")) return movie === "unreadable" ? { ok: false, status: 500, text: async () => "no" } : json(movie)
+        if (url.includes("/api/v3/manualimport")) return json(inside)
+        if (url.includes("/api/v3/filesystem")) return json({ directories: [], files })
+        return base(url, init)
+      })
+    }
+
+    it("blocklists and removes it without starting another search", async () => {
+      setup()
+      const out = await mod.clearFakeReleases("movie", [row])
+      expect(out.kept).toEqual([])
+      expect(out.cleared).toHaveLength(1)
+      expect(Object.fromEntries(new URL(deletes()[0]!.url).searchParams)).toMatchObject({ removeFromClient: "true", blocklist: "true", skipRedownload: "true" })
+      expect(commands()).toHaveLength(0)
+    })
+
+    it.each([
+      ["in cinemas", { ...film, inCinemas: date(-1) }, [video], [sample]],
+      ["released today", { ...film, inCinemas: date(0) }, [video], [sample]],
+      ["released digitally", { ...film, digitalRelease: date(-1) }, [video], [sample]],
+      ["released on disc", { ...film, physicalRelease: date(-1) }, [video], [sample]],
+      ["missing a release date", { ...film, physicalRelease: undefined }, [video], [sample]],
+      ["an invalid release date", { ...film, inCinemas: "bad" }, [video], [sample]],
+      ["an impossible release date", { ...film, inCinemas: "2026-02-31" }, [video], [sample]],
+      ["unreadable dates", "unreadable", [video], [sample]],
+      ["a full-length video", film, [video, { path: "/downloads/x/film.mkv", rejections: [] }], [sample]],
+      ["a packed film", film, [video], [sample, { path: "/downloads/x/film.zip", name: "film.zip", size: 10 }]],
+      ["a split archive", film, [video], [sample, { path: "/downloads/x/film.r00", name: "film.r00", size: 10 }]],
+    ])("keeps a download with %s", async (_why, movie, inside, files) => {
+      setup(movie, inside, files)
+      expect((await mod.clearFakeReleases("movie", [row])).kept).toEqual([row])
+      expect(deletes()).toHaveLength(0)
+    })
+
+    it("keeps the sample when the rest of the queue could not be read", async () => {
+      setup()
+      expect((await mod.clearFakeReleases("movie", [row], { unread: true })).kept).toEqual([row])
+      expect(deletes()).toHaveLength(0)
+    })
+
+    it.each([
+      ["released", { ...film, inCinemas: date(-1) }],
+      ["unreadable", "unreadable"],
+    ])("still clears an executable fake when release dates are %s", async (_why, movie) => {
+      setup(movie)
+      const executable = { ...row, statusMessages: [{ messages: ["Sample", "Executable file detected"] }] }
+      expect((await mod.clearFakeReleases("movie", [executable])).kept).toEqual([])
+      expect(deletes()).toHaveLength(1)
+      expect(Object.fromEntries(new URL(deletes()[0]!.url).searchParams)).toMatchObject({ removeFromClient: "true", blocklist: "true" })
+    })
+
+    it("keeps a possible packed film even when its archive is named in a sample warning", async () => {
+      setup(film, [video], [sample, { path: "/downloads/x/film.zip", name: "film.zip", size: 10 }])
+      const packed = { ...row, statusMessages: [{ messages: ["Sample", "film.zip"] }] }
+      expect((await mod.clearFakeReleases("movie", [packed])).kept).toEqual([packed])
+      expect(deletes()).toHaveLength(0)
+    })
+
+    it("starts no search for a proven unreleased sample that also names an executable", async () => {
+      setup()
+      const executable = { ...row, title: "film.exe" }
+      const out = await mod.clearFakeReleases("movie", [executable])
+      expect(out.kept).toEqual([])
+      expect(out.cleared).toEqual([expect.objectContaining({ not_released: true })])
+      expect(Object.fromEntries(new URL(deletes()[0]!.url).searchParams)).toMatchObject({ skipRedownload: "true" })
+      expect(commands()).toHaveLength(0)
+    })
+  })
+
   it("searches a series by service_id", async () => {
     const out = await mod.mediaSearchNow({ kind: "series", service_id: 7 })
     expect(commands()[0]).toMatchObject({ method: "POST", url: "http://sonarr/api/v3/command", body: { name: "SeriesSearch", seriesId: 7 } })
@@ -1436,7 +1515,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         const base = (globalThis as any).fetch
         vi.stubGlobal("fetch", async (url: string, init: any) => {
           if (!url.startsWith("http://seerr")) return base(url, init)
-          waits.push(limits.get(init.signal)!)
+          // Asking whether it is there runs beside the question, so it is no second wait.
+          if (!url.endsWith("/status")) waits.push(limits.get(init.signal)!)
           return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }))
         })
         try {
@@ -1444,7 +1524,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           expect(waits).toEqual([5000])
           waits.length = 0
           const film = await mod.mediaRequestStatus({ request_id: "jellyseerr:42", tmdb_id: 5, title: "Nothing Known S01E02" })
-          expect(film).toMatchObject({ found: false, reason: "which_title", library_matches: [{ kind: "movie", tmdb_id: 5 }], notes: [expect.stringContaining("requests_unavailable")] })
+          expect(film).toMatchObject({ found: false, reason: "which_title", library_matches: [{ kind: "movie", tmdb_id: 5 }], notes: [expect.stringContaining("requests_unavailable"), expect.stringContaining("couldn't be asked about the request id given")] })
           expect(JSON.stringify(film)).not.toContain("never_requested")
           expect(waits).toEqual([5000])
         } finally { vi.restoreAllMocks() }
@@ -1610,6 +1690,33 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(status.diagnosis.summary).toMatch(/On the shelf/)
       radarrDown = true
       expect((await mod.mediaRequest({ tmdb_id: 11219, kind: "movie" })).shelf_state).toBe("unknown_library_unreadable")
+    })
+
+    // 2026-12-31: a show with every episode on the shelf read as "unknown", because its request was finished.
+    it.each([[5, "completed"], [8, "unknown_status_8"]])("a request in state %i reads as %s everywhere, and the shelf still says what is here", async (state, said) => {
+      const film: any = { id: 812, title: "Glass Orchard", year: 1955, tmdbId: 8201, hasFile: true, monitored: true }
+      movies.push(film)
+      let asked = true
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        const request = { id: 9, status: state, type: "movie", media: { status: 5, tmdbId: 8201, externalServiceId: 812 } }
+        if (url.startsWith("http://seerr") && url.includes("/movie/8201")) return json({ title: film.title, ...(asked ? { mediaInfo: { ...request.media, requests: [{ id: 9, status: state }] } } : {}) })
+        if (url.startsWith("http://seerr") && (url.includes("/request/9") || init?.method === "POST")) return json(request)
+        if (url.startsWith("http://seerr")) return json({})
+        if (url.startsWith("http://radarr/api/v3/movie/812")) return json(film)
+        if (url.includes("/history") || url.includes("/health") || url.startsWith("http://prowlarr")) return json([])
+        return base(url, init)
+      })
+      for (const [hasFile, shelf_state] of [[true, "available"], [false, "in_radarr_not_downloading"]] as const) {
+        film.hasFile = hasFile
+        expect(await mod.mediaRequest({ tmdb_id: 8201, kind: "movie" })).toMatchObject({ approval_state: "already_requested", jellyseerr_status: said, shelf_state })
+        const status = await mod.mediaRequestStatus({ tmdb_id: 8201, kind: "movie" })
+        expect(status.request).toMatchObject({ jellyseerr_status: said, shelf_state })
+        expect(/^On the shelf/u.test(status.diagnosis.summary)).toBe(hasFile)
+        expect((await mod.mediaRequestStatus({ request_id: 9 })).request).toMatchObject({ jellyseerr_status: said, shelf_state })
+      }
+      asked = false
+      expect(await mod.mediaRequest({ tmdb_id: 8201, kind: "movie" })).toMatchObject({ approval_state: said, jellyseerr_status: said, shelf_state: "in_radarr_not_downloading" })
     })
 
     it("checks a request's title against the id before submitting or reporting a duplicate", async () => {
@@ -2221,9 +2328,14 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         searchDown = false
         sent = []
         const base = (globalThis as any).fetch
-        vi.stubGlobal("fetch", async (url: string, init: any = {}) => { const answer = await base(url, init); return url === "http://seerr/api/v1/request" ? json({ ...(await answer.json()), status: 1 }) : answer })
+        let state: number | undefined = 1
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => { const answer = await base(url, init); return url === "http://seerr/api/v1/request" ? json({ ...(await answer.json()), status: state }) : answer })
         expect(await season(3)).toMatchObject({ note: "Submitted. It waits for approval in Jellyseerr." })
         expect(commands()).toEqual([])
+        for (const [now, said, held] of [[5, "completed"], [8, "unknown_status_8"], [undefined, "submitted", "unknown"]] as const) {
+          state = now
+          expect(await season(3)).toMatchObject({ approval_state: said, jellyseerr_status: held ?? said })
+        }
         vi.stubGlobal("fetch", base)
         series.pop()
         const silent = { note: expect.stringContaining("Jellyseerr is set not to search by itself, so nothing is being looked for yet.") }
@@ -2885,6 +2997,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         info.requests = [request(3, [2]), request(4, [2], 3)]
         watching(2)
         expect(await season(2)).toMatchObject({ jellyseerr_status: "approved", request_id: "jellyseerr:3" })
+        info.requests = [request(3, [2], 8)]
+        expect(await season(2)).toMatchObject({ jellyseerr_status: "unknown_status_8", request_id: "jellyseerr:3" })
         watching()
         info.requests = [request(3, [2], 3), request(4, [2], 5)] // it came, and was deleted
         info.seasons = states([2, 7])
@@ -5344,7 +5458,9 @@ describe("shelfItem request and shelf state", () => {
     expect(tracked.radarr_id).toBe(42)
     expect(tracked.sonarr_id).toBeNull()
     expect(movie([], { status: 2, requests: [{ status: 1 }, { status: 2 }] }).request_state).toBe("approved")
-    expect(movie([], { status: 2, requests: [{ status: 9 }] }).request_state).toBe("requested")
+    expect(movie([], { status: 2, requests: [{}] }).request_state).toBe("requested")
+    expect(movie([], { status: 2, requests: [{ status: 9 }] }).request_state).toBe("unknown_status_9")
+    expect(movie([], { status: 5, requests: [{ status: 5 }] })).toMatchObject({ request_state: "completed", on_shelf: false, shelf_state: "not_on_shelf" })
   })
 
   it("says it does not know when the payload carries no request list", () => {

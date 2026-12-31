@@ -560,19 +560,27 @@ describe("media MCP: the language a title starts in", () => {
       vi.useFakeTimers()
       const answers = globalThis.fetch
       let nth = 0
+      const limits = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const limit = new AbortController()
+        setTimeout(() => limit.abort(Object.assign(new Error("late"), { name: "TimeoutError" })), ms)
+        return limit.signal
+      })
       try {
         vi.stubGlobal("fetch", (url: string, init: any) => {
           const u = new URL(url)
           if (u.host !== "jellyfin") return answers(url, init)
-          const ms = wait(u, nth++), limit = u.pathname === "/System/Info/Public" ? 6000 : u.searchParams.get("Limit") === "25" && !/^(?:Series|Movie)$/u.test(u.searchParams.get("IncludeItemTypes") ?? "") ? 5000 : 8000
-          return new Promise((done, no) => { setTimeout(() => (ms < limit ? done(answers(url, init)) : no(Object.assign(new Error("late"), { name: "TimeoutError" }))), Math.min(ms, limit)) })
+          const ms = wait(u, nth++)
+          return new Promise((done, no) => {
+            const answer = setTimeout(() => done(answers(url, init)), ms)
+            init.signal.addEventListener("abort", () => { clearTimeout(answer); no(init.signal.reason) })
+          })
         })
         const began = start = Date.now()
         let took = 0
         const asked = ask().then((x) => { took = Date.now() - began; return x })
         await vi.advanceTimersByTimeAsync(90_000)
         return { answer: JSON.stringify(await asked), took }
-      } finally { vi.useRealTimers(); vi.stubGlobal("fetch", answers) }
+      } finally { limits.mockRestore(); vi.useRealTimers(); vi.stubGlobal("fetch", answers) }
     }
     const title = (u: URL) => u.searchParams.has("searchTerm")
     let start = 0

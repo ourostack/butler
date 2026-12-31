@@ -5,6 +5,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+// Every test loads its own copy of the module, and each promise carries every storage still in use. Left on, those of a
+// thousand earlier copies make the later tests many times slower.
+const storages = vi.hoisted(() => [] as { disable: () => void }[])
+vi.mock("node:async_hooks", async (original) => {
+  const real = await original<typeof import("node:async_hooks")>()
+  class Storage<T> extends real.AsyncLocalStorage<T> { constructor() { super(); storages.push(this) } }
+  return { ...real, AsyncLocalStorage: Storage }
+})
+
 const json = (body: unknown, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) })
 
 describe("media MCP: playing what is on the shelf", () => {
@@ -52,7 +61,7 @@ describe("media MCP: playing what is on the shelf", () => {
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
         if (!mine) return json({}, type === "request" ? 404 : 200)
-        return json(type === "request" ? mine : { title: mine.title, mediaInfo: { ...mine.media, requests: [{ id: mine.id, status: 2 }] } })
+        return json(type === "request" ? mine : { title: mine.title, mediaInfo: { ...mine.media, requests: [{ id: mine.id, status: 2, createdAt: mine.createdAt }] } })
       }
       if (at === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
       if (at === "/applications") return json([{ name: "Sonarr", syncLevel: "fullSync" }]) // without one, nothing is ever changed
@@ -60,7 +69,7 @@ describe("media MCP: playing what is on the shelf", () => {
       if (at === "/episode") return json(episodes)
       if (at === "/series") return json(shows)
       if (at === "/movie") return json(films)
-      if (at.startsWith("/series/")) return json(shows.find((s) => at === `/series/${s.id}`))
+      if (at.startsWith("/series/") && at !== "/series/lookup") return json(shows.find((s) => at === `/series/${s.id}`))
       if (at.startsWith("/movie/") && at !== "/movie/lookup") return json(films.find((f) => at === `/movie/${f.id}`))
       return json([])
     })
@@ -68,9 +77,293 @@ describe("media MCP: playing what is on the shelf", () => {
     // @ts-expect-error - untyped hand-written module deployed verbatim
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
   })
-  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE })
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE; for (const storage of storages.splice(0)) storage.disable() })
 
   const play = (a: Record<string, unknown>) => mod.mediaPlayOrResolve(a)
+
+  it("uses a found request id before a shared or different TMDB number", async () => {
+    shows = [show(1, "Paper Lantern", 3)]
+    films = [{ ...film(1, "Glass Orchard", true), tmdbId: 1001 }, film(2, "Tin Compass", true)]
+    requests = [
+      { id: 9, type: "tv", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } },
+      { id: 7, type: "movie", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } },
+      { id: 8, type: "movie", status: 2, media: { tmdbId: 3002, externalServiceId: 2 } },
+    ]
+    for (const tmdb_id of [1001, 3002]) {
+      const by = { request_id: "jellyseerr:9", tmdb_id }
+      expect(await mod.mediaRequestStatus(by)).toMatchObject({ found: true, request: { id: "jellyseerr:9", kind: "series", title: "Paper Lantern" } })
+      expect(await play(by)).toMatchObject({ playable: true, kind: "series", title: "Paper Lantern" })
+    }
+    expect(await mod.mediaRequestStatus({ tmdb_id: 3002 })).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
+    expect(await mod.mediaRequestStatus({ request_id: "jellyseerr:404", tmdb_id: 3002 })).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
+  })
+
+  describe("a request id with a number, when Jellyseerr is asked what the request is for (#399)", () => {
+    it.each([404, 503])("a request that can't be found (%s) leaves the number to decide what is played", async (status) => {
+      films = [film(5, "Grey Heron", false), film(2, "Tin Compass", true)]
+      requests = [{ id: 8, type: "movie", status: 2, title: "Tin Compass", media: { tmdbId: 3002, externalServiceId: 2 } },
+        { id: 9, type: "movie", status: 2, title: "Copper Lane", media: { tmdbId: 3009 } }]
+      onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/request/404") ? Promise.resolve(json({}, status)) : answers(url, init))
+      for (const [title, tmdb_id, name] of [["Tin Compass", 3005, "Grey Heron"], ["Copper Lane", 3005, "Grey Heron"], ["Copper Lane", 3010, "Red Kettle"], ["Tin Compass", 3010, "Red Kettle"]] as const) {
+        const without = await play({ tmdb_id, title }), played = await play({ request_id: "404", tmdb_id, title })
+        expect([played.playable, played.reason, played.title], `${title} ${tmdb_id}`).toEqual([without.playable, without.reason, without.title])
+        expect(played.playable && played.title !== name, `${title} ${tmdb_id}`).toBe(false)
+        if (title === "Tin Compass") expect(JSON.stringify(played), `${title} ${tmdb_id}`).toContain(name)
+      }
+    })
+
+    it.each([undefined, "Red Kettle", "Tin Compass"])("a gone request with the number of a film only Jellyfin has is answered as without it (%s)", async (title) => {
+      onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/tv/3010") ? Promise.resolve(json({}, 500))
+        : url.endsWith("/movie/3010") ? Promise.resolve(json({ id: 3010, title: "Red Kettle" })) : answers(url, init))
+      const by = { tmdb_id: 3010, ...(title ? { title } : {}) }, gone = { request_id: "404", ...by }
+      const status = await mod.mediaRequestStatus(by)
+      expect(status).toMatchObject({ reason: "only_in_jellyfin" })
+      expect(await mod.mediaRequestStatus(gone)).toEqual(status.searched ? { ...status, searched: { ...status.searched, request_id: "404" } } : status)
+      const fixed = JSON.stringify(await mod.mediaDiagnoseAndFix({ ...gone, action: "rescan" }))
+      expect(fixed).not.toContain("requests_unavailable")
+      expect(fixed).toContain("Red Kettle")
+    })
+
+    const unreadId = (also = "none") => {
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/request/99") || url.endsWith(also) ? Promise.resolve(json({}, 503)) : answers(url, init))
+    }
+    it("a request nobody can look up leaves the same answer as without its id", async () => {
+      shows = [show(1, "Paper Lantern", 3)]; films = [film(2, "Tin Compass", true)]
+      requests = [{ id: 8, type: "movie", status: 2, title: "Tin Compass", media: { tmdbId: 3002, externalServiceId: 2 } }]
+      onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
+      unreadId()
+      for (const by of [{ tmdb_id: 3010 }, { tmdb_id: 3010, kind: "movie" }, { tmdb_id: 3010, title: "Tin Compass" }, { tmdb_id: 3010, title: "Red Kettle" }, { tmdb_id: 3002 }, { jellyfin_id: "j2" }, { jellyfin_id: "j2", tmdb_id: 1001 }]) {
+        const at = JSON.stringify(by), without = await play(by), played = await play({ ...by, request_id: "99" })
+        expect([played.playable, played.reason, played.title], at).toEqual([without.playable, without.reason, without.title])
+        expect(JSON.stringify(played.notes), at).toContain("the request id given")
+        if (by.jellyfin_id && !by.tmdb_id) continue // the status isn't asked by Jellyfin's id
+        const known = await mod.mediaRequestStatus({ ...by, jellyfin_id: undefined }), status = await mod.mediaRequestStatus({ ...by, jellyfin_id: undefined, request_id: "99" })
+        const names = (x: any) => [x.request?.title, ...(x.library_matches ?? []).map((m: any) => m.title)]
+        expect(names(status), at).toEqual(names(known))
+        expect(JSON.stringify(status), at).toContain("the request id given")
+        expect(JSON.stringify(status), at).not.toMatch(/never_requested|nobody has requested/iu)
+      }
+      expect(JSON.stringify(await mod.mediaRequestStatus({ request_id: "99", tmdb_id: 3010 }))).toContain("Red Kettle")
+      expect(await play({ request_id: "99", jellyfin_id: "j2" })).toMatchObject({ playable: true, title: "Red Kettle" })
+    })
+
+    it("a title isn't played for a number nobody could look up either", async () => {
+      films = [film(2, "Tin Compass", true)]
+      requests = [{ id: 8, type: "movie", status: 2, title: "Tin Compass", media: { tmdbId: 3002, externalServiceId: 2 } }]
+      unreadId("/movie/3020")
+      expect(await play({ request_id: "99", tmdb_id: 3020, kind: "movie", title: "Tin Compass" })).toMatchObject({ playable: false, reason: "which_title" })
+    })
+
+    it("a gone request with a title Jellyfin has by its own id is no reason to request it", async () => {
+      onJellyfin = [inJellyfin("j2", "Movie", "Red Kettle", 3010)]
+      expect(await play({ request_id: "404", jellyfin_id: "j2" })).toMatchObject({ playable: true, title: "Red Kettle" })
+    })
+
+    let request: number, answersLeft: number
+    beforeEach(() => {
+      request = 200; answersLeft = 0
+      shows = [show(1, "Paper Lantern", 3), show(4, "Kite", 3)]
+      films = [film(2, "Tin Compass", true)]
+      episodes = [1, 2, 3].map((n) => ({ id: n, seriesId: 1, seasonNumber: 1, episodeNumber: n, title: `Part ${n}`, hasFile: true, monitored: true, airDateUtc: "2020-01-01T00:00:00Z" }))
+      requests = [
+        { id: 9, type: "tv", status: 2, title: "Paper Lantern", media: { tmdbId: 1001, externalServiceId: 1 } },
+        { id: 8, type: "movie", status: 2, title: "Tin Compass", media: { tmdbId: 3002, externalServiceId: 2 } },
+        { id: 7, type: "tv", status: 2, title: "Kite", media: { tmdbId: 1004, externalServiceId: 4 } },
+      ]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => {
+        if (url.includes("/request/9") && request !== 200 && answersLeft-- <= 0) return Promise.resolve(json({}, request))
+        return answers(url, init)
+      })
+    })
+    // After a change it waits twelve seconds before it looks again.
+    const fix = async (by: object) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+      try {
+        let done = false
+        const fixing = mod.mediaDiagnoseAndFix({ ...by, action: "rescan" }).finally(() => { done = true })
+        fixing.catch(() => {})
+        while (!done) { await vi.advanceTimersByTimeAsync(1000); await new Promise((r) => setImmediate(r)) }
+        return await fixing
+      } finally { vi.useRealTimers() }
+    }
+
+    const unread = "couldn't be asked about the request id given"
+    it("answers by what else was given when the request can't be looked up, says so, and changes nothing on its word", async () => {
+      request = 503
+      for (const title of [undefined, "Tin Compass"]) {
+        const asked = { request_id: "jellyseerr:9", tmdb_id: 3002, ...(title ? { title } : {}) }
+        const status = await mod.mediaRequestStatus(asked), played = await play(asked), fixed = await fix(asked)
+        expect(status, title).toMatchObject({ found: true, request: { id: "jellyseerr:8", title: "Tin Compass" } })
+        expect(played, title).toMatchObject({ playable: true, title: "Tin Compass" })
+        expect(fixed, title).toMatchObject({ result: "requests_unavailable", candidates: [{ kind: "movie", tmdb_id: 3002 }] })
+        for (const answer of [status, fixed.before]) expect(JSON.stringify(answer.notes), title).toContain(unread)
+      }
+      expect(changed).toEqual([])
+      expect(await fix({ kind: "movie", tmdb_id: 3002 })).toMatchObject({ action: "rescan", title: "Tin Compass" })
+    })
+
+    it("goes by the request, not the number, when the title leads to that very one", async () => {
+      requests = requests.map((r) => ({ ...r, createdAt: "2026-12-01T00:00:00.000Z" }))
+      const asked = { request_id: "9", tmdb_id: 3002, title: "Paper Lantern" }
+      const healthy = [await mod.mediaRequestStatus(asked), await play(asked)]
+      request = 503
+      expect([await mod.mediaRequestStatus(asked), await play(asked)]).toEqual(healthy)
+      expect(healthy).toMatchObject([{ request: { id: "jellyseerr:9", title: "Paper Lantern" } }, { playable: true, title: "Paper Lantern" }])
+      expect(await fix(asked)).toMatchObject({ title: "Paper Lantern" })
+      expect(changed.filter((c) => c.includes("radarr"))).toEqual([])
+    })
+
+    it("never says there's no such request when it couldn't be looked up", async () => {
+      request = 503; films = []; requests = requests.filter((r) => r.id === 9)
+      const asked = { request_id: "9", tmdb_id: 3002 }
+      expect(await mod.mediaRequestStatus(asked)).toMatchObject({ found: false, reason: "requests_unavailable" })
+      expect(await fix(asked)).toMatchObject({ result: "requests_unavailable" })
+      expect(JSON.stringify((await play(asked)).notes)).toContain(unread)
+    })
+
+    it.each([undefined, "S01E02", "Paper Lantern", "Linterna de Papel"])("goes by the request when what else was given leads to that very one (%s)", async (title) => {
+      request = 503
+      const asked = { request_id: "9", tmdb_id: 1001, ...(title ? { title } : {}) }
+      expect(await mod.mediaRequestStatus(asked)).toMatchObject({ found: true, request: { id: "jellyseerr:9", title: "Paper Lantern" } })
+      expect(await play(asked)).toMatchObject({ playable: true, title: "Paper Lantern" })
+      const fixed = await fix(asked)
+      expect(fixed).toMatchObject(title === "Linterna de Papel" ? { result: "which_title" } : { action: "rescan", title: "Paper Lantern" })
+      expect(changed.filter((c) => c.includes("radarr"))).toEqual([])
+    })
+
+    it.each([["movie", 3002], ["movie", undefined], ["series", 3002], ["series", 1001], ["series", undefined]] as const)("keeps to the kind given when a film and a show share the name (%s, %s)", async (kind, tmdb_id) => {
+      shows = [show(1, "Kite", 3)]; films = [film(2, "Kite", true)]; request = 503
+      requests = [{ ...requests[0], title: "Kite" }, { ...requests[1], id: 4, title: "Kite" }]
+      const asked = { request_id: "9", kind, title: "Kite", ...(tmdb_id ? { tmdb_id } : {}) }
+      expect(await mod.mediaRequestStatus(asked)).toMatchObject({ found: true, request: { kind, id: kind === "movie" ? "jellyseerr:4" : "jellyseerr:9" } })
+      expect(await play(asked)).toMatchObject({ playable: true, kind })
+    })
+
+    it("plays a film that only Jellyfin has, whatever show shares its name", async () => {
+      request = 503; shows = [show(1, "Kite", 3)]; films = []; requests = []
+      onJellyfin = [inJellyfin("j1", "Movie", "Kite")]
+      alsoFound = [{ id: 3002, mediaType: "movie", title: "Kite" }]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.endsWith("/movie/3002") ? Promise.resolve(json({ title: "Kite" })) : answers(url, init)))
+      expect(await play({ request_id: "9", tmdb_id: 3002, title: "Kite" })).toMatchObject({ playable: true, kind: "movie" })
+    })
+
+    it.each(["series", "movie"] as const)("doesn't wait long for the name of a request that isn't in Sonarr or Radarr yet (%s)", async (kind) => {
+      shows = []; films = []
+      const type = kind === "series" ? "tv" : "movie"
+      requests = [{ id: 9, type, status: 1, title: "Paper Lantern", media: { tmdbId: 1003 } }]
+      const limits = new WeakMap<AbortSignal, number>(), timeout = AbortSignal.timeout.bind(AbortSignal), answers = globalThis.fetch
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const signal = timeout(60_000); limits.set(signal, ms); return signal })
+      let silent = true, waited = 0
+      vi.stubGlobal("fetch", (url: string, init: any) => {
+        if (!silent || !url.endsWith(`/${type}/1003`)) return answers(url, init)
+        waited += limits.get(init.signal) ?? Infinity
+        return Promise.reject(new DOMException("too late", "TimeoutError"))
+      })
+      try {
+        for (const by of [{}, { tmdb_id: 1003 }, { tmdb_id: 3002 }]) for (silent of [true, false]) {
+          const asked = { request_id: "9", ...by }
+          for (const ask of [() => mod.mediaRequestStatus(asked), () => play(asked), () => fix(asked)]) {
+            waited = 0
+            const answer: any = await ask(), about = answer.request ?? answer.before?.request ?? answer
+            expect(about, JSON.stringify(asked)).toMatchObject({ kind, tmdb_id: 1003, ...(silent ? {} : { title: "Paper Lantern" }) })
+            expect(JSON.stringify(answer)).not.toContain("requests_unavailable")
+            expect(waited).toBeLessThanOrEqual(10_000)
+          }
+        }
+        silent = true
+        expect(await fix({ request_id: "9", title: "Paper Lantern" })).toMatchObject({ result: "which_title", candidates: [{ kind, tmdb_id: 1003 }] })
+        expect(changed).toEqual([])
+      } finally { vi.restoreAllMocks() }
+    })
+
+    it.each([undefined, "S01E02", "Paper Lantern S01E02"])("stays with what the request is for once that was answered, whatever fails after it (%s)", async (title) => {
+      request = 503
+      const asked = { request_id: "jellyseerr:9", tmdb_id: 3002, ...(title ? { title } : {}) }
+      for (const times of [1, 2, 3]) {
+        for (const answer of [() => mod.mediaRequestStatus(asked), () => play(asked), () => fix(asked)]) {
+          answersLeft = times
+          const said = await answer()
+          expect(said.request?.title ?? said.title, `${times}`).toBe("Paper Lantern")
+          expect(JSON.stringify(said), `${times}`).not.toMatch(/Tin Compass|couldn't be asked/u)
+        }
+      }
+      expect(changed.filter((c) => c.includes("radarr"))).toEqual([])
+    })
+
+    it("plays the title named, whatever Jellyfin id came with a request that can't be looked up", async () => {
+      onJellyfin = [inJellyfin("j1", "Movie", "Glass Orchard", 3001)]
+      request = 503
+      const played = await play({ request_id: "9", jellyfin_id: "j1", title: "Paper Lantern" })
+      expect(played).toMatchObject({ playable: true, title: "Paper Lantern" })
+      expect(JSON.stringify(played)).not.toContain("Glass Orchard")
+      expect(await play({ jellyfin_id: "j1", title: "Paper Lantern" })).toMatchObject({ title: "Glass Orchard" })
+    })
+
+    it("changes nothing for a loose title just because the number agrees with it", async () => {
+      request = 503
+      expect(await fix({ request_id: "9", tmdb_id: 1001, title: "Lantern" })).not.toHaveProperty("outcome")
+      expect(changed).toEqual([])
+    })
+
+    it.each([[{ tmdb_id: 1003 }], [{ tmdb_id: 1003, kind: "series" }], [{}], [{ tmdb_id: 3002 }]])("names what was requested before Sonarr has it (%o)", async (given) => {
+      requests = [{ id: 9, type: "tv", status: 1, title: "Copper Lane", media: { tmdbId: 1003, externalServiceId: null } }, requests[1]]
+      const asked = { request_id: "9", ...given }
+      expect((await mod.mediaRequestStatus(asked)).request).toMatchObject({ id: "jellyseerr:9", title: "Copper Lane" })
+      expect(await play(asked)).toMatchObject({ playable: false, title: "Copper Lane" })
+      expect(await fix(asked)).toMatchObject({ title: "Copper Lane" })
+    })
+
+    it("names the requested film when an episode was asked for with it", async () => {
+      requests = [{ id: 9, type: "movie", status: 1, title: "Glass Orchard", media: { tmdbId: 3009, externalServiceId: null } }]
+      const asked = { request_id: "9", tmdb_id: 3009, title: "Kite S01E02" }
+      for (const answer of [await mod.mediaRequestStatus(asked), await play(asked)]) expect(answer.note).toContain("the film Glass Orchard")
+    })
+
+    it.each([503, 404])("finds a requested show by the episode named, whatever became of the request id (%s)", async (status) => {
+      request = status; shows = []
+      for (const [title, there] of [["Paper Lantern", []], ["Kite", [film(2, "Kite", true)]]] as const) {
+        films = [...there]
+        requests = [{ id: 5, type: "tv", status: 1, title, media: { tmdbId: 1003, externalServiceId: null } }]
+        const played = await play({ request_id: "9", title: `${title} S01E02` })
+        expect(played).toMatchObject({ playable: false, title, next: "media_diagnose_and_fix" })
+        expect(JSON.stringify(played.notes ?? []).includes(unread)).toBe(status === 503)
+      }
+    })
+
+    it.each([503, 404])("says on the answer itself whether the request id went unchecked (%s)", async (status) => {
+      request = status; films = [film(2, "Kite", true)]; requests = []
+      alsoFound = [{ id: 3002, mediaType: "movie", title: "Kite" }, { id: 3009, mediaType: "movie", title: "Glass Orchard" }]
+      shows = [show(1, "Paper Lantern", 3)]
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.endsWith("/movie/3009") ? Promise.resolve(json({ title: "Glass Orchard" })) : url.endsWith("/movie/3002") ? Promise.resolve(json({ title: "Kite" })) : answers(url, init)))
+      for (const given of [{ tmdb_id: 3009, title: "Kite S01E02" }, { tmdb_id: 3002, title: "Kite S01E02" }, { title: "Paper Lantern S01E02" }]) {
+        const played = await play({ request_id: "9", ...given })
+        expect(JSON.stringify(played.notes ?? []).includes(unread), JSON.stringify(given)).toBe(status === 503)
+      }
+    })
+
+    it("goes by the request when it's found, and by the number when it's gone", async () => {
+      for (const tmdb_id of [3002, 1004, 1001]) {
+        const by = { request_id: "jellyseerr:9", tmdb_id }
+        request = 200
+        expect(await mod.mediaRequestStatus(by)).toMatchObject({ found: true, request: { id: "jellyseerr:9", title: "Paper Lantern" } })
+        expect(await play(by)).toMatchObject({ playable: true, title: "Paper Lantern" })
+        request = 404
+        const title = { 3002: "Tin Compass", 1004: "Kite", 1001: "Paper Lantern" }[tmdb_id]
+        for (const answer of [await mod.mediaRequestStatus(by), await play(by)]) {
+          expect(answer.request?.title ?? answer.title).toBe(title)
+          expect(JSON.stringify(answer)).not.toContain("couldn't be asked")
+        }
+      }
+    })
+  })
 
   describe("a partial film title beside a shorter show (#324)", () => {
     beforeEach(() => {
@@ -363,8 +656,13 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it("waits once for a Jellyfin that hangs", async () => {
         const answers = globalThis.fetch
-        vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "jellyfin" ? new Promise((_, no) => { setTimeout(() => no(Object.assign(new Error("late"), { name: "TimeoutError" })), 5000) }) : answers(url, init)))
+        vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).host === "jellyfin" ? new Promise((_, no) => { init.signal.addEventListener("abort", () => no(init.signal.reason)) }) : answers(url, init)))
         vi.useFakeTimers()
+        const limits = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+          const limit = new AbortController()
+          setTimeout(() => limit.abort(Object.assign(new Error("late"), { name: "TimeoutError" })), ms)
+          return limit.signal
+        })
         try {
           for (const ask of [() => mod.mediaRequestStatus({ title: "Kite Wars season 1" }), () => play({ title: "Kite Wars season 1" }), () => mod.mediaSearch({ query: "Kite Wars season 1" })]) {
             const began = Date.now()
@@ -374,7 +672,7 @@ describe("media MCP: playing what is on the shelf", () => {
             expect(JSON.stringify((await answer).notes)).toContain("jellyfin_unavailable")
             expect(took).toBeLessThan(9500)
           }
-        } finally { vi.useRealTimers() }
+        } finally { limits.mockRestore(); vi.useRealTimers() }
       })
 
       it("keeps all ten that fit when one more is here under another name", async () => {
@@ -463,6 +761,123 @@ describe("media MCP: playing what is on the shelf", () => {
           expect(answer.library_matches).toEqual([expect.objectContaining({ title: "Le Vent" })])
           expect(JSON.stringify(answer)).not.toMatch(NOT_HERE)
         }
+      })
+
+      describe("the title that is here, when another is told of first (#454)", () => {
+        const keptAs = (name: string, id: number, year: number): Array<() => void> => [
+          () => { films = [film(7, name, true, { tmdbId: id, year })]; onJellyfin = [] },
+          () => { films = []; onJellyfin = [inJellyfin("j9", "Movie", name, id, 1, year)] },
+        ]
+        // Every title an answer names, wherever it names it.
+        const told = (x: any) => [...(x.library_matches ?? []), ...(x.other_library_matches ?? []), ...(x.candidates ?? [])]
+
+        it.each([
+          ["of the same name", "Amber Wharf", 5002, () => [catalogued(5002, "Amber Wharf", { releaseDate: "2020-01-01" }), catalogued(5001, "Amber Wharf", { releaseDate: "1990-01-01" })], ["Le Quai", 5001, 1990]],
+          ["of a longer name", "Kite", 5200, () => [catalogued(5200, "Kite", { releaseDate: "2020-01-01" }), longWind], ["Le Vent", 4000, 2024]],
+        ] as const)("names one %s beside the requested title that hasn't come", async (_, title, wanted, known, [name, id, year]) => {
+          shows = []
+          requests = [{ id: 9, type: "movie", title, releaseDate: "2020-01-01", media: { tmdbId: wanted } }]
+          for (const keep of keptAs(name, id, year)) {
+            for (const tracked of [false, true]) {
+              keep()
+              if (tracked) films = [...films, film(8, title, false, { tmdbId: wanted, year: 2020 })]
+              alsoFound = known()
+              const all = await inEach(title)
+              for (const answer of [all.search, all.status, all.playing]) expect([tracked, only(told(answer), id).map((c: any) => c.title)]).toEqual([tracked, [name]])
+              expect(all.status).toMatchObject({ found: true, request: { tmdb_id: wanted } })
+              expect(all.playing).toMatchObject({ playable: false, tmdb_id: wanted })
+              for (const answer of [all.status, all.playing]) expect(answer.other_library_matches_note).toContain("ask which")
+              if (title === "Amber Wharf") expect(await mod.mediaDiagnoseAndFix({ title })).toMatchObject({ result: "which_title" })
+              expect(changed).toEqual([])
+            }
+          }
+          // While Jellyfin can't be read, the requested one isn't said to be missing.
+          films = [film(7, name, true, { tmdbId: id, year })]; onJellyfin = []; down = ["jellyfin"]
+          const unsure = await inEach(title)
+          for (const answer of [unsure.status, unsure.playing]) expect(answer.other_library_matches_note).toMatch(/^Whether the one above is on the shelf isn't known, but/u)
+          films = []; down = []
+          const { status, playing } = await inEach(title)
+          for (const answer of [status, playing]) expect(answer.other_library_matches_note).toBeUndefined()
+        })
+
+        it("asks before it takes one of another year for the one they named", async () => {
+          shows = []
+          for (const keep of keptAs("Le Vent", 4000, 2015)) {
+            for (const requested of [false, true]) {
+              keep()
+              requests = requested ? [{ id: 9, type: "movie", title: "Kite Wars: The Long Wind", releaseDate: "2015-05-01", media: { tmdbId: 4000 } }] : []
+              finds([catalogued(4000, "Kite Wars: The Long Wind", { releaseDate: "2015-05-01", ...(requested ? { mediaInfo: { tmdbId: 4000, requests: [{ id: 9 }] } } : {}) })])
+              const all = await inEach("Drachenkrieg 1980")
+              expect(all.playing.playable).toBe(false)
+              for (const answer of [all.search, all.status, all.playing]) {
+                expect([requested, JSON.stringify(answer)]).toEqual([requested, expect.stringContaining("ask whether it's the one they mean")])
+                expect(JSON.stringify(answer)).toContain("Le Vent")
+              }
+              for (const answer of [all.search, all.status, all.playing]) expect(JSON.stringify(answer)).toContain("It's from 2015, and they said 1980.")
+            }
+          }
+        })
+
+        it("looks past the first result for the one that is here", async () => {
+          shows = []
+          finds([catalogued(5400, "The Winter King", { releaseDate: "2015-01-01" }), longWind])
+          for (const keep of keptAs("Le Vent", 4000, 2024)) {
+            keep()
+            const all = await inEach("Drachenkrieg")
+            for (const answer of [all.search, all.status, all.playing]) {
+              expect(JSON.stringify(answer)).toContain("Le Vent")
+              expect(JSON.stringify(answer)).toContain("ask whether it's the one they mean")
+            }
+            expect(only(all.playing.candidates, 4000)).toHaveLength(1)
+          }
+        })
+      })
+
+      describe("a show here with only its TVDB number, which Jellyseerr doesn't name (#451)", () => {
+        const deepWind = { id: 4005, mediaType: "tv", name: "Kite Wars: The Deep Wind", firstAirDate: "2024-01-01" }
+        let lookup: () => any
+        beforeEach(() => {
+          shows = []
+          finds([deepWind])
+          onJellyfin = [{ ...inJellyfin("j8", "Series", "Le Vent", undefined, 2, 2024), ProviderIds: { Tvdb: "7000" } } as any]
+          lookup = () => json([{ title: deepWind.name, tmdbId: 4005, tvdbId: 7000, year: 2024 }])
+          const answers = globalThis.fetch
+          vi.stubGlobal("fetch", async (url: string, init: any) => {
+            const { pathname } = new URL(url)
+            return pathname === "/api/v3/series/lookup" ? lookup() : pathname === "/api/v1/tv/4005" ? json({ id: 4005, name: deepWind.name, firstAirDate: "2024-01-01" }) : answers(url, init)
+          })
+        })
+
+        it.each(["Kite Wars: The Deep Wind", "Kite Wars"])("every tool says %s is here, and gives both names", async (title) => {
+          const all = await inEach(title)
+          for (const list of here(all)) expect(list).toEqual([expect.objectContaining({ title: "Le Vent", also_called: deepWind.name, tmdb_id: 4005 })])
+          expect(all.search.items).toEqual([expect.objectContaining({ tmdb_id: 4005, on_shelf: true })])
+          expect(JSON.stringify(all)).not.toMatch(NOT_HERE)
+          expect(all.status.diagnosis.stuck_reason).toBeNull()
+        })
+
+        it("and the number they hand on then plays it", async () => {
+          expect(await play({ kind: "series", tmdb_id: 4005 })).toMatchObject({ playable: true, title: "Le Vent", episodes_on_disk: 2 })
+          expect(await mod.mediaRequestStatus({ kind: "series", tmdb_id: 4005 })).toMatchObject({ reason: "only_in_jellyfin", library_matches: [{ title: "Le Vent" }] })
+        })
+
+        it("one with neither number in common is still missing", async () => {
+          lookup = () => json([{ title: deepWind.name, tmdbId: 4005, tvdbId: 7001, year: 2024 }])
+          const all = await inEach(deepWind.name)
+          for (const list of here(all)) expect(list ?? []).toEqual([])
+          expect(all.search.items).toEqual([expect.objectContaining({ on_shelf: false })])
+          expect(all.status.diagnosis.stuck_reason).toBe("never_requested")
+          expect(all.playing).toMatchObject({ reason: "not_on_shelf", next: "media_request" })
+        })
+
+        it("isn't called missing when Sonarr can't look", async () => {
+          lookup = () => json({}, 503)
+          const all = await inEach(deepWind.name)
+          expect(all.search.items).toEqual([expect.objectContaining({ on_shelf: null })])
+          expect(all.status.diagnosis.stuck_reason).toBe("library_unreadable")
+          expect(all.playing).toMatchObject({ playable: false, reason: "unknown_library_unreadable", next: null })
+          expect(JSON.stringify(all)).not.toMatch(NOT_HERE)
+        })
       })
 
       it.each(LE_VENT)("offers what has the words beside a title of the very name that is nowhere, kept by %s", async (_, keep) => {
@@ -2887,11 +3302,24 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false, library_matches: both })
       })
 
-      it.each([["Lantrn Road", "Lantern Road: The Long Way"], ["Keeper Lantrn Road", "The Keeper of Lantern Road"], ["Lantrn Road", "Lantern Road (2025)"]])("%s still goes straight to %s", async (title, name) => {
+      it.each([["Mtarix", "The Matrix"], ["Balde Runner 2049", "Blade Runner 2049"], ["Keeper Lantrn Road", "The Keeper of Lantern Road"], ["Blodo Sand", "Blood and Sand"], ["Good the Bad the Ulgy", "The Good, the Bad and the Ugly"], ["Lantrn Road", "Lantern Road (2025)"], ["Lantrn Road", "Lantern Road (US)"]])("%s still goes straight to %s", async (title, name) => {
         onJellyfin = []; requests = [{ ...road, title: name }]; films = [film(7, name, true)]
         const plays = await play({ title })
         expect(plays).toMatchObject({ playable: true, title: name })
         expect(plays.notes).toBeUndefined()
+      })
+
+      it.each([
+        ["Balde Runner", "Blade Runner 2049"], ["Jhon Wick", "John Wick: Chapter 2"], ["Btaman", "Batman Returns"], ["Mtarix", "The Matrix Reloaded"],
+        ["Hmoe Alone", "Home Alone 2: Lost in New York"], ["Lantrn Road", "Lantern Road: The Long Way"],
+      ])("%s asks whether they mean the longer %s (#266)", async (title, name) => {
+        onJellyfin = []; requests = [{ ...road, title: name }]; films = [film(7, name, true)]
+        for (const needsWords of [true, false]) {
+          seerrNeedsWords = needsWords
+          expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: name, tmdb_id: 3007 }] })
+          expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false, library_matches: [{ title: name }] })
+        }
+        expect(await play({ kind: "movie", tmdb_id: 3007 })).toMatchObject({ playable: true, title: name })
       })
     })
 
@@ -2948,7 +3376,7 @@ describe("media MCP: playing what is on the shelf", () => {
   it("a title that Jellyseerr knows by another name is offered when nobody requested it", async () => {
     films = [film(7, "Glass Orchard", true)]
     alsoFound = [{ id: 3007, mediaType: "movie" }]
-    expect(await play({ title: "le verger de verre" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3007, match: "other_name" }] })
+    expect(await play({ title: "le verger de verre" })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ tmdb_id: 3007, match: "search" }], notes: [expect.stringContaining('gives "Glass Orchard" for "le verger de verre", and that is here (movie, tmdb_id 3007).')] })
   })
 
   it("a title none of them has is not on the shelf", async () => {
@@ -2990,6 +3418,101 @@ describe("media MCP: playing what is on the shelf", () => {
     down = ["sonarr"]
     expect(await mod.mediaDiagnoseAndFix({ title: "glass orchard" })).toMatchObject({ result: "no_such_request", before: { library_matches: [{ tmdb_id: 3007 }] } })
     expect(await mod.mediaDiagnoseAndFix({ title: "glass orchard", kind: "movie", action: "report_only" })).toMatchObject({ result: "reported" })
+  })
+
+  describe("a requested title that only Jellyfin has (#452)", () => {
+    const status = (more: object = {}) => mod.mediaRequestStatus({ title: "Kite Wars: The Long Wind", ...more })
+    const fix = (more: object = {}) => mod.mediaDiagnoseAndFix({ title: "Kite Wars: The Long Wind", kind: "movie", ...more })
+    beforeEach(() => {
+      requests = [{ id: 9, type: "movie", title: "Kite Wars: The Long Wind", media: { tmdbId: 4000 } }]
+      onJellyfin = [inJellyfin("j9", "Movie", "Le Vent", 4000)]
+    })
+
+    it.each([["by title", {}], ["by number", { title: undefined, tmdb_id: 4000, kind: "movie" }], ["when Radarr no longer knows its number", { gone: true }]])("status says it's ready, %s", async (_how, { gone, ...more }: any) => {
+      if (gone) {
+        requests[0].media.externalServiceId = 77
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("/movie/77") ? Promise.resolve(json({}, 404)) : answers(url, init)))
+      }
+      const said = await status(more)
+      expect(said).toMatchObject({ found: true, request: { tmdb_id: 4000, shelf_state: "available" }, file: { on_shelf: true, title_in_jellyfin: "Le Vent", size_bytes: 500 }, diagnosis: { stuck_reason: null, likely_fix: null, human_action_required: false } })
+      expect(said.diagnosis.summary).toContain('as "Le Vent"')
+      expect(said.diagnosis.summary).toContain("language it starts in wasn't checked")
+    })
+
+    it("a show gives its episodes, and says the total isn't known", async () => {
+      requests = [{ id: 9, type: "tv", title: "Kite Wars", media: { tmdbId: 4005, tvdbId: 7000 } }]
+      onJellyfin = [{ ...inJellyfin("j8", "Series", "Le Vent", undefined, 3), ProviderIds: { Tvdb: "7000" } } as any]
+      const { file, diagnosis } = await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })
+      expect(file).toMatchObject({ on_shelf: true, episodes_on_disk: 3 })
+      expect(diagnosis.stuck_reason).toBeNull()
+      expect(diagnosis.summary).toMatch(/3 episodes are there. Whether that's all of them isn't known/u)
+    })
+
+    it("a show Jellyfin has by a TVDB number only Sonarr knows is ready too", async () => {
+      requests = [{ id: 9, type: "tv", title: "Kite Wars", media: { tmdbId: 4005 } }]
+      onJellyfin = [{ ...inJellyfin("j8", "Series", "Le Vent", undefined, 3), ProviderIds: { Tvdb: "7000" } } as any]
+      const answers = globalThis.fetch
+      let lookup: () => any = () => json([{ title: "Kite Wars", tmdbId: 4005, tvdbId: 7000 }])
+      vi.stubGlobal("fetch", (url: string, init: any) => (new URL(url).pathname.endsWith("/series/lookup") ? Promise.resolve(lookup()) : answers(url, init)))
+      for (const ask of [{ tmdb_id: 4005, kind: "series" }, { title: "Kite Wars" }]) {
+        expect(await mod.mediaRequestStatus(ask)).toMatchObject({ request: { shelf_state: "available" }, file: { title_in_jellyfin: "Le Vent", episodes_on_disk: 3 } })
+        expect(await play(ask)).toMatchObject({ playable: true })
+      }
+      // An entry left without its files, under the other number, doesn't hide the one that has them.
+      onJellyfin.unshift(inJellyfin("j7", "Series", "Kite Wars", 4005, 0))
+      for (const tvdbId of [undefined, 7000]) {
+        requests[0].media.tvdbId = tvdbId
+        expect(await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })).toMatchObject({ file: { title_in_jellyfin: "Le Vent", episodes_on_disk: 3 } })
+      }
+      delete requests[0].media.tvdbId
+      onJellyfin.shift()
+      lookup = () => json({}, 503)
+      const unsure = await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })
+      expect(unsure).toMatchObject({ request: { shelf_state: "unknown_library_unreadable" }, diagnosis: { stuck_reason: "library_unreadable" } })
+      expect(unsure.diagnosis.summary).toContain("Sonarr couldn't say which show this is")
+      lookup = () => json([])
+      expect(await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })).toMatchObject({ request: { shelf_state: "not_on_shelf" }, file: null })
+    })
+
+    it.each([["", undefined], [", when a search is asked for", "rescan"]])("a fix changes nothing and doesn't call for a person%s", async (_how, action) => {
+      expect(await fix({ action })).toMatchObject({ result: "already_on_shelf", human_action_required: false, message: expect.stringContaining("Nothing was changed. Ready to watch") })
+      expect(changed).toEqual([])
+    })
+
+    it("play opens it by Jellyfin's name", async () => {
+      const said = await play({ title: "Kite Wars: The Long Wind" })
+      expect(said).toMatchObject({ playable: true, title: "Kite Wars: The Long Wind" })
+      expect(said.play_url).toContain("query=Le%20Vent")
+    })
+
+    it("one that is nowhere is still stuck, and one Radarr has without a file is Radarr's to tell", async () => {
+      onJellyfin = []
+      expect(await status()).toMatchObject({ file: null, request: { shelf_state: "not_on_shelf" }, diagnosis: { stuck_reason: expect.any(String) } })
+      expect((await fix()).result).toBe("manual_required")
+      onJellyfin = [inJellyfin("j9", "Movie", "Le Vent", 4000)]
+      films = [film(7, "Kite Wars: The Long Wind", false, { tmdbId: 4000 })]
+      requests[0].media.externalServiceId = 7
+      expect((await status()).file).toMatchObject({ on_shelf: false })
+    })
+
+    it("isn't called stuck while Jellyfin can't say", async () => {
+      down = ["jellyfin"]
+      const said = await status()
+      expect(said).toMatchObject({ request: { shelf_state: "unknown_library_unreadable" }, diagnosis: { stuck_reason: "library_unreadable", human_action_required: false } })
+      expect(said.diagnosis.summary).toContain("may be on the shelf already")
+      expect(JSON.stringify(said.notes)).toContain("jellyfin_unavailable")
+      expect(await fix()).toMatchObject({ result: "library_unreadable", human_action_required: false, next: null })
+      // Nor is anything offered for a number Radarr no longer has.
+      requests[0].media.externalServiceId = 77
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("/movie/77") ? Promise.resolve(json({}, 404)) : answers(url, init)))
+      for (const how of [{}, { dry_run: true }, { action: "rescan" }]) expect(await fix(how)).toMatchObject({ result: "library_unreadable", next: null })
+      down = []; onJellyfin = []
+      for (const how of [{}, { dry_run: true }, { action: "rescan" }]) expect(await fix(how)).toMatchObject({ result: "manual_required", before: { request: { shelf_state: "not_on_shelf" } } })
+      expect(await play({ title: "Kite Wars: The Long Wind" })).toMatchObject({ playable: false, reason: "not_on_shelf" })
+      expect(changed).toEqual([])
+    })
   })
 
   describe("a title given with an episode or season (#188)", () => {
@@ -3202,8 +3725,10 @@ describe("media MCP: playing what is on the shelf", () => {
           await findsNothing(query, "Copper")
         })
 
-        it.each([["class reunion", "Glass"], ["Class Reunion 4k", "Glass"], ["Madea's Family Reunion", "Madea"], ["Bob's Burgers Christmas special of 2019", "Bob"], ["last week's special of 2019", "Weak"], ["Elm on Blu-ray", "Elk"], ["my Dune HDR", "June"], ["watch spider-man season 1", "Spider"]])("doesn't take %s for %s", findsNothing)
+        it.each([["class reunion", "Glass"], ["Class Reunion 4k", "Glass"], ["the class reunion", "Glass"], ["reunion of the class", "Glass"], ["cast reunion", "Cats"], ["the cast's reunion", "Cats"], ["Misty's Burgers reunion", "Misty"], ["Dad's reunion", "Dead"], ["house reunion", "Mouse"], ["Brian's episode", "Brain"], ["Madea's Family Reunion", "Madea"], ["Bob's Burgers Christmas special of 2019", "Bob"], ["last week's special of 2019", "Weak"], ["Elm on Blu-ray", "Elk"], ["my Dune HDR", "June"], ["watch spider-man season 1", "Spider"]])("doesn't take %s for %s", findsNothing)
         it.each(["the Ekl reunion", "Elk's reunion"])("finds the show in %s", (query) => finds(query, "Elk"))
+        it.each([["Wern reunion", "Wren"], ["Wrne reunion", "Wren"], ["Fenr reunion", "Fern"], ["Fren reunion", "Fern"], ["Mitsy reunion", "Misty"], ["Mistyy reunion", "Misty"], ["Carne reunion", "Crane"], ["Cranee reunion", "Crane"],
+          ["watch Wern reunion", "Wren"], ["the Wern reunion", "Wren"], ["Wern reunion 4k", "Wren"], ["Wern's reunion", "Wren"], ["the reunion of Wern", "Wren"], ["Wern reunion for mum", "Wren"], ["Wern cast reunion", "Wren"], ["Ekl reunion for mum", "Elk"]])("finds the show in %s, a name misspelt", finds)
 
         it.each(["Elk's Christmas special of 2019 in Italian", "Elk's Christmas special of 2019 4k", "let's watch Elk's Christmas special of 2019 please", "Elk's 2019 Christmas special", "Elk's New Year's Day special", "Elk's Christmas Day special",
           "Ekl Blu ray", "Ekl on Blu-ray", "Ekl full hd", "Ekl ultra hd", "Ekl DV", "Ekl SDR", "Ekl Atmos"])("finds the show in %s", (query) => finds(query, "Elk"))
@@ -3977,20 +4502,152 @@ describe("media MCP: playing what is on the shelf", () => {
         } finally { vi.useRealTimers() }
       })
 
-      it.each(["seerr", "jellyfin", "sonarr"])("sends nothing if %s cannot be read", async (service) => {
-        shows = [show(1, "Copper Lane", 2)]
+      const failing = (service: string) => {
         const answers = globalThis.fetch
         vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
           if (new URL(url).host === service && (service !== "sonarr" || new URL(url).pathname.endsWith("/series"))) return json({}, 503)
           return answers(url, init)
         })
-        for (const { title, name } of wordings.filter((x) => x.name === "Copper Lane")) {
-          for (const tool of tools) {
-            const answer = await call(tool, title)
-            expect(answer.result, `${tool}: ${name}`).toMatch(/which_title|ambiguous|no_such_request/u)
+      }
+      const searchesFor = async (seriesId: number, titles: string[], over: object = {}, tool = "mediaDiagnoseAndFix") => {
+        const commands: any[] = [], answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          if (url.includes("/command") && init.method === "POST") commands.push(JSON.parse(init.body))
+          return answers(url, init)
+        })
+        vi.useFakeTimers()
+        try {
+          for (const title of titles) {
+            commands.length = 0
+            const result = mod[tool]({ title, tmdb_id: 1000 + seriesId, kind: "series", action: "rescan", ...over })
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect((await result).result, title).not.toMatch(/which_title|ambiguous|no_such_request/u)
+            expect(commands, title).toEqual([{ name: "SeriesSearch", seriesId }])
           }
+        } finally { vi.useRealTimers() }
+      }
+      const asks = async (title: string, id: number) => {
+        changed.length = 0
+        for (const tool of tools) expect((await call(tool, title, id)).result, `${tool}: ${title}`).toMatch(/which_title|ambiguous|no_such_request/u)
+        expect(changed, title).toEqual([])
+      }
+      const plain = ["Copper Lane S01E02", "Copper Lane last episode", "latest season of Copper Lane", "latest episode of Copper Lane", "last episode of Copper Lane", "first episode of Copper Lane"]
+      const said = ["latest", "last", "first", "new"]
+
+      it.each(["seerr", "jellyfin", "sonarr"])("needs no answer from %s when the words can only mean the id's show", async (service) => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Hill", 2)]
+        requests = [{ id: 1, status: 2, type: "tv", media: { tmdbId: 1001, tvdbId: 2001, externalServiceId: 1, status: 3 }, title: "Copper Lane" }]
+        failing(service)
+        await searchesFor(1, plain)
+        if (service !== "sonarr") await searchesFor(1, plain, {}, "mediaSearchNow")
+      })
+
+      it.each(["seerr", "jellyfin", "sonarr"])("still asks when %s cannot be read and the words may mean another show", async (service) => {
+        shows = [show(1, "Copper Lane", 2), show(2, "The Ninth Season", 2)]
+        failing(service)
+        for (const { title } of wordings.filter((x) => x.name === "Copper Lane" && !/ of /u.test(x.title))) await asks(title, 1)
+        for (const title of [...plain, "last Copper Lane episode"]) await asks(title, 2)
+        for (const title of ["last episode of The Ninth Season", "last The Ninth Season episode"]) await asks(title, 1)
+      })
+
+      it.each([["The Ninth Season", "Ninth"], ["Signal 1988", "Signal"]])("uses the id of %s, also with a show called %s", async (name, shorter) => {
+        shows = [show(1, name, 2), show(2, shorter, 2, { year: 1988 })]
+        const titles = said.flatMap((word) => [`${word} episode of ${name}`, `${word} ${name} episode`, `please ${word} ${name} episode`, `the ${word} ${name} episode please`])
+        await searchesFor(1, titles)
+        await searchesFor(1, titles, {}, "mediaSearchNow")
+      }, 20_000)
+
+      it.each([["The Ninth Season", 0], ["Signal 1988", 0], ["Signal 1988", 1988]])("asks when the words name %s and the id is another show's", async (name, year) => {
+        shows = [show(1, name as string, 2), show(2, "Signal", 2, year ? { year } : {}), show(3, "Copper Lane", 2)]
+        for (const word of said) for (const title of [`${word} episode of ${name}`, `${word} ${name} episode`]) for (const id of [2, 3]) await asks(title, id)
+      })
+
+      it.each([["Last Copper Lane", "last"], ["New Copper Lane", "new"], ["First Copper Lane", "first"], ["First Copper Lane Episode", "first"]])("asks when a show is called %s, and uses its own id", async (name, word) => {
+        shows = [show(1, "Copper Lane", 2), show(2, name, 2)]
+        await asks(`${word} Copper Lane episode`, 1)
+        await searchesFor(2, [`${word} Copper Lane episode`])
+      })
+
+      it("takes the id's word for it when the title names only an episode or a season", async () => {
+        shows = [show(1, "Copper Lane", 2)]
+        await searchesFor(1, ["S01E02", "s01 e02", "season 2 episode 3", "latest episode of season 2", "last episode of the second season"])
+        shows.push(show(2, "The Second Season", 2))
+        await asks("last episode of the second season", 1)
+        await searchesFor(2, ["last episode of the second season"])
+      })
+
+      it("asks when a year in the words can be a name's, and there is a show with that name", async () => {
+        shows = [show(1, "Signal", 2, { year: 1988 })]
+        await searchesFor(1, ["Signal 1988 S01E02", "Signal (1988) S01E02"])
+        shows.push(show(2, "Signal 1988", 2))
+        await asks("Signal 1988 S01E02", 1)
+        shows[0].title = "Signal (1988)"
+        for (const title of ["Signal 1988 S01E02", "first episode of Signal 1988"]) await asks(title, 1)
+        await searchesFor(1, ["Signal (1988) S01E02"])
+      })
+
+      it.each([
+        ["Copper Lane Season 2", ["Copper Lane Season 2", "Copper Lane Season 2 episode 3", "S01E03 of Copper Lane Season 2", "Copper Lane Season 2 finale", "Copper Lane Season 2-episode 3", "Copper Lane Season 2's last episode"]],
+        ["Copper Lane The Final Season", ["Copper Lane The Final Season"]],
+        ["The Last Season of Copper Lane", ["The Last Season of Copper Lane"]],
+        ["The First Season of Copper Lane", ["last episode of The First Season of Copper Lane"]],
+      ])("asks when the words are the name of %s, a longer one than the id's show has", async (name, titles) => {
+        shows = [show(1, "Copper Lane", 2)]
+        await searchesFor(1, titles)
+        shows.push(show(2, name, 2))
+        for (const title of titles) await asks(title, 1)
+        await searchesFor(2, titles)
+      })
+
+      it.each(["seerr", "jellyfin", "sonarr"])("asks about a longer name while %s cannot be read", async (service) => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane Season 2", 2)]
+        failing(service)
+        for (const title of ["Copper Lane Season 2", "Copper Lane Season 2 episode 3"]) await asks(title, 1)
+      })
+
+      it("asks about a longer name that is only requested, or has no TMDB id", async () => {
+        shows = [show(1, "Copper Lane", 2)]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => new URL(url).host === "seerr" && new URL(url).pathname.endsWith("/search")
+          ? json({ results: [{ id: 1002, mediaType: "tv", name: "Copper Lane Season 2", mediaInfo: { status: 2 } }] }) : answers(url, init))
+        await asks("Copper Lane Season 2", 1)
+        vi.stubGlobal("fetch", answers)
+        shows = [show(1, "Copper Lane", 2, { tmdbId: 0 }), show(2, "Copper Lane Season 2", 2, { tmdbId: 0 })]
+        for (const tool of ["mediaSearchNow", "mediaFillMissing"]) {
+          const answer = await mod[tool]({ title: "Copper Lane Season 2", series: "Copper Lane Season 2", kind: "series", service_id: 1 })
+          expect(answer.result, tool).toBe("ambiguous")
         }
-        expect(changed).toEqual([])
+      })
+
+      it.each([["9-1-1", "9-1-1 Season 2", "911 Season 2"], ["S.W.A.T.", "S.W.A.T. Season 2", "SWAT Season 2 episode 3"], ["Copper Lane", "Copper Lane Season 2", "CopperLane Season 2"], ["Брат", "Брат Season 2", "Брат Season 2"]])("asks with the id of %s when the words name %s, spelled %s", async (name, other, title) => {
+        shows = [show(1, name, 2), show(2, other, 2)]
+        await asks(title, 1)
+      })
+
+      it("does not take an episode's own name, or a name that only shares a number, for another show", async () => {
+        shows = [show(1, "Copper Lane", 2), show(2, "Copper Lane Heist", 2), show(3, "Return to Copper Lane", 2)]
+        await searchesFor(1, ["Copper.Lane.S01E05.Copper.Lane.Heist.1080p", "Copper Lane S01E05 Return to Copper Lane"])
+        shows = [show(1, "Брат 2", 2), show(2, "Сваты 2", 2)]
+        await searchesFor(1, ["Брат 2 S01E02"])
+      })
+
+      it("still finds the other show in Sonarr while Radarr cannot be read", async () => {
+        shows = [show(1, "Copper Lane", 2), show(2, "The Last Season of Copper Lane", 2)]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => (new URL(url).host === "radarr" ? json({}, 503) : answers(url, init)))
+        await asks("The Last Season of Copper Lane", 1)
+        await searchesFor(1, plain)
+      })
+
+      it.each(["seerr", "jellyfin"])("asks about a longer name while %s, which alone may know it, cannot be read", async (service) => {
+        shows = [show(1, "Copper Lane", 2)]
+        failing(service)
+        await asks("Copper Lane Season 2", 1)
+      })
+
+      it("asks about the id of Ninth when the words name The Ninth Season", async () => {
+        shows = [show(1, "Ninth", 2), show(2, "The Ninth Season", 2)]
+        await asks("last The Ninth Season episode", 1)
       })
 
       it.each(wordings)("does not act on a film's id for $title", async ({ title, name }) => {
@@ -4342,7 +4999,7 @@ describe("media MCP: playing what is on the shelf", () => {
         requests = [hill]
         shows = [show(1, "Copper Lane", 2), show(2, "Copper Hill", 1)]
         expect(await status("Copper Lane S01E02", { request_id: "jellyseerr:404" })).toMatchObject({ found: true, episode_asked: "S01E02 of Copper Lane is on the shelf." })
-      })
+      }, 30_000) // some 170 answers, which take GitHub's machines 3 to 5 seconds
 
       it("asks about a loose match instead of answering for it", async () => {
         requests = [hill]
@@ -4469,6 +5126,205 @@ describe("media MCP: playing what is on the shelf", () => {
       } finally { vi.useRealTimers() }
     })
 
+    describe("a title Jellyseerr answered about, though a similar one's details failed (#351)", () => {
+      // Paper Lantern Tales was requested, and its details fail. Paper Lantern is the one asked about.
+      let refuses: (path: string) => boolean, refusal: number | "hang" = 500, own: any, more: Record<string, any> = {}
+      const requested = (id: number, tmdbId: number) => ({ mediaInfo: { tmdbId, status: 2, requests: [{ id, status: 2 }] } })
+      const silence = /requests_unavailable|couldn't be asked/u, offersIt = /never_requested|Submit it with|nobody has requested/u
+      const others = (path: string) => path === "/tv/1002"
+      const words = ["Paper Lantern", "Paper Lantern S01E02", "latest episode of Paper Lantern"]
+      beforeEach(() => {
+        shows = []; films = []; refuses = others; refusal = 500; own = {}; more = {}
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => {
+          const { host, pathname, searchParams } = new URL(url), path = pathname.replace("/api/v1", "")
+          if (host !== "seerr") return answers(url, init)
+          if (refuses(path)) return refusal === "hang" ? Promise.reject(new DOMException("late", "TimeoutError")) : Promise.resolve(json({}, refusal))
+          const known: Record<string, any> = { "/tv/1002": { name: "Paper Lantern Tales", ...requested(8, 1002) }, "/tv/1001": { name: "Paper Lantern", ...own }, ...more }
+          if (path !== "/search") return Promise.resolve(known[path] ? json(known[path]) : json({}, path.startsWith("/request/") ? 404 : 500))
+          const asked = searchParams.get("query")!.toLowerCase()
+          return Promise.resolve(json({ results: Object.entries(known).filter(([, x]) => (x.name ?? x.title).toLowerCase().split(" ").some((w: string) => asked.includes(w))).map(([p, x]) => ({ id: Number(p.split("/")[2]), mediaType: p.split("/")[1], ...x })) }))
+        })
+      })
+      const shelve = (where: string) => {
+        if (where === "jellyfin") onJellyfin = [inJellyfin("j1", "Series", "Paper Lantern", 1001, 2)]
+        if (where === "arr") shows = [show(1, "Paper Lantern", 2)]
+      }
+
+      it.each(["arr", "jellyfin", "nowhere"])("says nobody requested it (%s)", async (where) => {
+        shelve(where)
+        for (refusal of [500, 503]) for (own of [{}, { mediaInfo: { status: 5, requests: [] } }]) for (const title of words) {
+          const by = `${title} ${refusal} ${JSON.stringify(own)}`, found = await mod.mediaRequestStatus({ title })
+          if (where === "arr") expect(found, by).toMatchObject({ found: true, request: { title: "Paper Lantern", jellyseerr_status: "never_requested" } })
+          else expect(found, by).toMatchObject({ found: false, reason: where === "jellyfin" && title !== "Paper Lantern" ? "only_in_jellyfin" : "no_matching_request" })
+          for (const answer of [found, await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), await play({ title })]) expect(JSON.stringify(answer), by).not.toMatch(silence)
+        }
+      }, 20_000)
+
+      it.each(["arr", "jellyfin", "nowhere"])("still finds its own request (%s)", async (where) => {
+        shelve(where)
+        own = requested(9, 1001)
+        for (refusal of [500, 503]) for (const title of words) {
+          const found = await mod.mediaRequestStatus({ title })
+          expect(found, `${title} ${refusal}`).toMatchObject({ found: true, request: { id: "jellyseerr:9", tmdb_id: 1001 } })
+          expect(JSON.stringify(found), `${title} ${refusal}`).not.toMatch(silence)
+          expect(JSON.stringify(await play({ title })), `${title} ${refusal}`).not.toMatch(offersIt)
+        }
+      })
+
+      it.each(["arr", "jellyfin", "nowhere"])("still says Jellyseerr couldn't be asked when the search or its own details fail (%s)", async (where) => {
+        shelve(where)
+        own = requested(9, 1001)
+        const outages: ((path: string) => boolean)[] = [(path) => path === "/search", (path) => path === "/tv/1001", (path) => path.startsWith("/tv/"), () => true]
+        for (refusal of [500, 503]) for (const [i, outage] of outages.entries()) for (const title of words) {
+          refuses = outage
+          const found = JSON.stringify(await mod.mediaRequestStatus({ title }))
+          expect(found, `${title} ${refusal} ${i}`).toMatch(silence)
+          expect(found, `${title} ${refusal} ${i}`).not.toMatch(offersIt)
+          expect(JSON.stringify(await play({ title })), `${title} ${refusal} ${i}`).not.toMatch(offersIt)
+        }
+      }, 20_000)
+
+      it.each(["arr", "jellyfin", "nowhere"])("a similar title that hangs doesn't hide it either (%s)", async (where) => {
+        shelve(where)
+        refusal = "hang"
+        own = { mediaInfo: { status: 5, requests: [] } }
+        expect(JSON.stringify(await mod.mediaRequestStatus({ title: "Paper Lantern" }))).not.toMatch(silence)
+        own = requested(9, 1001)
+        // Nowhere on the shelf, a show named with an episode takes another search, and after a hang nothing more is asked.
+        for (const title of where === "nowhere" ? ["Paper Lantern"] : words) expect(await mod.mediaRequestStatus({ title }), title).toMatchObject({ found: true, request: { id: "jellyseerr:9" } })
+      })
+
+      it("still offers the similar title when the one named is nowhere", async () => {
+        for (refusal of [500, 503, "hang"] as const) for (const title of refusal === "hang" ? words.slice(0, 1) : words) {
+          const by = `${title} ${refusal}`, tales = expect.objectContaining({ title: "Paper Lantern Tales", tmdb_id: 1002, request_state: "unknown" })
+          const found = await mod.mediaRequestStatus({ title }), fix = await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), played = await play({ title })
+          expect(found, by).toMatchObject({ found: false, reason: "no_matching_request", library_matches: [tales] })
+          expect(fix, by).toMatchObject({ result: "no_such_request", next: "media_diagnose_and_fix" })
+          expect(played, by).toMatchObject({ reason: "which_title" })
+          // The show they named may be offered beside it, as one the library doesn't have.
+          expect(played.candidates[0], by).toEqual(tales)
+          for (const other of played.candidates.slice(1)) expect(other, by).toMatchObject({ tmdb_id: 1001, match: "exact", source: "jellyseerr_search" })
+          for (const answer of [found, fix, played]) {
+            expect(JSON.stringify(answer), by).not.toMatch(silence)
+            expect(JSON.stringify(answer), by).not.toMatch(offersIt)
+          }
+        }
+      })
+
+      it("says it couldn't be asked when a later search fails, for that one may list the requested one", async () => {
+        const answers = globalThis.fetch, newer = { id: 2024, mediaType: "tv", name: "Paper Lantern", firstAirDate: "2024-01-01", ...requested(9, 2024) }
+        let failing = true
+        vi.stubGlobal("fetch", async (url: string, init: any) => {
+          const { host, pathname, searchParams } = new URL(url)
+          if (host === "seerr" && pathname.endsWith("/tv/2024")) return json(newer)
+          if (host !== "seerr" || searchParams.get("query") !== "Paper Lantern") return answers(url, init)
+          return failing ? json({}, 503) : json({ results: [newer, ...(await (await answers(url, init)).json()).results] })
+        })
+        for (refusal of [500, 503, "hang"] as const) for (const title of [...words.slice(1), "Paper Lantern season 1"]) {
+          // Jellyseerr is still there after one hung question, so it is asked again (#450): when that answers, every tool finds the request.
+          for (failing of refusal === "hang" ? [false, true] : [true]) for (const [tool, answer] of Object.entries({ status: await mod.mediaRequestStatus({ title }), fix: await mod.mediaDiagnoseAndFix({ title, action: "report_only" }), play: await play({ title }) }) as [string, any][]) {
+            const by = `${tool} ${title} ${refusal} ${failing}`
+            if (failing) expect(JSON.stringify(answer), by).toMatch(silence)
+            else expect(answer, by).toMatchObject(tool === "status" ? { found: true, request: { id: "jellyseerr:9", tmdb_id: 2024 } } : tool === "fix" ? { before: { found: true, request: { id: "jellyseerr:9" } } } : { tmdb_id: 2024, next: "media_diagnose_and_fix" })
+            expect(JSON.stringify(answer), by).not.toMatch(offersIt)
+            expect(answer.next, by).not.toBe("media_request")
+          }
+        }
+      }, 20_000)
+
+      it("with nothing else to offer, playing doesn't lead to requesting what may be requested already", async () => {
+        refuses = () => true
+        for (refusal of [500, 503]) expect(await play({ title: "Paper Lantern" }), String(refusal)).toMatchObject({ reason: "not_on_shelf", next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
+      })
+
+      // The other one of that name was requested, and only its details fail.
+      const unsure = async (title: string, by: string) => {
+        const found = await mod.mediaRequestStatus({ title }), fix = await mod.mediaDiagnoseAndFix({ title, action: "report_only" })
+        for (const answer of [found, fix]) {
+          expect(JSON.stringify(answer), by).toMatch(silence)
+          expect(JSON.stringify(answer), by).not.toMatch(offersIt)
+        }
+        expect(fix.next, by).not.toBe("media_request")
+        expect(JSON.stringify(await play({ title })), by).not.toMatch(offersIt)
+      }
+
+      it("a failed lookup of the very title and year isn't answered by the shelf's one from a year before", async () => {
+        for (const kind of ["movie", "tv"]) for (const where of ["arr", "jellyfin"]) for (refusal of [500, 503, "hang"] as const) for (const title of ["Paper Lantern (2024)", "Paper Lantern 2024"]) {
+          const isFilm = kind === "movie", names = (year: number) => isFilm ? { title: "Paper Lantern", releaseDate: `${year}-01-01` } : { name: "Paper Lantern", firstAirDate: `${year}-01-01` }
+          more = { "/tv/1001": { name: "Quiet Plank" }, [`/${kind}/2023`]: names(2023), [`/${kind}/2024`]: { ...names(2024), ...requested(9, 2024) } }
+          refuses = (path) => path === `/${kind}/2024`
+          shows = where === "arr" && !isFilm ? [{ ...show(1, "Paper Lantern", 2), tmdbId: 2023, year: 2023 }] : []
+          films = where === "arr" && isFilm ? [{ ...film(1, "Paper Lantern", false), tmdbId: 2023, year: 2023 }] : []
+          onJellyfin = where === "jellyfin" ? [{ ...inJellyfin("j1", isFilm ? "Movie" : "Series", "Paper Lantern", 2023, 2), ProductionYear: 2023 }] : []
+          await unsure(title, `${kind} ${where} ${refusal} ${title}`)
+        }
+      }, 20_000)
+
+      it("with two shows of one name, one doesn't answer for the other", async () => {
+        more = { "/tv/1001": { name: "Paper Lantern", firstAirDate: "2010-01-01", mediaInfo: { status: 5, requests: [] } }, "/tv/2024": { name: "Paper Lantern", firstAirDate: "2024-01-01", ...requested(9, 2024) } }
+        refuses = (path) => path === "/tv/2024"
+        for (const where of ["nowhere", "arr", "jellyfin"]) for (refusal of [500, 503]) for (const title of words) {
+          shows = []; onJellyfin = []
+          shelve(where)
+          await unsure(title, `${where} ${refusal} ${title}`)
+        }
+      }, 20_000)
+
+      it("a number written another way is the same name, so one doesn't answer for the other", async () => {
+        more = { "/tv/1001": { name: "Paper Lantern 2" }, "/tv/1002": { name: "Quiet Plank" }, "/tv/2024": { name: "Paper Lantern II", ...requested(9, 2024) } }
+        refuses = (path) => path === "/tv/2024"
+        for (refusal of [500, 503, "hang"] as const) for (const title of ["Paper Lantern 2", "Paper Lantern 2 S01E02"]) await unsure(title, `${title} ${refusal}`)
+      })
+
+      it.each([["my Paper Lantern 2", "Paper Lantern II"], ["Paper Lantern 2 movie", "Paper Lantern II"], ["Paper Lantern 2", "Paper Lantern II (2024)"]])("%s may be %s, so another film doesn't answer for it", async (title, name) => {
+        more = { "/movie/3001": { title: "Paper Lantern 2" }, "/movie/3002": { title: name, ...requested(9, 3002) } }
+        refuses = (path) => path === "/movie/3002"
+        for (films of [[], [film(1, "Paper Lantern 2", false)]]) for (refusal of [500, 503]) await unsure(title, `${title} ${refusal} ${films.length}`)
+      })
+
+      it("asks about the shelf's film by its number when Jellyseerr has it under another name", async () => {
+        films = [film(2, "Paper Lantern", false)]
+        more = { "/tv/1001": { name: "Quiet Plank" }, "/tv/1002": { name: "Quiet Plank" }, "/movie/3002": { title: "Paper Lantern: Dawn", ...requested(9, 3002) }, "/movie/3003": { title: "Paper Lantern", ...requested(10, 3003) } }
+        expect(await mod.mediaRequestStatus({ title: "Paper Lantern" })).toMatchObject({ found: true, request: { id: "jellyseerr:9", tmdb_id: 3002 } })
+        refuses = (path) => path === "/movie/3002"
+        for (refusal of [500, 503, "hang"] as const) await unsure("Paper Lantern", String(refusal))
+      })
+
+      it("a show Sonarr has no number for isn't called never requested, whether or not a lookup failed", async () => {
+        shows = [show(52, "Paper Lantern", 0, { tmdbId: 0 })]
+        more = { "/tv/1001": { name: "Paper Lantern: Dawn", ...requested(9, 1001) }, "/tv/1002": { name: "Paper Lantern", ...requested(10, 1002) } }
+        for (refuses of [() => false, (path: string) => path === "/tv/1001"]) await unsure("Paper Lantern", String(refuses))
+      })
+
+      it("two of one name on the shelf aren't settled by a third's request when one's own lookup failed", async () => {
+        shows = [show(4, "Paper Lantern", 0)]; films = [film(2, "Paper Lantern", false)]
+        more = { "/tv/1001": { name: "Quiet Plank" }, "/tv/1002": { name: "Quiet Plank" }, "/movie/3002": { title: "Paper Lantern: Dawn", ...requested(9, 3002) }, "/movie/3003": { title: "Paper Lantern", ...requested(10, 3003) } }
+        refuses = (path) => path === "/movie/3002"
+        for (refusal of [500, 503]) await unsure("Paper Lantern", String(refusal))
+      })
+
+      it("a similar title's request doesn't answer for the one named when that one's lookup failed", async () => {
+        shows = [show(1, "Paper Lantern 2 Tales", 2)]
+        // Its search lists the one named first, so that lookup fails before the other's request is found.
+        more = { "/tv/1002": { name: "Paper Lantern II", ...requested(10, 1002) }, "/tv/1001": { name: "Paper Lantern 2 Tales", ...requested(9, 1001) } }
+        refusal = 503
+        for (const answer of [await mod.mediaRequestStatus({ title: "Paper Lantern 2" }), await play({ title: "Paper Lantern 2" })]) expect(JSON.stringify(answer)).toMatch(silence)
+      })
+
+      it("says so too when Jellyfin can't be read, or the title given is only close", async () => {
+        shelve("arr")
+        const close = JSON.stringify(await mod.mediaRequestStatus({ title: "Paper Lantrn" }))
+        expect(close).toMatch(silence)
+        expect(close).not.toMatch(offersIt)
+        shows = []
+        down = ["jellyfin"]
+        const found = JSON.stringify(await mod.mediaRequestStatus({ title: "Paper Lantern" }))
+        expect(found).toMatch(silence)
+        expect(found).not.toMatch(offersIt)
+      })
+    })
+
     describe("a number Jellyseerr answered for, though another question failed (#343)", () => {
       // As Jellyseerr does: 500 for a number TMDB doesn't have as that kind. `refuses` is what else fails.
       let refuses: (path: string) => boolean, refusal = 500
@@ -4536,6 +5392,41 @@ describe("media MCP: playing what is on the shelf", () => {
         }
       })
 
+      it.each(["jellyfin", "arr", "nowhere"])("a film's number with an episode is no silence when Jellyseerr answered for the film (%s)", async (where) => {
+        shelve(where)
+        known["/movie/3001"] = { title: "Glass Orchard: The Return", originalTitle: "Le Verger" }
+        if (where === "jellyfin") onJellyfin[1].Name = "Glass Orchard: The Return"
+        if (where === "arr") films[0].title = "Glass Orchard: The Return"
+        try {
+          for (const requested of [false, true]) {
+            requests = requested ? [{ id: 7, type: "movie", status: 2, title: "Glass Orchard: The Return", media: { tmdbId: 3001, externalServiceId: 1 } }] : []
+            for (const title of ["Glass Orchard: The Return S01E02", "Glass Orchard S01E02", "Glas Orchard S01E02", "The Return S01E02", "Le Verger S01E02", "Paper Lantern S01E02", "S01E02", "latest episode"]) {
+              refuses = () => false; refusal = 500
+              for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 3001, title }), await play({ tmdb_id: 3001, title })]) expect(JSON.stringify(answer), title).not.toMatch(silence)
+            }
+            for (refusal of [500, 503]) {
+              refuses = (path) => path === "/movie/3001"
+              const by = { tmdb_id: 3001, title: "Glass Orchard: The Return S01E02" }
+              for (const answer of [await mod.mediaRequestStatus(by), await play(by)]) expect(JSON.stringify(answer), `${refusal}`).toMatch(silence)
+            }
+          }
+        } finally { known["/movie/3001"] = { title: "Glass Orchard" } }
+      })
+
+      it("somebody who named an episode isn't told to request the film with that number", async () => {
+        shelve("nowhere")
+        requests = []; refuses = () => false; refusal = 500
+        for (const title of ["Paper Lantern S01E02", "Glass Orchard S01E02", "S01E02"]) for (const kind of [undefined, "movie"]) {
+          const by = { tmdb_id: 3001, title, ...(kind ? { kind } : {}) }, status = await mod.mediaRequestStatus(by), played = await play(by), fixed = await mod.mediaDiagnoseAndFix({ ...by, action: "rescan" })
+          expect(status, title).toMatchObject({ found: false, reason: "which_title" })
+          expect(status.note, title).toContain("The id is for the film Glass Orchard, and they named an episode")
+          expect(played, title).toMatchObject({ playable: false, reason: "which_title", note: status.note, candidates: [{ kind: "movie", title: "Glass Orchard", tmdb_id: 3001 }] })
+          expect(fixed, title).toMatchObject({ result: "which_title" })
+          for (const answer of [status, played, fixed]) expect(JSON.stringify(answer), title).not.toMatch(/Submit it|"next":"media_request"|couldn't be asked/u)
+        }
+        expect((await mod.mediaRequestStatus({ tmdb_id: 3001 })).diagnosis.likely_fix).toBe("Submit it with media_request.")
+      })
+
       // Number 5001 is both the show Copper Lane and the film Tin Compass.
       const both = (failing: string, status: number, requested: string) => {
         const answers = globalThis.fetch, detail = (path: string, names: any) => ({ ...names, mediaInfo: requested === path ? { tmdbId: 5001, status: 2, requests: [{ id: 7, status: 2 }] } : undefined })
@@ -4564,6 +5455,20 @@ describe("media MCP: playing what is on the shelf", () => {
       it.each([500, 503])("an episode in the title points to the show, not to a film with its number (%s)", async (code) => {
         both("/tv/5001", code, "/tv/5001")
         for (const title of ["Copper Lane S01E02", "latest episode of Copper Lane"]) await unknown({ tmdb_id: 5001, title })
+      })
+
+      it.each(["jellyfin", "arr", "nowhere"])("a show that wasn't answered for is said, unless the film with its number is the one named (%s)", async (where) => {
+        onJellyfin = where === "jellyfin" ? [inJellyfin("f1", "Movie", "Tin Compass", 5001)] : []
+        films = where === "arr" ? [{ ...film(1, "Tin Compass", false), tmdbId: 5001 }] : []
+        for (const requested of ["/tv/5001", "/movie/5001"]) for (const code of [503, 500]) {
+          both("/tv/5001", code, requested)
+          // A refusal is what it gives for a film's number too, so with no show named there is nothing to tell it by.
+          // A film can have "latest episode" in its name, so for one that was answered for he only asks which they mean.
+          for (const title of ["Copper Lane S01E02", ...(code === 503 ? ["S01E02", ...(requested === "/tv/5001" ? ["latest episode"] : [])] : [])]) {
+            for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 5001, title }), await play({ tmdb_id: 5001, title })]) expect(JSON.stringify(answer), `${requested} ${code} ${title}`).toMatch(silence)
+          }
+          for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 5001, title: "Tin Compass S01E02" }), await play({ tmdb_id: 5001, title: "Tin Compass S01E02" })]) expect(JSON.stringify(answer), `${requested} ${code}`).not.toMatch(silence)
+        }
       })
 
       it("a film on the shelf doesn't hide that the show with its number wasn't answered for", async () => {
@@ -4618,7 +5523,7 @@ describe("media MCP: playing what is on the shelf", () => {
         shelve("jellyfin")
         refuses = () => false
         const shelved = await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "404" })
-        expect(shelved).toMatchObject({ found: false, searched: { request_id: "404", tmdb_id: 1001 } })
+        expect(shelved).toMatchObject({ found: false, reason: "only_in_jellyfin" })
         expect(JSON.stringify(shelved)).not.toContain("Submit it with")
       })
 
@@ -4627,7 +5532,7 @@ describe("media MCP: playing what is on the shelf", () => {
           refuses = (path) => path.startsWith("/request/")
           for (const answer of [await mod.mediaRequestStatus({ tmdb_id: 1001, request_id: "9", ...by }), await play({ tmdb_id: 1001, request_id: "9", ...by })]) {
             expect(JSON.stringify(answer), JSON.stringify(by)).toMatch(silence)
-            expect(JSON.stringify(answer), JSON.stringify(by)).not.toMatch(/never_requested|Submit it with/u)
+            expect(JSON.stringify(answer), JSON.stringify(by)).not.toMatch(/never_requested|Submit it with|nobody has requested/u)
           }
           expect((await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, request_id: "9", ...by })).result).toBe("requests_unavailable")
           refuses = () => false
