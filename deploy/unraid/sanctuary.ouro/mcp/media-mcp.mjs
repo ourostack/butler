@@ -1932,7 +1932,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
       if (server?.preventSearch && show) return hunt(await turnOn(show.id, season, now.elsewhere).then(search).then(() => null, (e) => e.message))
       if (server?.preventSearch) return NO_SEARCH
       const runs = `runs next${thenGrabs(server)}`
-      return show ? `${counts}, and the indexer hunt for the other ${wanted} ${runs}` : `The indexer hunt ${runs}`
+      return show ? `${counts}, and the indexer hunt for the other ${wanted} ${runs}` : `The indexer hunt${lacking ? ` for the other ${lacking}` : ""} ${runs}`
     })()
   return { ...answer(REQUEST_STATUS[created.status] ?? "submitted", `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
 }

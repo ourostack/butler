@@ -2375,7 +2375,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         series.pop()
         onlyJellyfin([1], ["2024-01-01", "2024-01-01"])
         Object.assign(info, { seasons: states(), requests: [] })
-        expect(await season(2)).toMatchObject({ approval_state: "approved", shelf_state: "partly_available", seasons_requested: [2], season_asked: "Season 2 of Tin Compass: 1 of 2 aired episodes are on the shelf, by Jellyseerr's list.", note: expect.stringContaining("The indexer hunt runs next") })
+        expect(await season(2)).toMatchObject({ approval_state: "approved", shelf_state: "partly_available", seasons_requested: [2], season_asked: "Season 2 of Tin Compass: 1 of 2 aired episodes are on the shelf, by Jellyseerr's list.", note: expect.stringContaining("The indexer hunt for the other 1 runs next") })
         expect(sent.map((c) => c.body)).toEqual([{ mediaType: "tv", mediaId: 700, seasons: [2], is4k: false }])
       })
 
