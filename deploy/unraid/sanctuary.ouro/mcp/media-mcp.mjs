@@ -4060,6 +4060,10 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
     const thenUse = `call again with its service_id and no ${titleArg}`
     if (listed.length) {
       let pick = listed.length === 1 ? listed[0] : null, otherName = false
+      const spelling = (title) => title.replace(APOSTROPHES, "'").toLowerCase()
+      const spelled = spelling(a.title).includes("'") && listed.every((c) => normalizeTitle(c.title) === normalizeTitle(a.title))
+        ? listed.filter((c) => spelling(c.title) === spelling(a.title)) : []
+      if (!pick && spelled.length === 1) pick = spelled[0]
       // "Doctor Who" is what "Doctor Who (2005)" is called, whatever else has that name.
       const itsName = pick && (pick.match === "exact" || bareTitle(pick.title) === normalizeTitle(a.title))
       // Which of several here has the words for its other name is Jellyseerr's to say, for a queue too.

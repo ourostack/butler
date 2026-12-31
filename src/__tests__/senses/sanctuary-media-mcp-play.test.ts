@@ -1575,6 +1575,31 @@ describe("media MCP: playing what is on the shelf", () => {
         changed.length = 0
       })
 
+      it.each(["'", "\u2019", "\u2018", "\u02bc", "\u2032", "`", "\u00b4"])("prefers Denny%ss when both apostrophe spellings are here", async (mark) => {
+        shelve("series", [["Dennys", 2010], ["Denny's", 2011]])
+        expect(await mod.mediaFillMissing({ series: `Denny${mark}s season 1`, season_number: 1 })).toMatchObject({ series: "Denny's" })
+      })
+
+      it("matches apostrophe variants without merging different names", () => {
+        for (const mark of ["'", "\u2019", "\u2018", "\u02bc", "\u2032", "`", "\u00b4"]) {
+          expect(mod.normalizeTitle(`Denny${mark}s`)).toBe(mod.normalizeTitle("Dennys"))
+        }
+        expect(mod.normalizeTitle("Denny")).not.toBe(mod.normalizeTitle("Dennys"))
+        expect(mod.normalizeTitle("Dennis")).not.toBe(mod.normalizeTitle("Dennys"))
+      })
+
+      it("asks between Dennys and Denny's when no apostrophe is given", async () => {
+        shelve("series", [["Dennys", 2010], ["Denny's", 2011]])
+        expect(await mod.mediaFillMissing({ series: "Dennys season 1", season_number: 1 })).toMatchObject({ result: "ambiguous" })
+        expect(changed).toEqual([])
+      })
+
+      it("asks when more than one show has the apostrophe spelling", async () => {
+        shelve("series", [["Dennys", 2010], ["Denny's", 2011], ["Denny\u2019s", 2012]])
+        expect(await mod.mediaFillMissing({ series: "Denny's season 1", season_number: 1 })).toMatchObject({ result: "ambiguous" })
+        expect(changed).toEqual([])
+      })
+
       it("starts nothing for Copper Vale's first season finale", async () => {
         shelve("series", [["Copper Vale", 2019]])
         expect(await mod.mediaFillMissing({ series: "Copper Vale's first season finale", season_number: 1 })).toMatchObject({ result: expect.stringMatching(/^(?:ambiguous|not_found)$/u) })
