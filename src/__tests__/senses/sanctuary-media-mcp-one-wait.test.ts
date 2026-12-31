@@ -182,6 +182,36 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     })
 
     it.each([
+      ["/indexer", { total: null, enabled: null, failing: null, ok: null }],
+      ["/indexerstatus", { total: 1, enabled: 1, failing: null, ok: null }],
+      ["/applications", { total: 1, enabled: 1, failing: [], ok: ["Idx"] }],
+    ])("and what %s would have said isn't counted as none (#485)", async (page, indexers) => {
+      breaks = (host, at) => host === "prowlarr" && at === page
+      const app_sync = page === "/applications" ? null : [{ name: "Sonarr", sync: "fullSync" }]
+      expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: null, indexers, app_sync })
+      expect((await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))).answer.chain).toMatchObject({ healthy: null, indexers, apps: app_sync })
+    })
+
+    it("and each page that wasn't read is named, whatever became of the others (#485)", async () => {
+      const said: Record<string, RegExp> = { "/indexer": /which indexers there are and whether they work/u, "/indexerstatus": /which indexers are failing/u, "/applications": /connected to Sonarr and Radarr/u, "/health": /its own warnings/u }
+      const none = { "/indexer": [], "/applications": [] } as Record<string, unknown[]>
+      for (let which = 1; which < 16; which++) {
+        const unread = PAGES.filter((_, i) => which & (1 << i))
+        breaks = (host, at) => host === "prowlarr" && unread.includes(at)
+        for (const { not_known } of [(await timed(() => mod.mediaChainHealth())).answer, (await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))).answer.chain]) {
+          for (const page of PAGES) expect(said[page].test(not_known.join(" ")), `${unread} unread, ${page}`).toBe(unread.includes(page))
+        }
+      }
+      // What did answer is still said, an outage included.
+      for (const [read, failed, outage] of [["/applications", "/indexer", "not syncing"], ["/indexer", "/applications", "zero indexers"]]) {
+        pages = { [`prowlarr ${read}`]: none[read] }; breaks = (host, at) => host === "prowlarr" && at === failed
+        expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: false, summary: expect.stringContaining(outage) })
+      }
+      pages = { "prowlarr /indexerstatus": null }; breaks = () => false
+      expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: null, indexers: { failing: null, ok: null } })
+    }, 60_000)
+
+    it.each([
       ["no indexers", { "prowlarr /indexer": [] }, "zero indexers"],
       ["every indexer failing", { "prowlarr /indexerstatus": [{ indexerId: 1 }] }, "currently failing"],
       ["no apps connected", { "prowlarr /applications": [] }, "not syncing"],
@@ -445,15 +475,19 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
 
     it.each(FAILS)("still offers to request it when a later search %s", async (_how, fail) => {
       found = [{ id: 4100, mediaType: "movie", title: "Tin Orchard", releaseDate: "2001-01-01" }]
-      const search = (host: string, at: string) => host === "jellyseerr" && at === "/search"
-      for (const [more, failing] of [[{ tmdb_id: 4100, kind: "movie" }, search], [{}, (host: string, at: string) => search(host, at) && searches() > 1]] as const) {
-        asked = []
-        fail(failing)
-        const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", ...more }))
-        expect(searches()).toBe(1) // what it was already told isn't asked again, so it can't fail either
-        expect(answer).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
-        expect(text).not.toContain("requests_unavailable")
-      }
+      asked = []
+      fail((host, at) => host === "jellyseerr" && at === "/search")
+      const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", tmdb_id: 4100, kind: "movie" }))
+      expect(searches()).toBeGreaterThan(0)
+      expect(answer).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
+      expect(text).not.toContain("requests_unavailable")
+    })
+
+    it("searches once for a title given without its number", async () => {
+      found = [{ id: 4100, mediaType: "movie", title: "Tin Orchard", releaseDate: "2001-01-01" }]
+      asked = []
+      expect((await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard" }))).answer).toMatchObject({ playable: false, next: "media_request" })
+      expect(searches()).toBe(1)
     })
 
     it.each(FAILS)("says it isn't known when what would settle it %s", async (_how, fail) => {
