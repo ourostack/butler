@@ -11,27 +11,15 @@ jobs:
       max-parallel: 10
       matrix:
         include:
-          - { q: FO, v: "fix", take: 1 }
-          - { q: FO, v: "fix", take: 2 }
-          - { q: FO, v: "fix", take: 3 }
-          - { q: FB, v: "fix", take: 1 }
-          - { q: FB, v: "fix", take: 2 }
-          - { q: FB, v: "fix", take: 3 }
-          - { q: WO, v: "fix", take: 1 }
-          - { q: WO, v: "fix", take: 2 }
-          - { q: WO, v: "fix", take: 3 }
-          - { q: NF, v: "fix", take: 1 }
-          - { q: NF, v: "fix", take: 2 }
-          - { q: NF, v: "fix", take: 3 }
-          - { q: NW, v: "fix", take: 1 }
-          - { q: NW, v: "fix", take: 2 }
-          - { q: NW, v: "fix", take: 3 }
-          - { q: NU, v: "fix", take: 1 }
-          - { q: NU, v: "fix", take: 2 }
-          - { q: NU, v: "fix", take: 3 }
-          - { q: NB, v: "fix", take: 1 }
-          - { q: NB, v: "fix", take: 2 }
-          - { q: NB, v: "fix", take: 3 }
+          - { q: FB, v: "fix", take: 4 }
+          - { q: FB, v: "fix", take: 5 }
+          - { q: FB, v: "fix", take: 6 }
+          - { q: NF, v: "fix", take: 4 }
+          - { q: NF, v: "fix", take: 5 }
+          - { q: NF, v: "fix", take: 6 }
+          - { q: NU, v: "fix", take: 4 }
+          - { q: NU, v: "fix", take: 5 }
+          - { q: NU, v: "fix", take: 6 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:

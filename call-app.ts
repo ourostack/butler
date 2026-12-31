@@ -82,8 +82,8 @@ function effect(feed: Entry, asked: URLSearchParams): string {
   const at = Number(asked.get("new_index") ?? asked.get("index"))
   const all = filters.findIndex((filter) => filter[3] === "A" && on(filter) && /^(?:\*+|re:\.\*)$/u.test(String(filter[4]).trim()))
   if (asked.get("filter_action") === "delete" || !on(filters[at]) || all < 0 || all >= at) return ""
-  const move = `move it before that one with filter_action=update&index=${at}&new_index=${all}`
-  const how = /^[AS]$/u.test(String(filters[at][3])) ? `If only what filter ${at} accepts should download, switch ${all} off with filter_action=update&index=${all}&enabled=0. If everything else should too, ${move}.` : `To let it keep things out, ${move}, and leave ${all} on.`
+  const move = (to: number) => `filter_action=update&index=${at}&new_index=${to}`
+  const how = /^[AS]$/u.test(String(filters[at][3])) ? `If only what filter ${at} accepts should download, switch ${all} off with filter_action=update&index=${all}&enabled=0. If everything else should too, move it before that one with ${move(all)}.` : `To let it keep things out, move it before every other with ${move(0)}, and leave ${all} on.`
   return `Filter ${at} has no effect: filter ${all} comes before it and accepts everything, so the feed still downloads everything. Tell them. ${how}`
 }
 
@@ -202,7 +202,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
   if (mode === "get_config") return shows(found)
   if (found && create && section === "rss") return refuse(`There is a feed "${wanted}" already. Give the new one another name, or leave out create to change that one.`)
-  const name = String(found?.name ?? wanted)
+  const name = String(found?.name ?? wanted), other = asked.get("name")
+  // SABnzbd would make a feed called "add" of keyword=add&name=Docs, and say nothing of the name.
+  if (mode === "set_config" && other && ![name, wanted, keyword].some((one) => one.toLowerCase() === other.toLowerCase())) return refuse(`keyword is the entry's name, so send keyword=${other} for "${other}". The name of one that is there can't be changed.`)
   asked.delete("name")
   asked.set("keyword", name)
   if (mode === "del_config") {
@@ -211,7 +213,7 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   }
 
   const fields = [...asked.keys()].filter((field) => !["mode", "section", "keyword", "output", "apikey"].includes(field))
-  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Change one with filter_action=update&index=<its number> and the fields to change, such as filter_text, and remove one with filter_action=delete&index=<its number>.")
+  if (fields.some((field) => /^filter\d+$/u.test(field))) return refuse("Sent like that, a filter replaces all the feed's others. Switch one off or on with filter_action=update&index=<its number>&enabled=0 or 1, and change it with the fields to change in place of enabled. Only if they asked to remove it, use filter_action=delete&index=<its number>.")
   // Of most words SABnzbd makes off for an entry, "true" too, and on for a filter, "false" too.
   for (const field of ["enable", ...(section === "rss" ? ["enabled", "fetch_duplicates"] : [])]) {
     const word = asked.get(field)
@@ -222,8 +224,10 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   const ofFilter = section === "rss" && asked.has("filter_action")
   const meant = section === "rss" && fields.length ? asMeant(asked, fields, found) : undefined
   if (meant) return refuse(meant)
-  const strange = found && section !== "rss" ? fields.filter((field) => !(field in found)) : []
-  if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${found ? ` It has ${Object.keys(found).join(", ")}.` : ""}`)
+  // A new entry has the fields the others have. SABnzbd makes one without those it doesn't know, so a feed's address would make a server with none.
+  const known = [...new Set((found ? [found] : entries).flatMap((entry) => Object.keys(entry)))]
+  const strange = known.length && section !== "rss" ? fields.filter((field) => !known.includes(field)) : []
+  if (strange.length || !fields.length) return refuse(`${strange.length ? `"${name}" has no field ${strange.join(", ")}` : "No field was given"}. Change one with &<field>=<new>.${known.length ? ` It has ${known.join(", ")}.` : ""}${strange.length && section === "servers" ? " These are news servers. RSS feeds are in section=rss." : ""}`)
   // A filter may have no priority of its own.
   const priority = asked.get("priority") ?? "0"
   if (["categories", "rss"].includes(section) && !PRIORITIES.includes(priority) && !(ofFilter && ["", "None"].includes(priority))) return refuse(PRIORITY)
