@@ -470,15 +470,18 @@ describe("calling a connected app", () => {
       expect(config.rss).toEqual(before)
     })
 
-    it("says when the whole feed has what was just given to one filter", async () => {
+    it("says when a feed that was just made has what was then given to its filter", async () => {
       const made = async (question: string) => (await sab(`mode=set_config&section=rss&keyword=New&${question}`)).answer.note
       await made("create=1&uri=https://a.example/r&enable=1&cat=films&priority=1")
-      expect(await made("filter_action=update&index=0&filter_text=c&cat=films&priority=1")).toMatch(/^The whole feed has cat=films&priority=1 too\. .*without filter_action: cat=&priority=-100\.$/u)
-      expect(await made("filter_action=update&index=0&enabled=0")).not.toContain("whole feed")
-      await made("filter_action=update&index=0&enabled=1")
-      expect(await made("filter_action=update&index=0&cat=tv&priority=-100")).toBeUndefined()
-      await made("cat=&priority=-100")
-      expect(await made("filter_action=update&index=0&cat=films")).toBeUndefined()
+      expect(await made("filter_action=update&index=0&filter_text=c&cat=films&priority=1")).toMatch(/^The whole feed has cat=films&priority=1 too\. .*take just that off the feed again, without filter_action: cat= or priority=-100\. Leave what the feed had before/u)
+      // By now the feed can have had it for years.
+      expect(await made("filter_action=add&filter_text=d&cat=films")).toBeUndefined()
+    })
+
+    it("doesn't say so of what the filter wasn't given", async () => {
+      const made = async (question: string) => (await sab(`mode=set_config&section=rss&keyword=New&${question}`)).answer.note
+      await made("create=1&uri=https://a.example/r&enable=1&cat=films")
+      expect(await made("filter_action=update&index=0&filter_text=c&cat=tv&priority=-100")).toBeUndefined()
     })
 
     it("says when a filter that keeps things out comes after all that accept", async () => {
