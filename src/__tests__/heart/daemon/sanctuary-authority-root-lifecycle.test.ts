@@ -1818,17 +1818,13 @@ describe("in-place authority upgrade", () => {
 
     it("puts his files back with the v2 image before the release he came from starts, once he is stopped", async () => {
       const f = await watched([digest("next-image")])
-      butlerImages.add(digest("next-image"))
-      f.renameReady()
-      try {
-        await f.lifecycle.upgrade({ ...next, holdCommit: true })
-        f.isOnV2()
-        await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
-        expect(f.runs).toHaveLength(1)
-        expect(f.runs[0]).toMatchObject({ image: digest("next-image"), what: "back-to-v1", running: false, bundleOps: ["migrate"] })
-        expect(f.runs[0]!.args).toEqual(expect.arrayContaining(["10001:10001", "--network=none", `${runtimePath}:/home/ouro/.ouro-cli:rw`, `type=bind,src=${bundle},dst=/home/ouro/AgentBundles/butler.ouro`]))
-        expect(f.resident).toMatchObject({ image: digest("new-image"), running: true })
-      } finally { butlerImages.clear() }
+      await f.lifecycle.upgrade({ ...next, holdCommit: true })
+      f.isOnV2()
+      await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
+      expect(f.runs).toHaveLength(1)
+      expect(f.runs[0]).toMatchObject({ image: digest("next-image"), what: "back-to-v1", running: false, bundleOps: ["migrate"] })
+      expect(f.runs[0]!.args).toEqual(expect.arrayContaining(["10001:10001", "--network=none", `${runtimePath}:/home/ouro/.ouro-cli:rw`, `type=bind,src=${bundle},dst=/home/ouro/AgentBundles/sanctuary.ouro`]))
+      expect(f.resident).toMatchObject({ image: digest("new-image"), running: true })
     })
 
     it("keeps the rollback for another try when they can't be put back, and never starts the earlier release on them", async () => {

@@ -305,6 +305,7 @@ describe("the way back to v1", () => {
     put(bundle, "arc/episodes/ep-v2.json", { id: "ep-v2" })
     put(bundle, "state/daemon.json", { pid: process.pid })
     put(bundle, "bundle-meta.json", { ...json("bundle-meta.json"), runtimeVersion: "2.0.329" })
+    fs.chmodSync(path.join(bundle, "bundle-meta.json"), 0o644)
     const settings = json("agent.json")
     put(bundle, "agent.json", { ...settings, outward: { provider: "minimax", model: "MiniMax-M3" }, inner: { provider: "minimax", model: "MiniMax-M3" } })
     put(bundle, "habits/address-watch-watch.md", read("habits/address-watch-watch.md").replace("status: active", "status: cancelled"))
@@ -442,9 +443,10 @@ describe("run twice, or cut off anywhere", () => {
       expect(v1Accepts()).toBe(true)
       expect(json("arc/obligations/ob-old.json").status).toBe("pending")
     }
-    expect((await toV2(where, depsFor(bundle))).state).toBe("v2")
+    const later = depsFor(bundle, { now: () => new Date("2027-01-03T10:00:00.000Z") })
+    expect((await toV2(where, later)).state).toBe("v2")
     expect(json(OWNER_CHAT)).toHaveLength(3)
-    await backToV1(where, depsFor(bundle))
+    await backToV1(where, later)
     expect(v1Accepts()).toBe(true)
   })
 

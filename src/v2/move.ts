@@ -277,13 +277,16 @@ function restoreArc(places: MovePlaces, now: string): void {
   fs.renameSync(partial, arc)
 }
 
-/** The marks v1 takes for v2's. The version in the file is v2's own by now, and v1 checks it, so the whole file goes back. */
+/** The marks v1 takes for v2's. The version in the file is v2's own by now, and v1 checks it and that nobody else can read the file, which v2 doesn't keep. */
 function restoreMeta(places: MovePlaces): void {
   const file = path.join(places.bundle, "bundle-meta.json")
   const saved = path.join(places.before, "bundle-meta.json")
-  if (fs.existsSync(saved)) return writeText(file, fs.readFileSync(saved, "utf8"))
-  const { engine, previousEngine: _previous, migrations: _migrations, ...rest } = readJson(file)
-  if (engine) writeJson(file, rest)
+  if (fs.existsSync(saved)) writeText(file, fs.readFileSync(saved, "utf8"))
+  else {
+    const { engine: _engine, previousEngine: _previous, migrations: _migrations, ...rest } = readJson(file)
+    writeJson(file, rest)
+  }
+  fs.chmodSync(file, 0o600)
 }
 
 /** Moves v2's store and chats out of the bundle, where v1 would refuse to start beside the store. They are copied, because the two folders are separate mounts. */
