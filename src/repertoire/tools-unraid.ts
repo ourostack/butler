@@ -190,7 +190,11 @@ export function createUnraidReadTools(client: ReadClient) {
         const originalBytes = utf8Bytes(text)
         const suffix = Buffer.from(text, "utf8").subarray(Math.max(0, originalBytes - 65_536)).toString("utf8").replace(/^\uFFFD/u, "")
         const returnedBytes = utf8Bytes(suffix)
-        return { ok: true, data: { container: { id: target.id, name: target.name }, text: suffix, originalBytes, returnedBytes, truncated: returnedBytes < originalBytes } }
+        return { ok: true, data: {
+          container: { id: target.id, name: target.name }, text: suffix, originalBytes, returnedBytes, truncated: returnedBytes < originalBytes,
+          degraded: true,
+          warning: "Unraid's API may omit stderr lines, so these logs may be incomplete; empty text does not mean the container logged nothing. Ask the owner to run docker logs --tail 200 <container> 2>&1 on the host, replacing <container> with the exact container name, to capture both stdout and stderr. Unraid's Docker log viewer may use the same incomplete API. For the Butler's own container, his daemon log files are also under state/daemon/logs in his agent bundle.",
+        } }
       } catch (error) {
         return fail(error)
       }
@@ -462,7 +466,7 @@ export const unraidToolDefinitions: ToolDefinition[] = [
       type: "function",
       function: {
         name: "unraid_get_container_logs",
-        description: "Read the recent bounded log suffix for one exact Sanctuary container name.",
+        description: "Read the recent bounded log suffix for one exact Sanctuary container name. Unraid's API may omit stderr; an empty or nonempty result may be incomplete.",
         parameters: {
           type: "object",
           properties: {
@@ -474,7 +478,7 @@ export const unraidToolDefinitions: ToolDefinition[] = [
         },
       },
     },
-    ax: card("unraid_get_container_logs", "Pick this after unraid_list_containers shows an app failing, to learn why from its last lines before any restart.", [
+    ax: card("unraid_get_container_logs", "Pick this after unraid_list_containers shows an app failing, to inspect its last lines before any restart. Unraid may omit stderr, so follow the result's warning even if lines are returned.", [
       { code: "not-found", means: "No container has exactly that name.", fix: "Call unraid_list_containers and pass a name exactly as it lists it." },
       { code: "ambiguous", means: "More than one container answers to that name.", fix: "Tell the owner two containers share the name; read neither until they say which." },
       ...unraidReadErrors("unraid_get_container_logs"),
