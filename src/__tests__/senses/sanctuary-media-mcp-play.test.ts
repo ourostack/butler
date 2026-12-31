@@ -5731,6 +5731,71 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(changed).toEqual([])
       })
 
+      // Each kind with its own request, in its own library, and the library the other one would be in.
+      const sides = [
+        { mine: glass, other: lantern, own: "radarr", theirs: "sonarr", shelve: () => { films = [orchard(false)] }, shelveOther: () => { shows = [show(1, "Paper Lantern", 0)] } },
+        { mine: lantern, other: glass, own: "sonarr", theirs: "radarr", shelve: () => { shows = [show(1, "Paper Lantern", 0)] }, shelveOther: () => { films = [orchard(false)] } },
+      ]
+      const requestOf = (x: typeof glass | typeof lantern, status: number, linked = false) => ({ ...wanted(x.type), ...x, status, media: { tmdbId: 1001, ...(linked ? { externalServiceId: 1 } : {}) } })
+
+      it.each(sides)("a declined request for what its own library has settles nothing while the other is unread ($own)", async ({ mine, other, theirs, shelve, shelveOther }) => {
+        shelve(); shelveOther()
+        for (requests of [[], [requestOf(mine, 3, true)], [requestOf(mine, 3)], [requestOf(mine, 3, true), requestOf(other, 3, true)]]) {
+          down = [theirs]
+          for (const tool of ["status", "fix"] as const) asksWith(await all[tool]({}), down, `${tool} ${JSON.stringify(requests)}`)
+          for (const by of [{ title: mine.title }, { kind: mine.type === "tv" ? "series" : "movie" }]) expect(nameIn(await about(by)), JSON.stringify(by)).toBe(mine.title)
+        }
+        expect(changed).toEqual([])
+        films = []; shows = []; requests = [requestOf(mine, 3)]
+        for (const tool of ["status", "fix"] as const) asksWith(await all[tool]({}), down, `${tool}, on no shelf`)
+        shelve(); down = []
+        expect(nameIn(await about({}))).toBe(mine.title)
+      })
+
+      it.each(sides)("a declined request hides no library that couldn't be read ($own)", async ({ mine, other, own, shelve, shelveOther }) => {
+        const unreadIn = (answer: any) => Object.entries({ sonarr: /Sonarr|sonarr/u, radarr: /Radarr|radarr/u, jellyfin: /jellyfin_unavailable/u }).filter(([, said]) => (answer.notes ?? answer.before?.notes ?? []).some((n: string) => said.test(n))).map(([app]) => app)
+        const inJelly = { [glass.title]: theFilm, [lantern.title]: theShow }
+        const worlds: [string, () => void, object[], string][] = [
+          ["approved beside declined", () => { shelve() }, [requestOf(other, 2)], own],
+          ["the declined one only in Jellyfin", () => { shelveOther(); onJellyfin = [inJelly[mine.title]] }, [], "jellyfin"],
+          ["both declined", () => { onJellyfin = [inJelly[other.title]] }, [requestOf(other, 3)], own],
+        ]
+        for (const [world, shelveIt, rest, app] of worlds) {
+          films = []; shows = []; onJellyfin = []; shelveIt(); down = [app]
+          for (const [tool, ask] of [["status", about], ["fix", fixing]] as const) {
+            requests = [...rest, requestOf(mine, 3)]
+            expect(unreadIn(await ask({})), `${tool}: ${world}`).toContain(app)
+          }
+        }
+      })
+
+      it.each([[glass, "movie", "2016", false], [glass, "movie", "2016", true], [lantern, "series", "2020", false], [lantern, "series", "2020", true]] as const)("the year the shelf gives it and the one Jellyseerr gives it both fit ($title, %#)", async (mine, kind, shelfs, linked) => {
+        films = kind === "movie" ? [{ ...orchard(false), year: Number(shelfs) }] : []; shows = kind === "series" ? [show(1, "Paper Lantern", 0, { year: Number(shelfs) })] : []
+        requests = [requestOf(mine, 2, linked)]
+        for (const [tool, ask] of Object.entries({ ...all, fix: fixing })) for (const by of [{}, { kind }]) {
+          for (const year of [shelfs, mine.releaseDate.slice(0, 4)]) {
+            const answer = await ask({ ...by, title: `${mine.title} ${year}` }), said = `${tool} ${year} ${JSON.stringify(by)}`
+            expect(JSON.stringify(answer), said).not.toMatch(/which the id is for|which_title/u)
+            expect(nameIn(answer), said).toBe(mine.title)
+          }
+          expect(JSON.stringify(await ask({ ...by, title: `${mine.title} 1950` })), `${tool} 1950`).toMatch(/which the id is for|which_title/u)
+        }
+        const repair = await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, title: `${mine.title} 1950`, action: "rescan" })
+        expect(repair).toMatchObject({ result: "which_title" })
+        expect(changed).toEqual([])
+      })
+
+      it.each([glass, lantern])("a title with its year fits a request that can't be opened ($title)", async (mine) => {
+        requests = [requestOf(mine, 2)]
+        const answers = globalThis.fetch, { id } = requests[0]
+        vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith(`/request/${id}`) ? Promise.resolve(json({}, 503)) : answers(url, init))
+        for (const [tool, ask] of Object.entries(all)) {
+          const by = { request_id: String(id), title: mine.title }, plain = await ask(by), dated = await ask({ ...by, title: `${mine.title} ${mine.releaseDate.slice(0, 4)}` })
+          expect(JSON.stringify(dated), tool).not.toMatch(/which the id is for|which_title/u)
+          expect([nameIn(dated), (dated as any).result, (dated as any).reason], tool).toEqual([nameIn(plain), (plain as any).result, (plain as any).reason])
+        }
+      })
+
       it("asks which when both were declined and nothing settles it", async () => {
         requests = [{ ...wanted("tv"), ...lantern, status: 3 }, { ...wanted("movie"), ...glass, status: 3 }]
         for (const [tool, ask] of Object.entries(all)) {

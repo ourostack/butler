@@ -1312,6 +1312,9 @@ function namesOther(asked, title, kind, year, media = null) {
   const names = [String(title), actual, ...(original ? [original, `${actual} ${original}`, `${original} ${actual}`] : [])]
   return ![...whole, ...whole.map((t) => withoutItsCountry(t, countries))].some((t) => names.some((name) => sameName(t, name, Boolean(media))))
 }
+// The library and Jellyseerr can date one title differently, and either year is its own.
+const fitsNoYear = (asked, title, kind, years, media) => years.every((year, n) => (n > 0 && !year) || namesOther(asked, title, kind, year, media))
+const yearsOf = (c) => [c.year, c.other_year, releasedIn(heardAbout(c) ?? {})]
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
 // What people say around a name to pick an episode, so "first episode of Copper Lane" and "Copper Lane episode 3" leave only the name.
@@ -3007,11 +3010,16 @@ async function whichOfNumber(a, request, { library, titled, language, readOnce }
   const theirs = a.title && !(live.length && fitting.length) ? turnedDown.filter((c) => fitsNumber(a.title, c, about(c.kind).detail)) : []
   if (theirs.length === 1) return { answer: await mediaRequestStatus({ ...a, kind: theirs[0].kind }, { language, readOnce }) }
   const [one] = both, other = one?.kind === "series" ? "movie" : "series"
-  const isTurnedDown = Boolean(request && live.length) && request.media?.tmdbId === a.tmdb_id && turnedDown.some((c) => c.kind === (request.type === "tv" ? "series" : "movie"))
+  // A declined request makes nobody surer than having none.
+  const isDeclined = Boolean(request) && request.media?.tmdbId === a.tmdb_id && Boolean(about(request.type === "tv" ? "series" : "movie")?.declined)
+  const isAnothers = isDeclined && live.length > 0 && turnedDown.some((c) => c.kind === (request.type === "tv" ? "series" : "movie"))
   // The library that couldn't be read may have the other kind under this number.
   const misnamed = Boolean(a.title) && !fitting.length
-  const alone = !two && Boolean(one) && !theirs.length && (shelf.unread.includes(other) || (misnamed && silentJellyfin(notes))) && (misnamed || (!a.title && (!request || isTurnedDown) && tracked.length > 0))
-  if (!two && one && !alone && !theirs.length && (request ? isTurnedDown : one.match === "request")) return { answer: await mediaRequestStatus({ ...a, kind: one.kind }, { language, readOnce }) }
+  const alone = !two && Boolean(one) && !theirs.length && (shelf.unread.includes(other) || (misnamed && silentJellyfin(notes))) && (misnamed || (!a.title && (!request || isDeclined) && (tracked.length > 0 || one.request_state === "declined")))
+  if (!two && one && !alone && !theirs.length && (request ? isAnothers : one.match === "request")) {
+    const answer = await mediaRequestStatus({ ...a, kind: one.kind }, { language, readOnce }), unread = [...new Set([...(answer.notes ?? []), ...notes, ...shelf.notes])]
+    return { answer: unread.length ? { ...answer, notes: unread } : answer }
+  }
   notes.push(...shelf.notes)
   const { first, failed, listed } = outages.getStore()
   // It refuses a number it has no title of that kind for, which isn't silence unless its search has one.
@@ -3031,7 +3039,7 @@ async function whichOfNumber(a, request, { library, titled, language, readOnce }
 }
 const nameOfKind = (c) => `the ${c.kind === "series" ? "show" : "film"}${c.title ? ` ${c.title}` : ""}`
 const numberIsBoth = (a, both) => `This number is both ${both.map(nameOfKind).join(" and ")}. Ask which they mean, then call again with the tmdb_id and ${a.title || a.names_episode ? 'kind "movie" and no title for the film, or kind "series" and the same title for the show' : 'kind "movie" for the film, or kind "series" for the show'}.`
-const fitsNumber = (asked, c, detail) => [c.title, detail?.originalTitle ?? detail?.originalName].some((n, i) => (n || !i) && !namesOther(asked, n, c.kind, c.year))
+const fitsNumber = (asked, c, detail) => [c.title, detail?.originalTitle ?? detail?.originalName].some((n, i) => (n || !i) && !fitsNoYear(asked, n, c.kind, [c.year, releasedIn(detail ?? {})]))
 // What Jellyseerr says of the show and of the film with this number: the title, null when it has none, or undefined with the
 // error when it didn't answer. Asked on its own, so a refusal for the kind nobody means doesn't make it silent about the other.
 const saidOfNumber = (tmdb_id, kinds = ["series", "movie"]) => Promise.all(kinds.map((kind) => outages.run(noOutages(), async () => {
@@ -3055,7 +3063,7 @@ async function whatRequestIs(a) {
     if (!isRequest(request_id, found?.id)) continue
     return { request: { id: Number(found.id.replace(/^jellyseerr:/, "")), type: found.kind === "series" ? "tv" : "movie", createdAt: found.submitted_at,
       status: Number(Object.keys(REQUEST_STATUS).find((n) => REQUEST_STATUS[n] === found.jellyseerr_status)),
-      media: { tmdbId: found.tmdb_id, tvdbId: found.tvdb_id, externalServiceId: found.sonarr_id ?? found.radarr_id, title: found.title } } }
+      media: { tmdbId: found.tmdb_id, tvdbId: found.tvdb_id, externalServiceId: found.sonarr_id ?? found.radarr_id, title: found.title, year: found.year } } }
   }
   return said
 }
@@ -3092,7 +3100,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   const notes = []
   // Another question may have failed, but what Jellyseerr said about the very titles this answer is about settles them.
   let heard = false
-  const misfit = (c) => Boolean(a.title && c.title) && [c.title, c.original].every((n) => !n || namesOther(a.title, n, c.kind, c.year))
+  const misfit = (c) => Boolean(a.title && c.title) && [c.title, c.original].every((n) => !n || fitsNoYear(a.title, n, c.kind, yearsOf(c)))
   const unasked = (c) => Boolean(heardAbout(c)) && !heardAbout(c).mediaInfo?.requests?.length
   const neverAsked = (c) => { const { listed } = outages.getStore(); return Boolean(c.tmdb_id) && (unasked(c) || (!heardAbout(c) && listed.has(numberPath(c)) && !listed.get(numberPath(c)).mediaInfo)) }
   const answeredAbout = async (titles) => {
@@ -3172,7 +3180,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     if (!request) await answeredAbout(tracked)
     if (tracked.length) unread = false // the library has a title of exactly that name
     // With one of the two libraries silent, there may be a second title of this name. A number with a kind or its own title settles it.
-    const settles = a.tmdb_id && (a.kind || (a.title && !namesOther(a.title, tracked[0]?.title, tracked[0]?.kind, tracked[0]?.year)))
+    const settles = a.tmdb_id && (a.kind || (a.title && tracked.length && !fitsNoYear(a.title, tracked[0].title, tracked[0].kind, yearsOf(tracked[0]))))
     if (!request && tracked.length === 1 && (settles || !notes.some((n) => !n.startsWith("requests_unavailable")))) request = { ...asRequest(tracked[0]), unknown: Boolean(silent) }
   }
   let near = null, nearEpisode = null, onlyInJellyfin = null
@@ -3302,7 +3310,11 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   }
   // For playing, which may set this one aside for the show they named: another of that name couldn't be looked up.
   if (requestedOnly && outages.getStore().first && !a.tmdb_id && !onlyOthersFailed()) status.unread = `requests_unavailable: Jellyseerr couldn't be asked (${outages.getStore().first.message}); request status is unknown.`
-  if (requestedOnly || !foundById(a, status.request) || !namesOther(a.title, status.request.title, status.request.kind, status.request.year)) return status
+  if (a.title && status.request.tmdb_id && foundById(a, status.request)) {
+    const itsYear = (await library()).find((c) => c.year && sameTmdb(c, status.request))?.year
+    if (itsYear && itsYear !== status.request.year) status.request.other_year ??= itsYear
+  }
+  if (requestedOnly || !foundById(a, status.request) || !fitsNoYear(a.title, status.request.title, status.request.kind, yearsOf(status.request))) return status
   return { ...status, notes: [...(status.notes ?? []), idIsFor(a.title, status.request.title)] }
 }
 
@@ -3374,7 +3386,10 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
     }
     if (entity) {
       result.request.shelf_state = shelfStateOf(libraryCandidate(kind, entity, queueRecs.length > 0))
-      if (entity.year) result.request.year = entity.year
+      if (entity.year) {
+        if (media.year && media.year !== entity.year) result.request.other_year = media.year
+        result.request.year = entity.year
+      }
     }
   } catch (e) {
     result.chain_error = e.message
@@ -3699,7 +3714,7 @@ export async function mediaDiagnoseAndFix(a) {
     return { result: "requests_unavailable", title, kind: k, before, after: null, message: `Nothing was changed. Jellyseerr couldn't be asked about the request id given, so it may be for another title than "${title ?? a.title}". Ask whether that is the one they mean, and if so call again with only its kind and tmdb_id.`,
              candidates: [{ title, kind: k, tmdb_id: before.request.tmdb_id }], human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
   }
-  const other = byId && ((k === "movie" && title && namesEpisode(a.title, title)) || (namesOther(a.title, title, k, before.request.year) ? !(changes && await patiently(() => sameByAnotherName(a.title, before.request, readBoth)))
+  const other = byId && ((k === "movie" && title && namesEpisode(a.title, title)) || (fitsNoYear(a.title, title, k, [before.request.year, before.request.other_year]) ? !(changes && await patiently(() => sameByAnotherName(a.title, before.request, readBoth)))
     : changes && k === "series" && await patiently(() => anotherShowFits(a.title, before.request, a.kind === "series" ? readOnce : undefined))))
   const sure = !other && (!a.title || (byId && (title || onlyEpisode(a.title))) || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => [m.title, m.also_called].some((n) => n && bareTitle(n) === bareTitle(a.title)))))
   if (!sure && changes) {
@@ -4081,7 +4096,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
     const others = found.other_library_matches ?? matches.filter((m) => m !== chosen).slice(0, 5)
     const { file } = found
     const byId = (a.jellyfin_id && exact.length) || foundById(a, { id: asked.request?.id, tmdb_id })
-    if (byId && namesOther(a.title, title, kind, found.request?.year ?? chosen?.year)) notes.push(idIsFor(a.title, title))
+    if (byId && fitsNoYear(a.title, title, kind, [found.request?.year ?? chosen?.year, found.request?.other_year, chosen?.year])) notes.push(idIsFor(a.title, title))
     return { playable: Boolean(file?.on_shelf), title: title ?? null, kind, tmdb_id: tmdb_id ?? null,
              ...(file ? { episodes_on_disk: file.episodes_on_disk ?? null, episodes_total: file.episodes_total ?? null, path: file.path, size_bytes: file.size_bytes } : {}),
              ...(file?.starts_in ? { starts_in: file.starts_in } : {}),
