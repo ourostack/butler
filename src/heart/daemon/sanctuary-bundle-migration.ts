@@ -59,6 +59,8 @@ export const SANCTUARY_GIT_EXCLUDES: readonly string[] = [
   "books/fonts/",
   "mcp/*.pre-*",
   "books/hey/",
+  // His Telegram chats as notes, which the move to the v2 engine writes for his search. Chats stay on the server, as in state/.
+  "desk/_record/notes/telegram-history/",
   "**/__pycache__/",
   "mcp/*credentials*",
   ...SANCTUARY_PACKAGE_MANAGED_FILES,
