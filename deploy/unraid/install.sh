@@ -487,7 +487,9 @@ if test -n "$UPDATE"; then
   install -d -m 0700 -o 0 -g 0 "$STAGE"
   stage_from_image "${UPGRADE_FILES[@]}"
   # A release made before #165 was fixed can't take him back to itself with its own tool. The running release's can, if it was made since.
-  can_go_back() { grep -q beginningLifecycle "$STAGE/sanctuary-butler-upgrade.mjs"; }
+  # Nor can one from before the v2 engine put his files back when he runs on that engine now.
+  on_v2() { docker inspect --format '{{json .Config.Entrypoint}}' "$CONTAINER" | grep -q '/dist/v2/'; }
+  can_go_back() { grep -q beginningLifecycle "$STAGE/sanctuary-butler-upgrade.mjs" && { grep -q putBundleBackOnV1 "$STAGE/sanctuary-butler-upgrade.mjs" || ! on_v2; }; }
   if ! can_go_back; then
     # After an update that was cut off, his container may already name the release he was going to; the update's record names the one he left.
     LEFT=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).from.imageReference' "$AUTHORITY/upgrade.json" 2>/dev/null) \

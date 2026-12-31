@@ -55,6 +55,8 @@ const GATEWAY_READY_TIMEOUT_MS = 900_000
 const RESIDENT_READY_TIMEOUT_MS = 300_000
 // A rolled-back predecessor older than 0.1.0-alpha.947 starts its senses behind a startup external-event turn and took about 8 minutes to become ready on 2026-10-25.
 const PREDECESSOR_READY_TIMEOUT_MS = 900_000
+/** It copies his records back from the array, which is slow with a cold cache. The same time as the program gives each step inside it. */
+const BUNDLE_BACK_TIMEOUT_MS = 600_000
 const GATEWAY_START_BACKOFF_MS = [2_000, 10_000, 30_000]
 const GATEWAY_LOG_TAIL_CHARS = 2_000
 // Read more than is shown, so masking sees whole tokens before the tail is cut.
@@ -733,7 +735,10 @@ export class SanctuaryAuthorityRootLifecycle {
     this.#assertNoForeignPoller()
     if (!this.#restoredToken() || this.#pid() !== null) throw new Error("Sanctuary rollback token handoff is incomplete")
     const resident = this.#rollback()
-    if (!resident.State.Running) this.#docker(["start", "ouro-butler"])
+    if (!resident.State.Running) {
+      this.#putBundleBackOnV1(this.#transaction.targetImageId, this.#transaction.rollbackImageId!)
+      this.#docker(["start", "ouro-butler"])
+    }
     await this.#wait(() => this.#rollback().State.Health?.Status === "healthy" && this.#rollback().State.Running)
   }
   // A fresh install rolls back to nothing: its token stays in root custody for a retry,
@@ -789,7 +794,7 @@ export class SanctuaryAuthorityRootLifecycle {
     if (journal.to.imageId !== input.targetImageId || journal.to.imageReference !== input.imageReference) throw new Error("A different Sanctuary upgrade is pending; roll it back first")
     const target = () => new SanctuaryAuthorityRootLifecycle(sanctuaryUpgradeTransaction(journal.from.imageId, journal.to.imageId), this.#options)
     const steps: Record<(typeof SANCTUARY_UPGRADE_STEPS)[number], () => void | Promise<void>> = {
-      stop: () => this.#halt(),
+      stop: async () => { await this.#halt(); this.#putBundleBackOnV1(journal.from.imageId, journal.to.imageId) },
       switch: async () => { await this.#halt(); this.#switchPackage(journal) },
       resident: () => this.#recreateResident(journal.to.imageReference, journal.to.imageId, { psycheMount: false, syncMount: true }),
       // The host folder keeps its name, so the migrate is told the Butler the target image runs: the bundle's own files name its container path.
@@ -878,6 +883,8 @@ export class SanctuaryAuthorityRootLifecycle {
       this.#write(UPGRADE, JSON.stringify(journal))
     }
     await this.#halt()
+    // First, because the migrate's own record of agent.json is from before the new release changed it, so it has the last word.
+    this.#putBundleBackOnV1(journal.to.imageId, journal.from.imageId)
     if (journal.completed.includes("switch")) {
       // A migration interrupted before the journal recorded it may or may not be
       // pending; only a recorded migration must roll back. Once the bundle is back,
@@ -1040,6 +1047,29 @@ export class SanctuaryAuthorityRootLifecycle {
       ...(syncMount ? ["-v", `${SYNC}:/run/ouro-sync:ro`] : []), ...media, reference])
     const resident = this.#containers().find((container) => container.Name === "/ouro-butler")
     if (resident?.Image !== imageId || resident.State.Running) throw new Error("Sanctuary resident recreation readback failed")
+  }
+
+  /**
+   * A release on the v2 engine leaves the Butler's files in v2's form, and a release before it refuses to start on them. So before
+   * one that is on v1 starts, the v2 image puts them back, with the program that moved them. Both containers are stopped here. It
+   * does nothing, and asks Docker nothing, while the files are v1's. Finished or cut off, it can run again.
+   */
+  #putBundleBackOnV1(leaving: string, starting: string): void {
+    const bundle = this.#hostBundle()
+    const read = (file: string): Record<string, unknown> => { try { return Object(JSON.parse(fs.readFileSync(this.#p(file), "utf8"))) } catch { return {} } }
+    const moved = ![undefined, "v1"].includes(read(`${RUNTIME}/v2/move.json`).state as string | undefined)
+    if (!moved && read(`${bundle}/bundle-meta.json`).engine !== "rust-v2" && !fs.existsSync(this.#p(`${bundle}/state/ouro.db`))) return
+    if (this.#imageOnV2(starting) || !this.#imageOnV2(leaving)) return
+    const { agentRoot } = butlerContainerPaths(this.#imageButler(leaving))
+    this.#docker(["run", "--rm", "--pull=never", "--network=none", "--user", "10001:10001",
+      "-v", `${RUNTIME}:/home/ouro/.ouro-cli:rw`, "--mount", `type=bind,src=${bundle},dst=${agentRoot}`,
+      "--entrypoint", "/usr/local/bin/node", leaving, "/opt/ouro/dist/v2/move-main.js", "back-to-v1"], undefined, BUNDLE_BACK_TIMEOUT_MS)
+    emitNervesEvent({ level: "warn", component: "daemon", event: "daemon.sanctuary_bundle_back_on_v1", message: "the Butler's files were put back for a release on the earlier engine", meta: { leaving, starting } })
+  }
+
+  /** Whether an image starts him on the v2 engine: its entrypoint is a program of `dist/v2`. An image can carry that engine and not start it. */
+  #imageOnV2(imageId: string): boolean {
+    return this.#docker(["image", "inspect", "--format", "{{json .Config.Entrypoint}}", imageId]).includes("/dist/v2/")
   }
 
   /** Whether the bundle still holds the record a rollback needs. */

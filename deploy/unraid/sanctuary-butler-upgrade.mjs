@@ -89,10 +89,13 @@ const INSTALLED_LIFECYCLE = `${ROOT}/package/dist/heart/daemon/sanctuary-authori
  * The lifecycle that begins an upgrade. In a release made before #165 was fixed, it refuses to take him back to that
  * release from the one after it, so the running release's does it when it can. Read as files, so a release is judged by
  * what it can do. Finishing and undoing never had that fault, so the incoming one always does those.
+ *
+ * The same holds for leaving a release that starts him on the v2 engine: his files have to be put back for the one before it
+ * (#putBundleBackOnV1), and a release from before that engine can't.
  */
-export function beginningLifecycle(read = (file) => readFileSync(file, "utf8")) {
-  const goesBack = (file) => read(file).includes("sanctuaryUpgradeTransaction")
-  return !goesBack(LIFECYCLE) && goesBack(INSTALLED_LIFECYCLE) ? INSTALLED_LIFECYCLE : LIFECYCLE
+export function beginningLifecycle(read = (file) => readFileSync(file, "utf8"), entrypoint = () => docker(["inspect", CONTAINER, "--format", "{{json .Config.Entrypoint}}"])) {
+  const onlyInstalled = (marker) => !read(LIFECYCLE).includes(marker) && read(INSTALLED_LIFECYCLE).includes(marker)
+  return onlyInstalled("sanctuaryUpgradeTransaction") || (onlyInstalled("putBundleBackOnV1") && entrypoint().includes("/dist/v2/")) ? INSTALLED_LIFECYCLE : LIFECYCLE
 }
 const GATE_SCRIPT = `${ROOT}/package/deploy/unraid/sanctuary-replay-gate.mjs`
 // The replay clients' seeds and provisioning record: a root-owned host folder outside the bundle, which the Butler's user cannot write.

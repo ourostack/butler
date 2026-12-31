@@ -182,6 +182,16 @@ describe("butler-ship orchestrator", () => {
     expect(h.out.at(-1)).toContain('"result":"kept"')
   })
 
+  it("takes him from the v2 engine to a release before it with the running release's upgrade script", async () => {
+    const swap = "/mnt/user/appdata/ouro-authority/package/deploy/unraid/sanctuary-butler-upgrade.mjs"
+    const old = await harness()
+    await old.run()
+    expect(old.calls.filter((c) => c.includes("/dist/v2/"))).toEqual([expect.stringContaining(`cp -f ${swap} /tmp/ouro-ship-${V}/sanctuary-butler-upgrade.mjs`)])
+    const able = await harness({ gh: (a) => (a.some((part) => part.includes("contents/")) ? ok("putBundleBackOnV1") : (undefined as unknown as Res)) })
+    await able.run()
+    expect(able.calls.filter((c) => c.includes("/dist/v2/"))).toEqual([])
+  })
+
   it("passes --no-gate and --plant through", async () => {
     const a = await harness({}, { noGate: true })
     await a.run()
