@@ -1,0 +1,55 @@
+# Tries a change to how he is installed or updated before it is released: the image built from it plays both the release a home is
+# on and the newest one. After a release, try-release.yml does the same with what was really published.
+name: Update to the built image
+
+on:
+  pull_request:
+    paths: ["deploy/unraid/auto-update.mjs", "deploy/unraid/install.sh", "deploy/unraid/sanctuary-butler-upgrade.mjs", "scripts/try-release.sh", "scripts/try-release/**", ".github/workflows/try-build.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: try-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  try:
+    name: ${{ matrix.way }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        way: ["update 0.2.0-alpha.90001", "auto-update 0.2.0-alpha.90001", "auto-update 0.2.0-alpha.90001 broken"]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: node scripts/stamp-version.mjs 0.2.0-alpha.90000
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/unraid/Dockerfile
+          load: true
+          tags: butler:test
+          cache-from: type=gha,scope=butler-amd64
+      - env:
+          WAY: ${{ matrix.way }}
+        run: |
+          docker buildx use default
+          # shellcheck disable=SC2086 # the way is several words
+          sudo env "PATH=$PATH" BUILT=butler:test "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 40m scripts/try-release.sh $WAY
+      - if: failure()
+        run: sudo sh -c 'tail -n 60 /srv/try/out/*.log; cat /srv/try/out/auto-update.json' | cut -c1-600
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "try-build-${{ strategy.job-index }}", path: /srv/try/out, retention-days: 7, if-no-files-found: ignore }

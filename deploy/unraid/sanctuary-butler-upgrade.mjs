@@ -54,14 +54,14 @@ import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 
-const ROOT = "/mnt/user/appdata/ouro-authority"
+export const ROOT = "/mnt/user/appdata/ouro-authority"
 // The host folder that holds the Butler's bundle. The live host's bundle stays sanctuary.ouro through the rename; only
 // where it is mounted inside the container follows the Butler name the image runs (butlerNameFromEntrypoint).
 const AGENT_DIR = "/mnt/user/appdata/ouro-butler/agent"
 const RUNTIME = "/mnt/user/appdata/ouro-butler/runtime/.ouro-cli"
-const CONTAINER = "ouro-butler"
+export const CONTAINER = "ouro-butler"
 const TEMPLATE = "/boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml"
-const JOURNAL = "/boot/config/custom/ouro-butler/docker-man-template-transaction.json"
+export const JOURNAL = "/boot/config/custom/ouro-butler/docker-man-template-transaction.json"
 const PRIMITIVES = ["/usr/local/bin/node", "/bin/sh", "/usr/bin/prlimit", "/usr/bin/setsid"]
 const REQUIRED_PROGRAMS = [
   "dist/heart/daemon/sanctuary-telegram-authority-entry.js",
@@ -73,7 +73,7 @@ const REQUIRED_PROGRAMS = [
 const MIN_FREE_GB = 2
 const INCOMING_MANIFEST = `${ROOT}/incoming-package-manifest.json`
 const INCOMING_REQUEST = `${ROOT}/incoming-request.json`
-const UPGRADE_JOURNAL = `${ROOT}/upgrade.json`
+export const UPGRADE_JOURNAL = `${ROOT}/upgrade.json`
 // What a write that failed partway leaves behind; the transaction refuses to start beside one.
 const TRANSACTION_RESIDUE = [JOURNAL, TEMPLATE].map((file) => `${dirname(file)}/.${basename(file)}.ouro-transaction.tmp`)
 // Host supervision skips its work while this flag is fresh (< 30 min), so a crashed
