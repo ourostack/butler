@@ -1719,6 +1719,37 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect(await mod.mediaRequest({ tmdb_id: 8201, kind: "movie" })).toMatchObject({ approval_state: said, jellyseerr_status: said, shelf_state: "in_radarr_not_downloading" })
     })
 
+    it("rechecks a completed request after its library file is removed", async () => {
+      const film = { id: 812, title: "Glass Orchard", tmdbId: 8201, hasFile: true, monitored: true }
+      movies.push(film)
+      let state = 2
+      const base = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+        if ((init.method ?? "GET") !== "GET") throw new Error(`Unexpected write: ${init.method} ${url}`)
+        const media = { status: 5, tmdbId: 8201, externalServiceId: 812 }
+        const request = { id: 9, status: state, type: "movie", media }
+        if (url.startsWith("http://seerr") && url.includes("/movie/8201")) return json({ title: film.title, mediaInfo: { ...media, requests: [request] } })
+        if (url.startsWith("http://seerr") && url.includes("/request/9")) return json(request)
+        if (url.startsWith("http://seerr")) return json({})
+        if (url.startsWith("http://radarr/api/v3/movie/812")) return json(film)
+        if (url.includes("/history") || url.includes("/health") || url.startsWith("http://prowlarr")) return json([])
+        return base(url, init)
+      })
+      for (const [status, hasFile, jellyseerr_status] of [[2, true, "approved"], [5, true, "completed"], [5, false, "completed"], [8, false, "unknown_status_8"]] as const) {
+        state = status
+        film.hasFile = hasFile
+        const shelf_state = hasFile ? "available" : "in_radarr_not_downloading"
+        for (const by of [{ request_id: "jellyseerr:9" }, { tmdb_id: 8201, kind: "movie" }]) {
+          const answer = await mod.mediaRequestStatus(by)
+          expect(answer.request).toMatchObject({ jellyseerr_status, shelf_state })
+          expect(answer.file.on_shelf).toBe(hasFile)
+          expect(/^On the shelf/u.test(answer.diagnosis.summary)).toBe(hasFile)
+        }
+        expect(await mod.mediaRequest({ tmdb_id: 8201, kind: "movie" })).toMatchObject({ approval_state: "already_requested", jellyseerr_status, shelf_state })
+      }
+      expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+    })
+
     it("checks a request's title against the id before submitting or reporting a duplicate", async () => {
       const base = (globalThis as any).fetch
       let existing = false
