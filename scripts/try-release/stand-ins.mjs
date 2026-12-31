@@ -38,7 +38,30 @@ async function telegram(req, res) {
 
 // The model answers as Anthropic's API does, and thinks nothing: "Are you there 3?" gets "Yes, I am here 3."
 const lastTold = (body) => JSON.stringify(body.messages?.at(-1)?.content ?? "")
+// The replay of #480: change a file the release installs, then keep the turn going for four minutes.
+let edits = 0
+function replay(body) {
+  const from = (body.messages ?? []).findLastIndex((m) => m.role === "user" && /Do the long job/.test(JSON.stringify(m.content)))
+  if (from < 0) return null
+  const list = body.tools ?? [], names = new Set(list.map((t) => t.name)); if (!names.has("settle")) return null
+  const since = body.messages.slice(from), blocks = since.flatMap((m) => Array.isArray(m.content) ? m.content : [])
+  const uses = blocks.filter((b) => b.type === "tool_use"), did = (n) => uses.filter((b) => b.name === n)
+  for (const b of blocks) if (b.type === "tool_result") { const u = uses.find((x) => x.id === b.tool_use_id); if (u && !seen.has(u.id)) { seen.add(u.id); fs.appendFileSync("/srv/try/out/results.txt", `${new Date().toISOString()} ${u.name} ${JSON.stringify(u.input)}\n${typeof b.content === "string" ? b.content : (b.content ?? []).map((x) => x.text ?? "").join("\n")}\n\n`) } }
+  const call = (name, input) => { const t = list.find((x) => x.name === name); return (!t || t.defer_loading) && !JSON.stringify(uses).includes(`select:${name}`) ? { type: "tool_use", name: "find_tools", input: { query: `select:${name}` } } : { type: "tool_use", name, input } }
+  const line = "// Where this server's files live inside the bundle it ships in"
+  if (!did("edit_file").length && !did("query_active_work").length) {
+    const next = edits ? call("query_active_work", { section: "health" }) : call("edit_file", { path: "mcp/media-mcp.mjs", old_string: line, new_string: `// An edit of his own.\n${line}` })
+    if (next.name === "edit_file") edits += 1
+    return next
+  }
+  if (did("query_active_work").length) return { type: "tool_use", name: "settle", input: { answer: "The long job started again from the top.", intent: "complete" } }
+  if (did("shell").length < 12) return call("shell", { command: `sleep 20; echo step ${did("shell").length + 1}` })
+  if (!did("query_active_work").length && !did("sanctuary_get_install_state").length) return call("sanctuary_get_install_state", {})
+  return { type: "tool_use", name: "settle", input: { answer: "The long job is done.", intent: "complete" } }
+}
+const seen = new Set()
 function answer(body) {
+  const again = replay(body); if (again) return again
   const said = JSON.stringify((body.messages ?? []).filter((m) => m.role === "user")), last = [...said.matchAll(/Are you there (\d+)/g)].at(-1)
   const tools = new Set((body.tools ?? []).map((tool) => tool.name)), text = last ? `Yes, I am here ${last[1]}.` : "Nothing to do."
   // Told no, it does what he was told to do first, as a model would: repeating itself, it is asked again without end (ourostack/ouroboros#4581).

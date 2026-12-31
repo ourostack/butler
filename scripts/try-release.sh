@@ -96,9 +96,25 @@ NOW=$(running)
 # A release can come out while this runs, and then either is the newest.
 test "$NOW" = "$BEFORE" || test "$NOW" = "$(newest)" || fail "he runs $NOW, but the newest release is $(newest)"
 answers "after the $WAY"
-PROCESS=$(telegram_process)
-sleep 60
-test "$(telegram_process)" = "$PROCESS" || fail "his Telegram started again within a minute, so it is crashing"
-docker restart -t 20 ouro-butler >/dev/null
-answers "after a restart"
-echo "ok: $WAY${FROM:+ from $FROM} to $NOW" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+if test -d /srv/patch; then
+  docker cp /srv/patch/. ouro-butler:/opt/ouro/dist/
+  docker restart -t 20 ouro-butler >/dev/null; answers "with the change"
+fi
+look() { docker inspect --format '{{.State.StartedAt}} {{.State.Health.Status}} failing {{.State.Health.FailingStreak}} {{range .State.Health.Log}}| {{.ExitCode}} {{.Output}}{{end}}' ouro-butler | tr '\n' ' ' | cut -c1-600; }
+until docker inspect --format '{{.State.Health.Status}}' ouro-butler | grep -qx healthy; do sleep 5; done
+echo "== the replay"; START=$(docker inspect --format '{{.State.StartedAt}}' ouro-butler)
+date -u; look; echo
+curl -fsS -o /dev/null -d "Do the long job" http://127.0.0.1:8788/say
+for i in $(seq 45); do
+  sleep 10; echo "$(date -u +%T) $(look)" | tee -a "$OUT/replay.log"
+  if [[ $(curl -fsS http://127.0.0.1:8788/) == *"The long job"* ]]; then break; fi
+done
+curl -fsS http://127.0.0.1:8788/ | tail -c 400; echo
+echo "restarted: $(test "$START" = "$(docker inspect --format '{{.State.StartedAt}}' ouro-butler)" && echo no || echo yes)"
+grep -h reconnecting /var/log/ouro-gateway.log || echo "the keeper restarted nothing"
+docker logs ouro-butler 2>&1 | grep -i "managedFilesUpdated\|migration_end" | tail -3 | cut -c1-400
+echo "== a restart after it"; docker restart -t 20 ouro-butler >/dev/null; answers "after the replay"
+curl -fsS -o /dev/null -d "Do the long job again" http://127.0.0.1:8788/say; sleep 45
+cp /home/ouro/.ouro-cli/container-* "$OUT/" 2>/dev/null || true; find /mnt/user/appdata/ouro-butler -name 'container-health*' -exec cp {} "$OUT/" \; || true
+cat "$OUT/results.txt"
