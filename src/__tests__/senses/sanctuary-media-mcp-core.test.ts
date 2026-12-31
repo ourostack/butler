@@ -2377,8 +2377,9 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         Object.assign(info, { seasons: states(), requests: [] })
         episodes = of(2, [true, false]).map((e) => ({ ...e, monitored: false }))
         expect(await season(2)).toMatchObject({ approval_state: "approved", shelf_state: "partly_available", seasons_requested: [2], note: expect.stringContaining("1 of its 2 aired episodes is on the shelf, and the indexer hunt for the other 1 runs next") })
-        expect(on()).toEqual([2])
-        expect(posts()).toHaveLength(1)
+        expect(posts()).toEqual([{ mediaType: "tv", mediaId: 700, seasons: [2], is4k: false }])
+        expect(on()).toEqual([]) // Jellyseerr turns season 2 on and looks for what is missing of what is on
+        expect(toSonarr().map(([url]) => url)).toEqual(["/series"])
       })
 
       it("leaves a season alone that only Jellyfin has when it is all here as far as it has aired", async () => {
