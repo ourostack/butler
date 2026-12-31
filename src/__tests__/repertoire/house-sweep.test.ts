@@ -63,7 +63,7 @@ function fakeFetch(routes: { sonarr?: Routes; radarr?: Routes; fail?: "sonarr" |
     const service = url.startsWith("http://sonarr") ? "sonarr" : "radarr"
     if (routes.fail === service) return { ok: false, status: routes.status ?? 500, json: async () => ({}) }
     const table = (routes[service] ?? {}) as Routes
-    const key = url.includes("/manualimport") ? "inside" : url.includes("/filesystem?") ? "folder" : url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
+    const key = url.includes("/manualimport") ? "inside" : url.includes("/filesystem?") ? "folder" : url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : /\/movie\/\d+/u.test(url) ? "movie" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
     if (table[key] === "unreadable") return { ok: false, status: 500, json: async () => ({}) }
     if (key === "folder") return { ok: true, status: 200, json: async () => (table.folder as Record<string, unknown> | undefined)?.[new URL(url).searchParams.get("path")!] ?? { parent: "/", directories: [], files: [] } }
     return { ok: true, status: 200, json: async () => table[key] ?? { records: [] } }
@@ -193,6 +193,34 @@ describe("runHouseSweep queue findings", () => {
         fix: { tool: "media_queue", args: { kind: "series", service_id: 5 }, note: expect.stringMatching(/still wanted: S02E01(?:, S02E02)?\. Never add it by hand/u) } })])
       expect(report.findings[0]).not.toHaveProperty("why")
       expect(report.digest_due).toBe(false)
+    })
+    describe("a finished download Radarr calls a sample", () => {
+      const row = { id: 1, downloadId: "FILM", movieId: 3, movie: { title: "A Film" }, title: "A.Film", outputPath: "/downloads/x", size: 1000, sizeleft: 0, status: "completed",
+        trackedDownloadState: "importPending", trackedDownloadStatus: "warning", statusMessages: [{ messages: ["Sample"] }] }
+      const movie = { id: 3, hasFile: false, inCinemas: iso(10 * DAY), digitalRelease: iso(20 * DAY), physicalRelease: iso(30 * DAY) }
+      const sample = { path: "/downloads/x/sample.mkv", size: 1000 }
+      const video = { path: sample.path, rejections: [{ reason: "Sample" }] }
+      const folder = (files: object[]) => ({ "/downloads/x/": { directories: [], files } })
+      const found = (film: unknown = movie, inside: unknown = [video], files: object[] = [sample]) =>
+        sweep({}, { radarr: { queue: { records: [row] }, movie: film, inside, folder: folder(files) } })
+
+      it("clears a sample-only film not released in any form without asking", async () => {
+        expect((await found()).findings).toEqual([expect.objectContaining({ id: "imports:radarr:1", next: "fix",
+          fix: expect.objectContaining({ tool: "media_queue", args: { kind: "movie", service_id: 3 }, note: expect.stringContaining("starts no search") }) })])
+      })
+
+      it.each([
+        ["in cinemas", { ...movie, inCinemas: iso(-DAY) }, [video], [sample]],
+        ["released digitally", { ...movie, digitalRelease: iso(-DAY) }, [video], [sample]],
+        ["released on disc", { ...movie, physicalRelease: iso(-DAY) }, [video], [sample]],
+        ["missing a release date", { ...movie, physicalRelease: undefined }, [video], [sample]],
+        ["a malformed release date", { ...movie, inCinemas: "not a date" }, [video], [sample]],
+        ["an unreadable film", "unreadable", [video], [sample]],
+        ["a full-length video", movie, [video, { path: "/downloads/x/film.mkv", rejections: [] }], [sample]],
+        ["a packed film", movie, [video], [sample, { path: "/downloads/x/film.zip", size: 10 }]],
+      ])("leaves %s to the owner", async (_why, film, inside, files) => {
+        expect((await found(film, inside, files)).findings).toEqual([expect.objectContaining({ id: "imports:radarr:1", next: "owner" })])
+      })
     })
 
     it.each<[string, object[], object[], unknown]>([

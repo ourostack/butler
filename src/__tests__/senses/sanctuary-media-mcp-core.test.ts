@@ -321,6 +321,48 @@ describe("media MCP — search_now and blocklist_stalled", () => {
   const deletes = () => calls.filter((c) => c.method === "DELETE")
   const stalledRow = (id: number, extra: Record<string, unknown> = {}) => ({ id, seriesId: 7, movieId: 3, downloadId: `d${id}`, title: `Rel.${id}`, status: "downloading", size: 2 * GB, sizeleft: 2 * GB, added: hoursAgo(now, 30), ...extra })
 
+  describe("a sample-only film not yet released", () => {
+    const date = (days: number) => new Date(now + days * 86_400_000).toISOString()
+    const film = { id: 3, title: "A Film", hasFile: false, inCinemas: date(10), digitalRelease: date(20), physicalRelease: date(30) }
+    const row = { id: 1, movieId: 3, downloadId: "FILM", title: "A.Film", outputPath: "/downloads/x", sizeleft: 0,
+      statusMessages: [{ messages: ["Sample"] }] }
+    const sample = { path: "/downloads/x/sample.mkv", name: "sample.mkv", size: 1000 }
+    const video = { path: sample.path, downloadId: "FILM", rejections: [{ reason: "Sample" }] }
+    const setup = (movie: unknown = film, inside: unknown = [video], files: unknown[] = [sample]) => {
+      const base = globalThis.fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        if ((init?.method ?? "GET") === "GET" && url.includes("/api/v3/movie/3")) return movie === "unreadable" ? { ok: false, status: 500, text: async () => "no" } : json(movie)
+        if (url.includes("/api/v3/manualimport")) return json(inside)
+        if (url.includes("/api/v3/filesystem")) return json({ directories: [], files })
+        return base(url, init)
+      })
+    }
+
+    it("blocklists and removes it without starting another search", async () => {
+      setup()
+      const out = await mod.clearFakeReleases("movie", [row])
+      expect(out.kept).toEqual([])
+      expect(out.cleared).toHaveLength(1)
+      expect(Object.fromEntries(new URL(deletes()[0]!.url).searchParams)).toMatchObject({ removeFromClient: "true", blocklist: "true", skipRedownload: "true" })
+      expect(commands()).toHaveLength(0)
+    })
+
+    it.each([
+      ["in cinemas", { ...film, inCinemas: date(-1) }, [video], [sample]],
+      ["released digitally", { ...film, digitalRelease: date(-1) }, [video], [sample]],
+      ["released on disc", { ...film, physicalRelease: date(-1) }, [video], [sample]],
+      ["missing a release date", { ...film, physicalRelease: undefined }, [video], [sample]],
+      ["an invalid release date", { ...film, inCinemas: "bad" }, [video], [sample]],
+      ["unreadable dates", "unreadable", [video], [sample]],
+      ["a full-length video", film, [video, { path: "/downloads/x/film.mkv", rejections: [] }], [sample]],
+      ["a packed film", film, [video], [sample, { path: "/downloads/x/film.zip", name: "film.zip", size: 10 }]],
+    ])("keeps a download with %s", async (_why, movie, inside, files) => {
+      setup(movie, inside, files)
+      expect((await mod.clearFakeReleases("movie", [row])).kept).toEqual([row])
+      expect(deletes()).toHaveLength(0)
+    })
+  })
+
   it("searches a series by service_id", async () => {
     const out = await mod.mediaSearchNow({ kind: "series", service_id: 7 })
     expect(commands()[0]).toMatchObject({ method: "POST", url: "http://sonarr/api/v3/command", body: { name: "SeriesSearch", seriesId: 7 } })
