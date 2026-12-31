@@ -45,8 +45,8 @@ async function handOut(house: House, { id, text, at }: HandedOut, again: boolean
   }
 }
 
-/** The daily sweep's digest takes the day's one slot. In a chat someone asked, so it doesn't. */
-const scheduled = (turn: McpTurn | null): boolean => !turn || /^(?:habit|scheduled):/u.test(turn.session)
+/** The digest of a turn of his own takes the day's one slot. In a chat someone asked for it, so that one doesn't. */
+const scheduled = (turn: McpTurn | null): boolean => !turn || !/^(?:telegram|a2a):/u.test(turn.session)
 
 export async function sendDigest(house: House, call: McpCall): Promise<string> {
   const { agentRoot, agentName } = house

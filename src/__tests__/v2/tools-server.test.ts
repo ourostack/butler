@@ -160,7 +160,7 @@ describe("a restart", () => {
   const approved = (container: string, over: Partial<McpCall> = {}) => use("unraid_restart_container_with_approval", { container }, over)
 
   it("without a standing permission does nothing and names the tool that asks, which restarts once for one request", async () => {
-    expect((await restart("shelf")).text).toContain("If it still needs a restart, call unraid_restart_container_with_approval, which asks the owner first.")
+    expect((await restart("shelf")).text).toContain("in their chat, call unraid_restart_container_with_approval, which asks them.")
     expect(unraid.restarted).toEqual([])
     const first = await approved("shelf", { key: "one", turn: null })
     expect(JSON.parse(first.text)).toMatchObject({ ok: true, data: { beforeState: "exited", afterState: "running", observedRestart: true } })

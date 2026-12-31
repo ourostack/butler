@@ -34,10 +34,12 @@ function post(address: string, body: string, signal: AbortSignal): Promise<{ sta
 export async function runHostCommand({ args, key, turn, signal, progress }: McpCall): Promise<string> {
   if (turn && !turn.owner) throw new Error(withCode("Nothing ran: a command on the server needs the owner asking for it in their own Telegram chat, and this turn isn't that.", "root-host-denied"))
   const { url, token } = bridge()
-  const { command, targetResource, timeoutMs, verification = null } = args
+  const { command, targetResource, timeoutMs, verification } = args as { command: object; targetResource: string; timeoutMs: number; verification?: { expectedStateDigest: string } }
+  // As on v1, a command that is checked afterwards names the file to check as its target.
+  const checked = verification && { path: targetResource, expectedStateDigest: verification.expectedStateDigest }
   const ticking = setInterval(() => progress("waiting for the owner's yes, or for the command to end"), PROGRESS_EVERY_MS)
   try {
-    const { status, text } = await post(`${url}/${token}/host-command`, JSON.stringify({ command, reason: targetResource, timeoutMs, verification, key: key ?? randomUUID() }), signal)
+    const { status, text } = await post(`${url}/${token}/host-command`, JSON.stringify({ command, reason: targetResource, timeoutMs, verification: checked, key: key ?? randomUUID() }), signal)
     if (status !== 200) throw new Error(text)
     return text
   } catch (error) {

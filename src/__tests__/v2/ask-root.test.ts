@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { runHostCommand } from "../../v2/host-command"
+import { runHostCommand } from "../../v2/ask-root"
 import type { McpCall } from "../../v2/mcp-stdio"
 
 const file = () => path.join(os.homedir(), ".ouro-cli", "v2", "bridge.json")
@@ -34,10 +34,10 @@ describe("a command on the server", () => {
 
   it("goes to the bridge with its reason and key, and its receipt comes back as it is", async () => {
     await expect(runHostCommand(call())).resolves.toBe('{"state":"completed"}')
-    expect(asked).toEqual([{ url: "/made-up-token/host-command", body: { command, reason: "how long it has been up", timeoutMs: 5000, verification: null, key: "k1" } }])
+    expect(asked).toEqual([{ url: "/made-up-token/host-command", body: { command, reason: "how long it has been up", timeoutMs: 5000, key: "k1" } }])
     const verification = { profile: "file.digest.v1", expectedStateDigest: `sha256:${"a".repeat(64)}` }
-    await runHostCommand(call({ key: null, turn: null, args: { command, targetResource: "x", timeoutMs: 1, verification } }))
-    expect(asked[1]!.body).toMatchObject({ verification, key: expect.stringMatching(/^[0-9a-f-]{36}$/u) as string })
+    await runHostCommand(call({ key: null, turn: null, args: { command, targetResource: "/etc/motd", timeoutMs: 1, verification } }))
+    expect(asked[1]!.body).toMatchObject({ verification: { path: "/etc/motd", expectedStateDigest: verification.expectedStateDigest }, key: expect.stringMatching(/^[0-9a-f-]{36}$/u) as string })
   })
 
   it("is refused in a turn that isn't the owner's own chat", async () => {
@@ -60,8 +60,8 @@ describe("a command on the server", () => {
   })
 
   it("says whether anything can have run when it goes wrong, and never shows the token", async () => {
-    respond = (response) => { response.writeHead(403).end("The owner said no.") }
-    await expect(runHostCommand(call())).rejects.toThrow("The root service didn't run it to the end: The owner said no.")
+    respond = (response) => { response.writeHead(500).end("the bridge failed on this request") }
+    await expect(runHostCommand(call())).rejects.toThrow("The root service didn't run it to the end: the bridge failed on this request")
     respond = (response) => { response.destroy() }
     await expect(runHostCommand(call())).rejects.toThrow(/\(ECONNRESET\) before it answered, so whether the command ran isn't known/u)
     server.closeAllConnections()

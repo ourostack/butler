@@ -12,7 +12,7 @@ export const RESTART_WITH_APPROVAL = "unraid_restart_container_with_approval"
 
 const answer = (result: unknown): string => JSON.stringify(withCardCode(result))
 const refuse = (code: string, message: string): string => answer({ ok: false, error: { code, message, degraded: true } })
-const ASK = `If it still needs a restart, call ${RESTART_WITH_APPROVAL}, which asks the owner first.`
+const ASK = `If it still needs a restart, the owner has to say yes: in their chat, call ${RESTART_WITH_APPROVAL}, which asks them.`
 
 /**
  * Does what one request asked for once, however often the engine works on that request again: the second time it gets the
