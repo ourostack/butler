@@ -229,6 +229,8 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     asked.set(field, isOn(word) ? "1" : "0")
   }
   const ofFilter = section === "rss" && asked.has("filter_action")
+  // SABnzbd makes a feed without an address, which never gets anything.
+  if (section === "rss" && !found && !asked.get("uri")?.trim()) return refuse(`A new feed needs its address: &uri=<address>.${ofFilter ? " filter_text is only the words a title must have." : ""}`)
   const meant = section === "rss" && fields.length ? asMeant(asked, fields, found) : undefined
   if (meant) return refuse(meant)
   // A new entry has the fields the others have. SABnzbd makes one without those it doesn't know, so a feed's address would make a server with none.
