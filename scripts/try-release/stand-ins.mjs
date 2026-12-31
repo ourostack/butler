@@ -41,6 +41,7 @@ const lastTold = (body) => JSON.stringify(body.messages?.at(-1)?.content ?? "")
 // The replay of #480: change a file the release installs, then keep the turn going for four minutes.
 let edits = 0
 function replay(body) {
+  if (lastTold(body).includes("still holding something from an earlier")) return null
   const from = (body.messages ?? []).findLastIndex((m) => m.role === "user" && /Do the long job/.test(JSON.stringify(m.content)))
   if (from < 0) return null
   const list = body.tools ?? [], names = new Set(list.map((t) => t.name)); if (!names.has("settle")) return null

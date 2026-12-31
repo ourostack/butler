@@ -226,11 +226,10 @@ export const product: OuroProduct = {
     return {
       preflight: () => { requireSanctuaryPackageManagementDecision(decision) },
       prepareManagedBundle: () => {
-        const putBack = decision.kind === "active" ? managedFilesThatDiffer(decision) : []
+        // Before the files are put back, so a start that fails after that is still told of.
+        if (decision.kind === "active") noteButlerStart({ version: decision.runtimePackageVersion, differs: managedFilesThatDiffer(decision), at: Date.now() })
         prepareSanctuaryPackageManagedBundle(decision)
-        if (decision.kind !== "active") return
-        noteButlerStart({ version: decision.runtimePackageVersion, putBack, at: Date.now() })
-        keepAudioRuleCurrent(decision.agentRoot)
+        if (decision.kind === "active") keepAudioRuleCurrent(decision.agentRoot)
       },
     }
   },
