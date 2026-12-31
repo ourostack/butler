@@ -4601,6 +4601,14 @@ describe("media MCP: playing what is on the shelf", () => {
         for (films of [[], [film(1, "Paper Lantern 2", false)]]) for (refusal of [500, 503]) await unsure(title, `${title} ${refusal} ${films.length}`)
       })
 
+      it("asks about the shelf's film by its number when Jellyseerr has it under another name", async () => {
+        films = [film(2, "Paper Lantern", false)]
+        more = { "/tv/1001": { name: "Quiet Plank" }, "/tv/1002": { name: "Quiet Plank" }, "/movie/3002": { title: "Paper Lantern: Dawn", ...requested(9, 3002) }, "/movie/3003": { title: "Paper Lantern", ...requested(10, 3003) } }
+        expect(await mod.mediaRequestStatus({ title: "Paper Lantern" })).toMatchObject({ found: true, request: { id: "jellyseerr:9", tmdb_id: 3002 } })
+        refuses = (path) => path === "/movie/3002"
+        for (refusal of [500, 503, "hang"] as const) await unsure("Paper Lantern", String(refusal))
+      })
+
       it("a similar title's request doesn't answer for the one named when that one's lookup failed", async () => {
         shows = [show(1, "Paper Lantern 2 Tales", 2)]
         // Its search lists the one named first, so that lookup fails before the other's request is found.

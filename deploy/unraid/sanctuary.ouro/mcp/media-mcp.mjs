@@ -2791,8 +2791,14 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       && ((c.tmdb_id && c.tmdb_id === request.media?.tmdbId) || c.service_id === request.media?.externalServiceId)))
     if (other) {
       request = null
-      await answeredByName()
-      noticeSilence()
+      // The one here can go by another name in Jellyseerr, so it's asked about by its number before it's called never requested.
+      const mine = !a.tmdb_id && tracked.length === 1 && tracked[0].tmdb_id ? tracked[0] : null
+      const own = mine && await findExistingRequest(mine.tmdb_id, mine.kind, false, SHORTER_SEARCH_MS).catch(() => null)
+      if (own?.hasRequest) request = { ...own, media: { ...own.media, externalServiceId: own.media.externalServiceId ?? mine.service_id } }
+      else {
+        await answeredByName()
+        noticeSilence()
+      }
     }
     if (!request) await answeredAbout(tracked)
     if (tracked.length) unread = false // the library has a title of exactly that name
