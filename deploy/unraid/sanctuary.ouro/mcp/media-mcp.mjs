@@ -4184,7 +4184,7 @@ const FOLDERS_MAX = 20
  * episode still packed in .rar files. Null when that can't be told: Sonarr answers for a folder it can't open as if it were empty,
  * so an empty one counts as unread, and each listed video has to be seen there.
  */
-async function holdsMore(outputPath, videos) {
+async function holdsMore(outputPath, videos, kind = "series") {
   if (!outputPath) return null
   const unseen = new Set(videos.map((v) => v.path))
   if (unseen.size === 1 && unseen.has(outputPath)) return false
@@ -4192,14 +4192,15 @@ async function holdsMore(outputPath, videos) {
   const folders = [outputPath]
   for (let i = 0; i < folders.length; i += 1) {
     if (i === FOLDERS_MAX) return null
-    const inside = await sonarr("/filesystem", { query: { path: `${folders[i].replace(/\/+$/u, "")}/`, includeFiles: true } })
+    const inside = await arrFor(kind)("/filesystem", { query: { path: `${folders[i].replace(/\/+$/u, "")}/`, includeFiles: true } })
     const directories = inside?.directories ?? [], files = inside?.files ?? []
     if (!directories.length && !files.length) unread = true
     folders.push(...directories.map((d) => d.path))
     for (const file of files) {
       const name = file.name ?? file.path
-      if (unseen.delete(file.path) || FAKE_RELEASE_FILE.test(name)) continue
+      if (unseen.delete(file.path) || (kind === "series" && FAKE_RELEASE_FILE.test(name))) continue
       if (BESIDE_A_SAMPLE.test(name)) bytes += Number(file.size)
+      else if (kind === "movie") return true
       else others += Number(file.size)
     }
   }
@@ -4224,6 +4225,21 @@ async function whenAired(rows) {
   return { state: "unknown", why: own.length && own.every(Boolean) ? "Sonarr has no air date for it, so whether it has aired yet isn't known" : "Sonarr hasn't matched it to an episode, so whether it has aired yet isn't known", ...shelf }
 }
 
+async function whenReleased(rows) {
+  if (!rows.length || rows.some((r) => !r.movieId)) return "unknown"
+  try {
+    const movies = await Promise.all([...new Set(rows.map((r) => r.movieId))].map((id) => radarr(`/movie/${id}`)))
+    const today = Date.parse(new Date().toISOString().slice(0, 10))
+    const dates = movies.flatMap((m) => [m?.inCinemas, m?.digitalRelease, m?.physicalRelease]).map((date) => {
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T.*)?$/u.test(date)) return NaN
+      const day = Date.parse(date.slice(0, 10))
+      return Number.isFinite(day) && Number.isFinite(Date.parse(date)) && new Date(day).toISOString().slice(0, 10) === date.slice(0, 10) ? day : NaN
+    })
+    if (dates.some((day) => day <= today)) return "released"
+    return dates.every((day) => day > today) ? "early" : "unknown"
+  } catch { return "unknown" }
+}
+
 const shelfParts = ({ here, wanted }) => ({ ...(here.length ? { can_be_watched_now: here } : {}), ...(wanted.length ? { still_wanted: wanted } : {}) })
 const shelfWords = ({ can_be_watched_now: here = [], still_wanted: wanted = [] }) => [
   here.length ? `${listed(here)} ${here.length > 1 ? "are" : "is"} already on the shelf and can be watched now.` : "", wanted.length ? `${listed(wanted)} ${wanted.length > 1 ? "stay" : "stays"} wanted.` : ""].filter(Boolean).join(" ")
@@ -4233,9 +4249,22 @@ const shelfWords = ({ can_be_watched_now: here = [], still_wanted: wanted = [] }
  * what couldn't be checked, and null means it is neither. `rows` are all of its queue rows. Real episodes do come out early, so it
  * is a fake only when every video in it is a sample and nothing else in it could be the episode. house-sweep.ts applies the same rule.
  */
-async function unairedSample(rows, files) {
+async function unairedSample(rows, files, kind = "series") {
   const { seriesId, downloadId, outputPath } = rows[0] ?? {}
   if (!rows.every((r) => (r.sizeleft ?? 0) === 0) || !(files ? refusedAsSample(files) : rows.some(saysSample))) return null
+  if (kind === "movie") {
+    const released = await whenReleased(rows)
+    if (released === "released") return null
+    if (released === "unknown") return { unsure: "whether the film is out in cinemas, digitally or on disc isn't known" }
+    try {
+      const inside = downloadId ? await radarr("/manualimport", { query: { downloadId, filterExistingFiles: false } }) : []
+      if (!Array.isArray(inside)) return { unsure: "what is in the download couldn't be read" }
+      if (inside.length && !refusedAsSample(inside)) return null
+      const more = inside.length ? await holdsMore(outputPath, inside, kind) : null
+      return more === false ? { fake: "Radarr finds only a sample in it, and the film isn't released yet" }
+        : { unsure: "the film isn't released yet, but the download may hold the film packed or couldn't be read" }
+    } catch { return { unsure: "what is in the download couldn't be read" } }
+  }
   const aired = await whenAired(rows)
   if (aired.state === "aired") return null
   if (aired.state === "unknown") return { unsure: aired.why }
@@ -4256,7 +4285,8 @@ async function unairedSample(rows, files) {
  * episode that isn't known to have aired: there is none yet, so a search would only find another fake.
  */
 export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
-  const fakes = rows.map((r) => ({ r, reason: fakeReleaseReason(r) })).filter((f) => f.reason)
+  const sampleDownloads = new Set(kind === "movie" ? rows.filter(saysSample).map((r) => r.downloadId ?? `row-${r.id}`) : [])
+  const fakes = rows.map((r) => ({ r, reason: fakeReleaseReason(r) })).filter((f) => f.reason && !sampleDownloads.has(f.r.downloadId ?? `row-${f.r.id}`))
   if (kind === "series") {
     for (const own of Map.groupBy(rows, (r) => r.downloadId ?? `row-${r.id}`).values()) {
       const named = fakes.filter((f) => own.includes(f.r))
@@ -4269,6 +4299,12 @@ export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
       }
       const { fake, ...shelf } = (unread ? null : await unairedSample(own)) ?? {}
       if (fake) fakes.push({ r: own[0], reason: fake, noSearch: { not_aired: true, ...shelf } })
+    }
+  }
+  if (kind === "movie" && !unread) {
+    for (const own of Map.groupBy(rows, (r) => r.downloadId ?? `row-${r.id}`).values()) {
+      const { fake } = (await unairedSample(own, undefined, kind)) ?? {}
+      if (fake) fakes.push({ r: own[0], reason: fake, noSearch: { not_released: true } })
     }
   }
   if (!fakes.length) return { kept: rows, cleared: [], failed: [] }
@@ -4397,19 +4433,20 @@ function finishedSummary(finished) {
 // The finished downloads Sonarr or Radarr won't import, one for each download, with the copy on the shelf beside each.
 async function blockedImports(kind, rows, nowMs) {
   const blocked = finishedByDownload(await finishedDownloads(kind, rows)).filter(({ entry }) => entry.import_blocked)
-  const samples = await Promise.all(blocked.map((b) => (kind === "series" ? unairedSample(b.rows) : null)))
+  const samples = await Promise.all(blocked.map((b) => unairedSample(b.rows, undefined, kind)))
   return blocked.map(({ row: r, entry }, i) => (
     { queue_id: r.id ?? null, download_id: r.downloadId ?? null, title: r.title ?? null, added_at: r.added ?? null,
       hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...entry, ...(samples[i]?.unsure ? { may_be_fake: samples[i].unsure } : samples[i] ?? {}) }))
 }
 
 function clearedNote(cleared) {
-  const quiet = cleared.filter((f) => f.not_aired || f.air_date_unknown)
+  const quiet = cleared.filter((f) => f.not_aired || f.air_date_unknown || f.not_released)
   return "These were fake releases. Each is removed from the download client and blocklisted"
-    + (quiet.length < cleared.length ? `, and Sonarr/Radarr will look for a real copy${quiet.length ? " of any without not_aired or air_date_unknown" : ""}.` : ".")
+    + (quiet.length < cleared.length ? `, and Sonarr/Radarr will look for a real copy${quiet.length ? ` of any without not_aired or air_date_unknown${quiet.some((f) => f.not_released) ? " or not_released" : ""}` : ""}.` : ".")
     + (quiet.some((f) => f.not_aired) ? " One with not_aired is of an episode still to air: no search was started, and none is needed." : "")
     + (quiet.some((f) => f.air_date_unknown) ? " For one with air_date_unknown, whether it has aired isn't known, so no search was started; don't promise one." : "")
-    + (quiet.length ? " can_be_watched_now names the episodes with a copy already there, and still_wanted the ones that stay wanted." : "")
+    + (quiet.some((f) => f.not_released) ? " One with not_released is a film still to come out: no search was started." : "")
+    + (quiet.some((f) => f.not_aired || f.air_date_unknown) ? " can_be_watched_now names the episodes with a copy already there, and still_wanted the ones that stay wanted." : "")
     + " Tell the person in one line which title and why; no decision is needed."
 }
 

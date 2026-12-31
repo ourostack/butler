@@ -257,8 +257,19 @@ const UNMATCHED_NAMED = 3
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
-interface OnShelf { has: boolean; code: string; airs: number }
+interface OnShelf { has: boolean; code: string; airs: number; releases: unknown[] }
 const episodeCode = (episode: Dict): string => `S${String(num(episode.seasonNumber)).padStart(2, "0")}E${String(num(episode.episodeNumber)).padStart(2, "0")}`
+
+function filmReleaseState(dates: unknown[], nowMs: number): "released" | "early" | "unknown" {
+  const days = dates.map((date) => {
+    if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T.*)?$/u.test(date)) return NaN
+    const day = Date.parse(date.slice(0, 10))
+    return Number.isFinite(day) && Number.isFinite(Date.parse(date)) && new Date(day).toISOString().slice(0, 10) === date.slice(0, 10) ? day : NaN
+  })
+  const today = Date.parse(new Date(nowMs).toISOString().slice(0, 10))
+  if (days.some((day) => day <= today)) return "released"
+  return days.length === 3 && days.every((day) => day > today) ? "early" : "unknown"
+}
 
 /**
  * Whether the library holds a copy of each finished download, by episode or film id, and which episode it is. Asked of the library, because a queue row
@@ -268,7 +279,7 @@ async function copiesOnShelf(service: "sonarr" | "radarr", creds: ArrCredentials
   const ids = new Set(queued.filter((item) => (num(item.sizeleft) ?? 0) === 0).map((item) => num(service === "sonarr" ? item.seriesId : item.movieId)).filter((id) => id !== null))
   const read = await Promise.allSettled([...ids].map((id) => arrGet(service, creds, service === "sonarr" ? `/episode?seriesId=${id}` : `/movie/${id}`, fetchImpl)))
   const found = read.flatMap((answer) => (answer.status === "rejected" ? [] : service === "sonarr" ? records(answer.value) : [dict(answer.value)]))
-  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), { has: one.hasFile === true, code: episodeCode(one), airs: Date.parse(text(one.airDateUtc)) }]))
+  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), { has: one.hasFile === true, code: episodeCode(one), airs: Date.parse(text(one.airDateUtc)), releases: [one.inCinemas, one.digitalRelease, one.physicalRelease] }]))
 }
 
 /** "unread" is one that a failed read kept from being settled. */
@@ -290,7 +301,7 @@ const FAKE_KIND = /\.(exe|scr|bat|msi|cmd|com|vbs|ps1|lnk|zip)$/iu
  * episode still packed in .rar files. Null when that can't be told: Sonarr answers for a folder it can't open as if it were empty,
  * so an empty one counts as unread, and each listed video has to be seen there.
  */
-async function holdsMore(creds: ArrCredentials, outputPath: string, videos: Dict[], fetchImpl: typeof fetch): Promise<boolean | null> {
+async function holdsMore(service: "sonarr" | "radarr", creds: ArrCredentials, outputPath: string, videos: Dict[], fetchImpl: typeof fetch): Promise<boolean | null> {
   if (!outputPath) return null
   const unseen = new Set(videos.map((video) => text(video.path)))
   if (unseen.size === 1 && unseen.has(outputPath)) return false
@@ -300,15 +311,16 @@ async function holdsMore(creds: ArrCredentials, outputPath: string, videos: Dict
   const folders = [outputPath]
   for (let i = 0; i < folders.length; i += 1) {
     if (i === FOLDERS_MAX) return null
-    const inside = dict(await arrGet("sonarr", creds, `/filesystem?path=${encodeURIComponent(`${folders[i]!.replace(/\/+$/u, "")}/`)}&includeFiles=true`, fetchImpl))
+    const inside = dict(await arrGet(service, creds, `/filesystem?path=${encodeURIComponent(`${folders[i]!.replace(/\/+$/u, "")}/`)}&includeFiles=true`, fetchImpl))
     const directories = list(inside.directories).map((folder) => text(dict(folder).path)).filter(Boolean)
     const files = list(inside.files).map(dict)
     if (directories.length === 0 && files.length === 0) unread = true
     folders.push(...directories)
     for (const file of files) {
       const where = text(file.path)
-      if (unseen.delete(where) || FAKE_KIND.test(where)) continue
+      if (unseen.delete(where) || (service === "sonarr" && FAKE_KIND.test(where))) continue
       if (BESIDE_A_SAMPLE.test(where)) bytes += Number(file.size)
+      else if (service === "radarr") return true
       else unknownBytes += Number(file.size)
     }
   }
@@ -321,20 +333,21 @@ async function holdsMore(creds: ArrCredentials, outputPath: string, videos: Dict
  * Real episodes do come out early, so it is one only when every video in it is a sample and nothing else in it could be the episode.
  * media-mcp.mjs applies the same rule before it clears one.
  */
-async function unairedSamples(creds: ArrCredentials, queued: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, fetchImpl: typeof fetch): Promise<Map<string, Sample>> {
+async function unairedSamples(service: "sonarr" | "radarr", creds: ArrCredentials, queued: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, fetchImpl: typeof fetch): Promise<Map<string, Sample>> {
   const downloads = new Map<string, Dict[]>()
   for (const row of queued) downloads.set(downloadOf(row), [...(downloads.get(downloadOf(row)) ?? []), row])
   const found = await Promise.all([...downloads].map(async ([id, rows]): Promise<[string, Sample] | null> => {
     if (!rows.some((row) => list(row.statusMessages).map(dict).some((entry) => list(entry.messages).some(isSample))) || rows.some((row) => num(row.sizeleft)! > 0)) return null
-    const own = rows.map((row) => onShelf.get(num(row.episodeId)))
-    if (own.some((one) => one && one.airs <= nowMs)) return null
-    if (rows.some((row) => num(row.episodeId) === null) || own.some((one) => one && !(one.airs > nowMs))) return [id, "undated"]
+    const own = rows.map((row) => onShelf.get(num(service === "sonarr" ? row.episodeId : row.movieId)))
+    const states = own.map((one) => one && (service === "sonarr" ? one.airs <= nowMs ? "released" : one.airs > nowMs ? "early" : "unknown" : filmReleaseState(one.releases, nowMs)))
+    if (states.includes("released")) return null
+    if (rows.some((row) => num(service === "sonarr" ? row.episodeId : row.movieId) === null) || states.includes("unknown")) return [id, "undated"]
     if (own.includes(undefined)) return [id, "unread"]
     if (!text(rows[0]!.downloadId)) return [id, "unproven"]
     try {
-      const videos = records(await arrGet("sonarr", creds, `/manualimport?downloadId=${encodeURIComponent(text(rows[0]!.downloadId))}&filterExistingFiles=false`, fetchImpl))
+      const videos = records(await arrGet(service, creds, `/manualimport?downloadId=${encodeURIComponent(text(rows[0]!.downloadId))}&filterExistingFiles=false`, fetchImpl))
       if (videos.length > 0 && !videos.every((video) => list(video.rejections).some(isSample))) return null
-      return [id, videos.length > 0 && await holdsMore(creds, text(rows[0]!.outputPath), videos, fetchImpl) === false ? "fake" : "unproven"]
+      return [id, videos.length > 0 && await holdsMore(service, creds, text(rows[0]!.outputPath), videos, fetchImpl) === false ? "fake" : "unproven"]
     } catch { return [id, "unread"] }
   }))
   return new Map(found.filter((one) => one !== null))
@@ -419,6 +432,14 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       const shelf = shelfOf(rows, service, onShelf)
       const sample = samples.get(downloadOf(item))
       const refused = `${called} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`
+      if (service === "radarr" && sample) {
+        if (sample === "fake") {
+          findings.push({ id, area: "imports", severity: "info", next: "fix", refs, summary: `a download of ${called} that isn't released yet holds only a sample, so it's a fake (${release})`, fingerprint: fingerprintOf(id, "unreleased-sample"), fix: { tool: "media_queue", args: { kind: "movie", service_id: subjectId }, note: "clears and blocklists the fake and starts no search. Never add it by hand, and ask nobody about it" } })
+        } else {
+          findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: refused, fingerprint: fingerprintOf(id, "maybe-sample"), why: "Radarr took it for a sample, but I can't prove it is a fake. Whether to keep it or drop it is your choice." })
+        }
+        continue
+      }
       if (sample === "fake") {
         findings.push({ id, area: "imports", severity: "info", next: "fix", refs, summary: `a download of ${called} that hasn't aired yet holds only a sample, so it's a fake (${release})`, fingerprint: fingerprintOf(id, "unaired-sample"), fix: { tool: "media_queue", args: { kind: "series", service_id: subjectId }, note: `clears and blocklists the fake and starts no search; ${watchable(rows, onShelf)}. Never add it by hand, and ask nobody about it` } })
         continue
@@ -937,7 +958,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)) && (subjectOf(service, item) !== null || leftBehind(item)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
       const onShelf = await copiesOnShelf(service, creds, queuePayload, fetchImpl)
-      const samples = sonarr ? await unairedSamples(creds, queuePayload, onShelf, nowMs, fetchImpl) : new Map<string, Sample>()
+      const samples = await unairedSamples(service, creds, queuePayload, onShelf, nowMs, fetchImpl)
       const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, onShelf, samples, nowMs, progress, nextProgress, toldBefore)
       queue[service] = summary.queue
       findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
