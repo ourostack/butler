@@ -54,6 +54,7 @@ describe("calling a connected app", () => {
     const url = await listen((request, response) => {
       if (request.url === "/api/v3/indexer/schema") response.end(JSON.stringify(entries))
       else if (request.method === "PUT") response.end(request.body)
+      else if (request.method === "DELETE") response.end('"removed"')
       else response.end(JSON.stringify(request.url === "/api/v3/indexer/2" ? entries[1] : entries))
     })
     save({ [app]: { url, apiKey: "hush" } })
@@ -67,6 +68,7 @@ describe("calling a connected app", () => {
     const body = JSON.stringify({ ...entries[1], priority: 1 })
     expect(JSON.parse((await callApp(file, app, "/api/v3/indexer/2", "PUT", body)).text)).toEqual({ ...entries[1], priority: 1, priority_meaning: note })
     expect(seen.at(-1)?.body).toBe(body)
+    expect(JSON.parse((await callApp(file, app, "/api/v3/indexer/2", "DELETE")).text)).toBe("removed")
   })
 
   it("answers as the call_app tool, for the agent whose turn it is", async () => {
