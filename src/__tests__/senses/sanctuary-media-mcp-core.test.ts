@@ -1436,7 +1436,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         const base = (globalThis as any).fetch
         vi.stubGlobal("fetch", async (url: string, init: any) => {
           if (!url.startsWith("http://seerr")) return base(url, init)
-          waits.push(limits.get(init.signal)!)
+          // Asking whether it is there runs beside the question, so it is no second wait.
+          if (!url.endsWith("/status")) waits.push(limits.get(init.signal)!)
           return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true }))
         })
         try {
