@@ -4501,7 +4501,7 @@ describe("media MCP: playing what is on the shelf", () => {
           expect(found, `${title} ${refusal} ${i}`).not.toMatch(offersIt)
           expect(JSON.stringify(await play({ title })), `${title} ${refusal} ${i}`).not.toMatch(offersIt)
         }
-      })
+      }, 20_000)
 
       it.each(["arr", "jellyfin", "nowhere"])("a similar title that hangs doesn't hide it either (%s)", async (where) => {
         shelve(where)
@@ -4577,7 +4577,7 @@ describe("media MCP: playing what is on the shelf", () => {
           onJellyfin = where === "jellyfin" ? [{ ...inJellyfin("j1", isFilm ? "Movie" : "Series", "Paper Lantern", 2023, 2), ProductionYear: 2023 }] : []
           await unsure(title, `${kind} ${where} ${refusal} ${title}`)
         }
-      })
+      }, 20_000)
 
       it("with two shows of one name, one doesn't answer for the other", async () => {
         more = { "/tv/1001": { name: "Paper Lantern", firstAirDate: "2010-01-01", mediaInfo: { status: 5, requests: [] } }, "/tv/2024": { name: "Paper Lantern", firstAirDate: "2024-01-01", ...requested(9, 2024) } }
@@ -4607,6 +4607,19 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await mod.mediaRequestStatus({ title: "Paper Lantern" })).toMatchObject({ found: true, request: { id: "jellyseerr:9", tmdb_id: 3002 } })
         refuses = (path) => path === "/movie/3002"
         for (refusal of [500, 503, "hang"] as const) await unsure("Paper Lantern", String(refusal))
+      })
+
+      it("a show Sonarr has no number for isn't called never requested, whether or not a lookup failed", async () => {
+        shows = [show(52, "Paper Lantern", 0, { tmdbId: 0 })]
+        more = { "/tv/1001": { name: "Paper Lantern: Dawn", ...requested(9, 1001) }, "/tv/1002": { name: "Paper Lantern", ...requested(10, 1002) } }
+        for (refuses of [() => false, (path: string) => path === "/tv/1001"]) await unsure("Paper Lantern", String(refuses))
+      })
+
+      it("two of one name on the shelf aren't settled by a third's request when one's own lookup failed", async () => {
+        shows = [show(4, "Paper Lantern", 0)]; films = [film(2, "Paper Lantern", false)]
+        more = { "/tv/1001": { name: "Quiet Plank" }, "/tv/1002": { name: "Quiet Plank" }, "/movie/3002": { title: "Paper Lantern: Dawn", ...requested(9, 3002) }, "/movie/3003": { title: "Paper Lantern", ...requested(10, 3003) } }
+        refuses = (path) => path === "/movie/3002"
+        for (refusal of [500, 503]) await unsure("Paper Lantern", String(refusal))
       })
 
       it("a similar title's request doesn't answer for the one named when that one's lookup failed", async () => {

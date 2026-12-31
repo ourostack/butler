@@ -2791,12 +2791,14 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       && ((c.tmdb_id && c.tmdb_id === request.media?.tmdbId) || c.service_id === request.media?.externalServiceId)))
     if (other) {
       request = null
-      // The one here can go by another name in Jellyseerr, so it's asked about by its number before it's called never requested.
-      const mine = !a.tmdb_id && tracked.length === 1 && tracked[0].tmdb_id ? tracked[0] : null
-      const own = mine && await findExistingRequest(mine.tmdb_id, mine.kind, false, SHORTER_SEARCH_MS).catch(() => null)
-      if (own?.hasRequest) request = { ...own, media: { ...own.media, externalServiceId: own.media.externalServiceId ?? mine.service_id } }
+      // What is here can go by another name in Jellyseerr, so it's asked about by its number before it's called never requested.
+      const own = a.tmdb_id ? [] : await Promise.all(tracked.map((c) => c.tmdb_id && findExistingRequest(c.tmdb_id, c.kind, false, SHORTER_SEARCH_MS).catch(() => null)))
+      if (tracked.length === 1 && own[0]?.hasRequest) request = { ...own[0], media: { ...own[0].media, externalServiceId: tracked[0].service_id } }
       else {
-        await answeredByName()
+        // One with no number can't be asked about, so whether it was requested stays unknown.
+        const unnumbered = !a.tmdb_id && tracked.find((c) => !c.tmdb_id)
+        if (unnumbered) silent ??= outages.getStore().first ?? new Error(`${unnumbered.kind === "series" ? "Sonarr" : "Radarr"} has no TMDB number for it`)
+        else await answeredByName()
         noticeSilence()
       }
     }
