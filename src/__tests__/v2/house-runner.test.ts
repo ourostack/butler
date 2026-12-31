@@ -68,7 +68,7 @@ describe("what the house runner finds", () => {
     expect(asked[0]!.route).toBe("/v1/conversations/house/messages")
     expect(asked[0]!.body).toMatchObject({ transport: "house", trust: "own", inbound_key: expect.stringMatching(/^house:/u) })
     expect(asked[0]!.body.message).toContain("- New: media is exited (the house check, 2026-12-31T18:01:00.000Z)\n  - exit code 137\n- New: Disk 1 is 51°C (the house check, 2026-12-31T18:01:00.000Z)\n\n")
-    expect(asked[0]!.body.message).toContain("Write to the owner (telegram:4242) with send_message only if")
+    expect(asked[0]!.body.message).toContain("Send it to the owner (telegram:4242) with send_message. If you told anyone")
     expect(await tellHim(deps)).toBe(false)
     expect(asked).toHaveLength(1)
   })
@@ -156,7 +156,10 @@ describe("what the house runner finds", () => {
   it("names what it can when an event says little", () => {
     const record = { ...finding("x"), source: "somewhere", summary: null, evidence: [], eventId: "thing:1", receivedAt: "2026-12-31T18:01:00.000Z" }
     expect(newsMessage([record], null)).toContain("- New: thing:1 (somewhere, 2026-12-31T18:01:00.000Z)")
-    expect(newsMessage([record], null)).toContain("Write to the owner with send_message")
+    expect(newsMessage([record], null)).toContain("Send it to the owner with send_message")
+    const first = { name: "Helper", sense: "a2a" as const, conversation: "did:key:z6MkfakeHelper" }
+    expect(newsMessage([record], "4242", first)).toContain("Send it to Helper with `send_message` (sense `a2a`, conversation `did:key:z6MkfakeHelper`), who passes on what the owner needs. If that can't be delivered, send it to the owner (telegram:4242) instead, and say first that Helper can't be reached.")
+    expect(newsMessage([record], "4242", first)).toContain("once the owner has said yes in their own chat with you (telegram:4242). Nobody else's yes counts.")
   })
 })
 

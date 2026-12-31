@@ -85,7 +85,8 @@ let houseTurns = 0
  */
 function answerOnV2(body) {
   const words = (content) => (typeof content === "string" ? content : (content ?? []).filter((block) => block.type === "text").map((block) => block.text).join("\n"))
-  const CONTEXT = /<turn_context[^]*?<\/turn_context>/g, said = ({ content }) => words(content).replace(CONTEXT, "").trim()
+  // What the engine tells him beside a message can quote an earlier one, and is no message itself.
+  const CONTEXT = /<turn_context[^]*?<\/turn_context>|\[harness: now\][^]*/g, said = ({ content }) => words(content).replace(CONTEXT, "").trim()
   const messages = body.messages ?? [], text = (its) => ({ type: "text", text: its })
   const at = messages.findLastIndex((m) => m.role === "user" && [JOB_NEWS, HOUSE_NEWS, ASKS].some((each) => said(m).search(each) >= 0))
   // Everything a tool must have that isn't said here is some words of his own.

@@ -144,6 +144,16 @@ describe("the move to v2", () => {
     expect(moved.waits!.map(({ name }) => name)).not.toContain("settled")
   })
 
+  it("tells the agent the owner has named for his notices what nobody asked for, and the person who asked what they asked for", async () => {
+    const settings = JSON.parse(read("agent.json"))
+    put(bundle, "agent.json", { ...settings, senses: { ...settings.senses, telegram: { ...settings.senses.telegram, ownerNoticesTo: { did: "did:key:z6MkfakeHelper" } } } })
+    put(bundle, "awaiting/own.md", waiting({ condition: "his own thing", cadence: "1h" }))
+    put(bundle, "awaiting/asked.md", waiting({ condition: "the owner's thing", cadence: "1h", filed_for_friend_id: "owner-1" }))
+    await toV2(where, depsFor(bundle))
+    expect(read("habits/own-watch.md")).toContain("tell the owner's own agent with `send_message` (sense `a2a`, conversation `did:key:z6MkfakeHelper`), who passes on what the owner needs. If that can't be delivered, tell Robin with `send_message` (sense `telegram`, conversation `4242`) instead")
+    expect(read("habits/asked-watch.md")).toContain("(sense `telegram`, conversation `4242`)")
+  })
+
   it("asks for nobody by a made-up address when he knows no owner", async () => {
     fs.rmSync(path.join(bundle, "friends"), { recursive: true })
     put(bundle, "friends/friend-1.json", friend("friend-1", "", { trustLevel: 5 }))

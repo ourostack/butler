@@ -179,11 +179,15 @@ async function setUpA2A(places: MovePlaces, agent: string, deps: MoveDeps): Prom
   return keepA2AKey(places, agent, config) ?? undefined
 }
 
-function movedNote(at: string, waits: Wait[], often: string[], notCarried: NotCarried[]): string {
+/** v1's own marks of when it had cut a chat short. He wrote none of them, and a home that has run for months has one for each day. */
+const V1_WORKINGS = "arc/flight-recorder/context-loss-sentinel/"
+
+function movedNote(at: string, waits: Wait[], often: string[], left: NotCarried[]): string {
   const list = (lines: string[]) => lines.map((line) => `- ${line}`).join("\n")
+  const notCarried = left.filter(({ what }) => !what.startsWith(V1_WORKINGS))
   return [
     `# I moved to a new engine on ${at}`,
-    "What came with me: who I am, what I know about people, my notes, diary and skills, my promises and cares (`cares.md`), my chat on Telegram, and what I was waiting for. `search_notes` finds older messages, in `telegram-history/`.",
+    "What came with me: who I am, what I know about people, my notes, diary and skills, my promises and cares (`cares.md`), my chat on Telegram, and what I was waiting for. `desk_search` finds older messages, in `telegram-history/`.",
     waits.length > 0 ? `What I was waiting for is a habit or a scheduled task now, with the same text and times:\n${list(waits.map(({ name, as, id }) => `\`${name}\` is the ${as === "habit" ? "habit" : "scheduled task"} \`${id}\``))}\nWhere older notes say \`resolve_await\`: \`tune_habit\` with status \`cancelled\` ends one.` : "",
     often.length > 0 ? `These look so often that they cost many model turns. If a script can check it, start one with \`shell\` and \`wake_on\`, then cancel the habit:\n${list(often)}` : "",
     notCarried.length > 0 ? `What didn't come with me:\n${list(notCarried.map(({ what, why }) => `${what}: ${why}`))}` : "",

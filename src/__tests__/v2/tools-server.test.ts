@@ -234,6 +234,16 @@ describe("the digest", () => {
     expect(await read("house_digest_send", { finding_ids: [finding.id] })).toMatchObject({ sent: false, code: "already-told" })
   })
 
+  it("goes first to the agent the owner has named for his notices, unless the owner asks for it himself", async () => {
+    fs.writeFileSync(path.join(root, "agent.json"), JSON.stringify({ senses: { telegram: { ownerNoticesTo: { did: "did:key:z6MkfakeHelper", name: "Helper" } } } }))
+    const handed = await read("house_digest_send", { finding_ids: [finding.id] }, { turn: HABIT })
+    expect(handed).toMatchObject({ send_to: "a2a:did:key:z6MkfakeHelper", next: expect.stringMatching(/^Send to_send word for word to Helper with .* If that can't be delivered, send it to the owner's Telegram chat \(telegram:\d+\) instead/u) as string })
+    expect(await read("house_sweep")).toMatchObject({ unsent_digest: { send_to: "a2a:did:key:z6MkfakeHelper", next: expect.stringMatching(/Look in your chat with Helper \(a2a:did:key:z6MkfakeHelper\) and the owner's Telegram chat \(telegram:\d+\) first: if it's there, don't send it again/u) as string } })
+    await use("house_digest_send", { sent_digest_id: handed.digest_id })
+    rememberSweep(root, "live", [finding, another])
+    expect(await read("house_digest_send", { finding_ids: [another.id] })).toMatchObject({ send_to: OWNER_CHAT })
+  })
+
   it("goes out once a day by itself, and again when someone in a chat asks", async () => {
     const { digest_id } = await read("house_digest_send", { finding_ids: [finding.id] }, { turn: null })
     await use("house_digest_send", { sent_digest_id: digest_id })

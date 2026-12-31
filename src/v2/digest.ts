@@ -4,6 +4,7 @@ import type { ToolContext, ToolDefinition } from "@ouro.bot/cli/repertoire/tools
 import { houseSweepDir } from "../repertoire/house-sweep"
 import { houseDigestToolDefinition, houseSweepToolDefinition, setHouseCareToolDeps } from "../repertoire/tools-house-care"
 import type { House } from "./house"
+import { noticesTo, sendThere } from "./notices"
 import type { McpCall, McpTurn } from "./mcp-stdio"
 
 /**
@@ -36,12 +37,18 @@ export const digestTool: ToolDefinition = {
   },
 }
 
-async function handOut(house: House, { id, text, at }: HandedOut, again: boolean): Promise<object> {
+async function handOut(house: House, { id, text, at }: HandedOut, again: boolean, turn: McpTurn | null): Promise<object> {
   const telegram = (await house.owner().catch(() => null))?.externalIds.find(({ provider, externalId }) => provider === "telegram-user" && /^\d+$/u.test(externalId))
+  const owner = `the owner's Telegram chat${telegram ? ` (telegram:${telegram.externalId})` : ""}`
+  const named = noticesTo(house.agentRoot)
+  // One the owner asks for in their own chat goes there, whoever else takes the ones nobody asked for.
+  const first = turn?.owner ? null : named
+  const to = first ? `${first.sense}:${first.conversation}` : telegram && `telegram:${telegram.externalId}`
+  // It may have gone to either: the owner can have asked for one that was made for the other, and the other can have been away.
+  const looked = named ? `your chat with ${named.name} (${named.sense}:${named.conversation}) and ${owner}` : owner
   return {
-    sent: false, digest_id: id, to_send: text,
-    ...(telegram ? { send_to: `telegram:${telegram.externalId}` } : {}),
-    next: `${again ? `This digest was handed to you at ${at} and never marked as sent. Look in the owner's Telegram chat first: if it's there, don't send it again. If it isn't, send` : "Send"} to_send word for word to the owner's Telegram chat with send_message. Then call house_digest_send with sent_digest_id ${id}. No other digest is made until then.`,
+    sent: false, digest_id: id, to_send: text, ...(to ? { send_to: to } : {}),
+    next: `${again ? `This digest was handed to you at ${at} and never marked as sent. Look in ${looked} first: if it's there, don't send it again. If it isn't, send` : "Send"} to_send word for word to ${first ? sendThere(first, `send it to ${owner}`) : `${owner} with send_message`}. Then call house_digest_send with sent_digest_id ${id}. No other digest is made until then.`,
   }
 }
 
@@ -57,7 +64,7 @@ export async function sendDigest(house: House, call: McpCall): Promise<string> {
     fs.rmSync(file(agentRoot))
     return JSON.stringify({ sent: true, recorded: true })
   }
-  if (before) return JSON.stringify(await handOut(house, before, true))
+  if (before) return JSON.stringify(await handOut(house, before, true, call.turn))
   setHouseCareToolDeps({
     notifyOwner: () => async ({ noticeId, text }) => {
       fs.writeFileSync(file(agentRoot), JSON.stringify({ id: noticeId, text, at: new Date().toISOString() } satisfies HandedOut), { mode: 0o600 })
@@ -66,7 +73,7 @@ export async function sendDigest(house: House, call: McpCall): Promise<string> {
   const context = { agentRoot, agentName, ...(scheduled(call.turn) ? { autonomousTurnKind: "await", autonomousAwaitName: "house-care-sweep" } : {}) } as unknown as ToolContext
   const result = await houseDigestToolDefinition.handler(call.args as Record<string, string>, context)
   const handed = waiting(agentRoot)
-  return handed ? JSON.stringify({ ...await handOut(house, handed, false), ...JSON.parse(result) as object, sent: false }) : result
+  return handed ? JSON.stringify({ ...await handOut(house, handed, false, call.turn), ...JSON.parse(result) as object, sent: false }) : result
 }
 
 /** The sweep, also when his keys can't be read: it then says it couldn't check the server, and still checks the rest. */
@@ -75,5 +82,5 @@ export async function sweepHouse(house: House): Promise<string> {
   const sanctuary = await house.sanctuary().catch(() => undefined)
   const report = await houseSweepToolDefinition.handler({}, { agentRoot, agentName, sanctuary } as unknown as ToolContext)
   const unsent = waiting(agentRoot)
-  return unsent ? JSON.stringify({ unsent_digest: await handOut(house, unsent, true), ...JSON.parse(report) as object }) : report
+  return unsent ? JSON.stringify({ unsent_digest: await handOut(house, unsent, true, null), ...JSON.parse(report) as object }) : report
 }
