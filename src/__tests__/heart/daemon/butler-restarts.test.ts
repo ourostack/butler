@@ -94,7 +94,7 @@ describe("what the Butler can read about his restarts", () => {
 
   it("keeps a call's edit while a health check is writing", () => {
     start(T)
-    put("butler-edited-files.json.tmp", "half")
+    fs.writeFileSync(path.join(home, ".ouro-cli", "butler-edited-files.json.tmp"), "half")
     noteEditByCall([mcp], T + CHECK)
     start(T + 2 * CHECK, "1.0.1")
     expect(said()).toContain("mcp/media-mcp.mjs (changed)")
