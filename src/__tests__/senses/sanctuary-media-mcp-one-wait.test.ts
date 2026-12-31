@@ -187,10 +187,29 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       ["/applications", { total: 1, enabled: 1, failing: [], ok: ["Idx"] }],
     ])("and what %s would have said isn't counted as none (#485)", async (page, indexers) => {
       breaks = (host, at) => host === "prowlarr" && at === page
-      const app_sync = page === "/applications" || page === "/indexer" ? null : [{ name: "Sonarr", sync: "fullSync" }]
+      const app_sync = page === "/applications" ? null : [{ name: "Sonarr", sync: "fullSync" }]
       expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: null, indexers, app_sync })
       expect((await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))).answer.chain).toMatchObject({ healthy: null, indexers, apps: app_sync })
     })
+
+    it("and each page that wasn't read is named, whatever became of the others (#485)", async () => {
+      const said: Record<string, RegExp> = { "/indexer": /which indexers there are and whether they work/u, "/indexerstatus": /which indexers are failing/u, "/applications": /connected to Sonarr and Radarr/u, "/health": /its own warnings/u }
+      const none = { "/indexer": [], "/applications": [] } as Record<string, unknown[]>
+      for (let which = 1; which < 16; which++) {
+        const unread = PAGES.filter((_, i) => which & (1 << i))
+        breaks = (host, at) => host === "prowlarr" && unread.includes(at)
+        for (const { not_known } of [(await timed(() => mod.mediaChainHealth())).answer, (await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))).answer.chain]) {
+          for (const page of PAGES) expect(said[page].test(not_known.join(" ")), `${unread} unread, ${page}`).toBe(unread.includes(page))
+        }
+      }
+      // What did answer is still said, an outage included.
+      for (const [read, failed, outage] of [["/applications", "/indexer", "not syncing"], ["/indexer", "/applications", "zero indexers"]]) {
+        pages = { [`prowlarr ${read}`]: none[read] }; breaks = (host, at) => host === "prowlarr" && at === failed
+        expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: false, summary: expect.stringContaining(outage) })
+      }
+      pages = { "prowlarr /indexerstatus": null }; breaks = () => false
+      expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: null, indexers: { failing: null, ok: null } })
+    }, 60_000)
 
     it.each([
       ["no indexers", { "prowlarr /indexer": [] }, "zero indexers"],

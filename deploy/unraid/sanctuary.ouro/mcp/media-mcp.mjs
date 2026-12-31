@@ -2361,31 +2361,32 @@ async function chainHealth(kind) {
   // null is a page that wasn't read; 0 and [] are what Prowlarr said.
   const out = { indexers: { total: null, enabled: null, failing: null, ok: null }, apps: null, problems: [], not_known: [], healthy: true }
   const arrs = Promise.all([["sonarr", sonarr], ["radarr", radarr]].map(async ([name, call]) => ({ name, ...await call("/health").then((pages) => ({ pages }), (error) => ({ error })) })))
-  // A page that wasn't read says nothing either way, so it's named as unknown and never taken for an outage.
-  const page = (path, what) => prowlarr(path).catch((e) => { out.not_known.push(`Prowlarr couldn't be asked ${what} (${e.message})`); return null })
-  try {
-    const list = await prowlarr("/indexer")
-    out.indexers.total = list.length
-    out.indexers.enabled = list.filter((i) => i.enable).length
-    const status = await page("/indexerstatus", "which indexers are failing")
-    if (status) {
-      const disabled = new Set(status.map((s) => s.indexerId))
-      const named = (failing) => list.filter((i) => i.enable && disabled.has(i.id) === failing).map((i) => i.name)
-      Object.assign(out.indexers, { failing: named(true), ok: named(false) })
-    }
-    const health = await page("/health", "for its own warnings")
-    for (const h of health ?? []) {
-      if (h.type === "error" && /indexer/i.test(h.source ?? "")) out.problems.push({ service: "prowlarr", message: h.message })
-    }
-    const apps = await page("/applications", "whether it's connected to Sonarr and Radarr")
-    out.apps = apps?.map((x) => ({ name: x.name, sync: x.syncLevel })) ?? null
-    const down = (message) => { out.healthy = false; out.problems.push({ service: "prowlarr", message }) }
-    if (out.indexers.total === 0) down("Prowlarr has zero indexers configured. Nothing can ever be found or downloaded until indexers are added.")
-    else if (status && out.indexers.ok.length === 0) down("Every enabled indexer is currently failing. Searches will return nothing.")
-    if (apps && out.apps.length === 0) down("Prowlarr is not syncing to Sonarr/Radarr, so they have no working indexers.")
-  } catch (e) {
-    out.not_known.push(`Prowlarr couldn't be asked which indexers there are (${e.message})`)
-    out.problems.push({ service: "prowlarr", message: e.message })
+  // A page that wasn't read says nothing either way, so it's named as unknown and never taken for an outage. Each is asked
+  // whatever became of the others, so one that fails hides nothing the rest would say.
+  const unread = new Map()
+  const page = (path) => prowlarr(path).then((rows) => {
+    if (!Array.isArray(rows)) throw new Error("prowlarr's answer wasn't a list")
+    return rows
+  }).catch((e) => { unread.set(path, e.message); return null })
+  const [list, status, health, apps] = await Promise.all(["/indexer", "/indexerstatus", "/health", "/applications"].map(page))
+  const down = (message) => { out.healthy = false; out.problems.push({ service: "prowlarr", message }) }
+  if (list) Object.assign(out.indexers, { total: list.length, enabled: list.filter((i) => i.enable).length })
+  else out.problems.push({ service: "prowlarr", message: unread.get("/indexer") })
+  if (list && status) {
+    const disabled = new Set(status.map((s) => s.indexerId))
+    const named = (failing) => list.filter((i) => i.enable && disabled.has(i.id) === failing).map((i) => i.name)
+    Object.assign(out.indexers, { failing: named(true), ok: named(false) })
+  }
+  for (const h of health ?? []) {
+    if (h.type === "error" && /indexer/i.test(h.source ?? "")) out.problems.push({ service: "prowlarr", message: h.message })
+  }
+  if (apps) out.apps = apps.map((x) => ({ name: x.name, sync: x.syncLevel }))
+  if (out.indexers.total === 0) down("Prowlarr has zero indexers configured. Nothing can ever be found or downloaded until indexers are added.")
+  else if (out.indexers.ok?.length === 0) down("Every enabled indexer is currently failing. Searches will return nothing.")
+  if (out.apps?.length === 0) down("Prowlarr is not syncing to Sonarr/Radarr, so they have no working indexers.")
+  const about = { "/indexer": "which indexers there are and whether they work", "/indexerstatus": "which indexers are failing", "/health": "for its own warnings", "/applications": "whether it's connected to Sonarr and Radarr" }
+  for (const message of new Set(unread.values())) {
+    out.not_known.push(`Prowlarr couldn't be asked ${Object.keys(about).filter((path) => unread.get(path) === message).map((path) => about[path]).join(", ")} (${message})`)
   }
 
   for (const { name, pages, error } of await arrs) {
