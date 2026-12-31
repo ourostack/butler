@@ -49,6 +49,14 @@ function mark(agentRoot: string, relative: string): string {
     .map((step, index) => one(step, !isFolder && index === steps.length)).join("; ")
 }
 
+const stepsTo = (file: string): string[] => file.split("/").map((_, index, all) => all.slice(0, index + 1).join("/"))
+
+/** Changes only when the file, or a folder on the way to it, becomes another kind of thing. His own files may hold anything. */
+const kinds = (agentRoot: string, file: string): string => stepsTo(file).map((step) => {
+  const stat = lstat(path.join(agentRoot, step))
+  return stat ? stat.mode & fs.constants.S_IFMT : "none"
+}).join(" ")
+
 /** The part of a mark that is about the file itself. */
 const itself = (marked: string): string => marked.slice(marked.lastIndexOf("; "))
 
@@ -102,8 +110,7 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean, reco
   for (const folder of FOLDERS) note(folder, () => wrongFolder(path.join(agentRoot, folder), folder, held))
   for (const file of COMPARED) note(file, () => wrongFile(agentRoot, packageRoot, file))
   for (const file of recorded) {
-    const steps = file.split("/").map((_, index, all) => all.slice(0, index + 1).join("/"))
-    const bad = steps.find((step) => { const stat = lstat(path.join(agentRoot, step)); return stat && !(step === file ? stat.isFile() : stat.isDirectory()) })
+    const bad = stepsTo(file).find((step) => { const stat = lstat(path.join(agentRoot, step)); return stat && !(step === file ? stat.isFile() : stat.isDirectory()) })
     if (bad && !found.has(bad)) note(bad, () => ({ how: bad !== file ? "folder" : (SANCTUARY_RETIRED_FILES as readonly string[]).includes(file) ? "aside" : "real", wrong: lstat(path.join(agentRoot, bad))!.isSymbolicLink() ? "a link" : bad === file ? "not a file" : "not a folder" }))
   }
   for (const record of RECORDS) {
@@ -122,7 +129,7 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean, reco
  */
 export function releaseFileNote(agentRoot: string): (() => string | undefined) | undefined {
   if (!startsWithReleaseFiles()) return undefined
-  const marks = (recorded: string[]) => new Map([...FOLDERS, ...COMPARED, ...recorded, ...RECORDS].map((item) => [item, mark(agentRoot, item)]))
+  const marks = (recorded: string[]) => new Map([...[...FOLDERS, ...COMPARED, ...RECORDS].map((item) => [item, mark(agentRoot, item)] as const), ...recorded.map((item) => [item, kinds(agentRoot, item)] as const)])
   const before = marks(recordedFiles(agentRoot))
   return () => {
     const at = Date.now(), recorded = recordedFiles(agentRoot), after = marks(recorded)
