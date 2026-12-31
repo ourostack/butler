@@ -182,6 +182,36 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     })
 
     it.each([
+      ["/indexer", { total: null, enabled: null, failing: null, ok: null }],
+      ["/indexerstatus", { total: 1, enabled: 1, failing: null, ok: null }],
+      ["/applications", { total: 1, enabled: 1, failing: [], ok: ["Idx"] }],
+    ])("and what %s would have said isn't counted as none (#485)", async (page, indexers) => {
+      breaks = (host, at) => host === "prowlarr" && at === page
+      const app_sync = page === "/applications" ? null : [{ name: "Sonarr", sync: "fullSync" }]
+      expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: null, indexers, app_sync })
+      expect((await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))).answer.chain).toMatchObject({ healthy: null, indexers, apps: app_sync })
+    })
+
+    it("and each page that wasn't read is named, whatever became of the others (#485)", async () => {
+      const said: Record<string, RegExp> = { "/indexer": /which indexers there are and whether they work/u, "/indexerstatus": /which indexers are failing/u, "/applications": /connected to Sonarr and Radarr/u, "/health": /its own warnings/u }
+      const none = { "/indexer": [], "/applications": [] } as Record<string, unknown[]>
+      for (let which = 1; which < 16; which++) {
+        const unread = PAGES.filter((_, i) => which & (1 << i))
+        breaks = (host, at) => host === "prowlarr" && unread.includes(at)
+        for (const { not_known } of [(await timed(() => mod.mediaChainHealth())).answer, (await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))).answer.chain]) {
+          for (const page of PAGES) expect(said[page].test(not_known.join(" ")), `${unread} unread, ${page}`).toBe(unread.includes(page))
+        }
+      }
+      // What did answer is still said, an outage included.
+      for (const [read, failed, outage] of [["/applications", "/indexer", "not syncing"], ["/indexer", "/applications", "zero indexers"]]) {
+        pages = { [`prowlarr ${read}`]: none[read] }; breaks = (host, at) => host === "prowlarr" && at === failed
+        expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: false, summary: expect.stringContaining(outage) })
+      }
+      pages = { "prowlarr /indexerstatus": null }; breaks = () => false
+      expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: null, indexers: { failing: null, ok: null } })
+    }, 60_000)
+
+    it.each([
       ["no indexers", { "prowlarr /indexer": [] }, "zero indexers"],
       ["every indexer failing", { "prowlarr /indexerstatus": [{ indexerId: 1 }] }, "currently failing"],
       ["no apps connected", { "prowlarr /applications": [] }, "not syncing"],
@@ -445,15 +475,19 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
 
     it.each(FAILS)("still offers to request it when a later search %s", async (_how, fail) => {
       found = [{ id: 4100, mediaType: "movie", title: "Tin Orchard", releaseDate: "2001-01-01" }]
-      const search = (host: string, at: string) => host === "jellyseerr" && at === "/search"
-      for (const [more, failing] of [[{ tmdb_id: 4100, kind: "movie" }, search], [{}, (host: string, at: string) => search(host, at) && searches() > 1]] as const) {
-        asked = []
-        fail(failing)
-        const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", ...more }))
-        expect(searches()).toBeGreaterThan("tmdb_id" in more ? 0 : 1)
-        expect(answer).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
-        expect(text).not.toContain("requests_unavailable")
-      }
+      asked = []
+      fail((host, at) => host === "jellyseerr" && at === "/search")
+      const { answer, text } = await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard", tmdb_id: 4100, kind: "movie" }))
+      expect(searches()).toBeGreaterThan(0)
+      expect(answer).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "never_requested" } })
+      expect(text).not.toContain("requests_unavailable")
+    })
+
+    it("searches once for a title given without its number", async () => {
+      found = [{ id: 4100, mediaType: "movie", title: "Tin Orchard", releaseDate: "2001-01-01" }]
+      asked = []
+      expect((await timed(() => mod.mediaPlayOrResolve({ title: "Tin Orchard" }))).answer).toMatchObject({ playable: false, next: "media_request" })
+      expect(searches()).toBe(1)
     })
 
     it.each(FAILS)("says it isn't known when what would settle it %s", async (_how, fail) => {
@@ -474,14 +508,14 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
   describe("whether a title is requested, when only some of it was answered (#425)", () => {
     const only = (host: string, at: string) => host === "jellyseerr" && at.startsWith("/") && at !== "/status"
     // Its search gives only what has the words, and each title with its own record.
-    const jellyseerr = (titles: Array<{ id: number; mediaType: string; title: string; record?: boolean; asked?: boolean }>) => {
+    const jellyseerr = (titles: Array<{ id: number; mediaType: string; title: string; original?: string; record?: boolean; asked?: boolean }>) => {
       const plain = globalThis.fetch, info = (t: any) => (t.record || t.asked ? { tmdbId: t.id, status: 2, requests: t.asked ? [{ id: 11, status: 2 }] : [] } : undefined)
-      const name = (t: any) => (t.mediaType === "tv" ? { name: t.title } : { title: t.title })
+      const name = (t: any) => (t.mediaType === "tv" ? { name: t.title, originalName: t.original } : { title: t.title, originalTitle: t.original })
       vi.stubGlobal("fetch", async (url: string, init: any) => {
         const { host, pathname, searchParams } = new URL(url), at = pathname.replace("/api/v1", "")
         const answer = await plain(url, init)
         if (host !== "jellyseerr" || at === "/status" || (!answer.ok && answer.status === 500)) return answer
-        if (at === "/search") return json({ results: titles.filter((t) => t.title.toLowerCase().includes((searchParams.get("query") ?? "").toLowerCase())).map((t) => ({ id: t.id, mediaType: t.mediaType, ...name(t), mediaInfo: info(t) && { tmdbId: t.id, status: 2 } })) })
+        if (at === "/search") return json({ results: titles.filter((t) => `${t.title} | ${t.original}`.toLowerCase().includes((searchParams.get("query") ?? "").toLowerCase())).map((t) => ({ id: t.id, mediaType: t.mediaType, ...name(t), mediaInfo: info(t) && { tmdbId: t.id, status: 2 } })) })
         const mine = titles.find((t) => at === `/${t.mediaType}/${t.id}`)
         return mine ? json({ ...name(mine), id: mine.id, mediaInfo: info(mine) }) : json({}, at.startsWith("/request/") ? 404 : 500)
       })
@@ -513,6 +547,59 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       }
     }, 120_000)
 
+    const FAILS: Record<string, (path: string) => void> = {
+      "nothing fails": () => {},
+      "the show hangs": (path) => { hangs = (host, at) => host === "jellyseerr" && at === path },
+      "the show is refused": (path) => { breaks = (host, at) => host === "jellyseerr" && at === path },
+      "the searches hang": () => { hangs = (host, at) => host === "jellyseerr" && at === "/search" },
+      "both hang": (path) => { hangs = (host, at) => host === "jellyseerr" && ["/search", path].includes(at) },
+      "the searches hang and the show is refused": (path) => { FAILS["the searches hang"](path); FAILS["the show is refused"](path) },
+    }
+    const failing = (what: string, path: string) => { hangs = () => false; breaks = () => false; FAILS[what](path) }
+
+    it.each([["Open Season 2", "Jagdfieber 2"], ["Extreme 4x4", "Extremo"], ["Space 1x01", "Raum"]])("%s is that film's own name, not an episode of it (listed as %s)", async (original, title) => {
+      shows = []; jellyseerr([{ id: 5, mediaType: "movie", title, original }])
+      for (const words of ["", "play "]) for (const what of Object.keys(FAILS)) {
+        failing(what, "/tv/5")
+        const said = await play({ title: words + original, tmdb_id: 5 }), by = `${words}${what}: ${JSON.stringify(said)}`
+        expect(JSON.stringify(said), by).not.toContain("they named an episode")
+        if (!words && !what.includes("both")) expect(said.next, by).toBe("media_request")
+      }
+    }, 120_000)
+
+    it.each(["", "play "])("a number that can be the show they named isn't said to be another film's (\"%s\")", async (words) => {
+      shows = []; const plain = globalThis.fetch
+      for (const known of [{ asked: true }, { record: true }, {}]) for (const what of Object.keys(FAILS).filter((x) => /the show|both/u.test(x))) {
+        failing(what, "/tv/5")
+        vi.stubGlobal("fetch", plain); jellyseerr([{ id: 5, mediaType: "tv", title: "Harbour Lights", ...known }, { id: 5, mediaType: "movie", title: "Misty" }])
+        const said = await play({ title: `${words}Harbour Lights S01E02`, tmdb_id: 5 }), by = `${JSON.stringify(known)} ${what}: ${JSON.stringify(said)}`
+        expect(JSON.stringify(said), by).not.toContain("Misty")
+        expect(said, by).toMatchObject({ next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
+        const status = await mod.mediaRequestStatus({ title: `${words}Harbour Lights S01E02`, tmdb_id: 5 })
+        if (status.reason === "which_title") expect(status.note, by).toContain("The show they named may have this number too")
+      }
+    }, 120_000)
+
+    it("a number that is only a film's is said to be, whatever show they named", async () => {
+      shows = []; jellyseerr([{ id: 5, mediaType: "movie", title: "Misty" }])
+      expect(await play({ title: "Harbour Lights S01E02", tmdb_id: 5 })).toMatchObject({ reason: "which_title", candidates: [{ kind: "movie", tmdb_id: 5 }] })
+    })
+
+    it.each(["Copper Lane", "The Copper Lane", "The Copper Lane 2019"])("silence after every question about %s was answered changes nothing", async (title) => {
+      shows = []; jellyseerr([])
+      for (const kind of [undefined, "movie", "series"]) {
+        const ask = { title, ...(kind ? { kind } : {}) }; asked = []
+        expect((await play(ask)).next).toBe("media_request")
+        const questions = asked.filter((q) => q === "jellyseerr /search").length
+        let n = 0
+        hangs = (host, at) => host === "jellyseerr" && at === "/search" && n++ >= questions
+        expect((await play(ask)).next, String(kind)).toBe("media_request")
+        n = 0; hangs = (host, at) => host === "jellyseerr" && at === "/search" && n++ >= questions - 1
+        expect((await play(ask)).next, String(kind)).toBe(null)
+        hangs = () => false
+      }
+    }, 60_000)
+
     it.each([
       [{ title: "Misty S01E02", kind: "movie" }, { id: 5, mediaType: "movie", title: "Misty", asked: true }],
       [{ title: "watch the The Harbour Lights" }, { id: 6, mediaType: "tv", title: "The Harbour Lights", asked: true }],
@@ -534,4 +621,15 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       }
     }, 120_000)
   })
+
+  it.each([true, false])("waits once when a film's number comes with an episode (its file is here: %s)", async (here) => {
+    hangs = only("jellyseerr"); takes = () => 1500
+    if (!here) pages = { "radarr /movie": [{ ...film, hasFile: false, sizeOnDisk: 0 }], "radarr /movie/7": { ...film, hasFile: false, sizeOnDisk: 0 } }
+    for (const by of [{}, { request_id: "9" }]) for (const [name, ask] of TOOLS.slice(1)) for (const title of ["S01E02", "latest episode", "Copper Lane S01E02"]) {
+      const { took, text } = await timed(() => ask(title, { tmdb_id: film.tmdbId, ...by }))
+      expect(took, `${name} ${title} ${JSON.stringify(by)}`).toBeLessThan(33_000)
+      expect(text).not.toMatch(TELLS_TO_REQUEST)
+      expect(text).toContain("Jellyseerr couldn't be asked")
+    }
+  }, 60_000)
 })
