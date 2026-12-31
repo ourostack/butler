@@ -15,7 +15,7 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { join } from "node:path"
+import { dirname, basename, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { CONTAINER, JOURNAL, ROOT, TRUST_HOST_DIR, UPGRADE_JOURNAL, imageReference } from "./sanctuary-butler-upgrade.mjs"
 
@@ -178,7 +178,8 @@ function chatsOnV1() {
  */
 export function badMoment({ now, telegram, turns }) {
   if (telegram !== null && now - telegram < QUIET) return "somebody wrote to him in the last ten minutes"
-  return turns() ? "he is in the middle of something" : null
+  const running = turns()
+  return running === null ? "his turns could not be read" : running > 0 ? "he is in the middle of something" : null
 }
 
 /** From what the installer printed: the lines that say why it stopped. */
@@ -215,6 +216,8 @@ export function realHost({ releases = process.env.OURO_BUTLER_RELEASES ?? RELEAS
       if (running) return running
       if (existsSync(UPGRADE_JOURNAL)) return "an update stopped partway and isn't undone yet"
       if (existsSync(JOURNAL)) return "an install stopped partway and isn't undone yet"
+      if (existsSync(`${dirname(JOURNAL)}/.${basename(JOURNAL)}.ouro-transaction.tmp`)) return "a template write stopped partway"
+      if (existsSync("/boot/config/plugins/dockerMan/templates-user/.my-ouro-butler.xml.ouro-transaction.tmp")) return "a template write stopped partway"
       return existsSync(`${ROOT}/active.json`) ? null : "he isn't installed yet"
     },
     live,
@@ -226,7 +229,10 @@ export function realHost({ releases = process.env.OURO_BUTLER_RELEASES ?? RELEAS
     },
     busy() {
       const file = join(JSON.parse(readFileSync(`${ROOT}/active.json`, "utf8")).agentRoot, "authority", "telegram-state.json")
-      return badMoment({ now: Date.now(), telegram: existsSync(file) ? statSync(file).mtimeMs : null, turns: () => turnsOnV2() ?? chatsOnV1() })
+      // The image may carry both engines, but only one runs him. A broken v2 status must not fall back to v1's empty chats.
+      const entrypoint = JSON.parse(inspect(CONTAINER, "{{json .Config.Entrypoint}}"))
+      return badMoment({ now: Date.now(), telegram: existsSync(file) ? statSync(file).mtimeMs : null,
+        turns: () => entrypoint.some((arg) => /\/v2\//u.test(arg)) ? turnsOnV2() : chatsOnV1() })
     },
     async download(version) {
       const installer = await good(await get(`download/v${version}/install.sh`)).text()

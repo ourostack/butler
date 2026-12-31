@@ -189,7 +189,8 @@ describe("what it works from", () => {
     const now = 100 * HOUR
     expect(badMoment({ now, telegram: now - 599_999, turns: () => 0 })).toBe("somebody wrote to him in the last ten minutes")
     expect(badMoment({ now, telegram: now - 600_000, turns: () => 1 })).toBe("he is in the middle of something")
-    for (const turns of [0, null]) expect(badMoment({ now, telegram: null, turns: () => turns })).toBeNull()
+    expect(badMoment({ now, telegram: null, turns: () => 0 })).toBeNull()
+    expect(badMoment({ now, telegram: null, turns: () => null })).toBe("his turns could not be read")
   })
 
   it("reads his turns from the v2 engine only where that is what runs him", () => {

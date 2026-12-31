@@ -120,7 +120,7 @@ if test "$WAY" != install; then
 fi
 
 echo "== the guide's own command"
-BEFORE=$(newest)
+BEFORE=${TARGET:-$(newest)}
 download /tmp/ouro-butler-install.sh "$SITE"
 if test "$WAY" = auto-update; then
   if test ! -f /mnt/user/appdata/ouro-authority/package/deploy/unraid/auto-update.mjs; then
