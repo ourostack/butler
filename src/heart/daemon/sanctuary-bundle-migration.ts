@@ -648,6 +648,29 @@ export function inspectSanctuaryPackageManagedBundle(input: { packageRoot: strin
   }
 }
 
+/**
+ * Whether the only thing wrong is that files the release installs were edited. A start only goes on with the release's own files,
+ * so that is an edit made since, and the next start puts it back. A missing file or another release's metadata is something else.
+ */
+export function onlyEditedSinceStart(state: SanctuaryPackageManagedBundleInspection): boolean {
+  return state.ok && state.data.journalState === "absent" && state.data.parity === "mismatch"
+    && state.data.mismatchCodes.every((code) => code === "managed_file_content" || code === "managed_file_mode")
+}
+
+export interface ManagedFileDifference { file: string; was: "changed" | "missing" | "given other permissions" | "unreadable" }
+
+/** Which of the files the release installs are no longer as it installed them. The next start puts them back. */
+export function managedFilesThatDiffer(input: { packageRoot: string; agentRoot: string }): ManagedFileDifference[] {
+  return SANCTUARY_PACKAGE_MANAGED_FILES.flatMap((file): ManagedFileDifference[] => {
+    try {
+      const stat = inspectRelativeFile(input.agentRoot, file, "invalid_live_bundle")
+      if (!stat) return [{ file, was: "missing" }]
+      if (!fs.readFileSync(path.join(input.agentRoot, file)).equals(fs.readFileSync(path.join(input.packageRoot, file)))) return [{ file, was: "changed" }]
+      return (stat.mode & 0o777) === 0o600 ? [] : [{ file, was: "given other permissions" }]
+    } catch { return [{ file, was: "unreadable" }] }
+  })
+}
+
 export function ensureSanctuaryPackageManagedBundle(
   input: { packageRoot: string; agentRoot: string; runtimePackageVersion: string },
   deps: { inspect?: typeof inspectSanctuaryPackageManagedBundle; migrate?: typeof migrateSanctuaryPackageManagedBundle; commit?: typeof commitSanctuaryPackageManagedBundle; seed?: typeof seedSanctuaryPsycheIfAbsent } = {},

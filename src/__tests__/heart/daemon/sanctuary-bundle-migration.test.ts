@@ -76,6 +76,7 @@ import { consumeRoutineActionGrant, readRoutineActionReceipts, readStewardPolicy
 import { execFileSync } from "node:child_process"
 import { pendingSyncPath, postTurnPush } from "@harness/heart/sync"
 import { prepareSanctuaryPackageManagedBundle } from "../../../heart/daemon/sanctuary-package-management"
+import { describeButlerRestarts, noteButlerStart, noteEditedFiles } from "../../../heart/daemon/butler-restarts"
 import {
   SANCTUARY_BUNDLE_PATH_FILES,
   SANCTUARY_BUNDLE_ROLLBACK_FILE,
@@ -86,6 +87,8 @@ import {
   commitSanctuaryPackageManagedBundle,
   ensureSanctuaryPackageManagedBundle,
   inspectSanctuaryPackageManagedBundle,
+  managedFilesThatDiffer,
+  onlyEditedSinceStart,
   inspectSanctuaryPackageManagedBundleRollback,
   migrateSanctuaryPackageManagedBundle,
   rollbackSanctuaryPackageManagedBundle,
@@ -235,6 +238,52 @@ describe("Sanctuary package-managed bundle migration", () => {
       ...JSON.parse(fs.readFileSync(path.join(packageRoot, "bundle-meta.json"), "utf8")), operatorNote: "keep",
     })
     expect(migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot }).managedFilesUpdated).toBe(0)
+  })
+
+  it("names the release's files that are no longer as it installed them, and how", () => {
+    const packageRoot = makePackageRoot(), agentRoot = makeRoot("butler-live")
+    expect(managedFilesThatDiffer({ packageRoot, agentRoot })).toEqual(SANCTUARY_PACKAGE_MANAGED_FILES.map((file) => ({ file, was: "missing" })))
+    migrateSanctuaryPackageManagedBundle({ packageRoot, agentRoot })
+    expect(managedFilesThatDiffer({ packageRoot, agentRoot })).toEqual([])
+    fs.appendFileSync(path.join(agentRoot, "mcp/media-mcp.mjs"), "// an edit of his own\n")
+    fs.chmodSync(path.join(agentRoot, "tool-profiles.json"), 0o644)
+    fs.rmSync(path.join(agentRoot, "habits/sanctuary-health.md"))
+    fs.rmSync(path.join(agentRoot, "provider-readiness.json"))
+    fs.symlinkSync(path.join(packageRoot, "provider-readiness.json"), path.join(agentRoot, "provider-readiness.json"))
+    expect(managedFilesThatDiffer({ packageRoot, agentRoot })).toEqual([
+      { file: "provider-readiness.json", was: "unreadable" }, { file: "tool-profiles.json", was: "given other permissions" },
+      { file: "mcp/media-mcp.mjs", was: "changed" }, { file: "habits/sanctuary-health.md", was: "missing" },
+    ])
+  })
+
+  it("tells an edit made since the start from a missing file or another release's metadata, and he can read what became of it", () => {
+    const packageRoot = makePackageRoot(), agentRoot = makeRoot("butler-live"), home = makeRoot("home")
+    fs.mkdirSync(path.join(home, ".ouro-cli"))
+    vi.stubEnv("HOME", home)
+    const at = Date.parse("2026-12-31T06:03:00.000Z"), version = "0.1.0-alpha.743"
+    const edited = () => onlyEditedSinceStart(inspect(packageRoot, agentRoot))
+    ensureSanctuaryPackageManagedBundle({ packageRoot, agentRoot, runtimePackageVersion: version })
+    expect(inspect(packageRoot, agentRoot)).toMatchObject({ ok: true, data: { ready: true } })
+    expect(edited()).toBe(false)
+    noteButlerStart({ version, differs: managedFilesThatDiffer({ packageRoot, agentRoot }), at })
+    fs.appendFileSync(path.join(agentRoot, "mcp/media-mcp.mjs"), "// an edit of his own\n")
+    fs.chmodSync(path.join(agentRoot, "tool-profiles.json"), 0o644)
+    expect(edited()).toBe(true)
+    noteEditedFiles(managedFilesThatDiffer({ packageRoot, agentRoot }), at + 30_000)
+    noteButlerStart({ version, differs: managedFilesThatDiffer({ packageRoot, agentRoot }), at: at + 60_000 })
+    ensureSanctuaryPackageManagedBundle({ packageRoot, agentRoot, runtimePackageVersion: version })
+    expect(describeButlerRestarts(managedFilesThatDiffer({ packageRoot, agentRoot }), edited())).toEqual([
+      `- last start: 2026-12-31T06:04:00.000Z, on ${version}; nothing recorded here says why`,
+      "  - release files that had been edited before it: tool-profiles.json (given other permissions), mcp/media-mcp.mjs (changed); a start that gets through puts the release's copy back",
+      `- earlier start: 2026-12-31T06:03:00.000Z, on ${version}; nothing recorded here says why`,
+    ])
+    fs.rmSync(path.join(agentRoot, "habits/sanctuary-health.md"))
+    expect(edited()).toBe(false)
+    ensureSanctuaryPackageManagedBundle({ packageRoot, agentRoot, runtimePackageVersion: version })
+    const meta = path.join(agentRoot, "bundle-meta.json")
+    fs.writeFileSync(meta, fs.readFileSync(meta, "utf8").replace(version, "0.1.0-alpha.700"))
+    expect(edited()).toBe(false)
+    vi.unstubAllEnvs()
   })
 
   it("updates only package-managed files and bundle versions while preserving live policy bytes", () => {

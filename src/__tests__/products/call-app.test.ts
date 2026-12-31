@@ -49,6 +49,28 @@ describe("calling a connected app", () => {
     ])
   })
 
+  it.each(["sonarr", "radarr"])("explains %s indexer priorities without changing what is sent", async (app) => {
+    const entries = [{ id: 1, name: "Primary", priority: 1 }, { id: 2, name: "Spare", priority: 40 }]
+    const url = await listen((request, response) => {
+      if (request.url === "/api/v3/indexer/schema") response.end(JSON.stringify(entries))
+      else if (request.method === "PUT") response.end(request.body)
+      else if (request.method === "DELETE") response.end('"removed"')
+      else response.end(JSON.stringify(request.url === "/api/v3/indexer/2" ? entries[1] : entries))
+    })
+    save({ [app]: { url, apiKey: "hush" } })
+    const read = async (where: string) => JSON.parse((await callApp(file, app, where)).text)
+    const note = expect.stringMatching(/^1 is the highest and 50 the lowest.*every enabled indexer is searched/u)
+    expect(await read("/api/v3/indexer?include=all")).toEqual(entries.map((entry) => ({ ...entry, priority_meaning: note })))
+    expect(await read("/api/v3/indexer/2")).toEqual({ ...entries[1], priority_meaning: note })
+    for (const path of ["/api/v3/indexer/", "/api/v3/indexer/schema", "/media/api/v3/indexer", "/api/v5/indexer"]) expect(await read(path)).toEqual(entries.map((entry) => ({ ...entry, priority_meaning: note })))
+    expect(JSON.parse((await callApp(file, app, "/api/v3/indexer/bulk", "PUT", JSON.stringify(entries))).text)).toEqual(entries.map((entry) => ({ ...entry, priority_meaning: note })))
+    expect(await read("/api/v3/queue")).toEqual(entries)
+    const body = JSON.stringify({ ...entries[1], priority: 1 })
+    expect(JSON.parse((await callApp(file, app, "/api/v3/indexer/2", "PUT", body)).text)).toEqual({ ...entries[1], priority: 1, priority_meaning: note })
+    expect(seen.at(-1)?.body).toBe(body)
+    expect(JSON.parse((await callApp(file, app, "/api/v3/indexer/2", "DELETE")).text)).toBe("removed")
+  })
+
   it("answers as the call_app tool, for the agent whose turn it is", async () => {
     const url = await listen((request, response) => { response.end(request.url === "/long" ? `/data/deluge/tv k3y/0f"s0narr k3y%2F0f%22s0narr k3y/0f\\"s0narr ${"x".repeat(40_000)}` : '{"version":"4"}') })
     const agentRoot = path.dirname(file)
@@ -163,6 +185,7 @@ describe("calling a connected app", () => {
         if (mode === "get_config") return broken === "unreadable" ? response.end("busy") : send({ config })
         if (mode === "requeue") return send({ status: false, error: "not implemented" })
         if (mode === "queue") return send({ queue: { slots: [] } })
+        if (mode === "fullstatus") return send({ status: { version: "5.2.0", servers: [{ servername: "Main News", serverpriority: 0 }, { servername: "Spare News", serverpriority: 5 }] } })
         if (broken === "refuses") return send({ status: false, error: "not now" })
         const values = Object.fromEntries([...query].filter(([field]) => !["mode", "section", "keyword", "output", "apikey"].includes(field)).map(([field, value]) => [field, /^-?\d+$/u.test(value) ? Number(value) : value]))
         const kept = config[section]
@@ -290,7 +313,7 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=rss&keyword=Feed&uri=https://a.example/r&uri=https://b.example/r")).answer.now).toEqual({ uri: ["https://a.example/r", "https://b.example/r"] })
       config.sorters = [{ name: "Films", sort_type: ["0"], sort_cats: ["tv"] }]
       expect((await sab("mode=set_config&section=sorters&keyword=Films&sort_type=0,1&sort_cats=tv&sort_cats=films")).answer).toEqual({ name: "Films", before: { sort_type: ["0"], sort_cats: ["tv"] }, now: { sort_type: ["0", "1"], sort_cats: ["tv", "films"] } })
-      expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1 } })
+      expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1, priority_meaning: expect.stringMatching(/^0 is the highest and 99 the lowest.*lowest number is used first/u) } })
       expect((await sab("mode=set_config&section=misc&keyword=email_pwd&value=new")).answer).toEqual({ name: "email_pwd", before: { email_pwd: "[hidden]" }, now: { email_pwd: "[hidden]" } })
       expect((await sab("mode=set_config&section=misc&keyword=bandwidth_perc&value=50")).answer).toEqual({ name: "bandwidth_perc", before: { bandwidth_perc: 100 }, now: { bandwidth_perc: 50 } })
     })
@@ -616,6 +639,30 @@ describe("calling a connected app", () => {
       }
       expect((await sab("mode=requeue&priority=1")).text).toContain("doesn't know that mode, or the name sent with it. mode=get_config reads")
       expect((await sab("mode=queue&apikey=wrong")).answer).toEqual({ queue: { slots: [] } })
+    })
+
+    it("explains server priority wherever it is read or changed", async () => {
+      server("news.example").priority = 0
+      server("spare.example").priority = 5
+      const note = expect.stringMatching(/^0 is the highest and 99 the lowest.*lowest number is used first/u)
+      const list = (await sab("mode=get_config&section=servers")).answer
+      expect(list).toMatchObject([{ priority: 0, priority_meaning: note }, { priority: 5, priority_meaning: note }])
+      expect((await sab("mode=get_config&section=servers&keyword=spare.example")).answer).toMatchObject({ priority: 5, priority_meaning: note })
+      const all = (await sab("mode=get_config")).answer
+      expect(all.config.servers).toMatchObject([{ priority: 0, priority_meaning: note }, { priority: 5, priority_meaning: note }])
+      expect(all.config.categories[0]).not.toHaveProperty("priority_meaning")
+      const changed = (await sab("mode=set_config&section=servers&keyword=spare.example&priority=0")).answer
+      expect(changed).toMatchObject({ before: { priority: 5, priority_meaning: note }, now: { priority: 0, priority_meaning: note } })
+      expect(changes().at(-1)?.get("priority")).toBe("0")
+      expect(server("spare.example").priority).toBe(0)
+      expect(all.note).toMatch(/category or a feed.*0 normal.*news server, priority 0 is the highest/u)
+      const shown = (await sab("mode=get_config&section=servers&keyword=spare.example")).answer
+      delete shown.password
+      const back = await callApp(file, "sabnzbd", "/api", "POST", JSON.stringify({ mode: "set_config", section: "servers", keyword: "spare.example", ...shown, priority: 7 }))
+      expect(back.ok).toBe(true)
+      expect(server("spare.example")).toMatchObject({ priority: 7 })
+      expect(server("spare.example")).not.toHaveProperty("priority_meaning")
+      expect((await sab("mode=fullstatus&skip_dashboard=1")).answer).toEqual({ status: { version: "5.2.0", servers: [{ servername: "Main News", serverpriority: 0, priority_meaning: note }, { servername: "Spare News", serverpriority: 5, priority_meaning: note }] } })
     })
 
     it("never says a change worked when it didn't", async () => {
