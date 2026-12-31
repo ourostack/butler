@@ -83,8 +83,10 @@ function effect(feed: Entry, asked: URLSearchParams): string {
   const at = Number(asked.get("new_index") ?? asked.get("index"))
   const all = filters.findIndex((filter) => filter[3] === "A" && on(filter) && /^(?:\*+|re:\.\*)$/u.test(String(filter[4]).trim()))
   if (asked.get("filter_action") === "delete" || !on(filters[at])) return ""
-  if (!accepts(filters[at]) && !filters.slice(at + 1).some((filter) => on(filter) && accepts(filter))) return `Filter ${at} has no effect: the first filter that fits a title decides, and none after this one accepts anything. Tell them. To let it keep things out, move it before every other with filter_action=update&index=${at}&new_index=0.`
-  if (all < 0 || all >= at) return ""
+  if (all < 0 || all >= at) {
+    if (accepts(filters[at]) || filters.slice(at + 1).some((filter) => on(filter) && accepts(filter))) return ""
+    return `Filter ${at} has no effect: the first filter that fits a title decides, and none after this one accepts anything. Tell them. To let it keep things out, move it before every other with filter_action=update&index=${at}&new_index=0.`
+  }
   const move = (to: number) => `filter_action=update&index=${at}&new_index=${to}`
   const how = /^[AS]$/u.test(String(filters[at][3])) ? `If only what filter ${at} accepts should download, switch ${all} off with filter_action=update&index=${all}&enabled=0. If everything else should too, move it before that one with ${move(all)}.` : `To let it keep things out, move it before every other with ${move(0)}, and leave ${all} on.`
   return `Filter ${at} has no effect: filter ${all} comes before it and accepts everything, so the feed still downloads everything. Tell them. ${how}`
