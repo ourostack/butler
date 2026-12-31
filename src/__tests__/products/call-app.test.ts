@@ -58,7 +58,7 @@ describe("calling a connected app", () => {
     })
     save({ [app]: { url, apiKey: "hush" } })
     const read = async (where: string) => JSON.parse((await callApp(file, app, where)).text)
-    const note = expect.stringMatching(/1.*highest[^]*lower numbers[^]*first/iu)
+    const note = expect.stringMatching(/1.*highest[^]*50.*lowest[^]*lower numbers[^]*higher priority[^]*ties[^]*not which enabled indexers are searched/iu)
     expect(await read("/api/v3/indexer?include=all")).toEqual(entries.map((entry) => ({ ...entry, priority_meaning: note })))
     expect(await read("/api/v3/indexer/2")).toEqual({ ...entries[1], priority_meaning: note })
     expect(await read("/api/v3/indexer/schema")).toEqual(entries)
@@ -254,7 +254,7 @@ describe("calling a connected app", () => {
       expect((await sab("mode=set_config&section=rss&keyword=Feed&uri=https://a.example/r&uri=https://b.example/r")).answer.now).toEqual({ uri: ["https://a.example/r", "https://b.example/r"] })
       config.sorters = [{ name: "Films", sort_type: ["0"], sort_cats: ["tv"] }]
       expect((await sab("mode=set_config&section=sorters&keyword=Films&sort_type=0,1&sort_cats=tv&sort_cats=films")).answer).toEqual({ name: "Films", before: { sort_type: ["0"], sort_cats: ["tv"] }, now: { sort_type: ["0", "1"], sort_cats: ["tv", "films"] } })
-      expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1, priority_meaning: expect.stringMatching(/0.*highest[^]*lower numbers[^]*first/iu) } })
+      expect((await sab("mode=set_config&section=servers&keyword=news.example&priority=1")).answer).toEqual({ name: "news.example", before: { priority: null }, now: { priority: 1, priority_meaning: expect.stringMatching(/0.*highest[^]*99.*lowest[^]*lower numbers[^]*first/iu) } })
       expect((await sab("mode=set_config&section=misc&keyword=email_pwd&value=new")).answer).toEqual({ name: "email_pwd", before: { email_pwd: "[hidden]" }, now: { email_pwd: "[hidden]" } })
       expect((await sab("mode=set_config&section=misc&keyword=bandwidth_perc&value=50")).answer).toEqual({ name: "bandwidth_perc", before: { bandwidth_perc: 100 }, now: { bandwidth_perc: 50 } })
     })
@@ -284,7 +284,7 @@ describe("calling a connected app", () => {
     it("explains server priority on full, list, individual and changed settings", async () => {
       server("news.example").priority = 0
       server("spare.example").priority = 5
-      const note = expect.stringMatching(/0.*highest[^]*lower numbers[^]*first/iu)
+      const note = expect.stringMatching(/0.*highest[^]*99.*lowest[^]*lower numbers[^]*first/iu)
       const list = (await sab("mode=get_config&section=servers")).answer
       expect(list).toMatchObject([{ priority: 0, priority_meaning: note }, { priority: 5, priority_meaning: note }])
       expect((await sab("mode=get_config&section=servers&keyword=spare.example")).answer).toMatchObject({ priority: 5, priority_meaning: note })

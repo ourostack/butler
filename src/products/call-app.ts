@@ -33,8 +33,8 @@ const PRIORITY = "For a category or a feed, priority is -100 for default, -2 pau
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
 const ORDER_PRIORITY = {
-  servers: "0 is the highest server priority; lower numbers are used first, and higher numbers are used later.",
-  indexers: "1 is the highest indexer priority; lower numbers are searched first, and higher numbers are searched later.",
+  servers: "0 is the highest server priority and 99 the lowest; lower numbers are used first, and higher numbers are used later.",
+  indexers: "1 is the highest indexer priority and 50 the lowest; lower numbers have higher priority. This breaks ties between otherwise equal releases, not which enabled indexers are searched.",
 }
 
 function explainOrderPriority(value: unknown, kind: keyof typeof ORDER_PRIORITY): unknown {
