@@ -307,7 +307,7 @@ export function createApprovedUnraidRestartExecutor(options: ApprovedUnraidResta
           if ("ok" in final) throw new Error(final.error.message)
           if (listed.data.truncated || final.degraded || final.id !== fresh.id || final.name !== fresh.name
             || Object.keys(args).length !== 1 || args.container !== fresh.name) throw new Error("routine action final container or arguments changed")
-          if (event && final.state !== "exited") throw new Error("current health event target is no longer exactly stopped")
+          if ((event || reservation.requester?.kind === "house_turn") && final.state !== "exited") throw new Error("current health event target is no longer exactly stopped")
           await reauthorize()
         }, () => performMutation(signal))
       try {

@@ -71,7 +71,7 @@ export async function authorizeRoutineActionRequester(ctx: ToolContext | undefin
   if (expected && authorization.profileVersion !== expected.profileVersion) return { allowed: false, reason: "routine relationship profile version changed" }
   if (!unchanged() || (authorization.profileId !== undefined && authorization.profileId !== relationship.profileId)) return { allowed: false, reason: "routine request binding changed during authorization" }
   if (!event) {
-    if (!initialRequester || initialRequester.kind === "owner_event"
+    if (!initialRequester || !("requestId" in initialRequester)
       || (authorization.friendId !== undefined && authorization.friendId !== initialRequester.friendId)
       || (authorization.requestId !== undefined && authorization.requestId !== initialRequester.requestId)
       || (expected && !isDeepStrictEqual(expected.requester, initialRequester))) return { allowed: false, reason: "routine request binding does not match live authorization" }
