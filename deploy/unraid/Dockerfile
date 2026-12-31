@@ -50,7 +50,8 @@ RUN tag="$(node -p 'require("./package.json").ouroEngine')" \
 # words. The two parts between these marks take that pull request's own commit in place of the release's program, under the release's
 # version. harness.yml deletes both parts in the pull request that moves ouroEngine to a release that has it.
 FROM rust:1.100.1-slim-trixie AS telegram
-ARG COMMIT=c8f5d118a6cb5138a0d4c8711c37db6ce060d016
+# TRIAL ONLY, never merged: main with #6012, #6014, #6064 and #6084 together, for the engine and both senses.
+ARG COMMIT=c343ee8f3782d2da9694c14f057e01b92b66c057
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git
 RUN git init -q /src && cd /src \
   && git fetch -q --depth 1 https://github.com/ourostack/ouroboros "$COMMIT" \
@@ -58,8 +59,9 @@ RUN git init -q /src && cd /src \
   && test "$(git rev-parse HEAD)" = "$COMMIT"
 COPY package.json /
 RUN cd /src/engine \
-  && OURO_V2_VERSION="$(sed -n 's/^ *"ouroEngine": "\(.*\)",$/\1/p' /package.json)" cargo build --release --locked -p sense-telegram \
-  && install -m 0755 target/release/sense-telegram /usr/local/bin/sense-telegram \
+  && OURO_V2_VERSION="$(sed -n 's/^ *"ouroEngine": "\(.*\)",$/\1/p' /package.json)" cargo build --release --locked --bin ouro-v2 --bin sense-telegram --bin sense-a2a \
+  && install -m 0755 -t /usr/local/bin target/release/ouro-v2 target/release/sense-telegram target/release/sense-a2a \
+  && ouro-v2 --version \
   && sense-telegram --version
 # End of #6012
 
@@ -92,7 +94,7 @@ RUN whisper-cli --help >/dev/null 2>&1 && ffmpeg -version >/dev/null
 RUN ln -sf /home/ouro/.ouro-cli/v2/machine-id /etc/machine-id
 COPY --from=engine /engine/bin/ /usr/local/bin/
 # Until #6012 is in a release
-COPY --from=telegram /usr/local/bin/sense-telegram /usr/local/bin/sense-telegram
+COPY --from=telegram /usr/local/bin/ouro-v2 /usr/local/bin/sense-telegram /usr/local/bin/sense-a2a /usr/local/bin/
 # End of #6012
 WORKDIR /opt/ouro
 COPY --from=packages /opt/ouro ./
