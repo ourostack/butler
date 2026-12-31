@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [0.2.0-alpha.248, 0.2.0-alpha.260, 0.2.0-alpha.261, 0.2.0-alpha.262]
+        version: [0.2.0-alpha.250, 0.2.0-alpha.251, 0.2.0-alpha.260, 0.2.0-alpha.261, 0.2.0-alpha.262]
     steps:
       - uses: actions/checkout@v6
       - name: Run the published image with throwaway services

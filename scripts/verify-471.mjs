@@ -41,7 +41,7 @@ const server = createServer(async (req, res) => {
     } else if (route === "/api/v1/request") {
       data = method === "POST" ? request(43, "movie", completed ? 5 : unknown ? 77 : 2) : { results: scenario === "empty" || fresh ? [] : scenario === "similar-failure" ? [request(44, "tv")] : [request(41, "movie", completed ? 5 : unknown ? 77 : 2), ...(scenario === "shared" ? [request(42, "tv")] : [])], pageInfo: { pages: 1, results: 1 } }
     } else if (route === "/api/v1/search") {
-      data = { results: scenario === "similar-failure" ? [{ id: 1001, mediaType: "tv", name: show.title }, { id: 1002, mediaType: "tv", name: "Paper Lantern Tales", mediaInfo: { requests: [{ ...request(44, "tv"), media: { tmdbId: 1002, mediaType: "tv", status: 2 } }] } }] : [{ id: 1001, mediaType: "movie", title: film.title }], totalPages: 1 }
+      data = { results: scenario === "similar-failure" ? [{ id: 1001, mediaType: "tv", name: show.title }, { id: 1002, mediaType: "tv", name: "Paper Lantern Tales", mediaInfo: { status: 2, requests: [{ ...request(44, "tv"), media: { tmdbId: 1002, mediaType: "tv", status: 2 } }] } }] : [{ id: 1001, mediaType: "movie", title: film.title, mediaInfo: { status: 2, requests: fresh ? [] : [request(41, "movie", completed ? 5 : unknown ? 77 : 2)] } }], totalPages: 1 }
     } else if (route === "/api/v1/movie/1001") {
       if (scenario === "similar-failure") { status = 500; data = {} }
       else data = { id: 1001, title: film.title, releaseDate: "2025-01-01", mediaInfo: { tmdbId: 1001, externalServiceId: 11, status: fresh ? 1 : 2, requests: fresh ? [] : [request(41, "movie", completed ? 5 : unknown ? 77 : 2)] } }
@@ -49,13 +49,13 @@ const server = createServer(async (req, res) => {
       data = { id: 1001, name: show.title, externalIds: { tvdbId: 2001 }, ...(scenario === "shared" ? { mediaInfo: { tmdbId: 1001, externalServiceId: 22, status: 2, requests: [request(42, "tv")] } } : {}) }
     } else if (route.startsWith("/api/v1/tv/")) { status = 500; data = { error: "wrong or unrelated kind" } }
   } else if (app === "radarr") {
-    if (route === "/api/v3/movie") data = scenario === "similar-failure" ? [] : [{ ...film, hasFile: shelf }]
-    else if (route === "/api/v3/movie/11") data = { ...film, hasFile: shelf }
+    if (route === "/api/v3/movie") data = scenario === "similar-failure" ? [] : [{ ...film, hasFile: shelf || scenario === "shared" }]
+    else if (route === "/api/v3/movie/11") data = { ...film, hasFile: shelf || scenario === "shared" }
     else if (route === "/api/v3/queue") data = { records: [] }
     else if (route === "/api/v3/system/status") data = { version: "6.0.4" }
   } else if (app === "sonarr") {
-    if (route === "/api/v3/series") data = ["shared", "similar-failure"].includes(scenario) || scenario.startsWith("sample") ? [show] : []
-    else if (route === "/api/v3/series/22") data = show
+    if (route === "/api/v3/series") data = ["shared", "similar-failure"].includes(scenario) || scenario.startsWith("sample") ? [{ ...show, statistics: { episodeFileCount: scenario === "shared" ? 1 : 0 } }] : []
+    else if (route === "/api/v3/series/22") data = { ...show, statistics: { episodeFileCount: scenario === "shared" ? 1 : 0 } }
     else if (route === "/api/v3/queue") data = { records: scenario.startsWith("sample") && !cleared ? [{
       id: 31, seriesId: 22, episodeId: 51, downloadId: "FAKE-SAMPLE", title: "Paper.Lantern.S01E01",
       status: "completed", trackedDownloadState: "importPending", trackedDownloadStatus: "warning",
@@ -63,7 +63,7 @@ const server = createServer(async (req, res) => {
       episode: { id: 51, seriesId: 22, seasonNumber: 1, episodeNumber: 1, hasFile: false, monitored: true, airDateUtc: scenario === "sample-aired" ? "2020-01-01T00:00:00Z" : scenario === "sample-no-date" ? undefined : "2099-01-01T00:00:00Z" },
     }] : [] }
     else if (route === "/api/v3/episode" || route === "/api/v3/episode/51") {
-      const episode = { id: 51, seriesId: 22, seasonNumber: 1, episodeNumber: 1, hasFile: false, monitored: true, airDateUtc: scenario === "sample-aired" ? "2020-01-01T00:00:00Z" : scenario === "sample-no-date" ? undefined : "2099-01-01T00:00:00Z" }
+      const episode = { id: 51, seriesId: 22, seasonNumber: 1, episodeNumber: 1, hasFile: scenario === "shared", episodeFile: scenario === "shared" ? { size: 900000000 } : undefined, monitored: true, airDateUtc: scenario === "sample-aired" ? "2020-01-01T00:00:00Z" : scenario === "sample-no-date" ? undefined : "2099-01-01T00:00:00Z" }
       data = route === "/api/v3/episode" ? [episode] : episode
     }
     else if (route === "/api/v3/manualimport") data = [
