@@ -5688,9 +5688,9 @@ describe("media MCP: playing what is on the shelf", () => {
         for (const app of apps) expect(text, said).toMatch({ sonarr: /Sonarr|sonarr/u, radarr: /Radarr|radarr/u, jellyfin: /jellyfin_unavailable/u, seerr: /requests_unavailable/u }[app]!)
       }
 
-      it.each([[glass, lantern], [lantern, glass]])("a title given with its year is the one it is without it, requested or declined ($title)", async (theirs, other) => {
+      it.each([[glass, lantern, 2], [glass, lantern, 3], [lantern, glass, 2], [lantern, glass, 3]] as const)("a title given with its year is the one it is without it, requested or declined ($title, %#)", async (theirs, other, status) => {
         const year = theirs.releaseDate.slice(0, 4)
-        for (const status of [2, 3]) for (down of [[], ["jellyfin"], [other.type === "tv" ? "sonarr" : "radarr"]]) {
+        for (down of [[], ["jellyfin"], [other.type === "tv" ? "sonarr" : "radarr"]]) {
           shows = other.type === "tv" && status === 3 ? [show(1, "Paper Lantern", 2)] : []; films = other.type === "movie" && status === 3 ? [orchard(true)] : []
           requests = [{ ...wanted(theirs.type), ...theirs, status }]
           for (const [tool, ask] of Object.entries(all)) for (const title of [theirs.title, `${theirs.title} ${year}`, `${theirs.title} (${year})`]) {
@@ -5700,7 +5700,7 @@ describe("media MCP: playing what is on the shelf", () => {
           }
         }
         down = []; shows = [show(1, "Paper Lantern", 2)]; films = [orchard(true)]
-        requests = [{ ...wanted(theirs.type), ...theirs }]
+        requests = [{ ...wanted(theirs.type), ...theirs, status }]
         for (const [tool, ask] of Object.entries(all)) asksWith(await ask({ title: `${theirs.title} 1950` }), [], tool)
       })
 
@@ -5718,7 +5718,7 @@ describe("media MCP: playing what is on the shelf", () => {
         down = ["jellyfin"]
         for (const [tool, ask] of Object.entries(all)) asksWith(await ask({ title: "Kite" }), down, tool)
         down = []
-        for (const [tool, ask] of Object.entries(all)) expect(nameIn(await ask({})), tool).toBe(here)
+        for (const [tool, ask] of Object.entries({ ...all, fix: fixing })) expect(nameIn(await ask({})), tool).toBe(here)
       })
 
       it.each([[glass, "sonarr", "Paper Lantern"], [lantern, "radarr", "Glass Orchard"]] as const)("doesn't say the number is a declined title's while the library of the one named is unread ($title)", async (declined, app, named) => {
