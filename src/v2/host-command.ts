@@ -9,7 +9,7 @@ import type { RootHostCorrelation, RootHostOwnerPort, RootHostRegistration, Root
 /** What a caller asks for. `command` is one exact program, or shell lines as text. */
 export interface HostCommandRequest {
   command: string | HostCommandV1
-  /** Shown to the owner on the card, so they know why they are asked. */
+  /** Shown to the owner on the card, so they know why they are asked. With `verification` the card has no room for it. */
   reason?: string
   timeoutMs?: number
   /** A file whose digest says that the command did what it should. */
@@ -50,6 +50,8 @@ const DEFAULT_TIMEOUT_MS = 60_000
 const CLEAN_UP_MS = 60_000
 // A tap wakes the wait at once. This is only for what comes without one: running out, a finished command, a restart of root.
 const LOOK_AGAIN_MS = 2_000
+// Root answers in turn, and the longest thing it can be busy with is a one minute upload. Longer than this and it hangs.
+const ROOT_HANGS_MS = 120_000
 // Long enough for anyone to ask again about a command, short enough that old output doesn't pile up on disk.
 const KEEP_MS = 7 * 24 * 60 * 60 * 1_000
 
@@ -148,10 +150,16 @@ export function createHostCommands(options: {
   filePath: string
   now?: () => number
   lookAgainMs?: number
+  rootHangsMs?: number
 }): HostCommands {
   const { port } = options
   const now = options.now ?? Date.now
   const lookAgainMs = options.lookAgainMs ?? LOOK_AGAIN_MS
+  const rootHangsMs = options.rootHangsMs ?? ROOT_HANGS_MS
+  const answered = <T>(request: Promise<T>): Promise<T> => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("the root service hangs")), rootHangsMs)
+    request.then(resolve, reject).finally(() => clearTimeout(timer))
+  })
   const running = new Map<string, { requestDigest: string; answer: Promise<HostCommandAnswer> }>()
   let stopped = false
   let wake = (): void => undefined
@@ -179,7 +187,7 @@ export function createHostCommands(options: {
     // At least one look, also when the same key is asked for long after.
     for (;;) {
       try {
-        const status = await port.status(registration)
+        const status = await answered(port.status(registration))
         seen = status.state
         if (status.state === "denied") return settle({ key, decision: "denied", ran: false, message: "The owner said no. Nothing ran. Don't ask for it again unless they bring it up." })
         if (status.state === "expired") {
@@ -190,8 +198,8 @@ export function createHostCommands(options: {
         if (status.state === "executed") return settle(finished(key, status))
         if (status.state === "permitted" && status.execution === "reconciliation_required") break
         if (status.state === "approved") {
-          await port.refresh()
-          await port.execute(correlationFor(key, registration))
+          await answered(port.refresh())
+          await answered(port.execute(correlationFor(key, registration)))
           continue
         }
       } catch (error) {
@@ -232,19 +240,19 @@ export function createHostCommands(options: {
       if (running.size > 0) return { key, decision: "busy", ran: false, message: "Another command is still waiting for the owner or running, and root takes one at a time. Nothing was asked. Ask again when that one is done." }
       return start(key, requestDigest, async () => {
         const unavailable = (why: string): HostCommandAnswer => ({ key, decision: "unavailable", ran: false, message: `${why} Nothing ran.` })
-        if (!await port.refresh()) return unavailable("The root service isn't answering, so the owner can't be asked.")
+        if (!await answered(port.refresh()).catch(() => false)) return unavailable("The root service isn't answering, so the owner can't be asked.")
         const owner = port.ownerMessage()
         if (!owner) return { key, decision: "no_recent_owner_message", ran: false, message: "The owner hasn't written in the last five minutes, so root won't ask them. Nothing ran. Tell them what you want to run, and ask again once they have answered." }
-        let registration: RootHostRegistration
+        let opened: HostCommandRecord
         try {
-          registration = await port.register(proposalFor(request, port.pins.expectedTargetHost, {
+          const registration = await answered(port.register(proposalFor(request, port.pins.expectedTargetHost, {
             digest: owner.observationDigest, updateId: owner.updateId, userId: owner.userId, chatId: owner.chatId, messageId: owner.messageId!,
-          }))
+          })))
+          opened = { requestDigest, registration }
+          save(key, opened)
         } catch {
-          return unavailable("Root didn't put the question to the owner. An earlier card may still be open; it runs out by itself within five minutes.")
+          return unavailable("The question didn't get to the owner properly. If they see a card all the same, or an earlier one is still open, a yes on it does nothing, and it runs out by itself within five minutes. Ask again after that.")
         }
-        const opened = { requestDigest, registration }
-        save(key, opened)
         return follow(key, opened)
       })
     },

@@ -162,11 +162,29 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     bridge = await f.bridge()
     await sense.poll(bridge, 5)
     // Telegram's own next numbers are already behind what the sense asks for.
-    f.push(words(8), words(9), words(30))
-    for (let index = 0; index < 3; index += 1) await sense.poll(bridge, 5)
+    f.push(words(8))
+    await sense.poll(bridge, 5)
+    f.push(words(9), words(30))
+    for (let index = 0; index < 2; index += 1) await sense.poll(bridge, 5)
     await expect(sense.poll(bridge)).resolves.toEqual([])
     expect(sense.state).toEqual({ offset: 31, got: ["message 7", "first test", "second test", "message 8", "message 9", "message 30"] })
     expect(f.gateway.cursor()).toBe(31)
+  })
+
+  it("doesn't give a test message twice when a real one comes in between it and its receipt", async () => {
+    const f = await house()
+    const sense = f.sense()
+    const first = await f.bridge()
+    f.gateway.injectTestUpdate(words(TELEGRAM_TEST_ID_FLOOR, "a test"))
+    await sense.poll(first, 5)
+    await first.stop()
+    // Root hands over the lowest number first, so the real one goes ahead of the test the sense already has.
+    f.push(words(0, "a real one"))
+    const second = await f.bridge()
+    await sense.poll(second, 5)
+    await expect(sense.poll(second)).resolves.toEqual([])
+    expect(sense.state.got).toEqual(["a test", "a real one"])
+    expect(f.gateway.poll()).toBeNull()
   })
 
   it("asks root again when a receipt's answer is lost or root is away", async () => {
@@ -186,6 +204,9 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     vi.spyOn(transport.api, "request").mockRejectedValueOnce(new Error("root is away"))
     await expect(feed.get(8, 5_000)).resolves.toEqual([words(8)])
     expect(paused.filter((milliseconds) => milliseconds === 1_000)).toHaveLength(2)
+    // Root away for as long as the sense waits is an error, not "nothing new".
+    vi.spyOn(transport.api, "request").mockRejectedValue(new Error("root is away"))
+    await expect(feed.get(9, 50)).rejects.toThrow("root is away")
   })
 
   it("sends while the sense waits for an update", async () => {
@@ -197,6 +218,26 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     expect(done).toBe(false)
     expect(f.sent.at(-1)).toEqual({ method: "sendMessage", body: { chat_id: 42, text: "on it", reply_parameters: { message_id: 3 } } })
     await waiting
+  })
+
+  it("gives a text sent again after a long wait the first one's answer, and sends a new one like it again", async () => {
+    const f = await house()
+    const bridge = await f.bridge()
+    const text = { chat_id: 42, text: "on it" }
+    let release!: () => void
+    const request = f.api.request
+    vi.spyOn(f.api, "request").mockImplementationOnce(async (method, body) => { await new Promise<void>((resolve) => { release = resolve }); return request(method, body) })
+    const gone = new AbortController()
+    const first = fetch(`${bridge.url}/bot${bridge.token}/sendMessage`, { method: "POST", body: JSON.stringify(text), signal: gone.signal }).catch((error) => error.name)
+    await vi.waitFor(() => expect(release).toBeDefined())
+    gone.abort()
+    await expect(first).resolves.toBe("AbortError")
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    release()
+    await vi.waitFor(() => expect(f.sent).toHaveLength(1))
+    await expect(bridge.call("sendMessage", text)).resolves.toMatchObject({ result: { message_id: 501 } })
+    expect(f.sent).toHaveLength(1)
+    await expect(bridge.call("sendMessage", text)).resolves.toMatchObject({ result: { message_id: 502 } })
   })
 
   it("hands on files both ways", async () => {
@@ -247,12 +288,14 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     await f.server.close()
     cleanUp.splice(1, 1)
     await expect(send()).resolves.toMatchObject({ status: 429, parameters: { retry_after: 2 } })
+    await expect(bridge.call("getUpdates", { offset: 0, timeout: 0.1 })).resolves.toMatchObject({ status: 400, description: expect.stringContaining("isn't running") })
   })
 
   it("says what each kind of failure means, and shapes bodies to what root takes", async () => {
     expect(failureAnswer({ code: "ECONNREFUSED" }).status).toBe(429)
-    expect(failureAnswer({ isTransientTransportError: true })).toMatchObject({ status: 504, body: { description: expect.stringContaining("may have arrived") } })
-    expect(failureAnswer(new Error("anything else")).status).toBe(400)
+    expect(failureAnswer({ code: "request_failed" }).status).toBe(400)
+    // A lost connection, or an answer that couldn't be read.
+    expect(failureAnswer(new Error("invalid frontend socket response"))).toMatchObject({ status: 504, body: { description: expect.stringContaining("may have arrived") } })
     expect(rootRequest("answerCallbackQuery", { callback_query_id: "a", show_alert: false }, "42")).toEqual({ body: { callback_query_id: "a" } })
     expect(rootRequest("answerCallbackQuery", { callback_query_id: "a", show_alert: true }, "42")).toEqual({ body: { callback_query_id: "a", show_alert: true } })
     const nameless = "--b\r\nContent-Disposition: form-data; name=\"document\"; filename=\"\"\r\n\r\nhi\r\n--b--\r\n"
@@ -265,9 +308,11 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const bridge = await f.bridge()
     f.push(words(7))
     fs.mkdirSync(path.join(f.files, "updates.json"))
-    await expect(bridge.call("getUpdates", { offset: 0, timeout: 5 })).resolves.toMatchObject({ status: 500, ok: false })
+    await expect(bridge.call("getUpdates", { offset: 0, timeout: 5 })).resolves.toMatchObject({ status: 400, ok: false })
     fs.rmdirSync(path.join(f.files, "updates.json"))
     await expect(bridge.call("getUpdates", { offset: 0, timeout: 5 })).resolves.toMatchObject({ result: [words(7)] })
+    fs.mkdirSync(path.join(f.files, "host-commands.json"))
+    await expect(bridge.hostCommand({ command: "id" })).resolves.toMatchObject({ ok: false, error_code: 500 })
   })
 
   it("runs a command once after the owner's tap, though the message was settled and the caller went away", async () => {

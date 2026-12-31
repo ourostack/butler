@@ -36,7 +36,7 @@ function fixture(statuses: unknown[] = [receipt()], filePath?: string) {
     }),
     execute: vi.fn(async (_correlation: any) => undefined),
   }
-  const commands = createHostCommands({ port: port as never, filePath, now: () => clock, lookAgainMs: 1 })
+  const commands = createHostCommands({ port: port as never, filePath, now: () => clock, lookAgainMs: 1, rootHangsMs: 200 })
   return { port, commands, filePath, later: (milliseconds: number) => { clock += milliseconds } }
 }
 
@@ -114,7 +114,7 @@ describe("a command on the server, with the owner's yes", () => {
     f.port.ownerMessage.mockReturnValueOnce(null)
     await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "no_recent_owner_message", ran: false })
     f.port.register.mockRejectedValueOnce(new Error("refused"))
-    await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "unavailable", ran: false, message: expect.stringContaining("earlier card") })
+    await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "unavailable", ran: false, message: expect.stringContaining("a yes on it does nothing") })
     for (const bad of [null, "id", {}, { command: "" }, { command: { kind: "executable", executable: "id", arguments: [] } }, { ...request, reason: 4 }, { ...request, timeoutMs: 1 }, { ...request, timeout: 5 }]) {
       await expect(f.commands.ask(bad)).resolves.toMatchObject({ decision: "invalid", ran: false })
     }
@@ -141,6 +141,15 @@ describe("a command on the server, with the owner's yes", () => {
     await vi.waitFor(() => expect(silent.port.status).toHaveBeenCalled())
     silent.later(600_000)
     await expect(answer).resolves.toMatchObject({ decision: "unavailable", ran: null })
+  })
+
+  it("doesn't wait for ever for a root service that hangs", async () => {
+    const f = fixture()
+    const hang = () => new Promise<never>(() => undefined)
+    f.port.refresh.mockImplementationOnce(hang)
+    await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "unavailable", ran: false })
+    f.port.status.mockImplementationOnce(hang)
+    await expect(f.commands.ask(request)).resolves.toMatchObject({ decision: "approved", ran: true })
   })
 
   it("goes on after a restart with an open card, and drops what is over a week old", async () => {

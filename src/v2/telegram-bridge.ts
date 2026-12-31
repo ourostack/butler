@@ -18,6 +18,8 @@ const refuse = (status: number, description: string): BotApiAnswer => ({ status,
 
 // The largest upload plus its form fields.
 const MAX_BODY_BYTES = MAX_TELEGRAM_UPLOAD_BYTES + 64 * 1024
+// The sense gives a text 30 seconds and its host tries again within 15 more; an answer kept longer than that is no use.
+const RETRY_FINDS_ANSWER_MS = 60_000
 // Root's own service may be starting again, which takes seconds. Asking it in a tight loop wouldn't bring it back sooner.
 const ROOT_DOWN_PAUSE_MS = 1_000
 
@@ -67,21 +69,15 @@ export async function readParams(contentType: string, bytes: Buffer): Promise<Js
 
 /** What a failed request to root means for the sense: "wait" and "nobody knows" are worth another try, a no isn't. */
 export function failureAnswer(error: unknown): BotApiAnswer {
-  const { code, message, isTransientTransportError } = error as { code?: string; message?: string; isTransientTransportError?: boolean }
+  const { code, message } = error as { code?: string; message?: string }
   // Nobody was there to take the request, so nothing was sent and sending it again is safe.
   if (code === "ENOENT" || code === "ECONNREFUSED") return { status: 429, body: { ...refuse(429, "Too Many Requests: the root service that holds this bot isn't running; retry after 2").body, parameters: { retry_after: 2 } } }
-  if (isTransientTransportError) return refuse(504, "Gateway Timeout: the root service dropped the connection, so this may have arrived")
   if (code === "telegram_unanswered") return refuse(504, `Gateway Timeout: Telegram didn't answer, so this may have arrived (${message})`)
   const status = Number(/^telegram_(\d{3})$/u.exec(code ?? "")?.[1])
   if (status) return refuse(status, String(message))
-  return refuse(400, "Bad Request: the root service that holds this bot refused this")
-}
-
-interface Handed {
-  /** The number the sense knows this update by. */
-  senseId: number
-  /** The number root knows it by. */
-  rootId: number
+  if (code === "request_failed") return refuse(400, "Bad Request: the root service that holds this bot refused this")
+  // A dropped connection or an answer that can't be read: root may well have done it.
+  return refuse(504, "Gateway Timeout: the root service's answer didn't come through, so this may have arrived")
 }
 
 /**
@@ -91,8 +87,8 @@ interface Handed {
  * The sense remembers the highest number it has had and asks for the next. Root's own test messages have numbers far
  * above Telegram's (`isTelegramTestId`), so one of those would make every later real message look like one it already
  * had. So the sense never sees a test number: it gets the number it asked for, and a real update keeps its own unless
- * that is already behind. Which number stands for which update is on disk before the sense sees it, so a restart of
- * either side neither loses an update nor gives one twice.
+ * that is already behind. Which number stands for which update is on disk before the sense sees it, and stays there until
+ * root has the receipt, so a restart of either side neither loses an update nor gives one twice.
  */
 export function createUpdateFeed(options: {
   transport: ButlerGatewayTransport
@@ -103,7 +99,10 @@ export function createUpdateFeed(options: {
 }): { get(offset: number, timeoutMs: number): Promise<TelegramUpdate[]> } {
   const { transport } = options
   const sleep = options.sleep ?? ((milliseconds) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)))
-  let handed: Handed | null = existsSync(options.filePath) ? JSON.parse(readFileSync(options.filePath, "utf8")) as Handed : null
+  /** The number the sense knows an update by, under the number root knows it by. */
+  const handed: Record<string, number> = existsSync(options.filePath) ? JSON.parse(readFileSync(options.filePath, "utf8")) as Record<string, number> : {}
+  /** Why root gave nothing, while that lasts. */
+  let failure: Error | null = null
   let pending: TelegramUpdate | null = null
   let polling: Promise<void> | null = null
 
@@ -127,7 +126,9 @@ export function createUpdateFeed(options: {
     try {
       const [update] = await transport.api.request<TelegramUpdate[]>("getUpdates", { offset: 0, timeout: 50, allowed_updates: [...TELEGRAM_ALLOWED_UPDATES] })
       if (update && !await settleHostTap(update)) pending = update
+      failure = null
     } catch (error) {
+      failure = error as Error
       emitNervesEvent({ level: "warn", component: "senses", event: "senses.v2_bridge_poll_failed", message: "the root service gave no update; asking again", meta: { reason: (error as Error).message } })
       await sleep(ROOT_DOWN_PAUSE_MS)
     }
@@ -139,24 +140,30 @@ export function createUpdateFeed(options: {
       for (;;) {
         if (pending) {
           const rootId = pending.update_id
-          if (handed?.rootId === rootId && offset > handed.senseId) {
+          let senseId = handed[rootId]
+          if (senseId !== undefined && offset > senseId) {
             // Whether or not this gets through, root is asked afresh: it gives the update again if it isn't settled yet.
             const received = pending
             pending = null
-            await transport.settleTransport(received, "completed").catch(async (error: Error) => {
+            await transport.settleTransport(received, "completed").then(() => { delete handed[rootId] }).catch(async (error: Error) => {
               emitNervesEvent({ level: "warn", component: "senses", event: "senses.v2_bridge_settle_failed", message: "the root service didn't confirm a received update; asking again", meta: { reason: error.message } })
               await sleep(ROOT_DOWN_PAUSE_MS)
             })
             continue
           }
-          if (handed?.rootId !== rootId || offset > handed.senseId) {
-            handed = { rootId, senseId: Math.max(isTelegramTestId(rootId) ? 0 : rootId, offset) }
-            writeJsonAtomicSync(options.filePath, handed)
+          if (senseId === undefined) {
+            senseId = Math.max(isTelegramTestId(rootId) ? 0 : rootId, offset)
+            writeJsonAtomicSync(options.filePath, { ...handed, [rootId]: senseId })
+            handed[rootId] = senseId
           }
-          return [{ ...pending, update_id: handed.senseId }]
+          return [{ ...pending, update_id: senseId }]
         }
         polling ??= poll().finally(() => { polling = null })
-        if (await Promise.race([polling, deadline]) === "late") return []
+        if (await Promise.race([polling, deadline]) === "late") {
+          // "Nothing new" would tell the sense that all is well while root is away.
+          if (failure) throw failure
+          return []
+        }
       }
     },
   }
@@ -176,8 +183,27 @@ export async function startTelegramBridge(options: {
 }): Promise<{ url: string; token: string; close(): Promise<void> }> {
   const token = randomBytes(32).toString("base64url")
   const wanted = Buffer.from(token)
+  /** Texts on their way, and answers to one whose sender didn't wait for them, by what was sent. */
+  const texts = new Map<string, Promise<BotApiAnswer>>()
 
-  async function botMethod(method: string, request: http.IncomingMessage): Promise<BotApiAnswer> {
+  async function forward(method: string, body: Json): Promise<BotApiAnswer> {
+    try { return ok(await options.transport.api.request(method, body)) } catch (error) { return failureAnswer(error) }
+  }
+  /**
+   * Root sends in turn, so a text behind a slow upload can take longer than the sense waits, and its host then sends the
+   * same text again. That second one gets the first one's answer, or the owner would read it twice.
+   */
+  async function sendText(body: Json, response: http.ServerResponse): Promise<BotApiAnswer> {
+    const key = JSON.stringify(body)
+    const sending = texts.get(key) ?? forward("sendMessage", body)
+    texts.set(key, sending)
+    const answer = await sending
+    if (response.destroyed) setTimeout(() => texts.delete(key), RETRY_FINDS_ANSWER_MS).unref()
+    else texts.delete(key)
+    return answer
+  }
+
+  async function botMethod(method: string, request: http.IncomingMessage, response: http.ServerResponse): Promise<BotApiAnswer> {
     let params: Json
     try {
       params = await readParams(String(request.headers["content-type"] ?? ""), await readBody(request))
@@ -188,15 +214,16 @@ export async function startTelegramBridge(options: {
       const offset = Number(params.offset ?? 0)
       const wait = Number(params.timeout ?? 0)
       if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isFinite(wait) || wait < 0) return refuse(400, "Bad Request: offset or timeout is invalid")
-      return ok(await options.feed.get(offset, Math.min(wait, 50) * 1_000))
+      try {
+        return ok(await options.feed.get(offset, Math.min(wait, 50) * 1_000))
+      } catch (error) {
+        // The sense asks again whatever this says, and only a plain no makes it tell anyone that messages don't get in.
+        return refuse(400, String(failureAnswer(error).body.description))
+      }
     }
     const mapped = rootRequest(method, params, options.ownerChatId)
     if ("refused" in mapped) return refuse(400, mapped.refused)
-    try {
-      return ok(await options.transport.api.request(method, mapped.body))
-    } catch (error) {
-      return failureAnswer(error)
-    }
+    return method === "sendMessage" ? sendText(mapped.body, response) : forward(method, mapped.body)
   }
 
   async function hostCommand(request: http.IncomingMessage): Promise<BotApiAnswer> {
@@ -214,7 +241,7 @@ export async function startTelegramBridge(options: {
       const [, kind, given, rest] = ROUTE.exec(request.url!) ?? []
       // Any program on this machine can reach the port. Without the token, which is new at each start, nothing is here.
       const route = given && timingSafeEqual(Buffer.from(given), wanted) ? `${request.method} ${kind}` : ""
-      if (route === "POST bot") return answer(await botMethod(rest!, request))
+      if (route === "POST bot") return answer(await botMethod(rest!, request, response))
       if (route === "POST " && rest === "host-command") return answer(await hostCommand(request))
       if (route === "GET file/bot") {
         try {
