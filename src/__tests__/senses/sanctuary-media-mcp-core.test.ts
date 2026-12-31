@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -989,6 +989,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
 
   describe("title resolution", () => {
     beforeEach(() => {
+      Object.assign(mod.SEASON_ARRIVES, { forMs: 0 }) // one look, without waiting
       series.push({ id: 191, title: "The Kite Show", year: 2018, tmdbId: 83867, tvdbId: 1 })
       movies.push({ id: 4, title: "Kite", year: 2014, tmdbId: 211672 })
     })
@@ -1799,6 +1800,10 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         settings = [{ id: 1, isDefault: true, is4k: false, apiKey: "k", activeProfileId: 7, activeDirectory: "/tv", enableSeasonFolders: true }]
         name = "Tin Compass"
         sent = []
+        // What a request turned on in Sonarr. Each later ask in a test starts from Sonarr as it was.
+        let arrived: number[] | null = null
+        const { mediaRequest } = mod
+        mod = { ...mod, mediaRequest: (args: any) => { arrived = null; return mediaRequest(args) } }
         const base = (globalThis as any).fetch
         vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
           const body = init.body ? JSON.parse(init.body) : undefined
@@ -1808,15 +1813,20 @@ describe("media MCP — search_now and blocklist_stalled", () => {
           if (url === "http://seerr/api/v1/tv/700") return detailDown ? { ok: false, status: 500, text: async () => "{}" } : json({ name, firstAirDate: "2021-05-01", externalIds: { tvdbId: 7000 }, keywords: [], seasons: [0, 1, 2, 3].map((seasonNumber) => ({ seasonNumber })), mediaInfo: info })
           if (url === "http://seerr/api/v1/settings/public") return json({ enableSpecialEpisodes: specials })
           if (url === "http://seerr/api/v1/settings/sonarr") return json(settings)
-          if (/^http:\/\/seerr\/api\/v1\/request\/\d+\/approve$/u.test(url)) return json({})
+          if (/^http:\/\/seerr\/api\/v1\/request\/\d+\/approve$/u.test(url)) { arrived = [0, 1, 2, 3]; return json({}) }
           if (url.startsWith("http://sonarr/api/v3/series/lookup?term=tvdb%3A7000")) return lookedUp ? json([{ tvdbId: 7000, seasons: lookedUp.map((seasonNumber) => ({ seasonNumber })) }]) : { ok: false, status: 503, text: async () => "" }
           if (url === "http://sonarr/api/v3/series" && init.method === "POST") return json({ id: 71 })
           if (url === "http://seerr/api/v1/request" && autoRequested && body.is4k === false) return { ok: false, status: 409, text: async () => "Auto-request for this media and user already exists." }
+          if (url === "http://sonarr/api/v3/series" && init.method !== "POST" && arrived) {
+            const seasons = shown.seasons.map((s: any) => (arrived!.includes(s.seasonNumber) ? { ...s, monitored: true } : s))
+            return json([...series.filter((s) => s !== shown), { ...shown, monitored: true, seasons }])
+          }
           if (url === "http://seerr/api/v1/request") {
             // As Jellyseerr 2.7.3 decides: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/entity/MediaRequest.ts
             const taken = [...(info?.requests ?? []).filter((r: any) => r.is4k === body.is4k && ![3, 5].includes(r.status)).flatMap((r: any) => (r.seasons ?? []).map((s: any) => s.seasonNumber)),
               ...(info?.seasons ?? []).filter((s: any) => ![1, 7].includes(s.status)).map((s: any) => s.seasonNumber)]
             const left = (body.seasons === "all" ? [1, 2, 3] : body.seasons).filter((n: number) => (n > 0 || specials) && !taken.includes(n))
+            if (left.length) arrived = left
             return json(left.length ? { id: 12, status: 2, media: { tvdbId: 7000, externalServiceId: 70 } } : { message: "No seasons available to request" })
           }
           if (url === "http://sonarr/api/v3/series/70") return json(shown)
@@ -2274,6 +2284,108 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr" })
       })
 
+      describe("sent to Sonarr by Jellyseerr, which answers first", () => {
+        /** Adds a show Sonarr didn't have when it began to send, and is refused when another request added it meanwhile. */
+        const jellyseerrThatSends = (reaches: (season: number) => boolean = () => true) => {
+          // Where the season does arrive, the wait ends as soon as it has, so a slow machine gets the time it needs.
+          Object.assign(mod.SEASON_ARRIVES, { forMs: reaches(2) ? 10_000 : 200, everyMs: 10 })
+          info.requests = []
+          info.seasons = []
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            const body = init.body ? JSON.parse(init.body) : undefined
+            if (url === "http://sonarr/api/v3/series" && init.method !== "POST") return json([...series])
+            if (url === "http://sonarr/api/v3/series/70" && init.method === "PUT") { sent.push({ url, body }); series[series.length - 1] = shown = body; return json(shown) }
+            if (url !== "http://seerr/api/v1/request" || !body) return base(url, init)
+            sent.push({ url, body })
+            const [n] = body.seasons, had = series.includes(shown)
+            info.requests = [...info.requests, request(info.requests.length + 5, [n])]
+            setTimeout(() => {
+              if (!reaches(n) || (!had && series.includes(shown))) return
+              if (had) series.pop()
+              shown = { ...shown, monitored: true, seasons: shown.seasons.map((s: any) => ({ ...s, monitored: (had && s.monitored) || s.seasonNumber === n })) }
+              series.push(shown)
+            }, 15)
+            return json({ id: info.requests.at(-1).id, status: 2, media: { tvdbId: 7000 } })
+          })
+        }
+        const later = () => new Promise((r) => setTimeout(r, 40))
+
+        it("gets both seasons of a show that nobody had asked for before", async () => {
+          series.pop()
+          jellyseerrThatSends()
+          expect(await Promise.all([season(2), season(3)])).toMatchObject([{ approval_state: "approved", seasons_requested: [2] }, { approval_state: "approved", seasons_requested: [3] }])
+          await later()
+          expect(on()).toEqual([2, 3])
+          expect(posts()).toHaveLength(2)
+        })
+
+        it("gets both seasons when the two asks come through two of his processes", async () => {
+          vi.resetModules()
+          const other = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+          jellyseerrThatSends()
+          series.pop()
+          Object.assign(other.SEASON_ARRIVES, { forMs: 10_000, everyMs: 10 })
+          const out = await Promise.all([season(2), other.mediaRequest({ tmdb_id: 700, kind: "series", season_number: 3 })])
+          expect(out).toMatchObject([{ approval_state: "approved" }, { approval_state: "approved" }])
+          await later()
+          expect(on()).toEqual([2, 3])
+          expect(posts()).toHaveLength(2)
+        })
+
+        describe("while another of his processes has the show's turn", () => {
+          const lock = () => join(dirname(process.env.SANCTUARY_MEDIA_AUDIT!), "season-ask-700.lock")
+          beforeEach(() => { jellyseerrThatSends(); Object.assign(mod.SHOW_TURN, { waitMs: 60, everyMs: 10 }) })
+          it("says nothing was requested when that one is slow", async () => {
+            writeFileSync(lock(), "another process")
+            const out = await season(2)
+            expect(out).toMatchObject({ resolved: false, reason: "show_busy", retryable: true, note: expect.stringContaining("Nothing was requested for season 2") })
+            expect(posts()).toEqual([])
+            expect(readFileSync(lock(), "utf8")).toBe("another process")
+          })
+          it("asks when that one died", async () => {
+            writeFileSync(lock(), "another process")
+            utimesSync(lock(), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+            expect(await season(2)).toMatchObject({ approval_state: "approved" })
+            expect(existsSync(lock())).toBe(false)
+          })
+          it("keeps its own turn however long its ask takes", async () => {
+            Object.assign(mod.SHOW_TURN, { beatMs: 10 })
+            Object.assign(mod.SEASON_ARRIVES, { forMs: 3000, everyMs: 1000 })
+            const mine = season(2)
+            await vi.waitFor(() => expect(existsSync(lock())).toBe(true))
+            const held = readFileSync(lock(), "utf8"), since = statSync(lock()).mtimeMs
+            await vi.waitFor(() => expect(statSync(lock()).mtimeMs).toBeGreaterThan(since + 50))
+            expect(readFileSync(lock(), "utf8")).toBe(held)
+            await mine
+          })
+        })
+
+        it("turns a season on that another request kept from staying on, without asking for it twice", async () => {
+          jellyseerrThatSends(() => false)
+          expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", request_id: "jellyseerr:5", duplicate_of: null, seasons_requested: [2] })
+          expect(on()).toEqual([1, 2])
+          expect(posts()).toHaveLength(1)
+        })
+
+        it.each([["Sonarr doesn't have Tin Compass yet", "absent"], ["season 2 isn't on in Sonarr yet", "off"], ["Whether it reached Sonarr couldn't be read", "unread"]])("doesn't say it is coming when it isn't seen there: %s", async (said, how) => {
+          if (how === "absent") series.pop()
+          jellyseerrThatSends(() => false)
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            const asked = sent.some((c) => c.url === "http://seerr/api/v1/request")
+            if (asked && how === "unread" && url === "http://sonarr/api/v3/series") return { ok: false, status: 503, text: async () => "" }
+            if (asked && how === "off" && url === "http://seerr/api/v1/tv/700") return { ok: false, status: 503, text: async () => "" }
+            return base(url, init)
+          })
+          const out = await season(2)
+          expect(out.note).toContain(said)
+          expect(out.note).toContain("don't say it is coming")
+          expect(out).not.toHaveProperty("sending")
+          expect(posts()).toHaveLength(1)
+        })
+      })
+
       it("answers both people who ask for the same season at once", async () => {
         sonarrThatAdds([])
         const answers = await Promise.all([season(2), season(2)])
@@ -2336,7 +2448,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       it("goes by Sonarr's seasons too when Jellyseerr numbers the show another way", async () => {
         series.pop()
         lookedUp = [1, 2, 3, 4]
-        expect(await season(4)).toMatchObject({ approval_state: "approved" })
+        // Sonarr's show has no season 4 to turn on: what was requested is still said to be, and not to be coming.
+        expect(await season(4)).toMatchObject({ approval_state: "approved", request_id: "jellyseerr:12", note: expect.stringContaining("don't say it is coming") })
         expect(posts()).toHaveLength(1)
         expect(await season(9)).toMatchObject({ resolved: false, human_action_reason: "Nothing was requested. There is no season 9 of Tin Compass, only 0, 1, 2, 3 and 4." })
         info = undefined // nobody has requested any of it
@@ -3209,16 +3322,20 @@ describe("media MCP — media_fill_missing", () => {
   let fail: ((method: string, url: string) => boolean) | null
   let blocklist: any[]
   let downloadIds: Record<string, string>
+  let commandEnd: string | null
+  let marks: number
 
   const rel = (guid: string, title: string, seeders: number, over: Record<string, unknown> = {}) => ({ guid, indexerId: 5, indexer: "Lime", title, size: 5e9, seeders, quality: q, languages: langs, rejections: [], mappedEpisodeInfo: [], ...over })
   const mappedHave = [9, 10, 11, 12, 13, 14].map((n) => ({ id: 14451 + n, seasonNumber: 1, episodeNumber: n }))
   const packRow = (id: number, episodeId: number, over: Record<string, unknown> = {}) => ({ id, seriesId: 191, episodeId, title: "The Kite Show [Season 2] (2020) [WEB-DL 1080p]", status: "downloading", trackedDownloadState: "downloading",
     size: 5914587502, sizeleft: 1426063360, timeleft: "00:00:00", added: "2026-10-03T02:10:43Z", downloadId: "743E301E", ...over })
-  const posts = () => calls.filter((c) => c.method !== "GET")
+  // Asking Sonarr to look at its downloads again changes nothing, so it isn't counted.
+  const posts = () => calls.filter((c) => c.method !== "GET" && c.body?.name !== "RefreshMonitoredDownloads")
 
   beforeEach(async () => {
     calls = []
     commands = []
+    marks = 0
     fail = null
     episodes = [
       ...s1Titles.map((title, i) => ({ id: 14460 + i, seasonNumber: 1, episodeNumber: 9 + i, title, airDate: "2019-09-13", airDateUtc: "2019-09-13T07:00:00Z", hasFile: true, monitored: true })),
@@ -3231,6 +3348,7 @@ describe("media MCP — media_fill_missing", () => {
     manual = []
     blocklist = []
     downloadIds = {}
+    commandEnd = null
     prowlarrRows = [{ title: "Vegas Kite Prizefight S01E03", seeders: 13, indexer: "Lime" }, { title: "The Kite Show [Season 2] (2020) [WEB DL 1080p]", seeders: 0, indexer: "LimeTorrents" }, { title: "The Kite Show S02 1080p WEB X264 STARZ", seeders: 3, indexer: "Lime" }]
     releases = {
       "seasonNumber=2": [
@@ -3270,6 +3388,13 @@ describe("media MCP — media_fill_missing", () => {
       }
       if (url.startsWith("http://sonarr/api/v3/release") && method === "POST") { history = [...history, ...(body.episodeIds ?? []).map((episodeId: number, n: number) => ({ id: 90_000 + history.length + n, eventType: "grabbed", episodeId, date: new Date().toISOString(), sourceTitle: "", downloadId: downloadIds[body.guid] ?? `DL-${body.guid}`, data: { guid: body.guid } }))]; return json({ approved: false, downloadId: null, ...body }) }
       if (url.startsWith("http://sonarr/api/v3/manualimport")) return json(manualImportAnswer(url, manual))
+      if (url === "http://sonarr/api/v3/command/42") return json({ id: 42, status: commandEnd ?? "started" })
+      if (url === "http://sonarr/api/v3/config/downloadclient") return json({ id: 1, autoRedownloadFailed: false })
+      if (url.startsWith("http://sonarr/api/v3/history/failed/")) {
+        const grab = history.find((h) => h.id === Number(url.split("/").at(-1)))
+        blocklist = [...blocklist, { id: 500 + marks++, seriesId: 191, sourceTitle: grab.sourceTitle }]
+        return json({})
+      }
       if (url.startsWith("http://sonarr/api/v3/command") && method === "GET") return json(commands)
       if (url.startsWith("http://sonarr/api/v3/command")) return json({ id: 42, name: body.name, status: "queued" })
       if (url.startsWith("http://prowlarr/api/v1/search")) return json(prowlarrRows)
@@ -3918,6 +4043,376 @@ describe("media MCP — media_fill_missing", () => {
         expect(out.copies_without_them).toMatchObject([{ episodes: ["S02E04"] }])
         expect(choices()[191]).toMatchObject([{ episode_ids: [fifth] }])
       })
+      describe("while its torrent is still in the download client", () => {
+        const file = (id: number) => `/dl/Kite.${id}.mkv`
+        const yes = { retry_blocklisted: "yes, that one after all", retry_ids: [77] }
+        const imports = () => calls.filter((c) => c.method === "POST" && c.body?.name === "ManualImport").map((c) => c.body)
+        const lifts = () => calls.filter((c) => c.method === "DELETE" && c.url.includes("/blocklist"))
+        const refuses = (method: string, url: string) => method === "POST" && url.endsWith("/release")
+        const title = () => listing().title
+        /** Turned down after it brought `ids`. The client has the files still, and Sonarr puts them on the shelf when it is told to. */
+        const turnedDown = (ids: readonly number[], puts = ids) => {
+          grabbedOnce(HASH)
+          for (const id of ids) history.push({ ...event("downloadFolderImported", id, HASH), data: { droppedPath: file(id) } } as any)
+          audited({ action: "turned_down", download_ids: [HASH] })
+          commandEnd = "failed"
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            if (url.includes("/manualimport?")) { calls.push({ method: "GET", url }); return json(ids.filter((id) => new URL(url).searchParams.get("folder") === file(id)).map((id) => ({ path: file(id), quality: q, languages: langs }))) }
+            if (init.body && JSON.parse(init.body).name === "ManualImport") episodes = episodes.map((e) => (puts.includes(e.id) ? { ...e, hasFile: true } : e))
+            return base(url, init)
+          })
+        }
+
+        it("goes back on the shelf from the file it brought, though Sonarr calls the command failed", async () => {
+          turnedDown(all)
+          const out = await fill(yes)
+          expect(imports()).toEqual([expect.objectContaining({ importMode: "copy", files: all.map((id) => expect.objectContaining({ path: file(id), seriesId: 191, episodeIds: [id], downloadId: HASH })) })])
+          expect(grabs()).toEqual([])
+          expect(blocklist.map((b) => b.id)).toEqual([78])
+          expect(out).toMatchObject({ goal_met: true, not_found: [], on_shelf: { count: 11 } })
+          expect(out.actions.map((x: any) => x.action)).toEqual(["put_back_on_shelf", "removed_from_blocklist"])
+          expect(out.blocklisted_matches).toBeUndefined()
+        })
+
+        it("stays turned down while its file is still being put back", async () => {
+          turnedDown(all, [])
+          commandEnd = null
+          commands = [{ name: "ManualImport", status: "started", body: { files: all.map((id) => ({ path: file(id) })) } }]
+          const out = await fill(yes)
+          expect(imports()).toEqual([])
+          expect(grabs()).toEqual([])
+          expect(lifts()).toEqual([])
+          expect(out.goal_met).toBe(false)
+          expect(out.in_flight).toContainEqual(expect.objectContaining({ state: "importing", episodes: s2 }))
+        })
+
+        it("isn't put back from a file that a later fetch may have left half done", async () => {
+          turnedDown([first])
+          history.push({ ...event("grabbed", first, HASH), date: "2026-08-20T00:00:00Z" })
+          fail = refuses
+          await fill(yes)
+          expect(imports()).toEqual([])
+        })
+
+        it("is fetched for the episodes its file didn't bring back", async () => {
+          turnedDown([first], [first])
+          episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || ![first, second].includes(e.id) }))
+          history = history.filter((h) => h.episodeId !== second)
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.episodeIds)).toEqual([[second]])
+          expect(out.goal_met).toBe(false)
+          expect(lifts()).toHaveLength(1)
+        })
+
+        /** What Sonarr answers a grab with, and which of its clients its own test finds down. */
+        const answers = (status: number, message: string, down: string | false = false) => {
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            const clients = ["QBittorrent", "Deluge"].map((implementation, i) => ({ id: i + 1, implementation, enable: true }))
+            const tests = clients.map((c) => ({ id: c.id, isValid: c.implementation !== down, validationFailures: c.implementation === down ? [{ errorMessage: "x".repeat(300) }] : [] }))
+            if (url.endsWith("/downloadclient")) return json(clients)
+            if (url.endsWith("/downloadclient/testall")) return down ? { ok: false, status: 400, text: async () => JSON.stringify(tests) } : json(tests)
+            const out = await base(url, init)
+            return refuses(init.method, url) ? { ok: false, status, text: async () => JSON.stringify({ message, description: "at NzbDrone" }, null, 2) } : out
+          })
+        }
+        const QBIT = "Failed to connect to qBittorrent, check your settings."
+        it.each([
+          ["the client says it has it", 500, "Failure: [Failure instance: AddTorrentError: Torrent already in session (83234c", false, { why: "still in the download client", stays: true }],
+          ["qBittorrent turns it away, though it works", 500, QBIT, false, { why: "most likely because it still has this torrent", stays: true }],
+          ["qBittorrent turns it away, and another client is down", 500, QBIT, "Deluge", { why: "most likely because it still has this torrent", stays: true }],
+          ["qBittorrent answers that it failed", 500, "Download client failed to add torrent magnet", false, { why: "most likely because it still has this torrent", stays: true }],
+          ["qBittorrent is down", 500, QBIT, "QBittorrent", { why: `couldn't hand it to the download client: ${QBIT.slice(0, -1)}.`, stays: true, failed: true }],
+          ["another client is down", 500, "Unable to connect to Deluge, please check your settings", false, { why: "couldn't hand it to the download client", stays: true, failed: true }],
+          ["the indexer gives nothing", 409, "Getting release from indexer failed", false, { why: "The link there may be dead" }],
+          ["something else is wrong", 500, "boom", false, { why: "couldn't fetch it again: boom.", failed: true }],
+        ] as const)("stays turned down, with the true reason, when it can't be got: %s", async (_, status, message, down, { why, stays = false, failed = false }: any) => {
+          turnedDown([])
+          answers(status, message, down)
+          const out = await fill(yes)
+          expect(grabs()).toHaveLength(stays ? 1 : 2)
+          expect(lifts()).toHaveLength(stays ? 0 : 1)
+          expect(blocklist.map((b) => b.id)).toEqual(stays ? [77, 78] : [78, 500])
+          expect(out.could_not_take_back).toEqual([expect.objectContaining({ title: title(), episodes: s2, still_on_blocklist: true, turned_down: true, why: expect.stringContaining(why) })])
+          const held = /still (?:in|has)/u.test(why)
+          expect(out.could_not_take_back[0].why.includes("never send anybody to remove it by hand")).toBe(held)
+          expect(out.next_step.includes("changes nothing")).toBe(held)
+          expect(out.summary).toContain("still marked as turned down")
+          expect(out.summary).not.toContain("No usable release found")
+          expect(out.actions).toEqual([])
+          expect(out.errors?.length ?? 0).toBe(failed ? 1 : 0)
+          // The mark holds: the next look doesn't fetch it by itself.
+          calls.length = 0
+          await fill({ retry_blocklisted: "yes, get them" })
+          expect(grabs()).toEqual([])
+        })
+
+        it("stays turned down, with a reason for each episode, when its files don't all come back", async () => {
+          turnedDown([first, second, third], [first])
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => (url.includes(encodeURIComponent(file(third))) ? json([]) : base(url, init)))
+          answers(500, "Torrent already in session")
+          const out = await fill(yes)
+          expect(out.actions).toEqual([expect.objectContaining({ action: "put_back_on_shelf", episodes: ["S02E01"] })])
+          expect(out.could_not_take_back[0].why).toContain("for S02E02 Sonarr couldn't import the file it brought before, and for S02E03 the file it brought before is no longer there")
+          expect(blocklist.map((b) => b.id)).toEqual([77, 78])
+        })
+
+        it("is the one that is got when it is named, though another copy would do", async () => {
+          turnedDown(all)
+          releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: "The Kite Show [Season 2] (2020) [WEB DL 720p]", seeders: 900, rejections: [] })
+          const out = await fill(yes)
+          expect(grabs()).toEqual([])
+          expect(out.actions.map((x: any) => x.action)).toEqual(["put_back_on_shelf", "removed_from_blocklist"])
+        })
+
+        it("names the copy that is fetched instead when the one named can't be got", async () => {
+          turnedDown([])
+          releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: "The Kite Show [Season 2] (2020) [WEB DL 720p]", seeders: 900, rejections: [] })
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            const out = await base(url, init)
+            return refuses(init.method, url) && JSON.parse(init.body).guid === "g-2020" ? { ok: false, status: 500, text: async () => "Torrent already in session" } : out
+          })
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-2020", "g-other"])
+          expect(out.could_not_take_back).toEqual([expect.objectContaining({ title: title(), fetched_instead: "The Kite Show [Season 2] (2020) [WEB DL 720p]", turned_down: true })])
+          expect(out.summary).toContain("Another copy was fetched instead: The Kite Show [Season 2] (2020) [WEB DL 720p].")
+        })
+
+        it.each([[true, [78, 501]], [false, [78]]])("is reported once, as the blocklist has it, when two indexers list it (marked again: %s)", async (marked, left) => {
+          turnedDown([])
+          releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-2020-b" })
+          fail = (method, url) => refuses(method, url) || (!marked && url.includes("/history/failed/"))
+          const out = await fill(yes)
+          expect(blocklist.map((b) => b.id)).toEqual(left)
+          expect(out.could_not_take_back).toEqual([expect.objectContaining({ still_on_blocklist: marked, turned_down: marked })])
+        })
+
+        it("says when Sonarr's own search for another copy was left off", async () => {
+          turnedDown([])
+          answers(409, "Getting release from indexer failed")
+          const base = (globalThis as any).fetch
+          let on = true
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            if (!url.includes("/config/downloadclient")) return base(url, init)
+            if (!init.body) return json({ id: 1, autoRedownloadFailed: on })
+            if (JSON.parse(init.body).autoRedownloadFailed) return { ok: false, status: 503, text: async () => "" }
+            on = false
+            return json({})
+          })
+          expect((await fill(yes)).summary).toContain("couldn't be turned on again")
+        })
+
+        it("leaves a download alone that did start though Sonarr's answer got lost", async () => {
+          turnedDown([])
+          downloadIds["g-2020"] = "c".repeat(40)
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            const out = await base(url, init)
+            if (refuses(init.method, url)) throw new Error("fetch failed")
+            return out
+          })
+          const out = await fill(yes)
+          expect(grabs()).toHaveLength(1)
+          expect(calls.filter((c) => c.url.includes("/history/failed/"))).toEqual([])
+          expect(out.actions.map((x: any) => x.action)).toEqual(["removed_from_blocklist", "grabbed"])
+          expect(out.could_not_take_back).toBeUndefined()
+        })
+
+        it("isn't fetched twice, or called impossible, while nobody knows whether it started", async () => {
+          turnedDown([])
+          releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-2020-b" }, { ...listing(), guid: "g-other", title: "The Kite Show [Season 2] (2020) [WEB DL 720p]", seeders: 900, rejections: [] })
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            if (refuses(init.method, url) && grabs().length) { calls.push({ method: "POST", url }); return { ok: false, status: 500, text: async () => "Torrent already in session" } }
+            if (refuses(init.method, url)) { calls.push({ method: "POST", url }); throw new Error("fetch failed") }
+            return base(url, init)
+          })
+          const out = await fill(yes)
+          expect(grabs()).toHaveLength(1)
+          expect(out.could_not_take_back).toEqual([expect.objectContaining({ why: expect.stringContaining("isn't known") })])
+          expect(out.summary).not.toContain("only once that torrent is gone")
+          expect(out.next_step).toMatch(/isn't known\. Wait a few minutes/u)
+        })
+
+        it("is still spoken of when it isn't listed any more and another copy is fetched", async () => {
+          turnedDown([])
+          releases["seasonNumber=2"] = [{ ...listing(), guid: "g-other", title: "The Kite Show [Season 2] (2020) [WEB DL 720p]", rejections: [] }]
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
+          expect(out.could_not_take_back).toEqual([expect.objectContaining({ title: "The Kite Show [Season 2] (2020) [WEB-DL 1080p]", episodes: s2, fetched_instead: "The Kite Show [Season 2] (2020) [WEB DL 720p]" })])
+          expect(out.summary).toContain("wasn't among the copies")
+        })
+
+        const OTHER = "The Kite Show [Season 2] (2020) [WEB DL 720p]"
+        it("isn't blamed on the client, or on the torrent, when nothing shows which it is", async () => {
+          for (const message of [QBIT, "Download client failed to add torrent magnet"]) {
+            turnedDown([])
+            history = history.filter((h) => h.eventType !== "grabbed")
+            answers(500, message, false)
+            const out = await fill(yes)
+            expect(out.could_not_take_back).toEqual([expect.objectContaining({ still_on_blocklist: true, why: expect.stringContaining("doesn't say whether the client is failing or already has this torrent") })])
+            expect(out.could_not_take_back[0].why).not.toContain("not about this copy")
+          }
+        })
+
+        it("is still spoken of when only another episode's copy is fetched", async () => {
+          turnedDown([])
+          const e1 = { ...episodes[0], id: 14001, seasonNumber: 1, episodeNumber: 1, hasFile: false, monitored: true, title: "Lift Off" }
+          episodes = [...episodes.filter((e) => e.seasonNumber !== 1), e1]
+          releases["seasonNumber=2"] = []
+          releases["seasonNumber=1"] = [rel("g-one", "The Kite Show S01E01 1080p", 50, { seasonNumber: 1, episodeNumbers: [1], mappedEpisodeInfo: [{ id: e1.id }] })]
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-one"])
+          expect(out.could_not_take_back).toEqual([expect.objectContaining({ blocklist_id: 77, why: "It wasn't among the copies this look could fetch." })])
+          expect(out.could_not_take_back[0]).not.toHaveProperty("fetched_instead")
+        })
+
+        it("is still spoken of when its id is gone and another copy is fetched", async () => {
+          turnedDown([])
+          releases["seasonNumber=2"] = [{ ...listing(), guid: "g-other", title: OTHER, rejections: [] }]
+          const out = await fill({ ...yes, retry_ids: [9999] })
+          expect(grabs()).toHaveLength(1)
+          expect(out.next_step).toContain("has the id 9999")
+        })
+
+        it("isn't called both missing and fetched when another torrent has its name", async () => {
+          turnedDown([])
+          history = []
+          releases["seasonNumber=2"] = [{ ...listing(), guid: "g-same-name", infoHash: "d".repeat(40), rejections: [] }]
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-same-name"])
+          expect(out.could_not_take_back[0].why).toContain("same name, which seems to be another torrent, was fetched")
+          expect(out.summary).not.toContain("Another copy was fetched instead")
+        })
+
+        it("lets nothing else be fetched while an ordinary copy may be on its way", async () => {
+          turnedDown([])
+          releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: OTHER, seeders: 900, rejections: [] }, { ...listing(), guid: "g-third", title: "The Kite Show [Season 2] (2020) [WEB DL 480p]", seeders: 9, rejections: [] })
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            if (!refuses(init.method, url)) return base(url, init)
+            const { guid } = JSON.parse(init.body)
+            calls.push({ method: "POST", url, body: { guid } })
+            if (guid === "g-other") throw new Error("fetch failed")
+            return { ok: false, status: 500, text: async () => "Torrent already in session" }
+          })
+          const out = await fill(yes)
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-2020", "g-other"])
+          expect(out.outcome_unknown).toEqual([{ title: OTHER, episodes: s2 }])
+          expect(out.next_step).toMatch(/isn't known\. Wait a few minutes/u)
+        })
+
+        it("has one outcome when one indexer's link is dead and another's works", async () => {
+          blocklist = []
+          grabbedOnce(HASH)
+          history.push({ ...event("downloadFailed", first, HASH), data: { message: "stuck" } } as any)
+          Object.assign(listing(), { infoHash: HASH, rejections: [] })
+          releases["seasonNumber=2"] = [listing(), { ...listing(), guid: "g-2020-b", seeders: 9 }]
+          downloadIds["g-2020-b"] = HASH
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            if (!refuses(init.method, url) || JSON.parse(init.body).guid !== "g-2020") return base(url, init)
+            calls.push({ method: "POST", url, body: JSON.parse(init.body) })
+            return { ok: false, status: 409, text: async () => "Getting release from indexer failed" }
+          })
+          const out = await fill({ retry_blocklisted: "yes, try it again" })
+          expect(grabs().map((c) => c.body.guid)).toEqual(["g-2020", "g-2020-b"])
+          expect(out.actions.map((x: any) => x.action)).toEqual(["grabbed"])
+          expect(out.could_not_take_back).toBeUndefined()
+        })
+
+        it("claims nothing about the blocklist when that can't be read after marking it", async () => {
+          turnedDown([])
+          fail = (method, url) => refuses(method, url) || (method === "GET" && url.includes("/blocklist") && calls.some((c) => c.url.includes("/history/failed/")))
+          const out = await fill(yes)
+          expect(out.could_not_take_back[0]).not.toHaveProperty("still_on_blocklist")
+          expect(out.could_not_take_back[0].why).toContain("couldn't be read")
+        })
+
+        it("loses its mark once a file that came late is on the shelf", async () => {
+          turnedDown([])
+          Object.assign(blocklist[0], { date: "2026-08-02T00:00:00Z", episodeIds: all })
+          for (const id of all) history.push({ ...event("downloadFolderImported", id, HASH), date: "2026-08-03T00:00:00Z" })
+          expect((await fill()).actions).toEqual([])
+          episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || all.includes(e.id) }))
+          expect((await fill()).actions).toEqual([expect.objectContaining({ action: "removed_from_blocklist", note: expect.stringContaining("on the shelf again") })])
+          expect(blocklist.map((b) => b.id)).toEqual([78])
+        })
+
+        it("keeps its mark when what is on the shelf came before it was marked", async () => {
+          turnedDown([])
+          Object.assign(blocklist[0], { date: "2026-08-04T00:00:00Z", episodeIds: all })
+          for (const id of all) history.push({ ...event("downloadFolderImported", id, HASH), date: "2026-08-03T00:00:00Z" })
+          episodes = episodes.map((e) => ({ ...e, hasFile: e.hasFile || all.includes(e.id) }))
+          expect((await fill()).actions).toEqual([])
+          expect(blocklist.map((b) => b.id)).toEqual([77, 78])
+        })
+
+        it("says so when it couldn't be marked again", async () => {
+          turnedDown([])
+          fail = (method, url) => refuses(method, url) || url.includes("/history/failed/")
+          const out = await fill(yes)
+          expect(out.could_not_take_back[0]).toMatchObject({ still_on_blocklist: false })
+          expect(out.summary).toContain("no longer on the blocklist")
+        })
+
+        it("blames nothing on the torrent when Sonarr didn't answer", async () => {
+          turnedDown([])
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => { if (init.body && url.endsWith("/release")) throw new Error("fetch failed"); return base(url, init) })
+          const out = await fill(yes)
+          expect(out.could_not_take_back[0].why).toContain("isn't known")
+          expect(out.not_found).toEqual([])
+          expect(out.errors).toHaveLength(1)
+          expect(blocklist.map((b) => b.id)).toEqual([77, 78])
+        })
+
+        it("stays turned down when the client takes it and Sonarr goes on ignoring it", async () => {
+          turnedDown([])
+          commandEnd = "completed"
+          downloadIds["g-2020"] = HASH
+          const out = await fill(yes)
+          expect(grabs()).toHaveLength(1)
+          expect(lifts()).toEqual([])
+          expect(out.could_not_take_back[0]).toMatchObject({ turned_down: true, waits_for_sonarr_restart: true, why: expect.stringContaining("until Sonarr restarts") })
+          expect(out.next_step).toContain("unraid_restart_container")
+          expect(out.actions).toEqual([])
+          // That grab was the fill's own, so it doesn't undo the refusal.
+          expect((await fill()).blocklisted_matches[0]).toMatchObject({ turned_down: true })
+        })
+
+        it("is on its way once Sonarr follows it again", async () => {
+          turnedDown([])
+          commandEnd = "completed"
+          downloadIds["g-2020"] = HASH
+          const base = (globalThis as any).fetch
+          vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+            if (init.body && url.endsWith("/release")) queue = all.map((id, i) => packRow(900 + i, id, { downloadId: HASH }))
+            return base(url, init)
+          })
+          const out = await fill(yes)
+          expect(out.actions.map((x: any) => x.action)).toEqual(["removed_from_blocklist", "grabbed"])
+          expect(out.could_not_take_back).toBeUndefined()
+        })
+
+        it("is followed again, with nothing fetched, when it failed and Sonarr still shows it", async () => {
+          grabbedOnce(HASH)
+          history.push({ ...event("downloadFailed", first, HASH), data: { message: "stuck" } } as any)
+          queue = all.map((id, i) => packRow(900 + i, id, { downloadId: HASH, status: "warning" }))
+          mkdirSync(dirname(process.env.SANCTUARY_MEDIA_STATE!), { recursive: true })
+          writeFileSync(join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "repeated-torrents.json"), JSON.stringify({ 191: { [HASH.toUpperCase()]: { at: now, grab: 5000 } } }))
+          releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-more", title: "The Kite Show S02 720p WEB", seeders: 900 })
+          blocklist.push({ id: 79, seriesId: 191, sourceTitle: "The Kite Show S02 720p WEB" })
+          const out = await fill({ retry_blocklisted: "yes, try it again" })
+          expect(grabs()).toEqual([])
+          expect(out.actions.map((x: any) => x.action)).toEqual(["retrying_failed_torrent", "removed_from_blocklist"])
+          expect(blocklist.map((b) => b.id)).toEqual([78, 79])
+        })
+      })
+
       it("stays down with every torrent of its name once one was turned down, since the blocklist knows only names", async () => {
         const other = "b".repeat(40)
         listing().infoHash = HASH
