@@ -270,8 +270,10 @@ export function shelfItem(item, library) {
 // typo-tolerant, in-library candidates always come first, and the TVDB/TMDB
 // lookup only runs when the library has nothing.
 
+// The marks people type for an apostrophe, a backtick (\u0060) among them.
+const APOSTROPHES = /['\u2019\u2018\u02BC\u2032\u0060\u00B4]/gu
 export function normalizeTitle(s) {
-  const latin = String(s ?? "")
+  const latin = String(s ?? "").replace(APOSTROPHES, "'")
     .normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/&/g, " and ").replace(/['\u2019]/g, "")
     .replace(/[^a-z0-9]+/g, " ").trim().replace(/^the /, "")
@@ -1040,8 +1042,9 @@ async function episodeAsked(cut, show, { askJellyfin = true, sonarrRead = true }
     const season = listed.filter((e) => e.seasonNumber === asked.season)
     const have = new Set(season.filter((e) => e.hasFile).map((e) => e.episodeNumber))
     const out = new Set([...have, ...season.filter(aired).map((e) => e.episodeNumber)])
-    // For a request: an episode with no date isn't one to wait for, unless none of the season has aired. `off` is when Sonarr won't look for some of it.
-    const inSonarr = () => (sonarrKnows ? { in_sonarr: { listed: season.length > 0, missing: season.filter((e) => out.has(e.episodeNumber) && !have.has(e.episodeNumber)).map((e) => e.id), off: season.some((e) => !e.hasFile && e.monitored === false),
+    // For a request: an episode with no date isn't one to wait for, unless none of the season has aired. `off` is when Sonarr won't look for some of it, and `elsewhere` is what only Jellyfin has and Sonarr has off.
+    const inSonarr = () => (sonarrKnows ? { in_sonarr: { here: have.size, aired: out.size, listed: season.length > 0, missing: season.filter((e) => out.has(e.episodeNumber) && !have.has(e.episodeNumber)).map((e) => e.id), off: season.some((e) => !have.has(e.episodeNumber) && e.monitored === false),
+      elsewhere: season.filter((e) => !e.hasFile && have.has(e.episodeNumber) && e.monitored === false).map((e) => e.id),
       airs: season.length > 0 && (!out.size || season.some((e) => Date.parse(e.airDateUtc) > Date.now())) } } : {})
     if (!out.size || have.size < out.size) {
       const more = await inJellyfin()
@@ -1753,8 +1756,36 @@ const isRefreshing = async (id) => {
   if (!Array.isArray(commands)) return null
   return commands.some((c) => c.name === "RefreshSeries" && ["queued", "started"].includes(c.status) && (c.body?.seriesIds?.includes(id) || c.body?.seriesId === id))
 }
-const turnOn = (id, season) => mediaMonitor({ service_id: id, season_numbers: [season], monitored: true }, { andShow: true })
-const searchSeason = (id, season) => sonarr("/command", { method: "POST", body: { name: "SeasonSearch", seriesId: id, seasonNumber: season } })
+/** Turns a season on. What only Jellyfin has (`elsewhere`) stays off, or Sonarr would fetch it again. */
+const turnOn = async (id, season, elsewhere) => {
+  await mediaMonitor({ service_id: id, season_numbers: [season], monitored: true }, { andShow: true })
+  if (elsewhere.length) await mediaMonitor({ service_id: id, episode_ids: elsewhere, monitored: false })
+}
+/** The tag Jellyseerr puts on a show for who asked, made when Sonarr doesn't have it. Before 3.0 it is "5 - Name", since then "5-Name", and an older one is still used:
+ *  https://github.com/seerr-team/seerr/blob/v3.0.0/server/subscriber/MediaRequestSubscriber.ts */
+async function requesterTag({ requestedBy: by }) {
+  if (!by?.id) throw new Error("Jellyseerr doesn't say who asked")
+  const version = (await seerr("/status"))?.version
+  if (!version) throw new Error("Jellyseerr doesn't say which version it is")
+  const spaced = /^[12]\./u.test(version), tags = await sonarr("/tag")
+  const theirs = (start) => tags.find((t) => t.label.startsWith(start))
+  const tag = theirs(`${by.id} - `) ?? (spaced ? undefined : theirs(`${by.id}-`))
+  if (tag) return tag.id
+  if (!by.displayName) throw new Error("Jellyseerr doesn't say the name of who asked")
+  const plain = by.displayName.normalize("NFD").replace(/[\u0300-\u036f]/gu, "").replace(/\s+/gu, "-").replace(/[^a-z0-9-]/giu, "").replace(/-+/gu, "-").replace(/^-|-$/gu, "")
+  const made = await sonarr("/tag", { method: "POST", body: { label: spaced ? `${by.id} - ${by.displayName}` : `${by.id}-${plain}` } })
+  if (!made?.id) throw new Error("Sonarr didn't confirm the new tag")
+  return made.id
+}
+/** Sonarr's season search also looks for what is here already, and its episode search takes no season packs. So the first is for a season with nothing here or on its way. */
+const searchMissing = (id, season, episodeIds, whole) => sonarr("/command", { method: "POST", body: whole ? { name: "SeasonSearch", seriesId: id, seasonNumber: season } : { name: "EpisodeSearch", episodeIds } })
+const NO_SEARCH = "Jellyseerr is set not to search by itself, so nothing is being looked for yet. Once Sonarr has the show, media_search_now starts a search."
+const thenGrabs = (server) => `${server ? "" : ", unless Jellyseerr is set not to search, which couldn't be read"}; media_request_status will show whether a release was grabbed.`
+/** The Sonarr that Jellyseerr sends a request to, or null when that can't be read. */
+const sonarrOf = async (serverId) => {
+  const settings = await seerr("/settings/sonarr").catch(() => null)
+  return (Array.isArray(settings) && settings.find((s) => serverId != null && serverId >= 0 ? s.id === serverId : s.isDefault && !s.is4k)) || null
+}
 
 async function askForSeason(season, media, { title, year, tmdb_id }) {
   const shows = await sonarr("/series").catch(() => null), show = shows?.find((s) => (media?.tvdbId && s.tvdbId === media.tvdbId) || (s.tmdbId && s.tmdbId === tmdb_id))
@@ -1790,39 +1821,50 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
     if (request) return requested(", and Sonarr couldn't be asked how far it is. Nothing new was requested.")
     return nothing(`Sonarr couldn't be asked whether season ${season} is here, and has to answer before it can be requested.`)
   }
+  // A season that is on stays on through a read, but a show just added has no files in Sonarr until its folder is read. It is always read first, so then no answer counts as still reading.
+  const isOn = Boolean(show?.monitored && inSonarr?.monitored), justAdded = Boolean(show) && Date.now() - Date.parse(show.added) < SONARR_READ.afterAddingMs
+  const reading = show && (!isOn || (justAdded && now.missing.length)) ? await isRefreshing(show.id) : false
+  if (reading ?? justAdded) {
+    const unread = `${reading ? `Sonarr is still reading ${title}'s details and folder` : `Sonarr was given ${title} less than an hour ago and couldn't be asked whether it is still reading its details and folder`}`
+    return { resolved: false, reason: "sonarr_busy", ...about, ...shelf, ...(justAdded ? { shelf_state: "unknown_library_unreadable", season_asked: `How much of season ${season} of ${title} is here isn't known until Sonarr has read the show's folder.` } : {}),
+      sonarr_id: show.id, seasons_asked: [season], retryable: true, human_action_required: false,
+      note: isOn ? `Season ${season} is on, and nothing was searched for: ${unread}, so what is missing isn't known yet. Call this again in a few minutes.`
+        : `Season ${season} isn't on yet, and nothing was requested: ${unread}, which would turn the season off again. Call this again in a few minutes. Until that says it is on, don't say it is coming.` }
+  }
+  const unsure = (why) => (request ? requested(`. ${why}. Nothing was searched for. Call this again in a few minutes.`) : nothing(`${why}. Call this again in a few minutes.`))
+  const queue = now.missing.length ? await itemQueue("series", show.id).catch(() => null) : []
+  if (!queue) return unsure(`Sonarr's downloads couldn't be read, so whether what is missing of season ${season} is on its way isn't known`)
+  const coming = new Set(queue.map((r) => r.episodeId)), toFind = now.missing.filter((id) => !coming.has(id))
+  const wanted = toFind.length, loading = now.missing.length - wanted
+  // Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as available, as it does when
+  // a new season comes out: 2.7.3 then re-saves the request forever. It also leaves a season alone that Sonarr has on already, whatever its episodes say.
+  const everyone = media?.status === 5, straightToSonarr = Boolean(inSonarr && (open.length || everyone || seasonState(media, season) !== null || inSonarr.monitored))
+  if (wanted && look.on_shelf === null && straightToSonarr) return unsure(`Jellyfin couldn't be asked, so whether what Sonarr doesn't have of season ${season} is here isn't known`)
+  const search = () => searchMissing(show.id, season, toFind, !now.here && !loading)
+  const are = (n) => `${n} ${n === 1 ? "is" : "are"}`
+  const here = look.on_shelf === null ? `Sonarr has ${now.here} of its ${now.aired} aired episodes (Jellyfin couldn't be asked)` : `${now.here} of its ${now.aired} aired episodes ${now.here === 1 ? "is" : "are"} on the shelf`
+  const counts = `${here}${loading && wanted ? `, ${are(loading)} in the downloads` : ""}`
+  const hunt = (failed) => (!wanted ? `${counts}, and ${are(loading)} in the downloads.` : failed ? `${counts}, but the search for the other ${wanted} didn't start: ${failed}. media_search_now starts one.` : `${counts}, and ${are(wanted)} being searched for now.`)
   if (watched) {
     if (!now.missing.length) return answer(request ? "already_requested" : "already_in_sonarr", `Sonarr is already set to get season ${season}${now.listed ? " as it airs" : ", and lists no episodes for it yet"}. Nothing new was requested.`, request)
-    if (request?.status === 2) return requested(". Nothing new was requested. media_request_status says why any of it is missing.")
-    const coming = new Set((await itemQueue("series", show.id).catch(() => [])).map((r) => r.episodeId))
-    if (now.missing.every((id) => coming.has(id))) return answer("already_in_sonarr", `What is missing of season ${season} is in Sonarr's downloads already. Nothing new was requested.`, request)
+    if (!wanted) return answer(request ? "already_requested" : "already_in_sonarr", `What is missing of season ${season} is in Sonarr's downloads already: ${here}, and ${are(loading)} in the downloads. Nothing new was requested.${request ? " media_request_status says how far they are." : ""}`, request)
   }
   if (season === 0 && !watched && !request && (await seerr("/settings/public").catch(() => null))?.enableSpecialEpisodes === false) {
     return nothing(`Jellyseerr is set to take no requests for specials.${inSonarr ? " media_monitor turns season 0 on in Sonarr." : ""}`)
   }
 
-  // Jellyseerr takes no request for a season it holds to be here or on its way, and must not be asked for a show it lists as available, as it does when
-  // a new season comes out: 2.7.3 then re-saves the request forever. It also leaves a season alone that Sonarr has on already, whatever its episodes say.
-  const everyone = media?.status === 5
-  // A season that is on stays on through a read. A show just added is always read first, so then no answer counts as still reading.
-  const reading = show && !(show.monitored && inSonarr?.monitored) ? await isRefreshing(show.id) : false
-  if (reading ?? Date.now() - Date.parse(show.added) < SONARR_READ.afterAddingMs) {
-    return { resolved: false, reason: "sonarr_busy", ...about, ...shelf, sonarr_id: show.id, seasons_asked: [season], retryable: true, human_action_required: false,
-      note: `Season ${season} isn't on yet, and nothing was requested: ${reading ? `Sonarr is still reading ${title}'s details, and would turn the season off again` : `Sonarr was given ${title} less than an hour ago and couldn't be asked whether it is still reading its details, which would turn the season off again`}. Call this again in a few minutes. Until that says it is on, don't say it is coming.` }
-  }
-  if (inSonarr && (open.length || everyone || seasonState(media, season) !== null || inSonarr.monitored)) {
-    await turnOn(show.id, season)
-    const failed = now.missing.length > 0 && await searchSeason(show.id, season).then(() => null, (e) => e.message)
-    const next = !now.listed ? "which lists no episodes for it yet" : !now.missing.length ? "and is fetched as it airs" : failed ? `but the search for it didn't start: ${failed}. media_search_now starts one` : "and is being searched for now"
-    return { ...answer("sent_to_sonarr", `Season ${season} is turned on in Sonarr, ${next}.`, request), seasons_requested: [season] }
+  if (straightToSonarr) {
+    await turnOn(show.id, season, now.elsewhere)
+    const failed = wanted > 0 && await search().then(() => null, (e) => e.message)
+    const next = !now.listed ? ", which lists no episodes for it yet." : !now.missing.length ? ", and is fetched as it airs." : `. ${hunt(failed)}`
+    return { ...answer("sent_to_sonarr", `Season ${season} is turned on in Sonarr${next}`, request), seasons_requested: [season] }
   }
   if (request && show) return requested(", and Sonarr doesn't list it yet. Nothing new was requested.")
   // Jellyseerr sends a request when it becomes approved and can't send that one again, so the show goes to Sonarr from here, with this season alone.
   if (request?.status === 2 && !show) {
     const unsent = (why) => ({ ...nothing(`Season ${season} is already requested, and Sonarr doesn't have the show. ${why}`), request_id: `jellyseerr:${request.id}`, jellyseerr_status: "approved" })
     if (look.on_shelf === null) return unsent(`Whether season ${season} is on the shelf couldn't be read.`)
-    const settings = await seerr("/settings/sonarr").catch(() => null)
-    const serverId = request.serverId ?? media?.serviceId
-    const server = Array.isArray(settings) && settings.find((s) => serverId != null && serverId >= 0 ? s.id === serverId : s.isDefault && !s.is4k)
+    const server = await sonarrOf(request.serverId ?? media?.serviceId)
     const match = media?.tvdbId && (await sonarr("/series/lookup", { query: { term: `tvdb:${media.tvdbId}` } }).catch(() => null))?.find((s) => s.tvdbId === media.tvdbId)
     if (!server || !SONARR.apiKey || server.apiKey !== SONARR.apiKey || !Array.isArray(media?.keywords) || !match?.seasons?.some((s) => s.seasonNumber === season)) {
       return unsent(`The show's Sonarr settings or season ${season} couldn't be verified. The original request was left unchanged.`)
@@ -1831,21 +1873,25 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
     const rootFolderPath = request.rootFolder || (seriesType === "anime" && server.activeAnimeDirectory) || server.activeDirectory
     const qualityProfileId = request.profileId || (seriesType === "anime" && server.activeAnimeProfileId) || server.activeProfileId
     if (!rootFolderPath || !qualityProfileId) return unsent("The show's Sonarr folder or quality profile couldn't be verified. The original request was left unchanged.")
+    const tags = [...(request.tags ?? (seriesType === "anime" ? server.animeTags : server.tags) ?? [])]
+    // Without the tag the show still comes, so the person isn't kept waiting for it.
+    const tag = server.tagRequests ? await requesterTag(request).catch((e) => ({ missing: e.message })) : null
+    if (typeof tag === "number" && !tags.includes(tag)) tags.push(tag)
     const restored = await sonarr("/series", { method: "POST", body: { tvdbId: media.tvdbId, title, qualityProfileId,
       languageProfileId: request.languageProfileId || (seriesType === "anime" && server.activeAnimeLanguageProfileId) || server.activeLanguageProfileId,
-      rootFolderPath, seasonFolder: server.enableSeasonFolders, seriesType, tags: request.tags ?? (seriesType === "anime" ? server.animeTags : server.tags) ?? [],
+      rootFolderPath, seasonFolder: server.enableSeasonFolders, seriesType, tags,
       monitored: true, monitorNewItems: "none", seasons: match.seasons.map((s) => ({ seasonNumber: s.seasonNumber, monitored: s.seasonNumber === season })),
       addOptions: { monitor: "unknown", ignoreEpisodesWithFiles: true, searchForMissingEpisodes: true } } })
     if (!restored?.id) throw new ServiceError("sonarr_bad_reply", "Sonarr did not confirm whether it restored the show. The original Jellyseerr request was left unchanged.")
-    return { ...answer("sent_to_sonarr", `Sonarr didn't have the show any more. It is there again with only season ${season} turned on, and is searched for once Sonarr has read the show's folder.`, request),
+    return { ...answer("sent_to_sonarr", `Sonarr didn't have the show any more. It is there again with only season ${season} turned on, and is searched for once Sonarr has read the show's folder.${tag?.missing ? ` It doesn't have the tag of who asked for it, which Jellyseerr is set to add: ${tag.missing}.` : ""}`, request),
       sonarr_id: restored.id, seasons_requested: [season] }
   }
   if (everyone) return nothing(`Jellyseerr lists the whole show as on the shelf, and ${show ? "Sonarr doesn't list this season yet" : "it isn't in Sonarr"}, so season ${season} couldn't be asked for.`)
   if (request) {
     // Only one that failed can be sent again: https://github.com/fallenbagel/jellyseerr/blob/v2.7.3/server/subscriber/MediaRequestSubscriber.ts
     await seerr(`/request/${request.id}/approve`, { method: "POST" })
-    const others = request.seasons.map((s) => s.seasonNumber).filter((n) => n !== season)
-    return requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}; media_request_status will show whether a release was grabbed.`)
+    const others = request.seasons.map((s) => s.seasonNumber).filter((n) => n !== season), server = await sonarrOf(request.serverId ?? media?.serviceId)
+    return requested(`, but it never reached Sonarr. The request was sent there again${others.length ? `, with ${seasonList(others)}, which it is also for` : ""}${server?.preventSearch ? `. ${NO_SEARCH}` : thenGrabs(server)}`)
   }
   // Without is4k, Jellyseerr compares its requests with "undefined" and files the same season twice. With it, a request it once made by itself for this user
   // blocks every other season (409). No open request covers this season when they could be read, so then it is safe to leave out.
@@ -1854,7 +1900,15 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   if (!created?.id) return nothing(`Jellyseerr made no request${created?.message ? `: ${created.message}` : ""}.`)
   const next = created.status === 1 ? "It waits for approval in Jellyseerr." : show && !inSonarr ? "Sonarr doesn't list this season yet, so nothing is being looked for."
     : show && !now.listed ? "Sonarr lists no episodes for it yet, so nothing is being looked for." : show && !now.missing.length ? "It is fetched as it airs."
-    : "The indexer hunt runs next; media_request_status will show whether a release was grabbed."
+    : show && !wanted ? hunt() : await (async () => {
+      // Jellyseerr can be set not to search, and then only turns the season on.
+      const server = await sonarrOf()
+      if (server?.preventSearch && show && look.on_shelf === null) return "Nothing is being looked for yet: Jellyseerr is set not to search by itself, and Jellyfin couldn't be asked what is here. Call this again in a few minutes."
+      if (server?.preventSearch && show) return hunt(await turnOn(show.id, season, now.elsewhere).then(search).then(() => null, (e) => e.message))
+      if (server?.preventSearch) return NO_SEARCH
+      const runs = `runs next${thenGrabs(server)}`
+      return show ? `${counts}, and the indexer hunt for the other ${wanted} ${runs}` : `The indexer hunt ${runs}`
+    })()
   return { ...answer(REQUEST_STATUS[created.status] ?? "submitted", `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
 }
 
@@ -1916,9 +1970,23 @@ export async function mediaRequest(asked) {
     const named = (found) => found?.media.title && !namesOther(a.title, found.media.title, found.type === "tv" ? "series" : "movie", found.media.year, found.media)
     // A film and a show can have the same TMDB number, and "Season 2" is about the show.
     const ofAShow = a.title && onlyEpisode(a.title) && unspaced(a.title) !== unspaced(existing?.media.title)
-    if (!a.kind && a.title && (ofAShow || !named(existing))) {
-      const show = await findExistingRequest(tmdbId, "series", true).catch((e) => { if (!existing || ofAShow) throw e })
-      if (named(show)) [existing, kind] = [show, "series"]
+    if (!a.kind && !ofSeason && (!a.title || ofAShow || !named(existing))) {
+      const film = existing?.media.title ? existing : null
+      const found = await findExistingRequest(tmdbId, "series", true).catch((e) => { if (!film || !a.title || ofAShow) throw e })
+      const show = found?.media.title ? found : null
+      if (film && show && !a.title) {
+        const fits = [film, show].filter((x) => !otherYear(a, x.media))
+        if (fits.length !== 1) {
+          const [aFilm, aShow] = [film, show].map(({ media }) => `"${media.title}"${media.year ? ` (${media.year})` : ""}`)
+          return { resolved: false, reason: "which_title", tmdb_id: tmdbId,
+            candidates: [film, show].map((x) => ({ title: x.media.title, year: x.media.year, kind: x === show ? "series" : "movie", tmdb_id: tmdbId })),
+            human_action_required: true, human_action_reason: `Nothing was requested. The id is for the film ${aFilm} and for the show ${aShow}. Ask which they mean, unless they said, then call again with that candidate's tmdb_id, title and kind.` }
+        }
+        if (fits[0] === show) [existing, kind] = [show, "series"]
+      } else if (film && !show && ofAShow) {
+        return { resolved: false, reason: "which_title", title: film.media.title, year: film.media.year, kind, tmdb_id: tmdbId,
+          human_action_required: true, human_action_reason: `Nothing was requested. The id is for the film "${film.media.title}", and "${a.title}" was given with it, which only a show has. Ask which they mean.` }
+      } else if (show && (!film || named(show))) [existing, kind] = [show, "series"]
     }
     const title = existing?.media?.title
     if (!title) return { resolved: false, reason: "title_unavailable", kind, tmdb_id: tmdbId, human_action_required: true,
@@ -3634,19 +3702,60 @@ function howNamed(said, title) {
 
 // "(2019)", "2019-2021" and "2019–" all count as the year they begin with.
 const YEAR_RUN = "((?:19|20)\\d\\d)(?:\\s*[-\u2013\u2014]\\s*(?:(?:19|20)\\d\\d)?)?"
-const YEARS_IN_BRACKETS = new RegExp(`^(.+?)\\s*[([{\uFF08\uFF3B\uFF5B]\\s*(?:from\\s+)?${YEAR_RUN}(?:\\s+(film|movie))?\\s*[)\\]}\uFF09\uFF3D\uFF5D]$`, "iu")
+const YEARS_IN_BRACKETS = new RegExp(`^(.+?)\\s*[([{\uFF08\uFF3B\uFF5B]\\s*(?:from\\s+)?${YEAR_RUN}(?:\\s+(${KIND_WORD}))?\\s*[)\\]}\uFF09\uFF3D\uFF5D]$`, "iu")
+// "(1999)", "(1999–)" and "(1999 film)" only say when. "(1999-2005)" and "(from 1999)" can be a name's own words in brackets.
+const ONLY_WHEN = new RegExp(`(?<!\\sfrom\\s*)[([{\uFF08\uFF3B\uFF5B]\\s*(?:19|20)\\d\\d\\s*[-\u2013\u2014]?(?:\\s+(?:${KIND_WORD}))?\\s*[)\\]}\uFF09\uFF3D\uFF5D]$`, "iu")
+const isKind = (word, kind) => (/^(?:film|movie)$/iu.test(word) ? "movie" : "series") === kind
+// "Road (1999-2005) (US)" and "Road {tmdb-7} (1999-2005)" are Road (1999-2005).
+// So is "Road (1999-2005) (Australia)", and "Road (1999-2005) US" with nothing around it.
+const ALPHABET = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"], REGIONS = new Intl.DisplayNames(["en"], { type: "region", fallback: "none" })
+const BARE_CODES = new Set(["US", "UK", "GB", "AU", "NZ", "IE", "FR", "ES", "JP", "KR", "DE", "BR", "MX", "SE"])
+// Countries' codes that are also words, names or labels, so a title that ends in one is asked about.
+const CODES_AND_WORDS = "AIA AND ARE ARM BEN BES BIH BRA CAF CAN CHE COD COG COL COM CUB DOM ERI ESP EST ETH GAB GEO GIB GIN GUM GUY IOT IRL JAM JEY KEN LAO LIE LUX MAC MAR MUS NAM NIC PAN PER PNG POL PRI PRY PSE REU SAU SEN SOM SUR TON TUN VAT".split(" ")
+const CODES_IN_BRACKETS = new Set([...BARE_CODES, "CA", "CN", "HK", "TW", "NL", "BE", "DK", "FI", "PL", "PT", "RU", "ZA", "CH", "TR", "GR", "HU", "CZ", "AR", "CL", "CO", "IL", "TH", "PH", "SG", "UA", "us", "uk", "au", "nz", "ca",
+  ..."ABW AFG AGO AIA ALA ALB AND ARE ARG ARM ASM ATA ATF ATG AUS AUT AZE BDI BEL BEN BES BFA BGD BGR BHR BHS BIH BLM BLR BLZ BMU BOL BRA BRB BRN BTN BVT BWA CAF CAN CCK CHE CHL CHN CIV CMR COD COG COK COL COM CPV CRI CUB CUW CXR CYM CYP CZE DEU DJI DMA DNK DOM DZA ECU EGY ERI ESH ESP EST ETH FIN FJI FLK FRA FRO FSM GAB GBR GEO GGY GHA GIB GIN GLP GMB GNB GNQ GRC GRD GRL GTM GUF GUM GUY HKG HMD HND HRV HTI HUN IDN IMN IND IOT IRL IRN IRQ ISL ISR ITA JAM JEY JOR JPN KAZ KEN KGZ KHM KIR KNA KOR KWT LAO LBN LBR LBY LCA LIE LKA LSO LTU LUX LVA MAC MAF MAR MCO MDA MDG MDV MEX MHL MKD MLI MLT MMR MNE MNG MNP MOZ MRT MSR MTQ MUS MWI MYS MYT NAM NCL NER NFK NGA NIC NIU NLD NOR NPL NRU NZL OMN PAK PAN PCN PER PHL PLW PNG POL PRI PRK PRT PRY PSE PYF QAT REU ROU RUS RWA SAU SDN SEN SGP SGS SHN SJM SLB SLE SLV SMR SOM SPM SRB SSD STP SUR SVK SVN SWE SWZ SXM SYC SYR TCA TCD TGO THA TJK TKL TKM TLS TON TTO TUN TUR TUV TWN TZA UGA UKR UMI URY USA UZB VAT VCT VEN VGB VIR VNM VUT WLF WSM YEM ZAF ZMB ZWE GER".split(" ").filter((code) => !CODES_AND_WORDS.includes(code))])
+const REGION_CODES = ALPHABET.flatMap((x) => ALPHABET.map((y) => x + y)).filter((code) => REGIONS.of(code))
+// "LA" is a city, "IT" a word and "(TV)" no country, but each can be one, so a title that ends in it is asked about. "VI" is a number.
+const MAYBE_CODES = new Set([...REGION_CODES.filter((code) => code !== "VI"), ...CODES_AND_WORDS])
+const countryName = (text) => normalizeTitle(text).replace(" and the ", " and ")
+const COUNTRIES = new Set([...[...REGION_CODES.map((code) => REGIONS.of(code)), "Bosnia", "Trinidad", "Antigua", "Turks & Caicos", "Svalbard"].flatMap((name) => [name, name.replace(/^St\. /u, "Saint ")]),
+  "US", "U.S.", "USA", "U.S.A.", "UK", "U.K.", "UAE", "U.A.E.", "Cabo Verde", "Cape Verde", "Russian Federation", "Viet Nam", "Slovak Republic", "Republic of Korea",
+  "America", "United States of America", "Britain", "Great Britain", "England", "Scotland", "Wales", "Northern Ireland", "Korea", "Holland", "The Netherlands", "Turkey", "Czech Republic", "Hong Kong", "Macau", "Macao", "Ivory Coast", "Burma", "Myanmar", "Palestine", "Vatican",
+  "Congo", "DR Congo", "Democratic Republic of the Congo", "Republic of the Congo", "Republic of Ireland", "Macedonia", "East Timor", "Swaziland", "Soviet Union", "USSR", "Yugoslavia", "Czechoslovakia", "East Germany", "West Germany"].map(countryName).filter(Boolean))
+// Half of a country's name, and a person's or a place's too.
+const MAYBE_COUNTRIES = new Set(["St. Vincent", "Saint Vincent", "St. Kitts", "Saint Kitts", "St. Pierre", "Saint Pierre"].map(countryName))
+const maybeCountry = (text) => MAYBE_CODES.has(text) || MAYBE_COUNTRIES.has(countryName(text))
+const COUNTRY_IN_BRACKETS = /^(.*\S)\s*[([{]\s*([^()[\]{}]+?)\s*[)\]}]\s*$/u, COUNTRY_LAST = /^(.*(?:[)\]}]|(?<!\d)(?:19|20)\d\d))\s+(\p{L}[\p{L}\s.'\u2019&-]*)$/u
+const untagged = (title) => String(title ?? "").replace(/\s*[([{](?:tmdb|tvdb|imdb)(?:id)?[-=:\s][^)\]}]*[)\]}]/giu, "").trim()
+/** Whether what is in the brackets is a country, or several: "(US / UK)". */
+function countryInside(inside, maybe) {
+  const isOne = (text) => CODES_IN_BRACKETS.has(text) || COUNTRIES.has(countryName(text))
+  const parts = inside.split(/\s*[/,+&|-]\s*|\s+and\s+/u)
+  return isOne(inside) || (maybe && maybeCountry(inside)) || (parts.length > 1 && parts.some(isOne) && parts.every((part) => isOne(part) || MAYBE_CODES.has(part) || (maybe && maybeCountry(part))))
+}
+/** A title without the ids and countries after it. With `maybe`, also without a code that may be a country's. */
+function undressed(title, maybe = false) {
+  let text = untagged(title)
+  for (;;) {
+    const [, before, inside] = COUNTRY_IN_BRACKETS.exec(text) ?? [], [, name, last] = COUNTRY_LAST.exec(text) ?? []
+    if (inside && countryInside(inside, maybe)) text = before
+    else if (last && (BARE_CODES.has(last) || COUNTRIES.has(countryName(last)) || (maybe && maybeCountry(last)))) text = name
+    else return text
+  }
+}
 const YEARS_AFTER = new RegExp(`^(.+?)(?:\\s+|\\s*/\\s*)${YEAR_RUN}$`, "iu")
 const YEAR_FIRST = /^(?:the\s+)?((?:19|20)\d\d)\s+(.+)$/iu
 const ONLY_A_KIND = /^(?:the\s+)?(?:films?|movies?|(?:tv\s+)?(?:shows?|series))$/iu // "1923 film" is about 1923, not a title called Film
 
+const saidPlainly = (said) => said.trim().replace(/[\s?!.]+$/u, "")
 /** Every way the words can be a title and its year: "2017 Tin Hill 1999" is 2017 Tin Hill from 1999, or Tin Hill 1999 from 2017.
  *  `apart` when the year is in brackets, so it can't be the title's own unless the title is shelved with it there too. */
 function yearReadings(said, kind) {
-  const text = said.trim().replace(/[\s?!.]+$/u, "")
+  const text = saidPlainly(said)
   const named = (title, year) => [title, title.replace(/\s+from$/iu, "")].map((t) => ({ title: t.trim(), year: Number(year) })) // Away From is a name too
   const readings = [], inside = YEARS_IN_BRACKETS.exec(text), after = YEARS_AFTER.exec(text), first = YEAR_FIRST.exec(text)
   if (inside) {
-    if (!inside[3] || kind === "movie") readings.push(...named(inside[1], inside[2]))
+    if (!inside[3] || !kind || isKind(inside[3], kind)) readings.push(...named(inside[1], inside[2]))
     if (first) readings.push({ title: first[2], year: Number(first[1]) }) // "2010 Road (1999-2005)"
   } else {
     if (after) readings.push(...named(after[1], after[2]))
@@ -3656,9 +3765,133 @@ function yearReadings(said, kind) {
   return { apart: Boolean(inside), readings: readings.filter((x, i) => normalizeTitle(x.title) && readings.findIndex((y) => y.title === x.title && y.year === x.year) === i) }
 }
 // The name and year in "Road (1999-2005)", for a title shelved that way.
-const shelvedYear = (title) => { const { apart, readings } = yearReadings(title, "movie"); return apart ? readings[0] : null }
+const shelvedYear = (title, maybe) => { const { apart, readings } = yearReadings(undressed(title, maybe)); return apart ? readings[0] : null }
 
-async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" } = {}) {
+/** What Jellyseerr has under exactly these words, and from that year when one is given, other than the title here: "Orbit 2024" can be a film that isn't here, as well as the Orbit from 2024 that is. */
+async function namedElsewhere(kind, wanted, here, library, waitMs) {
+  if (!SEERR.url || !SEERR.apiKey) return { others: [] }
+  const answers = await Promise.all(wanted.map(async ({ title, year }) => {
+    const { results, unlooked } = await searchRequests(title, kind, waitMs).catch((e) => ({ results: [], unlooked: e }))
+    return { unlooked, found: results.filter((r) => r.mediaType === (kind === "series" ? "tv" : "movie") && r.id
+      && [...namesOf(r), ...[r.title, r.name, r.originalTitle, r.originalName].filter(Boolean).flatMap((n) => [normalizeTitle(undressed(n)), normalizeTitle(undressed(n, true))])].some((n) => n === normalizeTitle(title) || (unspaced(n) && unspaced(n) === unspaced(title))) && (!year || releasedIn(r) === year)) }
+  }))
+  const others = answers.flatMap((x) => x.found).filter((r, i, all) => all.findIndex((x) => x.id === r.id) === i)
+    .map((r) => ({ r, tracked: library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId)) }))
+    .filter((x) => !x.tracked || x.tracked.service_id !== here)
+    .map(({ r, tracked }) => {
+      if (tracked) { const { overview, ...c } = tracked; return { ...c, match: "other_name" } }
+      return { kind, title: r.title ?? r.name, year: releasedIn(r) || null, tmdb_id: r.id, not_in_library: true }
+    })
+  return { others, unlooked: answers.find((x) => x.unlooked)?.unlooked }
+}
+
+/** The same for any tool. Only what is here can be downloading, and a look that goes unanswered is no reason to keep a queue from someone. */
+async function otherwiseNamed(a, wanted, here, library, checkCatalog) {
+  if (checkCatalog) return namedElsewhere(a.kind, wanted, here, library)
+  const { others } = await namedElsewhere(a.kind, wanted, here, library, SHORTER_SEARCH_MS)
+  return { others: others.filter((c) => !c.not_in_library) }
+}
+
+const LAST_BRACKETS = /^(.*\S)\s*[([{\uFF08\uFF3B\uFF5B]([^()[\]{}\uFF08\uFF09\uFF3B\uFF3D\uFF5B\uFF5D]*)[)\]}\uFF09\uFF3D\uFF5D]$/u
+const ENDS_IN_KIND = new RegExp(`(?:^|[\\s,])(${KIND_WORD})$`, "iu")
+const KIND_THEN_YEAR = new RegExp(`^(${KIND_WORD})[\\s,]+(?:19|20)\\d\\d(?!\\d)`, "iu")
+/** "Copper Vale (2015 British series)" is Copper Vale (2015), said to be a series. */
+function withoutLabel(said) {
+  const [, name, brackets] = LAST_BRACKETS.exec(saidPlainly(said)) ?? [], inside = brackets?.trim()
+  if (!inside) return null
+  const year = /(?<!\d)(?:19|20)\d\d(?!\d)/u.exec(inside)?.[0], word = (ENDS_IN_KIND.exec(inside) ?? (year && KIND_THEN_YEAR.exec(inside)))?.[1]
+  return word && (year || word === inside) ? { title: year ? `${name} (${year})` : name, year, kind: isKind(word, "movie") ? "movie" : "series" } : null
+}
+
+/** `title` with the apostrophe it has in the words said, "Harbor Bob's", when that makes it another name. */
+function ownerOf(said, title) {
+  const at = said.toLowerCase().indexOf(title.toLowerCase()), ending = at < 0 ? null : /^['\u2019]s?(?![\p{L}\p{N}])/iu.exec(said.slice(at + title.length))?.[0]
+  return ending && normalizeTitle(title + ending) !== normalizeTitle(title) ? title + ending : null
+}
+/** `title` without the "'s" it ends in, when that makes it another name: Harbor Bob for "Harbor Bob's". */
+function ownedBy(title) {
+  const plain = title.replace(/['\u2019]s?$/iu, "")
+  return plain !== title && plain && normalizeTitle(plain) !== normalizeTitle(title) ? plain : null
+}
+const SEASON_WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:season|series)\\.?\\s*${NUMBER}|s\\d{1,2}|${ORDINAL}\\s+(?:season|series))(?![\\p{L}\\p{N}])`, "giu")
+/** Whether the words are that show and that season with nothing else: "the last episode of season 1 of Copper Vale" and "Copper Vale season finale season 1" ask for less than the season. */
+function onlyThatSeason(said, season, show) {
+  return [...said.matchAll(SEASON_WORDS)].some(({ 0: words, index }) => {
+    if (episodeIn(words)?.season !== season) return false
+    // Only these words come off: the show can be Open Season 2.
+    const left = `${said.slice(0, index).replace(/(?<![\p{L}\p{N}])the\s+$/iu, "")} ${said.slice(index + words.length)}`.trim().replace(/^of\s+/iu, ""), name = withoutLabel(left)?.title ?? left
+    return [name, name.replace(/['\u2019]s?$/u, ""), ...yearReadings(name, "series").readings.map((x) => x.title)].some((title) => [show, shelvedYear(show)?.title].some((n) => n && howNamed(title, n) >= NAMED_SO))
+  })
+}
+
+/** What the words name once a label or a season comes off them, settled as those words alone would be: "Copper Vale (2019 series)", "Copper Vale (2019) season 1".
+ *  The words with it on can be a title too, "Open Season 2", and then that one is offered. */
+async function withoutMore(a, library, how) {
+  if (a.title.length > LONGEST) return null
+  a = { ...a, title: a.title.replace(APOSTROPHES, "'") }
+  const { checkCatalog, titleArg } = how
+  const settle = (title) => resolveLibraryItem({ ...a, title }, { ...how, library })
+  const thenUse = `call again with its service_id and no ${titleArg}`, nothing = checkCatalog ? "Nothing was started. " : ""
+  const offer = (found) => (found.item ? library.filter((c) => c.service_id === found.item.id).map(({ overview, ...c }) => ({ ...c, match: "token" })) : found.candidates)
+  const askWhich = (found, others) => ({ result: "ambiguous", candidates: [...others, ...offer(found).filter((c) => !others.some((o) => o.service_id && o.service_id === c.service_id))].slice(0, 10),
+    message: others.every((c) => !c.not_in_library) ? `${nothing}Ask which title they mean, then ${thenUse}.` : `${nothing}Ask which title they mean; if it is in the library, ${thenUse}, or use media_request if it is not.` })
+  const isMore = (found, then) => ({ result: "ambiguous", candidates: offer(found), message: `${nothing}"${a.title}" is more than the name of "${found.item.title}", which is here. ${then}` })
+
+  const label = withoutLabel(a.title)
+  if (label && !library.some((c) => howNamed(a.title, c.title) >= NAMED_SO)) {
+    const found = await settle(label.title)
+    if (found.item && !label.year) {
+      const { others, unlooked } = await otherwiseNamed(a, [{ title: a.title }], found.item.id, library, checkCatalog)
+      if (others.length) return askWhich(found, others)
+      if (unlooked) return { result: "ambiguous", candidates: offer(found), message: `${nothing}Jellyseerr couldn't say whether "${a.title}" is a title of its own (${unlooked.message}). Ask whether they mean "${found.item.title}", then ${thenUse}.` }
+    }
+    if (found.item && label.kind !== a.kind) return isMore(found, `Ask which they mean, then ${thenUse}.`)
+    if (found.item || found.candidates.length) return found
+  }
+
+  // Only the one its name ends in: Ada's Kites isn't "Ada's Kite's".
+  const hasApostrophe = (c) => /'s?(?=\s*(?:$|[([]))/iu.test(c.title.replace(APOSTROPHES, "'"))
+  const calledBy = (title, among = () => true) => {
+    const names = [title, ...yearReadings(title).readings.map((x) => x.title)]
+    return library.some((c) => among(c) && [c.title, shelvedYear(c.title)?.title].some((n) => n && names.some((t) => howNamed(t, n) >= NAMED_SO)))
+  }
+  if (library.some((c) => howNamed(a.title, c.title)) || calledBy(a.title)) return null
+  for (const shorter of [shorterTitles(a.title), looserTitles(a.title).filter((x) => !x.unsure)]) {
+    // "Copper Vale season 1 episode 2" takes two steps. More than three is no way to say a title, and each is held against the whole library.
+    const said = shorter.filter((x) => x.episode).slice(0, 3).map((x) => (x.year && !yearInBrackets(x.title) ? `${x.title} (${x.year})` : x.title))
+    // "Harbor Bob's first season" is the first of Harbor Bob, or of a show called Harbor Bob's.
+    const plainOf = new Map()
+    const steps = said.flatMap((title) => {
+      const owner = ownedBy(title) ? title : ownerOf(a.title, title), plain = ownedBy(title) ?? title
+      if (!owner || (owner !== title && said.includes(owner))) return [title]
+      plainOf.set(owner, plain)
+      return owner === title && said.includes(plain) ? [title] : [owner, plain]
+    })
+    const owners = [...plainOf.keys()], called = (title, among) => calledBy(withoutLabel(title)?.title ?? title, among)
+    // Copper Vales has no apostrophe, so "Copper Vale's first season" is Copper Vale's when that is here.
+    const at = steps.findIndex((title, i) => called(title) && !(owners.includes(title) && called(plainOf.get(title)) && !called(title, hasApostrophe)))
+    if (at < 0) continue
+    const found = await settle(steps[at])
+    if (!found.item && !found.candidates.length) continue
+    // The show called Copper Vale's itself may be elsewhere, when the one found here is Copper Vales.
+    const plain = plainOf.get(steps[at]), itself = plain && !called(steps[at], hasApostrophe) ? [steps[at]] : []
+    // "Denny's season 1" is that of Denny's when it is here. "Denny's first season" can also be that of a show called Denny.
+    const exact = said.includes(steps[at]) && itself.length === 0
+    const { others: outside, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at), ...itself, ...(plain && !exact ? [plain] : [])].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
+    const fits = (names, c) => names.some((name) => howNamed(name, c.title) >= NAMED_SO)
+    const others = outside.filter((c) => hasApostrophe(c) || !fits(owners, c) || fits([a.title, ...said.filter((title) => !owners.includes(title))], c))
+    const twin = plain && calledBy(plain) ? offer(await settle(plain)).filter((c) => c.service_id !== found.item?.id && !others.some((o) => o.service_id === c.service_id)) : []
+    if (others.length || twin.length) return askWhich(found, [...twin, ...others])
+    if (!found.item || (a.kind === "series" && !checkCatalog)) return found
+    // The season in the words is the one that is asked for anyway, so nothing is lost by leaving it off the name.
+    if (a.kind === "series" && !unlooked && Number.isInteger(a.season_number) && onlyThatSeason(a.title, a.season_number, found.item.title)) return found
+    const unsure = unlooked ? ` Jellyseerr couldn't say whether "${a.title}" is a title of its own (${unlooked.message}).` : ""
+    return isMore(found, a.kind === "series" ? `This works on the whole show${titleArg === "series" ? " unless season_number is given" : ", not one season or episode"}. If that is what they want, ${thenUse}.${unsure}` : `Ask which they mean, then ${thenUse}.${unsure}`)
+  }
+  return null
+}
+
+async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title", library: read } = {}) {
   let candidates
   if ((a.service_id !== undefined && a.service_id !== null) || a.tmdb_id) {
     const list = await arrFor(a.kind)(a.kind === "series" ? "/series" : "/movie").catch(() => null)
@@ -3675,36 +3908,70 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title" 
     candidates = hit
   } else if (a.title) {
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
-    const library = await readLibrary(a.kind)
+    const library = read ?? await readLibrary(a.kind)
+    const without = await withoutMore(a, library, { checkCatalog, titleArg })
+    if (without) return without
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
     const { apart, readings } = yearReadings(a.title, a.kind)
     if (readings.length) {
+      const which = checkCatalog ? `Nothing was started. Ask which title they mean; if it is in the library, call again with its service_id and no ${titleArg}, or use media_request if it is not.` : `Ask which title they mean, then call again with its service_id and no ${titleArg}.`
       const yearsOf = (c) => [c.year, shelvedYear(c.title)?.year].filter(Boolean) // they can differ, and people see the one in the title
       const readAs = (c) => readings.filter((x) => [c.title, shelvedYear(c.title)?.title].some((name) => name && howNamed(x.title, name) >= NAMED_SO))
       const isNamed = (c) => readAs(c).length > 0
-      // "Orbit 2024" can be a title's whole name, or Orbit from 2024. "Orbit (2024)" is only the second, unless one is shelved with its years in brackets too.
-      const whole = library.filter((c) => (apart ? shelvedYear(c.title) && normalizeTitle(c.title) === normalizeTitle(a.title) : howNamed(a.title, c.title) >= NAMED_SO))
+      const unknown = (c) => isNamed(c) && !yearsOf(c).length
+      // "Orbit 2024" can be a title's whole name, or Orbit from 2024. "Orbit (2024)" is only the second, unless one is shelved with its year in brackets too.
+      const onlyWhen = ONLY_WHEN.test(saidPlainly(a.title)), isIt = (c) => normalizeTitle(undressed(c.title)) === normalizeTitle(a.title)
+      const whole = library.filter((c) => (onlyWhen ? shelvedYear(c.title) && isIt(c) : isIt(c) || howNamed(a.title, c.title) >= NAMED_SO))
+      // "Orbit 2024 CA" may be Canada's Orbit 2024, so nothing but a title with exactly these words is chosen over it.
+      const maybeWhole = library.filter((c) => !whole.includes(c) && normalizeTitle(undressed(c.title, true)) === normalizeTitle(a.title) && (!onlyWhen || shelvedYear(c.title, true)))
       // "1999 Ferry" is in 1999 Ferry Disaster too, so a Ferry from 1999 isn't surely the one. A year in brackets isn't part of a name.
       const longer = apart ? [] : library.filter((c) => !whole.includes(c) && howNamed(a.title, bareTitle(c.title)))
       const exact = library.filter((c) => readAs(c).some((x) => yearsOf(c).includes(x.year)))
-      if (!whole.length || exact.some((c) => !whole.includes(c))) {
+      if (!whole.length || [...exact, ...library.filter(unknown)].some((c) => !whole.includes(c))) {
         const has = (list, c) => list.some((x) => x.service_id === c.service_id)
         const byName = []
         for (const { title } of readings) for (const c of await findLibraryCandidates(title, a.kind, library, { askJellyfin: false })) if (!has(byName, c)) byName.push(c)
         const listed = ({ overview, ...c }) => ranked.find((x) => x.service_id === c.service_id) ?? byName.find((x) => x.service_id === c.service_id) ?? { ...c, match: "spacing" }
         for (const c of library) if (readings.some((x) => howNamed(x.title, c.title)) && !has(byName, c)) byName.push(listed(c))
-        const unknown = library.some((c) => isNamed(c) && !yearsOf(c).length)
-        // "Away From 1999" names Away From, of whatever year, as much as it does an Away from 1999.
-        const otherwise = library.some((c) => isNamed(c) && !readAs(c).some((x) => readAs(exact[0] ?? c).includes(x)))
-        if (exact.length === 1 && !whole.length && !unknown && !otherwise && longer.every((c) => c === exact[0])) return { item: { id: exact[0].service_id, title: exact[0].title } }
+        // "Away From 1999" names Away From, of whatever year, before it does an Away from 1999. An Away From that is from 1999 is the one, whatever year Away is from.
+        const place = (c, fits = () => true) => readings.findIndex((x) => readAs(c).includes(x) && fits(x))
+        const otherwise = library.some((c) => isNamed(c) && place(c) < place(exact[0] ?? c, (x) => yearsOf(exact[0] ?? c).includes(x.year)))
+        if (exact.length === 1 && !whole.length && !maybeWhole.length && !library.some(unknown) && !otherwise && longer.every((c) => c === exact[0])) {
+          const { others, unlooked } = !onlyWhen ? await otherwiseNamed(a, [{ title: a.title }], exact[0].service_id, library, checkCatalog) : { others: [] }
+          if (others.length) return { result: "ambiguous", candidates: [listed(exact[0]), ...others].slice(0, 10), message: which }
+          // A year in brackets, or a second one, is already set apart from the name, so an outage leaves little doubt.
+          const setApart = apart || readAs(exact[0]).some((x) => yearReadings(x.title).readings.length)
+          if (unlooked && !setApart) return { result: "ambiguous", candidates: [listed(exact[0])],
+            message: `Nothing was started. Jellyseerr couldn't say whether "${a.title}" is a title of its own (${unlooked.message}). Ask whether they mean "${exact[0].title}", then call again with its service_id and no ${titleArg}.` }
+          return { item: { id: exact[0].service_id, title: exact[0].title } }
+        }
         // Otherwise ask, unless the number is only part of a longer title's own words, which the rest of this settles.
         const partOfLonger = longer.length > 0 && readings.every((x) => x.yearFirst)
         if (library.some(isNamed) || !ranked.length || apart || (!partOfLonger && byName.some((c) => !has(ranked, c)))) {
-          const first = [...whole.map(listed), ...byName.filter(isNamed), ...longer.map(listed)]
+          const first = [...[...whole, ...maybeWhole].map(listed), ...byName.filter(isNamed), ...longer.map(listed)]
           const choices = [...first, ...byName, ...ranked].filter((c, i, all) => all.findIndex((x) => x.service_id === c.service_id) === i).slice(0, 10)
           if (choices.length) return { result: "ambiguous", candidates: choices,
             message: `${checkCatalog ? "Nothing was started. " : ""}Ask which title they mean, then call again with its service_id and no ${titleArg}${checkCatalog ? ", or use media_request if it is not in the library" : ""}.` }
         }
+      } else if (whole.length > 1) {
+        // One with exactly the words said is it, whatever id it is tagged with. Between two countries' own, which was not said.
+        const asNamed = whole.filter((c) => normalizeTitle(untagged(c.title)) === normalizeTitle(a.title))
+        if (asNamed.length === 1) return { item: { id: asNamed[0].service_id, title: asNamed[0].title } }
+        const { others } = asNamed.length ? { others: [] } : await otherwiseNamed(a, onlyWhen ? readings : [{ title: a.title }, ...readings], undefined, library, checkCatalog)
+        const here = (asNamed.length ? asNamed : [...whole, ...maybeWhole]).map(({ overview, ...c }) => ranked.find((x) => x.service_id === c.service_id) ?? { ...c, match: "spacing" })
+        return { result: "ambiguous", candidates: [...here, ...others.filter((c) => !here.some((x) => x.service_id === c.service_id))].slice(0, 10), message: which }
+      } else if (whole.length === 1 && isIt(whole[0])) {
+        const [it] = whole, asSaid = (t) => spaced(saidPlainly(t)).toLowerCase()
+        // Said without its country or brackets, it can still be the title of that name and year, here or not.
+        // A country left unsaid leaves room for the title that has no country, whatever year this one is from.
+        const unsaid = normalizeTitle(untagged(it.title)) !== normalizeTitle(a.title), wanted = unsaid && !onlyWhen ? [{ title: a.title }, ...readings] : readings
+        const { others: named, unlooked } = unsaid || (asSaid(it.title) !== asSaid(a.title) && !readings.some((x) => x.year === it.year)) ? await otherwiseNamed(a, wanted, it.service_id, library, checkCatalog) : { others: [] }
+        const others = [...(unsaid ? maybeWhole : []).map(({ overview, ...c }) => c), ...named].filter((c, i, all) => !c.service_id || all.findIndex((x) => x.service_id === c.service_id) === i)
+        const { overview, ...c } = it, first = ranked.find((x) => x.service_id === it.service_id) ?? { ...c, match: "spacing" }
+        if (others.length) return { result: "ambiguous", candidates: [first, ...others].slice(0, 10), message: which }
+        if (unlooked) return { result: "ambiguous", candidates: [first],
+          message: `Nothing was started. Jellyseerr couldn't say whether "${a.title}" is another title (${unlooked.message}). Ask whether they mean "${it.title}", then call again with its service_id and no ${titleArg}.` }
+        return { item: { id: it.service_id, title: it.title } }
       }
     }
     // Act only when one title has the words better than any other, by more than its spelling; otherwise name the candidates and let the caller pick.
@@ -5388,7 +5655,7 @@ const lastSearched = new Map()
 const FILL_ACTION_GRACE_MS = 45_000
 
 export async function mediaFillMissing(a, opts = {}) {
-  const found = await resolveLibraryItem({ kind: "series", service_id: a.service_id, title: a.series }, { checkCatalog: true, titleArg: "series" })
+  const found = await resolveLibraryItem({ kind: "series", service_id: a.service_id, title: a.series, season_number: a.season_number }, { checkCatalog: true, titleArg: "series" })
   if (!found.item) return { result: found.result, candidates: found.candidates, message: found.message ?? "Name the series by its Sonarr service_id or exact title." }
   const seriesId = found.item.id
   // One pass per series at a time: a retry after a timeout must not grab beside a pass still running.
@@ -7337,12 +7604,12 @@ const TOOL_LIST = [
   {
     name: "media_request",
     _meta: { [TIMEOUT_META_KEY]: 600_000 },
-    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Reason 'which_title' means nothing was requested, because the title or year isn't the id's, nothing found surely has that name and year, or more than one thing does: ask which they mean, from `candidates` when it's there. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. With season_number it is about that season: one nobody has asked for is requested even when others were, and season_asked says how much of it is on the shelf. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
+    description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Reason 'which_title' means nothing was requested, because the title or year isn't the id's, nothing found surely has that name and year, or more than one thing does: ask which they mean, from `candidates` when it's there. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. With season_number it is about that season: one nobody has asked for is requested even when others were, and season_asked says how much of it is on the shelf. Aired episodes missing from it that nothing is getting are searched for, even when it was already requested, and `note` says how many are here and how many are being looked for. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
     inputSchema: { type: "object", properties: {
       tmdb_id: { type: "number" },
       title: { type: "string" },
       year: { type: "number" },
-      kind: { type: "string", enum: ["movie", "series", "book"] },
+      kind: { type: "string", enum: ["movie", "series", "book"], description: "Give it with tmdb_id: a film and a show can have the same number." },
       author: { type: "string", description: "Books only." },
       series: { type: "string", description: "Books only: the series it belongs to, with series_index." },
       series_index: { type: "number", description: "Books only: its number in the series." },
