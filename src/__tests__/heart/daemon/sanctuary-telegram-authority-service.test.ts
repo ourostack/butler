@@ -1078,6 +1078,18 @@ describe("Sanctuary Telegram authority service", () => {
       await f.stop()
     })
 
+    it("goes on answering after a poll root refuses", async () => {
+      const f = await live()
+      const agent = f.client()
+      const poll = agent.request("telegram.poll", {})
+      ;(await f.call("getUpdates")).answer([message(TELEGRAM_TEST_ID_FLOOR)])
+      await expect(poll).rejects.toMatchObject({ code: "request_failed" })
+      const sent = agent.request("telegram.request", send("still here"))
+      ;(await f.call("sendMessage")).answer({ message_id: 1 })
+      await expect(sent).resolves.toEqual({ message_id: 1 })
+      await f.stop()
+    })
+
     it("closes only when a waiting poll has finished and its update is kept", async () => {
       const f = await live()
       const agent = f.client()
