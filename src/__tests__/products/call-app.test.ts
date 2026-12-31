@@ -459,6 +459,8 @@ describe("calling a connected app", () => {
       for (const name of ["Feed", "[Feed]"]) for (const more of ["cat=films", "filter_action=add&filter_text=c&cat=films"]) {
         expect((await sab(`mode=set_config&section=rss&keyword=${name}&create=1&uri=https://a.example/r&${more}`)).text).toMatch(/^Nothing was changed\. There is a feed "Feed" already/u)
       }
+      for (const none of ["cat=films", "uri=&cat=films", "url=https://a.example/r&cat=films"]) expect((await sab(`mode=set_config&section=rss&keyword=New&create=1&${none}`)).text).toMatch(/^Nothing was changed\. A new feed needs its address: &uri=<address>\.$/u)
+      expect((await sab("mode=set_config&section=rss&keyword=New&create=1&filter_action=add&filter_text=https://a.example/r&cat=films")).text).toContain("filter_text is only the words a title must have")
       expect((await sab("mode=set_config&section=rss&keyword=[]&create=1&enable=1")).text).toContain("only brackets")
       expect((await sab("mode=set_config&section=rss&keyword=Nope&enable=1")).text).toContain("add &create=1. Each filter is")
       expect(config.rss).toEqual(before)
