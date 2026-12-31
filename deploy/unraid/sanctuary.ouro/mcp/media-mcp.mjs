@@ -172,8 +172,8 @@ const noticing = (work) => (outages.getStore() ? work() : outages.run({ first: n
 const waits = keptFor("waits")
 const GREET_AFTER_MS = 1000, QUESTION_MS = 24_000, NEXT_QUESTION_MS = 10_000, LATE_IN_A_ROW = 3
 // Jellyfin's own questions are short, but disks that were asleep can take this long.
-const SILENT_AFTER_MS = 22_000, JELLYFIN_SILENT_AFTER_MS = 9000
-const newWaits = ({ ms = 110_000, questionMs } = {}) => ({ until: Date.now() + ms, questionMs, greeted: false, apps: new Map() })
+const SILENT_AFTER_MS = 15_000, JELLYFIN_SILENT_AFTER_MS = 9000
+const newWaits = ({ ms = 110_000, questionMs = QUESTION_MS, nextMs = NEXT_QUESTION_MS, silentMs = SILENT_AFTER_MS } = {}) => ({ until: Date.now() + ms, questionMs, nextMs, silentMs, greeted: false, apps: new Map() })
 const waitingOnce = (work, how) => (waits.getStore() ? work() : waits.run(newWaits(how), work))
 const waitedFor = (service) => waits.getStore()?.apps.get(service)
 const isTimeout = (e) => /: timeout$/u.test(e.message)
@@ -188,7 +188,7 @@ function appWaits(kept, service) {
     app.settle()
     for (const end of app.waiting) end(app.gone)
   }
-  AbortSignal.timeout(service === "jellyfin" ? JELLYFIN_SILENT_AFTER_MS : SILENT_AFTER_MS).addEventListener("abort", () => { if (!app.heard) app.giveUp() })
+  AbortSignal.timeout(service === "jellyfin" ? JELLYFIN_SILENT_AFTER_MS : kept.silentMs).addEventListener("abort", () => { if (!app.heard) app.giveUp() })
   kept.apps.set(service, app)
   return app
 }
@@ -199,7 +199,7 @@ function greetAll(kept) {
   for (const [{ url, apiKey: key }, path, header] of [[SEERR, "/api/v1/status"], [SONARR, "/api/v3/system/status"], [RADARR, "/api/v3/system/status"], [PROWLARR, "/api/v1/system/status"], [JELLYFIN, "/System/Info/Public", "X-Emby-Token"]]) {
     if (!url) continue
     const app = appWaits(kept, serviceOf(url))
-    if (!app.heard && !app.gone) reqNow(url, path, { key, header, timeoutMs: SILENT_AFTER_MS }).then(app.hears, (e) => { if (!isTimeout(e)) app.hears() })
+    if (!app.heard && !app.gone) reqNow(url, path, { key, header, timeoutMs: kept.silentMs }).then(app.hears, (e) => { if (!isTimeout(e)) app.hears() })
   }
 }
 
@@ -211,7 +211,7 @@ async function inPatience(base, path, { wholeList = false, ...opts }) {
   if (app.gone) throw app.gone
   const left = kept.until - Date.now()
   if (left <= 0) throw new ServiceError(`${service}_unreachable`, `${service} wasn't asked, because the rest of the answer had taken all the time there was`)
-  const timeoutMs = Math.min(opts.timeoutMs ?? kept.questionMs ?? QUESTION_MS, app.late.size ? NEXT_QUESTION_MS : Infinity, left)
+  const timeoutMs = Math.min(opts.timeoutMs ?? kept.questionMs, app.late.size ? kept.nextMs : Infinity, left)
   // It was given this long already and didn't answer.
   const before = app.late.get(question)
   if (before && before.ms >= timeoutMs) throw before.error
@@ -3212,8 +3212,8 @@ export async function mediaDiagnoseAndFix(a) {
     const both = await Promise.all([readOnce(), readLibrary(a.kind === "movie" ? "series" : "movie")])
     return withNotes(both.flat(), both.flatMap((l) => l.notes ?? []))
   }
-  // What was silent before the change isn't waited for again after it.
-  const kept = newWaits({ ms: FIX_READS_WITHIN_MS }), patiently = (work) => waits.run(kept, work)
+  // What was silent before the change isn't waited for again after it. A slow app gets all its time: what it doesn't say can stop a fix.
+  const kept = newWaits({ ms: FIX_READS_WITHIN_MS, questionMs: TIMEOUT_MS, nextMs: Infinity, silentMs: 22_000 }), patiently = (work) => waits.run(kept, work)
   const before = await patiently(() => mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false, readOnce }))
   kept.until = startedAt + FIX_WITHIN_MS
   // The number and the title disagree, whoever answered: they have to say which, and then this can go ahead.
@@ -3227,7 +3227,7 @@ export async function mediaDiagnoseAndFix(a) {
   const { title, kind: k } = before.request
   // Reading about a title that only comes close does no harm. Changing it would.
   const byId = foundById(a, before.request), changes = a.action !== "report_only" && !a.dry_run
-  const other = byId && ((k === "movie" && namesEpisode(a.title, title)) || ((namesOther(a.title, title, k, before.request.year) || (k === "series" && spokenEpisodes(a.title).length)) && !(changes && await sameByAnotherName(a.title, before.request, readBoth))))
+  const other = byId && ((k === "movie" && namesEpisode(a.title, title)) || ((namesOther(a.title, title, k, before.request.year) || (k === "series" && spokenEpisodes(a.title).length)) && !(changes && await patiently(() => sameByAnotherName(a.title, before.request, readBoth)))))
   const sure = !other && (!a.title || (byId && (title || onlyEpisode(a.title))) || (bareTitle(title) === bareTitle(a.title) && !before.other_library_matches?.some((m) => bareTitle(m.title) === bareTitle(a.title))))
   if (!sure && changes) {
     return { result: "which_title", title, kind: k, before, after: null, message: other ? `Nothing was changed. The id is for "${title}", and the title given with it was "${a.title}". Ask which they mean, then call again with only the kind and tmdb_id for "${title}", or with only the title for the other.`

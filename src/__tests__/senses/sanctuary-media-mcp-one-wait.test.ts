@@ -86,7 +86,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       hangs = only(app)
       for (const [title, more] of [["Copper Lane", {}], ["Copper Lane", { kind: "series" }], ["Copper Lane 2019", {}]] as const) {
         const { took, text } = await timed(() => ask(title, more))
-        expect(took, title).toBeLessThan(28_000)
+        expect(took, title).toBeLessThan(21_000)
         expect(text.toLowerCase(), title).toContain(`${app} did`)
         expect(text, title).not.toMatch(TELLS_TO_REQUEST)
       }
@@ -330,11 +330,11 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     })
   })
 
-  it.each([["prowlarr", () => true], ["sonarr", (at: string) => at === "/history/series"]] as Array<[string, (at: string) => boolean]>)("a fix waits once for what is silent before and after it (%s)", async (app, over) => {
+  it.each([["prowlarr", () => true, 22_000], ["sonarr", (at: string) => at === "/history/series", 45_000]] as Array<[string, (at: string) => boolean, number]>)("a fix waits once for what is silent before and after it (%s)", async (app, over, wait) => {
     hangs = (host, at) => host === app && over(at)
     const { answer, took } = await timed(() => fix())
     expect(answer.result).toBe("queued_for_search")
-    expect(took).toBeLessThan(24_000 + 12_000 + 2000)
+    expect(took).toBeLessThan(wait + 12_000 + 2000)
   })
 
   it.each([["tv", "Sonarr"], ["movie", "Radarr"]])("a %s whose number %s no longer knows isn't said to be unread", async (type, app) => {
@@ -359,6 +359,32 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     expect(searches()).toEqual([])
   })
 
+  // A fix that does less than it could helps nobody, so there a slow page gets all its time.
+  it.each<[string, string, (at: string) => boolean, Record<string, number>]>([
+    ["movie", "Red Barn", (at) => at === "/health", { "/movie/7": 12_000 }],
+    ["movie", "Red Barn", (at) => at === "/history/movie", { "/movie/7": 12_000, "/movie": 12_000, "/health": 12_000, "/queue": 12_000, "/command": 12_000 }],
+    ["movie", "Red Barn", () => false, { "/history/movie": 30_000, "/movie/7": 11_000 }],
+    ["movie", "Red Barn", () => false, { "/movie": 30_000 }],
+    ["series", "Slate Harbor", () => false, { "/series": 25_000 }],
+  ])("a fix of a %s (%s) still searches when a page hangs or is slow", async (kind, title, over, slow) => {
+    const app = kind === "movie" ? "radarr" : "sonarr", missing = { ...film, hasFile: false }
+    pages = { "radarr /movie": [missing], "radarr /movie/7": missing }
+    hangs = (host, at) => host === app && over(at)
+    takes = (host, at) => (host === app ? slow[at] ?? 0 : 0)
+    const { answer, took } = await timed(() => fix({ title, kind }))
+    expect(answer.result).toBe("queued_for_search")
+    expect(searches()).toEqual([`POST ${app} /command`])
+    expect(took).toBeLessThan(mod.answerBy("media_diagnose_and_fix"))
+  })
+
+  it.each([["movie", 3007, "Rote Scheune"], ["series", 1001, "Le Marais"]])("a fix of a %s by its number and another name waits once for a silent Jellyseerr", async (kind, tmdb_id, title) => {
+    hangs = only("jellyseerr")
+    const { answer, took } = await timed(() => fix({ title, tmdb_id, kind }))
+    expect(answer.result).toBe("which_title")
+    expect(searches()).toEqual([])
+    expect(took).toBeLessThan(28_000)
+  })
+
   it("two slow pages don't make a service count as silent", async () => {
     hangs = (host, at) => host === "sonarr" && at === "/series"
     takes = (host, at) => (host === "sonarr" && at === "/series/lookup" ? 9500 : 0)
@@ -369,7 +395,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
   it.each(["jellyseerr", "sonarr", "radarr", "prowlarr", "jellyfin"])("still waits only once for %s when the others take a second and a half a reply", async (app) => {
     hangs = only(app)
     takes = () => 1500
-    for (const [name, ask] of TOOLS) for (const title of ["Slate Harbor", "Copper Lane"]) { const { took } = await timed(() => ask(title)); expect(took, title).toBeLessThan(40_000) }
+    for (const [name, ask] of TOOLS) for (const title of ["Slate Harbor", "Copper Lane"]) { const { took } = await timed(() => ask(title)); expect(took, title).toBeLessThan(33_000) }
   }, 60_000)
 
   it.each([["sonarr", "Sonarr"], ["radarr", "Radarr"], ["prowlarr", "Prowlarr"]])("the chain isn't called healthy while %s's own health page is silent", async (app, name) => {
