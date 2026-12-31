@@ -4269,11 +4269,26 @@ describe("media MCP — media_fill_missing", () => {
         expect(deletes()).toEqual(["/blocklist/bulk"])
       })
 
-      it.each([[404, true], [500, true], [504, false]])("takes a copy fetched after a %s for somebody's pick only when that was a clear no", async (status, theirs) => {
+      const STARTING = JSON.stringify({ errorMessage: "Sonarr is starting up, please try again later" })
+      const answersFetches = (status: number, text: string, record = false) => {
+        const base = (globalThis as any).fetch
+        const asks: string[] = []
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          if (!init.body || !url.endsWith("/release")) return base(url, init)
+          asks.push(JSON.parse(init.body).guid)
+          if (record) await base(url, init)
+          return { ok: status < 400, status, text: async () => text }
+        })
+        return asks
+      }
+
+      it.each<[string, number, string, boolean]>([
+        ["a 404", 404, "no", true], ["a 500", 500, "no", true], ["Sonarr starting up", 503, STARTING, true],
+        ["a proxy's 503", 503, "Service Unavailable", false], ["a 504", 504, "Gateway Timeout", false], ["a web page", 200, "<html>", false],
+      ])("takes a copy fetched after %s for somebody's pick only when that was a clear no", async (_what, status, text, theirs) => {
         episodes[0].title = "Lantern Parade"
         releases["seasonNumber=2"]!.pop()
-        const base = (globalThis as any).fetch
-        vi.stubGlobal("fetch", async (url: string, init: any = {}) => (init.body && url.endsWith("/release") ? { ok: false, status, text: async () => "no" } : base(url, init)))
+        answersFetches(status, text)
         await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
         history.push({ ...history[0], id: 95_000, date: new Date(Date.now() + 2_000).toISOString(), data: { guid: "first", releaseSource: "InteractiveSearch" } })
         finished({ downloadId: OLD })
@@ -4295,32 +4310,29 @@ describe("media MCP — media_fill_missing", () => {
         expect(out.next_step).not.toContain("could not take the blocklisted release back")
       })
 
-      it("counts a fetch that Sonarr's history shows though the answer was a server error, and fetches nothing beside it", async () => {
+      it.each<[string, number, string]>([["a 504", 504, "Gateway Timeout"], ["a web page", 200, "<html>"]])("counts a fetch that Sonarr's history shows though the answer was %s, and fetches nothing beside it", async (_what, status, text) => {
         downloadIds.first = "C".repeat(40)
-        const base = (globalThis as any).fetch
-        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
-          const res = await base(url, init)
-          return init.body && url.endsWith("/release") ? { ok: false, status: 504, text: async () => "Gateway Timeout" } : res
-        })
+        const asks = answersFetches(status, text, true)
         const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
-        expect(grabbed()).toHaveLength(1)
+        expect(asks).toEqual(["first"])
         expect(out.errors).toBeUndefined()
       })
 
-      it("asks once, marks nothing and says it isn't known when the answer to a retry was a server error and the history doesn't show it", async () => {
+      it("fetches nothing beside a copy whose answer was a 504 and that the history doesn't show", async () => {
+        const asks = answersFetches(504, "Gateway Timeout")
+        await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+        expect(asks).toEqual(["first"])
+      })
+
+      it.each<[string, number, string, boolean]>([["a 504", 504, "Gateway Timeout", true], ["Sonarr starting up", 503, STARTING, false]])("says whether a retry may be on its way when the answer was %s", async (_what, status, text, open) => {
         releases["seasonNumber=2"]!.pop()
         Object.assign(releases["seasonNumber=2"]![0], { infoHash: OLD })
-        const base = (globalThis as any).fetch
-        let asks = 0
-        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
-          if (!init.body || !url.endsWith("/release")) return base(url, init)
-          asks++
-          return { ok: false, status: 504, text: async () => "Gateway Timeout" }
-        })
+        const asks = answersFetches(status, text)
         const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: now })
-        expect(asks).toBe(1)
+        expect(JSON.stringify(out).includes("whether it is being fetched isn't known")).toBe(open)
+        if (!open) return
+        expect(asks).toHaveLength(1)
         expect(posts().filter((c) => c.url.includes("/history/failed/"))).toEqual([])
-        expect(JSON.stringify(out)).toContain("whether it is being fetched isn't known")
       })
 
       it.each(["client", "shelf"])("says that a named copy stays in the %s also when the call takes several passes", async (where) => {

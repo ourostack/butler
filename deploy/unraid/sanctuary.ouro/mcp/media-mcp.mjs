@@ -7450,8 +7450,9 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   // What Sonarr's refusal says about the torrent. qBittorrent turns away one it already has without saying so, and Sonarr then
   // reports a failed connection or a torrent that couldn't be added. Sonarr's own test of that client tells the first from an outage.
-  // Sonarr's own refusals are a 4xx or a 500. Any other 5xx comes from a proxy that heard nothing, so the fetch may have gone through.
-  const unanswered = (e) => /_(?:no_reply|reply_cut_short|http_5(?!00)\d\d)$/u.test(e.code ?? "")
+  // Sonarr's own refusals are a 4xx, a 500 or its 503 while it starts. Any other 5xx, or a web page, comes from something in front of it,
+  // so the fetch may have gone through.
+  const unanswered = (e) => /_(?:no_reply|reply_cut_short|bad_reply|http_5(?!00)\d\d)$/u.test(e.code ?? "") && !/is starting up/iu.test(e.body ?? "")
   const readRefusal = async (e, c) => {
     if (unanswered(e)) return { kind: "unknown", said: e.message }
     const said = (/"message":\s*"((?:[^"\\]|\\.)*)/u.exec(e.message)?.[1] ?? e.message).replace(/\\[\s\S]*$/u, "").replace(/[\s.]+$/u, "")
