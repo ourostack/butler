@@ -3206,9 +3206,9 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   if (!entity && (!result.chain_error || refused) && (media.tmdbId || media.tvdbId) && JELLYFIN.url && JELLYFIN.apiKey) {
     const inJellyfin = (ids) => withinTime(jellyfinCopy(kind, { title: media.title, ...ids })).catch((e) => { shelfUnread = jellyfinSilent(e); return null })
     copy = await inJellyfin({ tmdbId: media.tmdbId, tvdbId: media.tvdbId })
-    // Jellyfin can have a show by its TVDB number only, and Sonarr knows that one when Jellyseerr doesn't (#451).
-    if (!copy && !shelfUnread && kind === "series" && media.tmdbId && !media.tvdbId) {
-      const known = media.title ? media : (await findExistingRequest(media.tmdbId, kind, true).catch(() => null))?.media
+    // Jellyfin can have a show by its TVDB number only, beside an empty entry with the other. Sonarr knows that number when Jellyseerr doesn't (#451).
+    if (!copy && !shelfUnread && kind === "series" && media.tmdbId) {
+      const known = media.tvdbId || media.title ? media : (await findExistingRequest(media.tmdbId, kind, true).catch(() => null))?.media
       const tvdbId = known?.tvdbId ?? (known?.title ? await tvdbInSonarr(known.title, media.tmdbId).catch((e) => { shelfUnread = sonarrUnsure(e); return 0 }) : 0)
       if (tvdbId) copy = await inJellyfin({ tvdbId })
     }
@@ -3219,7 +3219,10 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
     if (copy || shelfUnread) result.request.shelf_state = copy ? "available" : "unknown_library_unreadable"
     if (shelfUnread) result.notes = [shelfUnread]
   }
-  if (refused) result.request[kind === "series" ? "sonarr_id" : "radarr_id"] = null // nothing is left under that number to act on
+  if (refused) {
+    result.request[kind === "series" ? "sonarr_id" : "radarr_id"] = null // nothing is left under that number to act on
+    if (!copy && !shelfUnread) result.request.shelf_state = "not_on_shelf"
+  }
 
   const grabs = (history ?? []).filter((h) => h.eventType === "grabbed")
   result.search = {
@@ -3831,7 +3834,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   }
   const statusOfMatch = async (m) => {
     const status = await statusOf(asRequest(m))
-    if (status.chain_error) notes.push(`library_unavailable: ${status.chain_error}`)
+    if (status.chain_error && status.request.shelf_state === "unknown_library_unreadable") notes.push(`library_unavailable: ${status.chain_error}`)
     return status
   }
   const inJellyfin = async (kind, title, id) => {
@@ -3890,7 +3893,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   if (wanted && near.some((m) => m.match === "other_year" && sameTitle(m) && !yearFits(m, wanted))) return whichTitle(near, notes)
   // A request for something with a similar name doesn't hide the title that was asked for.
   let status = asked.found && (!exact.length || exact.some(sameTitle)) ? asked : null
-  if (status?.chain_error) notes.push(`library_unavailable: ${status.chain_error}`)
+  if (status?.chain_error && status.request.shelf_state === "unknown_library_unreadable") notes.push(`library_unavailable: ${status.chain_error}`)
   if (status && (!status.file || status.file.only_in_jellyfin)) {
     // Requested, but Jellyseerr doesn't know where it went: Sonarr or Radarr may have it all the same.
     const tracked = (await library()).find(sameTitle)

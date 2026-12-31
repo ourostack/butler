@@ -3143,7 +3143,11 @@ describe("media MCP: playing what is on the shelf", () => {
       }
       // An entry left without its files, under the other number, doesn't hide the one that has them.
       onJellyfin.unshift(inJellyfin("j7", "Series", "Kite Wars", 4005, 0))
-      expect(await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })).toMatchObject({ file: { title_in_jellyfin: "Le Vent", episodes_on_disk: 3 } })
+      for (const tvdbId of [undefined, 7000]) {
+        requests[0].media.tvdbId = tvdbId
+        expect(await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })).toMatchObject({ file: { title_in_jellyfin: "Le Vent", episodes_on_disk: 3 } })
+      }
+      delete requests[0].media.tvdbId
       onJellyfin.shift()
       lookup = () => json({}, 503)
       const unsure = await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })
@@ -3187,7 +3191,8 @@ describe("media MCP: playing what is on the shelf", () => {
       vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("/movie/77") ? Promise.resolve(json({}, 404)) : answers(url, init)))
       for (const how of [{}, { dry_run: true }, { action: "rescan" }]) expect(await fix(how)).toMatchObject({ result: "library_unreadable", next: null })
       down = []; onJellyfin = []
-      for (const how of [{}, { dry_run: true }, { action: "rescan" }]) expect(await fix(how)).toMatchObject({ result: "manual_required" })
+      for (const how of [{}, { dry_run: true }, { action: "rescan" }]) expect(await fix(how)).toMatchObject({ result: "manual_required", before: { request: { shelf_state: "not_on_shelf" } } })
+      expect(await play({ title: "Kite Wars: The Long Wind" })).toMatchObject({ playable: false, reason: "not_on_shelf" })
       expect(changed).toEqual([])
     })
   })
