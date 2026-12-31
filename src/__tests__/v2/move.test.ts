@@ -121,6 +121,7 @@ describe("the move to v2", () => {
     put(bundle, "awaiting/mine.md", waiting({ condition: "his own thing", cadence: "2h", created_at: "2026-12-30T00:00:00.000Z" }))
     put(bundle, "awaiting/later.md", waiting({ condition: "a later look", cadence: "1d", wake_at: "2027-01-09T09:00:00.000Z", filed_for_friend_id: "friend-1" }))
     put(bundle, "awaiting/helper.md", waiting({ condition: "the helper's thing", cadence: "1h", filed_for_friend_id: "agent-1" }))
+    put(bundle, "state/awaits/helper.json", { last_checked: "2026-12-31T09:30:00.000Z" })
     put(bundle, "awaiting/over.md", waiting({ condition: "it ran out", cadence: "1h", max_age: "1h", created_at: "2026-12-30T00:00:00.000Z" }))
     put(bundle, "awaiting/once.md", waiting({ condition: "look once", wake_at: "2027-01-02T09:00:00.000Z", max_age: "30d", created_at: "2026-12-30T00:00:00.000Z" }, ""))
     put(bundle, "awaiting/endless.md", waiting({ condition: "look once, no end", wake_at: "2027-01-02T09:00:00.000Z" }))
@@ -133,6 +134,7 @@ describe("the move to v2", () => {
     expect(read("habits/mine-watch-2.md")).not.toContain("Every look is a model turn")
     // It is first due at the time that was set.
     expect(read("habits/later-watch.md")).toContain("lastRun: 2027-01-08T09:00:00Z\ntrust: friend\n")
+    expect(read("habits/helper-watch.md")).toContain("You last looked at 2026-12-31T09:30:00.000Z.")
     expect(read("habits/helper-watch.md")).toContain("sense `a2a`, conversation `did:key:z6MkfakeHelper`")
     expect(json("arc/scheduled-tasks/over-watch.json")).toMatchObject({ schedule: "2026-12-31T10:00:00Z", target_sense: "telegram", target_conversation_id: OWNER, prompt: expect.stringContaining("This is the end of the wait.") })
     expect(json("arc/scheduled-tasks/once-watch.json")).toMatchObject({ schedule: "2027-01-02T09:00:00Z", prompt: expect.stringMatching(/time you set to look again.*schedule_task.*2027-01-29/su) })

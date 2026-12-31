@@ -61,6 +61,7 @@ export function makeHome(home: string): string {
     { role: "assistant", words: null, at: "2026-12-29T08:00:12.000Z", calls: [["c4", "settle", { answer: "It is, in the made-up folder." }]] },
     { role: "assistant", words: null, at: "2026-12-30T09:00:00.000Z", calls: [["sent_1", "send_message", { content: "The made-up disk is well." }]] },
   ]))
+  put(bundle, "state/sessions/owner-1/telegram/torn.json", "{")
   put(bundle, "state/sessions/telegram-user:777/telegram/telegram_777.json", v1Chat([{ role: "assistant", words: "Your request is in.", at: "2026-12-29T10:00:00.000Z" }]))
   put(bundle, "state/awaits/house-care-sweep.json", { schemaVersion: 1, name: "house-care-sweep", last_checked: "2026-12-30T07:12:34.000Z", last_observation: "quiet", checked_count: 80, updatedAt: "2026-12-30T07:12:34.000Z" })
   put(bundle, "awaiting/address-watch.md", waiting({ condition: "the made-up address points here again", cadence: "15m", max_age: "7d", created_at: "2026-12-29T00:00:00.000Z", filed_for_friend_id: "owner-1", filed_from: "telegram" }))

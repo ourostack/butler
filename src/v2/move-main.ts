@@ -48,5 +48,6 @@ export async function runMove(argv: string[], write: (text: string) => void, wri
   }
 }
 
-/* v8 ignore next -- the program itself; its parts are tested above @preserve */
+/* v8 ignore start -- the program itself; its parts are tested @preserve */
 if (require.main === module) void runMove(process.argv.slice(2), (text) => process.stdout.write(text), (text) => process.stderr.write(text)).then((code) => { process.exitCode = code })
+/* v8 ignore stop */
