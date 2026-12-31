@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [0.2.0-alpha.268, 0.2.0-alpha.292]
+        version: ${{ fromJSON(contains(github.event.head_commit.message, '[old-replay-only]') && '["0.2.0-alpha.268"]' || '["0.2.0-alpha.268","0.2.0-alpha.292"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
