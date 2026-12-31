@@ -2031,7 +2031,8 @@ describe("media MCP: playing what is on the shelf", () => {
         [["Denny's 2011", 2015], ["Dennys", 2011], ["Denny's (2011)"]],
         [["Dennys", 2011], ["Denny's (2011) (UK)", 2011], ["Denny's (2011)", "Denny's (2011 series)", "Denny's (2011 film)"]],
         [["Dennys", 2010], ["Denny's (IN)", 2011], ["Denny's"]],
-        [["Dennys", 2010], ["Denny's (Extended)", 2011], ["Denny's"]],
+        [["Dennys (Extended)", 2010], ["Denny's", 2011], ["Denny's"]],
+        [["Dennys", 2011], ["Denny's 2011", 2011], ["Denny's (2011)"]],
         [["Dennys Vol 1", 2010], ["Denny's Volume 1", 2011], ["Denny's Vol 1"]],
         [["Dennys Night Owl", 2010], ["Denny's Nightowl", 2011], ["Denny's Night Owl"]],
       ] as [[string, number], [string, number], string[]][])("beside %j, goes on with %j for %j", async (other, meant, said) => {
@@ -2054,6 +2055,9 @@ describe("media MCP: playing what is on the shelf", () => {
         [["Dennys (2010)", 2010], ["Denny's", 2011], ["Dennys", "dennys?"]],
         [["Dennys (IN)", 2010], ["Denny's", 2011], ["Dennys"]],
         [["Dennys", 2010], ["Denny's (UK)", 2011], ["Dennys"]],
+        // What is in the brackets can be the name's own, so the apostrophe alone doesn't choose.
+        [["Bob's Kite (Part 1)", 2010], ["Bobs Kite (Part 2)", 2012], ["Bob's Kite", "Bob's Kite season 1"]],
+        [["Bobs Kite", 2010], ["Bob's Kite (Part 2)", 2012], ["Bob's Kite", "Bob's Kite season 1"]],
         [["Dennys Night Owl", 2010], ["Denny's Nightowl", 2011], ["Dennys Night Owl"]],
         [["Harbor Bobs", 2010], ["Harbor Bobs'", 2011], ["Harbor Bobs' first season", "Harbor Bobs\u2019 season 1"]],
         [["Harbor Bob", 2010], ["Harbor Bob's", 2011], ["Harbor Bob's first season"]],
@@ -2063,7 +2067,7 @@ describe("media MCP: playing what is on the shelf", () => {
       })
 
       it.each(["Denny's {tvdb-101}", "Denny's [tvdbid-101]", "Denny's (IN)", "Denny's (Extended)"])("fills a season of %s for Denny's season 1", async (name) => {
-        for (const others of [[], [["Dennys", 2010]]] as [string, number][][]) {
+        for (const others of (name.endsWith("(Extended)") ? [[]] : [[], [["Dennys", 2010]]]) as [string, number][][]) {
           shelve("series", [...others, [name, 2011]])
           expect(await mod.mediaFillMissing({ series: "Denny's season 1", season_number: 1 })).toMatchObject({ series: name })
         }
