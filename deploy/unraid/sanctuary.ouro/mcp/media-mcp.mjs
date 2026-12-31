@@ -4246,7 +4246,7 @@ async function requestKnown(a, notes, unread) {
     const found = a.title ? await requestsNamed(a) : null
     return found ?? (said.silent || said.failed.size ? { state: "unknown" } : { state: "unrequested", settled: true })
   }
-  if (!noted && !(unread && said.silent && !numbersOf(a).some((p) => said.numbers.has(p)))) return { state: "unrequested", settled: Boolean(unread) }
+  if (!noted && !(unread && !paths.some((p) => said.numbers.has(p)))) return { state: "unrequested", settled: Boolean(unread) }
   const listed = paths.filter((p) => said.titles.has(p))
   // Its search gives a title without any record of its own when nobody has requested it.
   if (given && listed.length && !said.unsearched.has(given) && listed.every((p) => !said.titles.get(p).mediaInfo)) return { state: "unrequested", settled: true }
