@@ -61,7 +61,7 @@ describe("media MCP: playing what is on the shelf", () => {
         const [, type, id] = at.split("/")
         const mine = requests.find((r) => r.type === type && String(r.media.tmdbId) === id) ?? (type === "request" ? requests.find((r) => String(r.id) === id) : undefined)
         if (!mine) return json({}, type === "request" ? 404 : 200)
-        return json(type === "request" ? mine : { title: mine.title, mediaInfo: { ...mine.media, requests: [{ id: mine.id, status: 2 }] } })
+        return json(type === "request" ? mine : { title: mine.title, mediaInfo: { ...mine.media, requests: [{ id: mine.id, status: 2, createdAt: mine.createdAt }] } })
       }
       if (at === "/indexer") return json([{ id: 1, name: "Idx", enable: true }])
       if (at === "/applications") return json([{ name: "Sonarr", syncLevel: "fullSync" }]) // without one, nothing is ever changed
