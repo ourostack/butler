@@ -197,6 +197,13 @@ describe("media MCP: a film copy Radarr can't match", () => {
     expect(JSON.stringify(grab)).not.toContain(KEY)
   })
 
+  it("says how to get a copy that Radarr turned down for being on its blocklist", async () => {
+    turnDown = ["Release is blocklisted"]
+    const grab = await take(FERN)
+    expect(grab).toMatchObject({ result: "rejected_by_radarr" })
+    expect(grab.message).toContain("turned_down_words")
+  })
+
   it("names the film for a copy Radarr's own search found but couldn't match", async () => {
     const quality = { quality: { id: 3, name: "WEBDL-1080p" } }
     releases = [{ ...offer(FERN), rejected: true, rejections: ["Unknown Movie"], quality, languages: [{ id: 1 }] }]

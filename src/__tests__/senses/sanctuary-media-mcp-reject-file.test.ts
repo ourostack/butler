@@ -395,6 +395,24 @@ describe("media MCP: media_blocklist reject_file", () => {
         expect(await look()).toMatchObject({ same_torrent_setting: { turned_on_for: ["Torznab 4"] } })
       } finally { vi.useRealTimers() }
     })
+
+    it("is tried again for Prowlarr too, when only that didn't answer", async () => {
+      writeFileSync(auditPath, `${JSON.stringify({ at: "2026-12-20T00:00:00Z", action: "turned_down", kind: "movie", download_ids: ["HASH1"] })}\n`)
+      failOn = (_method, path) => path.includes("/applications")
+      const look = () => mod.mediaQueue({ kind: "movie" })
+      expect(await look()).toMatchObject({ same_torrent_setting: { turned_on_for: ["Torznab 4"], not_set: [{ name: "Prowlarr" }] } })
+      failOn = null
+      vi.useFakeTimers({ toFake: ["Date"] })
+      try {
+        vi.setSystemTime(Date.now() + 31 * 60_000)
+        expect(await look()).toMatchObject({ same_torrent_setting: { turned_on_for: ["Prowlarr"] } })
+      } finally { vi.useRealTimers() }
+      expect(value(applications[0], SYNCED)).toBe(true)
+      // From now on, one that is off was turned off by somebody.
+      applications = [withField(1, "Radarr", SYNCED)]
+      await reject({ owner_words: OWNER })
+      expect(value(applications[0], SYNCED)).toBe(false)
+    })
   })
 
   it("lists as before, and the schema offers the action", async () => {

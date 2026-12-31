@@ -5243,23 +5243,30 @@ async function refuseSameTorrents(kind, caller) {
   const turnOn = (call, path, x, field) => call(`${path}/${x.id}`, { method: "PUT", query: { forceSave: true }, body: { ...x, fields: x.fields.map((f) => (f.name === field ? { ...f, value: true } : f)) } })
   const failed = []
   const attempt = async (name, fn) => { try { await fn(); return true } catch (e) { failed.push({ name, error: e.message }); return false } }
-  let indexers = [], leftOff = []
+  let indexers = [], leftOff = [], able = [], done
   if (!await attempt(app, async () => {
-    const done = new Set(auditLines().filter((l) => l?.action === "same_torrents_setting_on" && l.kind === kind).flatMap((l) => l.indexer_ids ?? []))
+    done = new Set(auditLines().filter((l) => l?.action === "same_torrents_setting_on" && l.kind === kind).flatMap((l) => l.indexer_ids ?? []))
     const rows = await arrFor(kind)("/indexer")
     if (!Array.isArray(rows)) throw new Error("its answer wasn't a list of indexers")
-    indexers = rows.filter(isOff(SAME_TORRENT))
+    able = rows.filter((x) => x.fields?.some((f) => f.name === SAME_TORRENT))
+    indexers = able.filter(isOff(SAME_TORRENT))
     leftOff = indexers.filter((x) => done.has(x.id))
   })) return { not_set: failed }
   if (leftOff.length) return { left_off_for: leftOff.map((x) => x.name), note: `Somebody turned "Reject Blocklisted Torrent Hashes While Grabbing" off in ${app}, so it was left off. ${app} may fetch a turned-down torrent again under another name.` }
-  if (!indexers.length) return null
+  // With the app's own part on, Prowlarr's can still be missing from an earlier try.
+  if (!indexers.length && (!able.length || able.some((x) => done.has(x.id)))) return null
+  let synced = 0
   const kept = !PROWLARR.url || await attempt("Prowlarr", async () => {
-    for (const x of (await prowlarr("/applications")).filter((y) => y.implementation === app).filter(isOff(SAME_TORRENT_SYNCED))) await turnOn(prowlarr, "/applications", x, SAME_TORRENT_SYNCED)
+    for (const x of (await prowlarr("/applications")).filter((y) => y.implementation === app).filter(isOff(SAME_TORRENT_SYNCED))) {
+      await turnOn(prowlarr, "/applications", x, SAME_TORRENT_SYNCED)
+      synced += 1
+    }
   })
-  const set = []
+  if (!indexers.length && !synced && !failed.length) return null
+  const set = indexers.length || !synced || !kept ? [] : [{ name: "Prowlarr" }]
   for (const x of indexers) if (await attempt(x.name, () => turnOn(arrFor(kind), "/indexer", x, SAME_TORRENT))) set.push(x)
   // Without Prowlarr's part a sync can turn it off again, so the indexers aren't noted as done and the next call looks again.
-  if (set.length) auditChange({ kind, caller }, "media_blocklist", { action: "same_torrents_setting_on", indexers: set.map((x) => x.name), indexer_ids: kept ? set.map((x) => x.id) : [], setting: SAME_TORRENT, before: false, after: true })
+  if (set.length) auditChange({ kind, caller }, "media_blocklist", { action: "same_torrents_setting_on", indexers: set.map((x) => x.name), indexer_ids: !kept ? [] : indexers.length ? set.map((x) => x.id) : able.map((x) => x.id), setting: SAME_TORRENT, before: false, after: true })
   return { ...(set.length ? { turned_on_for: set.map((x) => x.name), note: `"Reject Blocklisted Torrent Hashes While Grabbing" is now on in ${app}, so it doesn't fetch a turned-down torrent by itself under another name.` } : {}), ...(failed.length ? { not_set: failed } : {}) }
 }
 
@@ -5735,8 +5742,9 @@ async function pushToRadarr(found, movieId, picked) {
   const about = { film: film.title, ...kept }
   if (held || !answer?.approved) {
     const why = { ...about, kind: "movie", title: found.title, reasons: answer?.approved ? ["Radarr can't reach its download client."] : rejectionTexts(answer ?? {}) }
+    const listed = !picked && why.reasons.some((x) => /blocklist/iu.test(x))
     return held ? { result: "held", ...why, message: "Radarr is holding this copy, for those reasons, and may download it by itself later. Take no other copy meanwhile." }
-      : { result: "rejected_by_radarr", ...why, message: "Radarr didn't take it, for those reasons. Nothing was grabbed." }
+      : { result: "rejected_by_radarr", ...why, message: `Radarr didn't take it, for those reasons. Nothing was grabbed.${listed ? ` ${ASK_FOR_IT}` : ""}` }
   }
   const seen = await findGrab("movie", movieId, `PUSH-${link}`, before)
   // Radarr says a pushed copy is approved even when fetching it then fails.
@@ -9523,7 +9531,7 @@ const TOOL_LIST = [
       guid: { type: "string" },
       indexer_id: { type: "number" },
       movie_id: { type: "number", description: "Radarr's id of the film this copy is of." },
-      turned_down_words: { type: "string", description: "Films only: the asker's words asking for this very copy, after result turned_down_before said somebody turned it down, or not_seen said Radarr may have it on its blocklist." },
+      turned_down_words: { type: "string", description: "Films only: the asker's words asking for this very copy, after result turned_down_before said somebody turned it down, or not_seen or rejected_by_radarr said Radarr has it, or may have it, on its blocklist." },
       series_id: { type: "number", description: "Required with episode_ids." },
       episode_ids: { type: "array", items: { type: "number" }, description: "Episodes this release really holds." },
       season_number: { type: "number", description: "Target season, checked against a season pack's parsed season when episode_ids is omitted." },
