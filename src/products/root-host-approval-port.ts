@@ -33,6 +33,11 @@ export interface RootHostApprovalPort {
   execute(correlation: RootHostCorrelation): Promise<void>
   callbackForUpdate(update: TelegramUpdate): { handled: boolean; registrationId?: string }
 }
+/** The port as the transport hands it out, for a caller that isn't inside the turn the owner's message started. */
+export interface RootHostOwnerPort extends RootHostApprovalPort {
+  /** The owner's message a proposal can name right now, or null when there is none or root isn't known to be healthy. */
+  ownerMessage(): TelegramAuthorityTransportMetadata | null
+}
 
 const IDENTITY_KEYS = ["targetHost", "botId", "ownerUserId", "ownerChatId", "publicKeyDigest"]
 const REGISTRATION_KEYS = [
@@ -129,7 +134,7 @@ export function createRootHostApprovalPort(
     lookup(update: TelegramUpdate): { metadata: TelegramAuthorityTransportMetadata; hostCallback: unknown } | null
     stopped(): boolean
   },
-): RootHostApprovalPort {
+): RootHostOwnerPort {
   emitNervesEvent({ component: "senses", event: "senses.sanctuary_root_approval_port_created", message: "Pinned Sanctuary root approval port created" })
   const pins = Object.freeze({ ...verification })
   let healthyAt = Number.NEGATIVE_INFINITY
@@ -251,7 +256,7 @@ export function createRootHostApprovalPort(
     }
     return result
   }
-  const port: RootHostApprovalPort = {
+  const port: RootHostOwnerPort = {
     pins,
     async refresh() {
       healthyAt = Number.NEGATIVE_INFINITY
@@ -280,9 +285,13 @@ export function createRootHostApprovalPort(
         && metadata.updateClass === "message"
         && fresh(time(metadata.observedAt), OBSERVATION_TTL)
     },
-    async register(proposal) {
+    ownerMessage() {
       const metadata = observations.current()
-      requireValid(metadata && port.acceptsObservation(metadata))
+      return metadata && port.acceptsObservation(metadata) ? metadata : null
+    },
+    async register(proposal) {
+      const metadata = port.ownerMessage()
+      requireValid(metadata)
       validateHostProposalRequest(proposal, pins.expectedTargetHost)
       same(proposal.ownerObservation, { digest: metadata.observationDigest, updateId: metadata.updateId, userId: metadata.userId, chatId: metadata.chatId, messageId: metadata.messageId })
       const result = registration(await client.request("host.approval", { proposal }))

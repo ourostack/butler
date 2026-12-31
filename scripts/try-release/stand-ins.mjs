@@ -1,6 +1,7 @@
 // What a GitHub machine lacks: Telegram, a model and Unraid's API. Everything else in the try is the released Butler.
 // Telegram is https on 443, as api.telegram.org; the model and Unraid's API are on 8787; the try itself talks to 8788:
-// POST /say sends his owner's message, GET /replies lists what he sent.
+// POST /say sends his owner's message, GET /replies lists what he sent. GET /releases/... is GitHub's release page, from the files in
+// /srv/try/releases, for a release that isn't marked as tried yet or was never released.
 import fs from "node:fs"
 import http from "node:http"
 import https from "node:https"
@@ -75,6 +76,9 @@ async function modelAndUnraid(req, res) {
 }
 
 async function theTry(req, res) {
+  if (req.url.startsWith("/releases/")) {
+    try { return res.end(fs.readFileSync(`/srv/try${new URL(req.url, "http://here").pathname}`)) } catch { return json(res, {}, 404) }
+  }
   if (req.method !== "POST") return json(res, replies)
   const text = await read(req), chat = { id: owner.id, type: "private", first_name: owner.first_name }
   waiting.push({ update_id: ++update, message: { message_id: ++message, from: owner, chat, date: Math.floor(Date.now() / 1000), text } })

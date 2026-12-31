@@ -1,0 +1,76 @@
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { runHealthCheck, whyNotHealthy } from "../../v2/health-check"
+import { fakeDaemon } from "./fake-daemon"
+
+let home: string, bundle: string, answered: string
+let daemon: Awaited<ReturnType<typeof fakeDaemon>>
+let reply: { status?: number; text: string }
+const telegram = (more: object) => ({ senses: { senses: [{ id: "a2a", connected: false }, { id: "telegram", connected: true, health: null, ...more }] } })
+const well = { ready: true, can_answer: true, ...telegram({}) }
+const says = (status: object): void => { reply = { text: JSON.stringify({ ...well, ...status }) } }
+
+beforeEach(async () => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "health-"))
+  vi.stubEnv("HOME", home)
+  fs.mkdirSync(path.join(home, ".ouro-cli"))
+  bundle = path.join(home, "AgentBundles", "butler.ouro")
+  answered = path.join(home, "answered")
+  daemon = await fakeDaemon(bundle, () => reply)
+  says({})
+})
+afterEach(async () => { await daemon.close(); vi.unstubAllEnvs(); fs.rmSync(home, { recursive: true, force: true }) })
+
+describe("his health check on the v2 engine", () => {
+  it("passes when the engine, his model and Telegram all work", async () => {
+    expect(await whyNotHealthy(bundle, answered)).toBeNull()
+    says(telegram({ health: { status: "running" } }))
+    expect(await whyNotHealthy(bundle, answered)).toBeNull()
+    expect(daemon.asked[0]).toMatchObject({ method: "GET", url: "/v1/status" })
+  })
+
+  it.each([
+    [{ ready: false }, "can't use his files"],
+    [{ can_answer: false, cannot_answer: { reason: "sign_in" } }, "his model can't answer (sign_in)"],
+    [{ can_answer: false }, "his model can't answer (undefined)"],
+    [{ can_answer: null }, "hasn't answered since he started"],
+    [telegram({ connected: false }), "Telegram isn't connected"],
+    [{ senses: null }, "Telegram isn't connected"],
+    [telegram({ health: { status: "error", detail: "it refuses the token" } }), "Telegram doesn't work: it refuses the token"],
+  ])("fails for %j", async (status, reason) => {
+    says(status)
+    expect(await whyNotHealthy(bundle, answered)).toContain(reason)
+  })
+
+  it("goes by the start's own question to the model until somebody writes", async () => {
+    says({ can_answer: null })
+    fs.writeFileSync(answered, "")
+    expect(await whyNotHealthy(bundle, answered)).toBeNull()
+  })
+
+  it("fails when the engine errs or is away", async () => {
+    reply = { status: 500, text: "{}" }
+    expect(await whyNotHealthy(bundle)).toBe("the engine answers with an error (HTTP 500)")
+    reply = { text: "hangs up" }
+    expect(await whyNotHealthy(bundle)).toBe("the engine doesn't answer")
+  })
+
+  it("keeps what it found, for whoever asks why he was restarted", async () => {
+    const said: string[] = []
+    const second = path.join(home, "AgentBundles", "sanctuary.ouro")
+    fs.mkdirSync(second)
+    expect(await runHealthCheck((text) => said.push(text), answered)).toBe(1)
+    fs.rmdirSync(second)
+    says({ ready: false })
+    expect(await runHealthCheck((text) => said.push(text), answered)).toBe(1)
+    says({})
+    expect(await runHealthCheck((text) => said.push(text), answered)).toBe(0)
+    expect(said).toHaveLength(2)
+    expect(said[0]).toContain("there are two of him")
+    expect(said[1]).toMatch(/can't use his files.*\n.*unhealthy/su)
+    const kept = JSON.parse(fs.readFileSync(path.join(home, ".ouro-cli", "butler-health-failures.json"), "utf8")) as { reason: string; ended?: string }[]
+    expect(kept.map(({ ended }) => Boolean(ended))).toEqual([true, true])
+  })
+})

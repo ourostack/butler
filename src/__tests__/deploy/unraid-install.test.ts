@@ -42,6 +42,32 @@ describe("Unraid first-install script", () => {
     expect(unknown.stderr).toContain("unknown option --frobnicate")
   })
 
+  it("switches automatic updates with the program that came with the release he runs", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "butler-auto-"))
+    try {
+      const block = between('if test -n "$AUTO_UPDATE"; then', "# An install or update that didn't finish")
+      const run = () => spawnSync("bash", ["-c", `set -euo pipefail\nAUTO_UPDATE=on AUTHORITY=${root}\nsay() { echo "== $*"; }\ndie() { echo "STOPPED: $*"; exit 1; }\nnode() { echo "node $*"; }\n${block}\necho went on`], { encoding: "utf8" }).stdout
+      expect(run()).toContain("STOPPED: no installed Butler")
+      fs.writeFileSync(path.join(root, "active.json"), "{}")
+      expect(run()).toContain("STOPPED: the release he runs can't update itself; run this with --update first, then again with --auto-update on")
+      fs.mkdirSync(path.join(root, "package/deploy/unraid"), { recursive: true })
+      fs.writeFileSync(path.join(root, "package/deploy/unraid/auto-update.mjs"), "")
+      expect(run()).toBe(`== 2. switching automatic updates on\nnode ${root}/package/deploy/unraid/auto-update.mjs on\n`)
+      for (const [options, said] of [[["--auto-update"], "say --auto-update on or --auto-update off"], [["--auto-update", "maybe"], "say --auto-update on or --auto-update off"], [["--auto-update", "on", "--update"], "choose one of"]] as const) {
+        const refused = spawnSync("bash", [INSTALLER, ...options], { encoding: "utf8" })
+        expect(refused.status).toBe(1)
+        expect(refused.stderr).toContain(said)
+      }
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it("needs a terminal for its questions, and none for an update, which cron can run", () => {
+    const block = between("# An update asks nothing", "test -r /etc/unraid-version")
+    const run = (update: string) => spawnSync("bash", ["-c", `set -euo pipefail\nTTY=/nowhere/tty UPDATE=${update}\ndie() { echo "STOPPED: $*"; exit 1; }\n${block}\nprintf hello > "$TTY"; echo "on $TTY"`], { encoding: "utf8" }).stdout
+    expect(run("1")).toBe("on /dev/null\n")
+    expect(run("")).toContain("STOPPED: this installer needs a terminal")
+  })
+
   it("names the Butler from the image it pulled, with sanctuary for an image that says neither", () => {
     const start = source.indexOf("AGENT=$(docker image inspect")
     const end = source.indexOf("esac", start) + 4
@@ -506,13 +532,15 @@ echo "$staged, then $IMAGE"`], { encoding: "utf8" })
         "/usr/local/sbin/emhttp",
         "setsid /bin/sh /boot/config/custom/ouro-authority/gateway-supervisor.sh >/dev/null 2>&1 & # ouro-authority-gateway",
         '(crontab -l; echo "*/2 * * * * /bin/sh /boot/config/custom/ouro-authority/gateway-keeper-watchdog.sh") | crontab -',
+        '(crontab -l; echo "*/10 * * * * auto-update.mjs run # ouro-butler-auto-update") | crontab - # ouro-butler-auto-update',
         "echo the owner's own line", "",
       ].join("\n"))
       put("boot/config/stop", options.stop ?? "#!/bin/bash\n# Ouro authority stop hook (run by Unraid)\n")
       if (options.stopBefore) put("boot/config/stop.before-butler", options.stopBefore)
       put("mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/agent.json", JSON.stringify({ vault: { serverUrl: options.vaultAt ?? "http://127.0.0.1:8743" } }))
       put("var/lib/docker/unraid-autostart", "jellyfin 5\nouro-butler 0\nouro-butler-friend 3\n")
-      put("crontab", "0 4 * * * the owner's own job\n*/2 * * * * /bin/sh gateway-keeper-watchdog.sh\n")
+      put("crontab", "0 4 * * * the owner's own job\n*/2 * * * * /bin/sh gateway-keeper-watchdog.sh\n*/10 * * * * auto-update.mjs run # ouro-butler-auto-update\n")
+      put("mnt/user/appdata/ouro-butler/trust/sanctuary/auto-update.json", '{"on":true}')
       put("boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml")
       put("boot/config/plugins/dockerMan/templates-user/.my-ouro-butler.xml.ouro-transaction.tmp") // a write that failed partway
       put("boot/config/plugins/dockerMan/templates-user/my-jellyfin.xml")
@@ -558,6 +586,7 @@ echo "went on to install"`
         expect(run.stdout).not.toContain("went on to install")
         expect(run.read("boot/config/go")).toBe("#!/bin/bash\n/usr/local/sbin/emhttp\necho the owner's own line\n")
         expect(run.read("crontab")).toBe("0 4 * * * the owner's own job\n")
+        expect(run.has("mnt/user/appdata/ouro-butler/trust/sanctuary/auto-update.json")).toBe(false)
         expect(run.read("var/lib/docker/unraid-autostart")).toBe("jellyfin 5\nouro-butler-friend 3\n")
         for (const gone of ["boot/config/stop", "boot/config/go.butler", "boot/config/custom/ouro-authority", "boot/config/custom/ouro-butler", "boot/config/custom/ouro-events",
           "boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml", "boot/config/plugins/dockerMan/templates-user/.my-ouro-butler.xml.ouro-transaction.tmp", "mnt/user/appdata/ouro-authority", "sys/fs/cgroup/ouro-authority", "run/ouro-authority-shutdown"]) expect(run.has(gone), gone).toBe(false)
