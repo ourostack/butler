@@ -1634,6 +1634,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         const status = await mod.mediaRequestStatus({ tmdb_id: 8201, kind: "movie" })
         expect(status.request).toMatchObject({ jellyseerr_status: said, shelf_state })
         expect(/^On the shelf/u.test(status.diagnosis.summary)).toBe(hasFile)
+        expect((await mod.mediaRequestStatus({ request_id: 9 })).request).toMatchObject({ jellyseerr_status: said, shelf_state })
       }
       asked = false
       expect(await mod.mediaRequest({ tmdb_id: 8201, kind: "movie" })).toMatchObject({ approval_state: said, jellyseerr_status: said, shelf_state: "in_radarr_not_downloading" })
@@ -2248,9 +2249,14 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         searchDown = false
         sent = []
         const base = (globalThis as any).fetch
-        vi.stubGlobal("fetch", async (url: string, init: any = {}) => { const answer = await base(url, init); return url === "http://seerr/api/v1/request" ? json({ ...(await answer.json()), status: 1 }) : answer })
+        let state: number | undefined = 1
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => { const answer = await base(url, init); return url === "http://seerr/api/v1/request" ? json({ ...(await answer.json()), status: state }) : answer })
         expect(await season(3)).toMatchObject({ note: "Submitted. It waits for approval in Jellyseerr." })
         expect(commands()).toEqual([])
+        for (const [now, said, held] of [[5, "completed"], [8, "unknown_status_8"], [undefined, "submitted", "unknown"]] as const) {
+          state = now
+          expect(await season(3)).toMatchObject({ approval_state: said, jellyseerr_status: held ?? said })
+        }
         vi.stubGlobal("fetch", base)
         series.pop()
         const silent = { note: expect.stringContaining("Jellyseerr is set not to search by itself, so nothing is being looked for yet.") }
