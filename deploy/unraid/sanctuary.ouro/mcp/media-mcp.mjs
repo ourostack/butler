@@ -7534,6 +7534,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const unsure = []
   let attempts = 0
   let grabs = 0
+  const waitsAgain = new Set()
   const onlyNamed = new Set(waits.flatMap((w) => w.open))
   for (const [rank, c] of ranked.entries()) {
     const seeded = (c.raw.seeders ?? 0) > 0
@@ -7657,6 +7658,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       // The mark for a fill's own grab keeps this one from ending a refusal, and from counting as on its way.
       saveRepeat(seriesId, key, grab, nowMs)
       markAsked(key)
+      waitsAgain.add(key)
       saveRefusals(seriesId, (mine) => { mine.waits[key] = { at: refusals.asked[key], title: c.raw.title ?? null, ids: [...new Set([...(mine.waits[key]?.ids ?? []), ...retryIds])] } })
       // Marking it now would end this download too, so an entry that had to go first stays off.
       couldNot(c, retryIds, "The download client has its torrent, but Sonarr goes on ignoring that download, because it failed before, until Sonarr restarts. After a restart it reaches the shelf by itself once it is complete. Asking for it again before that changes nothing.", { waits_for_sonarr_restart: true })
@@ -7717,8 +7719,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const turnedAway = await keepOff()
   const unknown = new Set(notBack.filter((x) => x.outcome_unknown).flatMap((x) => x.episodes))
   for (const w of waits.filter((x) => x.open.length)) {
-    const taken = w.open.filter((id) => !remaining.has(id) && !unknown.has(sxe(byId.get(id))))
-    w.open.forEach((id) => { remaining.delete(id); deferred.delete(id) })
+    const taken = waitsAgain.has(w.key) ? [] : w.open.filter((id) => !remaining.has(id) && !unknown.has(sxe(byId.get(id))))
+    w.open.forEach((id) => remaining.delete(id))
     if (!taken.length) continue
     w.entry.episodes = w.ids.filter((id) => !taken.includes(id)).map((id) => sxe(byId.get(id)))
     if (!w.entry.episodes.length) inFlight.splice(inFlight.indexOf(w.entry), 1)

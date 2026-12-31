@@ -5466,8 +5466,8 @@ describe("media MCP — media_fill_missing", () => {
         describe("and waits for that restart", () => {
           const other = "The Kite Show [Season 2] (2020) [WEB DL 720p]"
           let started: number
-          const waits = async () => {
-            turnedDown([])
+          const waits = async (setUp = () => turnedDown([])) => {
+            setUp()
             commandEnd = "completed"
             downloadIds["g-2020"] = HASH
             releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: other, seeders: 90, rejections: [] })
@@ -5537,6 +5537,36 @@ describe("media MCP — media_fill_missing", () => {
             expect(grabs()).toEqual([])
             expect(out.not_found).toEqual([])
             expect(out.in_flight).toEqual([expect.objectContaining({ title: name, state: "waits_for_sonarr_restart", episodes: s2 })])
+          })
+
+          it("fetches every copy somebody named for them, also past the third", async () => {
+            await waits()
+            for (const [n, id] of all.entries()) {
+              const title = `The Kite Show S02E0${n + 1} [WEB DL 720p]`
+              blocklist.push({ id: 80 + n, seriesId: 191, sourceTitle: title, episodeIds: [id] })
+              releases["seasonNumber=2"]!.push({ ...listing(), guid: `g-${n}`, title, fullSeason: false, episodeNumbers: [n + 1], mappedEpisodeInfo: [{ id }], seeders: 9 })
+            }
+            const out = await fill({ retry_blocklisted: "take the singles", retry_ids: all.map((_, n) => 80 + n) })
+            const got = grabs().map((c) => c.body.guid)
+            expect(got).not.toContain("g-other")
+            expect(got.length === 5 || out.deferred.length === 5 - got.length).toBe(true)
+          })
+
+          it("goes on waiting when the other copy somebody named is the same torrent", async () => {
+            await waits()
+            blocklist.push({ id: 79, seriesId: 191, sourceTitle: "The Kite Show [Season 2] (2020) [WEB DL 480p]", episodeIds: [...all] })
+            releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-same", title: "The Kite Show [Season 2] (2020) [WEB DL 480p]", seeders: 9 })
+            downloadIds["g-same"] = HASH
+            await fill(instead)
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-same"])
+            await fill()
+            expect(grabs()).toHaveLength(1)
+          })
+
+          it("isn't called unknown when it is asked for again and only failed before", async () => {
+            await waits(() => { grabbedOnce(HASH); history.push(event("downloadFailed", all[0]!, HASH)) })
+            expect((await fill(yes)).next_step).not.toContain("No copy listed now has the id")
+            expect(grabs()).toEqual([])
           })
 
           it("isn't also called missing when it is asked for again and something else is fetched", async () => {
