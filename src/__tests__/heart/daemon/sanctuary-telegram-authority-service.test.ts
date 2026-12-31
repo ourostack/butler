@@ -1008,8 +1008,9 @@ describe("Sanctuary Telegram authority service", () => {
       const f = await live()
       const agent = f.client()
       const first = agent.request("telegram.poll", {})
-      const flood = Array.from({ length: 20 }, () => f.client().request("telegram.poll", {}))
       const polling = await f.call("getUpdates")
+      // Only now, since requests on different connections can arrive in any order.
+      const flood = Array.from({ length: 20 }, () => f.client().request("telegram.poll", {}))
       for (const [index, text] of ["one", "two"].entries()) {
         const sent = agent.request("telegram.request", send(text))
         ;(await f.call("sendMessage", index)).answer({ message_id: 900 + index })
