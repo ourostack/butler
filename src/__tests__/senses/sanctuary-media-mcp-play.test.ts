@@ -2888,7 +2888,7 @@ describe("media MCP: playing what is on the shelf", () => {
       alsoFound = [hit(4, "Harbour Lights")]
       failing({ at: "/request/9" })
       const found = await play({ ...ask, request_id: "jellyseerr:9" })
-      expect(found).toMatchObject({ ...toRequest, reason: expect.any(String), notes: [expect.stringContaining("the request id given")] })
+      expect(found).toMatchObject({ playable: false, next: "media_request", diagnosis: { stuck_reason: "requests_unavailable", likely_fix: expect.stringContaining("Nobody has requested the title given with it") }, notes: [expect.stringContaining("the request id given")] })
       expect(saysUnknown(found)).toBeNull()
       down = ["seerr"]
       expect(await play({ ...ask, request_id: "jellyseerr:9" })).toMatchObject({ next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
@@ -2902,6 +2902,60 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(found).toMatchObject({ playable: false, next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
       onJellyfin = [inJellyfin("near", "Movie", "Harbour Light", 54)]
       expect((await play({ title })).next ?? null).not.toBe("media_request")
+    })
+
+    describe("with a number", () => {
+      const lost = (id: number, status: number) => { failing({ at: `/movie/${id}` }, status); failing({ at: `/tv/${id}` }, 500) }
+
+      it.each([[503, {}], [503, { kind: "movie" }], [500, {}], [500, { kind: "movie" }]])("goes by the search's word on that number when it answers %i for its details (%j)", async (status, by) => {
+        const ask = { title: "Harbour Lights", tmdb_id: 4, ...by }
+        alsoFound = [hit(4, "Harbour Lights")]
+        lost(4, status)
+        expect(await play(ask)).toMatchObject(toRequest)
+        requests = [requested(6, "Harbour Lights")]
+        expect(await play(ask)).toMatchObject(toRequest)
+        alsoFound = [hit(4, "Harbour Lights", known)]
+        expect(await play(ask)).toMatchObject({ next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
+      })
+
+      it("another title of that name says nothing about a number that went unanswered", async () => {
+        alsoFound = [hit(6, "Harbour Lights")]
+        lost(4, 503)
+        expect(await play({ title: "Harbour Lights", tmdb_id: 4, kind: "movie" })).toMatchObject({ next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
+      })
+
+      it.each([{ tmdb_id: 77 }, { tmdb_id: 77, kind: "movie" }, { tmdb_id: 4, kind: "series" }])("one it refuses (%j) is said, and the title it does have is gone by", async (by) => {
+        const ask = { title: "Harbour Lights", ...by }
+        alsoFound = [hit(4, "Harbour Lights")]
+        failing({ at: `/tv/${by.tmdb_id}` }, 500)
+        failing({ at: "/movie/77" }, 500)
+        expect(await play(ask)).toMatchObject({ ...toRequest, notes: [expect.stringContaining('"Harbour Lights" as the film with tmdb_id 4')] })
+        alsoFound = []
+        requests = [requested(4, "Harbour Lights")]
+        expect(await play(ask)).toMatchObject({ reason: "which_title", candidates: [{ tmdb_id: 4, kind: "movie", match: "request" }], notes: [expect.stringContaining("tmdb_id 4")] })
+        requests = []
+        const { next, diagnosis } = await play(by)
+        expect({ next, fix: diagnosis.likely_fix }).toEqual({ next: null, fix: expect.stringContaining("Check the number and the kind") })
+        down = ["seerr"]
+        expect(await play(ask)).toMatchObject(unsure)
+      })
+    })
+
+    it.each(["the Harbour Lights film from 2019", "the Harbour Lights movie from 2019", "The Harbour Lights film, 2019"])("%s has more readings than are searched for, and Jellyseerr isn't blamed for it", async (title) => {
+      const answers = globalThis.fetch
+      vi.stubGlobal("fetch", (url: string, init: any) => {
+        const { host, pathname, searchParams } = new URL(url)
+        return host === "seerr" && pathname.endsWith("/search") && !/^harbour lights$/iu.test(searchParams.get("query") ?? "") ? json({ results: [] }, down.includes(host) ? 503 : 200) : answers(url, init)
+      })
+      alsoFound = [hit(4, "Harbour Lights", { releaseDate: "2019-05-01" })]
+      const found = await play({ title })
+      expect(found).toMatchObject(toRequest)
+      expect(found).not.toHaveProperty("notes")
+      alsoFound = []
+      requests = [{ ...requested(4, "Harbour Lights"), releaseDate: "2019-05-01" }]
+      expect(await play({ title })).toMatchObject({ reason: "which_title", candidates: [{ tmdb_id: 4, match: "request" }] })
+      down = ["seerr"]
+      expect(await play({ title })).toMatchObject(unsure)
     })
 
     it("says so when it plays the one a year off and the year they want couldn't be asked about", async () => {
