@@ -182,6 +182,37 @@ describe("root host approval port", () => {
     expect(f.port.isHealthy()).toBe(false)
   })
 
+  it("lets an agent that settles at once ask about the owner's newest message for five minutes, and nobody else's", async () => {
+    const f = fixture()
+    const transport = createSanctuaryTelegramAuthorityTransport({ request: f.request, close: f.close }, pins, { ownerMessageOutlivesSettlement: true })
+    const port = transport.hostApproval!
+    const poll = async () => (await transport.api.request<TelegramUpdate[]>("getUpdates", { offset: 0, timeout: 50, allowed_updates: ["message", "edited_message", "message_reaction", "callback_query"] }))[0]!
+    await port.refresh()
+    expect(port.ownerMessage()).toBeNull()
+    const request = await poll()
+    await transport.settleTransport(request, "completed")
+    const metadata = port.ownerMessage()!
+    expect(metadata).toMatchObject({ updateId: 10, messageId: "110" })
+    // What comes after it, from a stranger or as a tap, neither replaces it nor counts.
+    for (const later of [
+      { update_id: 11, message: { message_id: 111, from: { id: 84 }, chat: { id: 84, type: "private" }, text: "run id" } },
+      { update_id: 12, callback_query: { id: "ordinary", from: { id: 42 }, message: { message_id: 700, chat: { id: 42 } } } },
+    ]) {
+      f.updates.splice(0, 1, later)
+      const update = await poll()
+      expect(update.update_id).toBe(later.update_id)
+      expect(port.ownerMessage()).toBe(metadata)
+      await transport.settleTransport(update, "completed")
+    }
+    expect((await port.register(f.proposal(metadata))).registration.payload.ownerUpdateId).toBe(10)
+    vi.setSystemTime(Date.parse(now) + 300_000)
+    await port.refresh()
+    expect(port.ownerMessage()).toBeNull()
+    await expect(port.register(f.proposal(metadata))).rejects.toThrow()
+    // Root refuses it too, whatever the agent's side says.
+    await expect(f.request("host.approval", { proposal: f.proposal(metadata) })).rejects.toThrow(/not root-authorized/u)
+  })
+
   it("registers exact proposals, reads signed status and executes only through the root protocol", async () => {
     const f = fixture()
     const { update, proposed, registered } = await f.register()

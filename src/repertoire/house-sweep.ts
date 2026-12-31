@@ -105,6 +105,8 @@ export interface HouseSweepDeps {
   replay?: boolean
   /** The version that is running. */
   butlerVersion?: string
+  /** Where the server says how his automatic updates go. */
+  autoUpdateFile?: string
   /** Whose question this is; a watch he keeps for anyone else stays out of the picture. */
   askerFriendId?: string
 }
@@ -685,7 +687,7 @@ const HOW_TO_UPDATE = "github.com/ourostack/butler#updates"
 const CHANGES_LISTED = 20
 const RELEASE_FINDING = "butler:release"
 
-export interface ButlerVersion { running: string; newest: string; changes: string[]; more_changes: number; how_to_update: string }
+export interface ButlerVersion { running: string; newest: string; changes: string[]; more_changes: number; how_to_update: string; /** What the server last saw and did about updating him, while automatic updates are on. */ automatic_updates?: string[] }
 
 /** Orders releases: 0.2.0-alpha.9 before 0.2.0-alpha.10 before 0.2.0. Null for anything else. */
 function releaseOrder(version: string): number[] | null {
@@ -740,6 +742,35 @@ function newButlerFinding(found: Awaited<ReturnType<typeof newerReleases>>, told
     fingerprint: recently ? told.fingerprint : fingerprintOf(RELEASE_FINDING, found.news),
     why: "I can't install it myself. Whether and when to update is your choice.",
   }]
+}
+
+// ---- automatic updates -------------------------------------------------------------------------------------------
+
+/** Root's updater on the server writes this (deploy/unraid/auto-update.mjs); he can only read it. */
+const autoUpdateFile = (agentRoot: string): string => path.join("/etc/ouro/trust", path.basename(agentRoot, ".ouro"), "auto-update.json")
+const OWN_UPDATE_FINDING = "butler:own-update"
+const UPDATES_ITSELF = "I move to newer versions by myself, once each has been tried. Automatic updates are on; the owner can switch them off"
+
+/** What the updater keeps, or null when it is off, or hasn't looked for a day: then newer versions are the owner's to install, as without it. */
+function automaticUpdates(file: string, nowMs: number): Dict | null {
+  const kept = readJson(file)
+  return kept.on === true && nowMs - Date.parse(text(kept.lookedAt)) < DAY_MS ? kept : null
+}
+
+/** Tells once that updates fail here, and once more when none has worked for days. The updater goes on trying by itself. */
+function ownUpdateFinding(kept: Dict, running: string, newerOut: boolean, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  const behind = dict(kept.behind)
+  // The updater hears of an update by hand only at its next look. And it may be waiting for something that keeps it from looking at all.
+  const since = behind.on === running ? text(behind.since) : newerOut ? text(kept.waitingSince) : ""
+  if (!since) return []
+  const finding = (kind: string, severity: FindingSeverity, summary: string, why: string) => [{ id: OWN_UPDATE_FINDING, area: "butler" as const, severity, next: "owner" as const, summary, fingerprint: fingerprintOf(OWN_UPDATE_FINDING, `${kind}:${since}`), why: safe(clip(why, 600)) }]
+  const failures = list(kept.failed).map(dict)
+  if (nowMs - Date.parse(since) >= RELEASE_GRACE_DAYS * DAY_MS) {
+    return finding("stuck", "warn", `I'm still on ${running}: newer versions are out, but none of my automatic updates has worked since ${since.slice(0, 10)}`, `${failures.length ? `Tried and put back: ${failures.map((one) => text(one.version)).join(", ")}.` : `The last look said: ${text(dict(list(kept.log).at(-1)).said)}`} I keep trying. To update me by hand: ${HOW_TO_UPDATE}`)
+  }
+  // One the server had to tell the owner about, because I wasn't running, isn't told again.
+  const failed = failures.filter((one) => one.told !== true).at(-1)
+  return failed ? finding("failed", "info", `I tried to update myself to ${text(failed.version)}, but it didn't work, so I'm still on ${running}`, "The server put me back as I was. I skip that version and try the next one, so you don't have to do anything. Ask me if you want the details.") : []
 }
 
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
@@ -938,7 +969,8 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
 
   // Read beside the house, so a slow answer holds nothing up. A replay asks about the house while a release is being tried,
   // so whether an even newer one is out isn't its business.
-  const releasesRead = deps.replay ? null : newerReleases(deps.butlerVersion ?? butlerPackageVersion(), fetchImpl)
+  const running = deps.butlerVersion ?? butlerPackageVersion()
+  const releasesRead = deps.replay ? null : newerReleases(running, fetchImpl)
   const credentials = readCredentials(deps.credentialsPath ?? path.join(deps.agentRoot, "mcp", "media-credentials.json"))
   const progress = dict(readJson(progressPath(deps.agentRoot)).items)
   const nextProgress: Dict = {}
@@ -999,7 +1031,8 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   // What the owner has already been told. A replay sweep reads and writes none of it. Read again here, because a digest
   // sent while the house was being read has added to it, and it's written back below.
   const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
-  findings.push(...newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs))
+  const updates = deps.replay ? null : automaticUpdates(deps.autoUpdateFile ?? autoUpdateFile(deps.agentRoot), nowMs)
+  findings.push(...(updates ? ownUpdateFinding(updates, running, (releases?.version.changes.length ?? 0) > 0, nowMs) : newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs)))
   const ordered = findings
     .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id))
@@ -1029,7 +1062,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     queue,
     sources,
     ...(host ? { host } : {}),
-    ...(releases ? { butler: releases.version } : {}),
+    ...(releases ? { butler: { ...releases.version, ...(updates ? { how_to_update: UPDATES_ITSELF, automatic_updates: list(updates.log).slice(-5).map(dict).map(({ at, last, said }) => safe(`${text(last) || text(at)}: ${text(said)}`)) } : {}) } } : {}),
     findings: shown,
     omitted: ordered.length - shown.length,
     fresh: fresh.filter((finding) => shownIds.has(finding.id)).map((finding) => finding.id),

@@ -23,6 +23,8 @@ const NONCE = /^[A-Za-z0-9_-]{43}$/u
 const ADMISSION_ID = /^[a-f0-9]{20}$/u
 const MAX_AUTHORIZED_CHATS = 64
 const AUTHORIZED_CHAT_IDLE_MS = 365 * 24 * 60 * 60 * 1_000
+// How long the owner's message lets the agent ask him about a server command: the agent's own limit (OBSERVATION_TTL).
+const OWNER_REQUEST_MS = 300_000
 
 export interface TelegramTransportObservationV1 {
   targetHost: string
@@ -578,6 +580,11 @@ export class FileSanctuaryTelegramAuthorityGateway {
     })
   }
 
+  /**
+   * The owner's own message, for five minutes after it was observed. Whether the agent has settled it doesn't matter:
+   * settling says "received", and an agent that keeps a message unsettled gets no longer for it. It only lets the agent
+   * put a card in front of the owner; his tap on that card is the yes.
+   */
   ownerObservation(input: {
     updateId: number
     observationDigest: string
@@ -592,10 +599,12 @@ export class FileSanctuaryTelegramAuthorityGateway {
       if (
         !record
         || record.disposition !== "dispatch"
-        || record.settlement !== "pending"
+        || record.observation.payload.updateClass !== "message"
         || !record.observation.payload.ownerEligible
         || authorityArtifactDigest(record.observation.domain, record.observation.payload) !== input.observationDigest
       ) return null
+      const age = Date.parse(this.#now()) - Date.parse(record.observation.payload.observedAt)
+      if (age < 0 || age >= OWNER_REQUEST_MS) return null
       return record.observation
     })
   }

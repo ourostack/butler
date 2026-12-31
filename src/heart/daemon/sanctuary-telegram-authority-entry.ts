@@ -16,6 +16,7 @@ import { readSanctuaryAuthorityEpoch } from "./sanctuary-authority-epoch"
 import {
   createSanctuaryTelegramAuthorityServer,
   SanctuaryTelegramAuthorityService,
+  waitAsTelegramAsked,
   type SanctuaryTelegramAuthorityServer,
 } from "./sanctuary-telegram-authority-service"
 import { FileSanctuaryTelegramTestLog, sanctuaryTelegramTestLogRoot } from "./sanctuary-telegram-test-driver"
@@ -311,7 +312,7 @@ export async function startSanctuaryTelegramAuthority(options: StartOptions): Pr
     const privateKey = createPrivateKey(readPrivateText(config.privateKeyPath, expectedUid))
     const publicKey = createPublicKey(privateKey)
     if (!options.retireOnly) {
-      api = (options.createApi ?? ((value) => createTelegramBotApi({ token: value })))(token)
+      api = (options.createApi ?? ((value) => createTelegramBotApi({ token: value, sleep: waitAsTelegramAsked })))(token)
       const identity = await getMeWithRetry(api, options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))))
       if (!isObject(identity) || String(identity.id) !== config.botId) {
         throw new Error("Sanctuary Telegram authority bot identity changed")
@@ -453,7 +454,7 @@ export async function startSanctuaryTelegramAuthority(options: StartOptions): Pr
     })
     server = (options.createServer ?? ((value) => createSanctuaryTelegramAuthorityServer({
       socketPath: value.socketPath,
-      dispatch: (method, params) => value.service.dispatch(method, params),
+      dispatch: (method, params, inLine) => value.service.dispatch(method, params, inLine),
     })))({ socketPath: config.socketPath, service, gateway })
     await server.listen()
     const residentPinsPath = path.join(path.dirname(config.socketPath), "resident.json")
