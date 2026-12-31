@@ -46,6 +46,23 @@ RUN tag="$(node -p 'require("./package.json").ouroEngine')" \
   && tar -xzf "$archive" --strip-components=1 \
   && install -D -m 0755 -t /engine/bin ouro-v2 sense-telegram sense-a2a
 
+# Until #6012 (ourostack/ouroboros) is in a release: the photos, files and voice notes his owner sends him. Without it he hears only
+# words. The two parts between these marks take that pull request's own commit in place of the release's program, under the release's
+# version. harness.yml deletes both parts in the pull request that moves ouroEngine to a release that has it.
+FROM rust:1.100.1-slim-trixie AS telegram
+ARG COMMIT=c8f5d118a6cb5138a0d4c8711c37db6ce060d016
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git
+RUN git init -q /src && cd /src \
+  && git fetch -q --depth 1 https://github.com/ourostack/ouroboros "$COMMIT" \
+  && git checkout -q FETCH_HEAD \
+  && test "$(git rev-parse HEAD)" = "$COMMIT"
+COPY package.json /
+RUN cd /src/engine \
+  && OURO_V2_VERSION="$(sed -n 's/^ *"ouroEngine": "\(.*\)",$/\1/p' /package.json)" cargo build --release --locked -p sense-telegram \
+  && install -m 0755 target/release/sense-telegram /usr/local/bin/sense-telegram \
+  && sense-telegram --version
+# End of #6012
+
 FROM node:22-trixie-slim
 
 LABEL org.opencontainers.image.source="https://github.com/ourostack/butler"
@@ -74,6 +91,9 @@ RUN whisper-cli --help >/dev/null 2>&1 && ffmpeg -version >/dev/null
 # v2 needs an id for the machine, and dist/v2/start.js keeps one in his own folder, where an update keeps it.
 RUN ln -sf /home/ouro/.ouro-cli/v2/machine-id /etc/machine-id
 COPY --from=engine /engine/bin/ /usr/local/bin/
+# Until #6012 is in a release
+COPY --from=telegram /usr/local/bin/sense-telegram /usr/local/bin/sense-telegram
+# End of #6012
 WORKDIR /opt/ouro
 COPY --from=packages /opt/ouro ./
 RUN ln -s /opt/ouro/node_modules/@ouro.bot/cli/node_modules/.bin/bw /usr/local/bin/bw

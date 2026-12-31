@@ -17,6 +17,8 @@ export interface McpTurn {
   session: string
   /** Whether it is the owner asking in his own Telegram chat: the only family there is on Telegram. */
   owner: boolean
+  /** Whether it has the owner's trust there, or in a job. A job runs with the trust of the chat it was handed off in. */
+  ownersWork: boolean
 }
 
 export interface McpCall {
@@ -42,7 +44,9 @@ const dict = (value: unknown): Dict => (value !== null && typeof value === "obje
 
 function turnOf(meta: Dict): McpTurn | null {
   const { session_id: session, trust } = dict(meta["bot.ouroboros/turn"])
-  return typeof session === "string" ? { session, owner: session.startsWith("telegram:") && trust === "family" } : null
+  if (typeof session !== "string") return null
+  const from = (...kinds: string[]) => trust === "family" && kinds.includes(session.split(":")[0]!)
+  return { session, owner: from("telegram"), ownersWork: from("telegram", "scheduled") }
 }
 
 /** Answers requests from `input` until it ends. What is still running then is told to stop. */

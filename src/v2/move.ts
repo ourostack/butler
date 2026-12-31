@@ -87,6 +87,12 @@ export function settingsForV2(config: Json): Json {
   return next
 }
 
+/** Whether his folder has the place `sync` would push it to. A new home has none until its owner gives it one. */
+function hasRemote({ bundle }: MovePlaces, deps: MoveDeps, { sync }: Json): boolean {
+  return fs.existsSync(path.join(bundle, ".git")) && deps.run("git", ["-C", bundle, "remote"]).stdout.split("\n").includes(textOf(objectOf(sync).remote) || "origin")
+}
+const withSync = (config: Json, enabled: boolean): Json => ({ ...config, sync: { ...objectOf(config.sync), enabled } })
+
 /** The same settings for v1, with what was changed on v2 kept. `before` is null once the way back got past the backup. */
 export function settingsForV1(config: Json, before: Json | null): Json {
   const next = structuredClone(config)
@@ -127,6 +133,9 @@ function putBackupAside(places: MovePlaces, when: string): void {
  */
 function setUpSync(places: MovePlaces, deps: MoveDeps): NotCarried[] {
   const git = (...args: string[]) => mustRun(deps, "git", ["-C", places.bundle, ...args])
+  const settings = readOwnJson(places.agentJson)
+  // v1 leaves a folder with nowhere to push to alone. v2 would try every three minutes, and say each time that it can't.
+  if (objectOf(settings.sync).enabled === true && !hasRemote(places, deps, settings)) writeJson(places.agentJson, withSync(settings, false))
   try {
     writeSanctuaryGitExclude(places.bundle)
     if (!fs.existsSync(path.join(places.bundle, ".git"))) return []
@@ -337,12 +346,15 @@ function restoreMeta(places: MovePlaces): void {
 }
 
 /** His settings as v2 left them, or as they were before when those can't be read, so a torn file can't keep him on neither engine. */
-function restoreSettings(places: MovePlaces): void {
+function restoreSettings(places: MovePlaces, deps: MoveDeps): void {
   const saved = path.join(places.before, "agent.json")
   const before = fs.existsSync(saved) ? readJson(saved) : null
   const now = readJson(places.agentJson)
   if (Object.keys(now).length === 0 && !before) throw new Error(`${places.agentJson} can't be read, and there is no backup of it. Correct it, then run this again.`)
-  writeJson(places.agentJson, settingsForV1(Object.keys(now).length > 0 ? now : before!, before))
+  const settings = settingsForV1(Object.keys(now).length > 0 ? now : before!, before)
+  // The move switched this off because there was nowhere to push to. Where there is somewhere, off is what somebody chose.
+  const switchedOff = objectOf(before?.sync).enabled === true && objectOf(settings.sync).enabled === false && !hasRemote(places, deps, settings)
+  writeJson(places.agentJson, switchedOff ? withSync(settings, true) : settings)
 }
 
 /** Moves v2's store and chats out of the bundle, where v1 would refuse to start beside the store. They are copied, because the two folders are separate mounts. */
@@ -375,7 +387,7 @@ export async function backToV1(where: MoveHome, deps: MoveDeps): Promise<MoveRec
   step("waits", restoreHealthHabit(places))
   const { people } = readPeople(places.bundle)
   step("people", withdraw(people))
-  step("settings", restoreSettings(places))
+  step("settings", restoreSettings(places, deps))
   step("arc", restoreArc(places, now.toISOString()))
   step("sync", undoSync(places, deps))
   fs.rmSync(places.chatNotes, { recursive: true, force: true })

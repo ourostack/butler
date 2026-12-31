@@ -47,7 +47,7 @@ jobs:
     concurrency:
       group: try-release-${{ github.ref }}-${{ strategy.job-index }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
@@ -62,7 +62,7 @@ jobs:
         # A try that hangs has to fail before the job's own limit: GitHub calls that cancelled, and nothing would be said.
         run: |
           # shellcheck disable=SC2086 # the way is several words
-          sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 40m scripts/try-release.sh $WAY
+          sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 75m scripts/try-release.sh $WAY
       - if: failure()
         run: sudo sh -c 'tail -n 60 /srv/try/out/*.log' | cut -c1-600
       - if: always()

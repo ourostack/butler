@@ -37,6 +37,7 @@ interface HouseTool {
 }
 
 const READS = { readOnlyHint: true }
+/** The engine keeps these in a chat beside what reads (`only_records` in ouro-mcp). Everything that acts or asks is in the job he hands off from there. */
 const RECORDS = { destructiveHint: false, openWorldHint: false }
 const ACTS = { destructiveHint: false, openWorldHint: true }
 const ASKS = { destructiveHint: true, openWorldHint: true }
@@ -103,9 +104,10 @@ function toolsOf(house: House): HouseTool[] {
     })),
     {
       definition: described({ ...restart, ax: { ...restart.ax, when: "Pick this when one named app is stuck or down and its logs show nothing a restart won't cure." } }, {
-        description: `Restart one exact existing Sanctuary container under the owner's standing permission for it, without asking. Where there is none it restarts nothing and says so; ${RESTART_WITH_APPROVAL} then asks the owner.`,
+        description: `Restart one exact existing Sanctuary container under the owner's standing permission for it, without asking. Where there is none it restarts nothing and says so; ${RESTART_WITH_APPROVAL}, in a job, then asks the owner.`,
       }),
-      annotations: ACTS, run: (call) => restartContainer(house, call, false),
+      // It acts, but only where the owner allowed it before, and it never asks. In a job it couldn't tell that the owner asked, so it stays in the chat.
+      annotations: RECORDS, run: (call) => restartContainer(house, call, false),
     },
     {
       definition: described({ ...restart, ax: { ...restart.ax, when: `Pick this only after ${RESTART} said that no standing permission covers the app.` } }, {

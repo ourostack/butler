@@ -1,8 +1,9 @@
 // What a GitHub machine lacks: Telegram, a model and Unraid's API. Everything else in the try is the released Butler.
 // Telegram is https on 443, as api.telegram.org; the model and Unraid's API are on 8787; the try itself talks to 8788:
 // POST /say sends his owner's message, POST /photo and /voice a file from this machine with it, POST /tap says yes on
-// the newest card; GET / lists what he sent, and GET /cards the messages with buttons. GET /releases/... is GitHub's release page, from
-// the files in /srv/try/releases, for a release that isn't marked as tried yet or was never released.
+// the newest card, and POST /stop stops the lamp, an app of the server. GET / lists what he sent, GET /cards the messages with buttons,
+// and GET /house how often his model was asked about news from the house. GET /releases/... is GitHub's release page, from the files in
+// /srv/try/releases, for a release that isn't marked as tried yet or was never released.
 import fs from "node:fs"
 import http from "node:http"
 import https from "node:https"
@@ -16,8 +17,16 @@ const owner = { id: 4242, is_bot: false, first_name: "Robin", username: "robin_m
 const bot = { id: 1, is_bot: true, first_name: "Butler", username: "made_up_butler_bot" }
 const waiting = [], replies = [], cards = [], files = new Map()
 let update = 100, message = 1000
-// The app he is asked to restart, in Unraid's words.
-const lamp = { id: "lamp:1", names: ["/lamp"], state: "RUNNING", status: "Up 5 days", autoStart: true }
+// A healthy server in Unraid's words, with the app he is asked to restart.
+const lamp = { id: "server:lamp", names: ["/lamp"], state: "RUNNING", status: "Up 5 days", autoStart: true }
+const server = () => ({
+  vars: { id: "server:1", name: "Lantern House", version: "7.2.3" }, info: { time: new Date().toISOString(), os: { uptime: 400_000 }, versions: { core: { unraid: "7.2.3", api: "4.0.0" } } },
+  docker: { containers: [{ id: "server:butler", names: ["/ouro-butler"], state: "RUNNING", status: "Up 5 days", autoStart: true }, lamp] },
+  array: { state: "STARTED", capacity: { kilobytes: { used: 400, free: 600, total: 1000 } }, parityCheckStatus: { status: "COMPLETED", date: new Date(Date.now() - 86_400_000).toISOString(), errors: 0 } },
+  shares: [{ id: "server:tv", name: "tv", used: 400, free: 600, size: 1000 }], disks: [{ id: "server:disk", name: "disk1", smartStatus: "PASSED", temperature: 31 }], parityHistory: [], notifications: { list: [] },
+})
+/** What Sonarr was told, and what it says of itself. */
+const sonarr = []
 
 async function telegram(req, res) {
   const url = new URL(req.url, "https://api.telegram.org"), wanted = /^\/file\/bot[^/]+\/(.+)$/.exec(url.pathname)?.[1]
@@ -64,34 +73,68 @@ function answer(body) {
   return { type: "text", text }
 }
 
-/** On the v2 engine his words are the reply, and tools are for doing things. What he does goes by the owner's newest words. */
+// What he is woken with on the v2 engine: news of a job he handed off, news of the house, or the job itself. Else it is his owner.
+const JOB_NEWS = /(?:a job you handed off has news \([^\n]*\)\.|A job you handed off (is over|asks something|has gone quiet)\.)\n([^]*?)\n\nThe job: /
+const HOUSE_NEWS = /Something changed in the house\.[^]*?\n- ([^\n]+)[^]*\(telegram:(\d+)\)/, JOB = "This job was handed to you from a conversation"
+const ASKS = /Are you there (\d+)|photo number (\d+)|Restart the lamp (\d+)|Start the lamp (\d+)|Run uptime (\d+)|Write down (\d+)|Unwatch the episode (\d+)|(\[This (?:approved|denied|answer|didn't)[^\]]*\])|machine transcript; may mishear words\): *(.+)/g
+let houseTurns = 0
+
+/**
+ * On the v2 engine his words are the reply. In a chat he looks things up, records, and hands off what has to be done; the job does it
+ * and ends with the result, and he is woken to tell his owner. What he does goes by the newest message that isn't a tool's result.
+ */
 function answerOnV2(body) {
   const words = (content) => (typeof content === "string" ? content : (content ?? []).filter((block) => block.type === "text").map((block) => block.text).join("\n"))
-  const messages = body.messages ?? [], ASKS = /Are you there (\d+)|photo number (\d+)|Restart the lamp (\d+)|Run uptime (\d+)|Write down (\d+)|machine transcript; may mishear words\): *(.+)/g
-  const at = messages.findLastIndex((m) => m.role === "user" && words(m.content).search(ASKS) >= 0)
-  const text = (words_) => ({ type: "text", text: words_ })
-  if (at < 0) return { type: "tool_use", name: "rest", input: { reason: "nothing to do" } }
-  const [, there, photo, restart, uptime, note, heard] = [...words(messages[at].content).matchAll(ASKS)].at(-1)
-  const results = messages.slice(at + 1).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((block) => block.type === "tool_result")
-  const done = results.map((block) => (typeof block.content === "string" ? block.content : words(block.content))).join("\n")
-  const call = (ending, input, then) => {
-    if (results.length) return text(then)
-    const name = (body.tools ?? []).map((tool) => tool.name).find((each) => each.endsWith(ending))
-    return name ? { type: "tool_use", name, input } : text(`There is no ${ending} among my tools: ${(body.tools ?? []).map((tool) => tool.name).join(" ")}`)
+  const CONTEXT = /<turn_context[^]*?<\/turn_context>/g, said = ({ content }) => words(content).replace(CONTEXT, "").trim()
+  const messages = body.messages ?? [], text = (its) => ({ type: "text", text: its })
+  const at = messages.findLastIndex((m) => m.role === "user" && [JOB_NEWS, HOUSE_NEWS, ASKS].some((each) => said(m).search(each) >= 0))
+  // Everything a tool must have that isn't said here is some words of his own.
+  const use = (ending, input) => {
+    const tool = (body.tools ?? []).find(({ name }) => name.endsWith(ending))
+    if (!tool) return text(`There is no ${ending} among my tools: ${(body.tools ?? []).map(({ name }) => name).join(" ")}`)
+    return { type: "tool_use", name: tool.name, input: { ...Object.fromEntries((tool.input_schema?.required ?? []).map((name) => [name, "as they asked"])), ...input } }
   }
+  const rest = () => use("rest", { reason: "nothing to do" })
+  if (at < 0) return rest()
+  const asked = said(messages[at]), results = messages.slice(at + 1).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((block) => block.type === "tool_result")
+  const done = results.map((block) => (typeof block.content === "string" ? block.content : words(block.content))).join("\n")
+
+  const [, news, result] = JOB_NEWS.exec(asked) ?? []
+  if (result !== undefined) {
+    if (results.length || news === "has gone quiet") return rest()
+    return use("send_message", { ...JSON.parse(/exactly these arguments, plus `text`: (\{.*\})/.exec(asked)[1]), text: result })
+  }
+  const [, finding, chat] = HOUSE_NEWS.exec(asked) ?? []
+  if (finding) {
+    houseTurns += 1
+    return results.length ? rest() : use("send_message", { sense: "telegram", conversation_id: chat, text: `The house: ${finding}` })
+  }
+  const [, there, photo, restart, start, uptime, note, unwatch, answered, heard] = [...asked.matchAll(ASKS)].at(-1), inJob = asked.includes(JOB)
   if (there) return text(`Yes, I am here ${there}.`)
   if (photo) return text(`${JSON.stringify(messages[at].content).includes('"type":"image"') ? "I see" : "I don't see"} photo number ${photo}.`)
-  if (restart) return call("unraid_restart_container_with_approval", { container: "lamp" }, `Restart ${restart}: ${done}`)
-  if (uptime) return call("sanctuary_host_execute", { targetHost: "server", targetResource: "how long the server has been up", command: { kind: "executable", executable: "/usr/bin/uptime", arguments: ["-p"] }, workingDirectoryProfile: "host.root.v1", environmentProfile: "host.clean.v1", timeoutMs: 30_000 }, `Uptime ${uptime}: ${done}`)
-  if (note) return call("write_file", { path: "desk/_record/notes/blue-pot.md", content: `The key is under the blue pot (${note}).\n` }, `Written down ${note}: ${done}`)
-  return text(`I heard: ${heard}`)
+  if (heard) return text(`I heard: ${heard}`)
+  if (answered) return text(`Noted: ${answered}`)
+  // Quick, and nobody has to say yes to it, so it is done in the chat.
+  if (start) return results.length ? text(`Start ${start}: ${done}`) : use("unraid_restart_container", { container: "lamp" })
+  if (unwatch) return results.length ? text(`Unwatch ${unwatch}: ${done}`) : use("media_monitor", { service_id: 7, episode_ids: [71], monitored: false })
+  if (!inJob) {
+    if (results.length) return text(`I'm on it: ${done}`)
+    return use("hand_off", { job: `Do what they ask: ${asked}`, done_when: "It is done, and the result says what the tool answered.", words: asked, part_of: "Nothing covers it; I looked at my open tasks.", answer_to: JSON.parse(/^reply_to: (\{.*\})$/m.exec(words(messages[at].content))[1]) })
+  }
+  if (restart) return results.length ? text(`Restart ${restart}: ${done}`) : use("unraid_restart_container_with_approval", { container: "lamp" })
+  if (uptime) return results.length ? text(`Uptime ${uptime}: ${done}`) : use("sanctuary_host_execute", { targetHost: "server", targetResource: "how long the server has been up", command: { kind: "executable", executable: "/usr/bin/uptime", arguments: ["-p"] }, workingDirectoryProfile: "host.root.v1", environmentProfile: "host.clean.v1", timeoutMs: 30_000 })
+  return results.length ? text(`Written down ${note}: ${done}`) : use("write_file", { path: "desk/_record/notes/blue-pot.md", content: `The key is under the blue pot (${note}).\n` })
 }
 let turn = 0
 async function modelAndUnraid(req, res) {
   const body = parse(await read(req))
   if (req.url.includes("graphql")) {
-    if (body.query?.includes("SanctuaryRestart")) { lamp.status = "Up 1 second"; return json(res, { data: { docker: { restart: lamp } } }) }
-    return json(res, { data: { docker: { containers: [{ id: "1", names: ["/ouro-butler"], state: "RUNNING", status: "Up", autoStart: true }, lamp] } } })
+    if (body.query?.includes("SanctuaryRestart")) { Object.assign(lamp, { state: "RUNNING", status: "Up 1 second" }); return json(res, { data: { docker: { restart: lamp } } }) }
+    return json(res, { data: server() })
+  }
+  if (req.url.startsWith("/sonarr/")) {
+    if (req.method !== "GET") sonarr.push(`${req.method} ${req.url} ${JSON.stringify(body)}`)
+    return json(res, { version: "4.0.0", changed: sonarr })
   }
   if (req.method !== "POST") return json(res, { data: ["claude-opus-5-5", "claude-sonnet-5-5"].map((id) => ({ type: "model", id, name: id, display_name: id, vendor: "Anthropic", model_picker_enabled: true, supported_endpoints: ["/v1/messages"], capabilities: { type: "chat", family: id, limits: { max_context_window_tokens: 200_000, max_output_tokens: 32_000, max_prompt_tokens: 160_000 }, supports: { tool_calls: true, streaming: true, vision: true } } })) })
   const names = new Set((body.tools ?? []).map((tool) => tool.name))
@@ -114,7 +157,7 @@ async function theTry(req, res) {
   if (req.url.startsWith("/releases/")) {
     try { return res.end(fs.readFileSync(`/srv/try${new URL(req.url, "http://here").pathname}`)) } catch { return json(res, {}, 404) }
   }
-  if (req.method !== "POST") return json(res, req.url === "/cards" ? cards : replies)
+  if (req.method !== "POST") return json(res, { "/cards": cards, "/house": houseTurns, "/sonarr": sonarr }[req.url] ?? replies)
   const text = await read(req), chat = { id: owner.id, type: "private", first_name: owner.first_name }
   const said = { message_id: ++message, from: owner, chat, date: Math.floor(Date.now() / 1000) }
   if (req.url === "/tap") {
@@ -122,6 +165,7 @@ async function theTry(req, res) {
     waiting.push({ update_id: ++update, callback_query: { id: String(update), from: owner, chat_instance: "1", message: { ...said, message_id: card, from: bot, text: shown }, data: yes.callback_data } })
     return json(res, { tapped: yes })
   }
+  if (req.url === "/stop") { Object.assign(lamp, { state: "EXITED", status: "Exited (0) 2 minutes ago" }); return json(res, lamp) }
   if (req.url === "/say") said.text = text
   else {
     // The file's place on this machine on the first line, then what the owner says with it.

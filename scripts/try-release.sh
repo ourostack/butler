@@ -5,8 +5,8 @@
 #   scripts/try-release.sh update <version> if-it-installs    the same, but only a warning when that older release can't be installed
 #   scripts/try-release.sh auto-update <version>    a home on that release with automatic updates on, moved by cron's own command
 #   scripts/try-release.sh auto-update <version> broken    the same, when the newest release doesn't start
-# After an update it also goes back to the older release. With BUILT=<image> it does this with an image that isn't released: that image
-# is the newest release, and the older one too when that is named 0.2.0-alpha.9....
+# After an update it also goes back to the older release, and to the newest one again. With BUILT=<image> it does this with an image that
+# isn't released: that image is the newest release, and the older one too when that is named 0.2.0-alpha.9....
 # The machine is not Unraid. Telegram, the model and Unraid's API are stand-ins (try-release/stand-ins.mjs), so this can't show that
 # real Telegram, a real model or a real Unraid work. His image, installer and root service are the released ones, unchanged.
 # It writes to /boot, /etc and /mnt/user and takes over api.telegram.org: run it on a CI machine only, as root.
@@ -92,16 +92,18 @@ curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null http://127
 KEEPER=$!
 trap 'kill $KEEPER 2>/dev/null || true; cp /var/log/ouro-butler-*.log /mnt/user/appdata/ouro-authority/gateway.log "$KEPT" "$OUT/" 2>/dev/null || true; chmod -R a+rX "$OUT"' EXIT
 
-# Runs the installer on a terminal and answers each question once it is asked: installer <file> <options>
+# Runs the installer on a terminal and answers each question of ANSWERS once it is asked: installer <file> <options>. @hello is a message to his bot.
+INSTALL=("Your first name" Robin "call itself" Butler "household or server" "Lantern House" "Anthropic API key (" sk-ant-made-up "Telegram bot token (" 1:not-a-real-token-only-a-stand-in "send it any message" @hello "Is that you" y)
+MEDIA=("Sonarr address" http://127.0.0.1:8787/sonarr "Sonarr API key (" made-up-sonarr-key "Radarr address" "" "Prowlarr address" "" "Jellyseerr address" "" "Jellyfin address" "" "SABnzbd address" "" "Deluge address" "" "Bookshelf address" "")
+ANSWERS=("${INSTALL[@]}")
 installer() {
-  local file=$1 log=$OUT/installer.log; shift
+  local command="bash $*" log=$OUT/installer.log
   : > "$log"
-  set -- "bash $file $*" "Your first name" Robin "call itself" Butler "household or server" "Lantern House" "Anthropic API key (" sk-ant-made-up "Telegram bot token (" 1:not-a-real-token-only-a-stand-in "send it any message" "" "Is that you" y
-  local command=$1; shift
+  set -- "${ANSWERS[@]}"
   while (($# > 0)); do
     until grep -qF -- "$1" "$log"; do test ! -e "$T/ended" || break 2; sleep 0.5; done
     sleep 0.4
-    if test -n "$2"; then printf '%s\n' "$2"; else curl -sS -o /dev/null -d hello http://127.0.0.1:8788/say; fi
+    if test "$2" = @hello; then curl -sS -o /dev/null -d hello http://127.0.0.1:8788/say; else printf '%s\n' "$2"; fi
     shift 2
   done | { local code=0; script -qfec "$command" /dev/null 2>&1 | tee "$log" || code=$?; touch "$T/ended"; exit "$code"; }
 }
@@ -112,7 +114,7 @@ answers() { # answers <when>: his owner writes, and he has two minutes to answer
   ASKED=$((ASKED + 1))
   curl -fsS -o /dev/null -d "Are you there $ASKED?" http://127.0.0.1:8788/say
   for _ in $(seq 60); do
-    [[ $(curl -fsS http://127.0.0.1:8788/) != *"I am here $ASKED."* ]] || { echo "ok: he answers his owner $1"; return 0; }
+    [[ $(curl -fsS http://127.0.0.1:8788/) != *"I am here $ASKED."* ]] || { echo "ok: he answers his owner $1" | tee -a "$OUT/shown.txt"; return 0; }
     sleep 2
   done
   docker inspect --format '{{.State.Status}} {{json .State.Health}}' ouro-butler || true
@@ -121,29 +123,68 @@ answers() { # answers <when>: his owner writes, and he has two minutes to answer
 telegram_process() { docker exec ouro-butler pgrep -f 'telegram-entry.js|^sense-telegram' | head -1; }
 on_v2() { [[ $(docker inspect --format '{{json .Config.Entrypoint}}' ouro-butler 2>/dev/null) == *"/dist/v2/start.js"* ]]; }
 owner() { curl -fsS -o /dev/null --data-binary "$2" "http://127.0.0.1:8788/$1"; }
-# hears <what> <words>: he says these words, a pattern, within three minutes
+replies() { curl -fsS "http://127.0.0.1:8788/${1:-}"; }
+# hears <what> <words> [minutes]: he says these words, a pattern, within three minutes
 hears() {
-  for _ in $(seq 90); do
-    ! curl -fsS http://127.0.0.1:8788/ | grep -qiE -- "$2" || { echo "ok: $1"; return 0; }
+  for _ in $(seq $((${3:-3} * 30))); do
+    ! grep -qiE -- "$2" <<< "$(replies)" || { echo "ok: $1" | tee -a "$OUT/shown.txt"; return 0; }
     sleep 2
   done
-  curl -fsS http://127.0.0.1:8788/ | tail -c 3000
-  fail "$1: he didn't say \"$2\" within three minutes"
+  replies | tail -c 3000
+  fail "$1: he didn't say \"$2\" within ${3:-3} minutes"
 }
-# asked <words>: a card with buttons and these words has come; the owner says yes on it
-asked() {
-  local before=$2
+cards() { replies cards | node -p 'JSON.parse(fs.readFileSync(0, "utf8")).length'; }
+# taps <words> <count>: the root service's own card with these words comes after the first <count>; the owner says yes on it
+taps() {
   for _ in $(seq 90); do
-    if curl -fsS http://127.0.0.1:8788/cards | node -e 'const cards = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exit(cards.length > Number(process.argv[2]) && cards.at(-1).text.includes(process.argv[1]) ? 0 : 1)' "$1" "$before"; then owner tap ""; return 0; fi
+    if replies cards | node -e 'const cards = JSON.parse(fs.readFileSync(0, "utf8")); process.exit(cards.length > Number(process.argv[2]) && cards.at(-1).text.includes(process.argv[1]) ? 0 : 1)' "$1" "$2"; then owner tap ""; return 0; fi
     sleep 2
   done
-  curl -fsS http://127.0.0.1:8788/cards | tail -c 3000
+  replies cards | tail -c 3000
   fail "no card with \"$1\" came within three minutes"
 }
-cards() { curl -fsS http://127.0.0.1:8788/cards | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).length'; }
+# approves: a job's question comes into the chat as text, and the owner answers it in the words it asks for
+approves() {
+  local question
+  for _ in $(seq 90); do
+    question=$(replies | grep -oE 'approve [0-9]+' | tail -1 || true)
+    if test -n "$question" && test "$question" != "${ANSWERED:-}"; then ANSWERED=$question; owner say "$question"; return 0; fi
+    sleep 2
+  done
+  replies | tail -c 3000
+  fail "no question for the owner came into the chat within three minutes"
+}
+# inside <program>: runs it in his container, as him and with his keys
+inside() { docker exec -e OURO_VAULT_UNLOCK_STORE=plaintext-file ouro-butler node -e "
+  require('@ouro.bot/cli/heart/product/active').loadProduct('butler', () => ({ product: require('/opt/ouro/dist/products/butler.js').product }))
+  ;(async () => { $1 })().then(() => process.exit(0), (error) => { console.error(error); process.exit(1) })"; }
+# The look at the house that he makes every 15 minutes, now.
+house_check() { inside "
+  const { houseRunnerDeps, recordFinding } = require('/opt/ouro/dist/v2/house-runner.js'), deps = houseRunnerDeps('butler', '/home/ouro/AgentBundles/butler.ouro')
+  console.log(JSON.stringify(await deps.check(deps.agent, (input) => recordFinding(input, deps.eventRoot))))" || fail "the check of the house didn't run"; }
+# The owner's standing permission to start the lamp again. This engine doesn't say yet that the owner is asking, which giving one needs
+# (ourostack/ouroboros#6014), so this says it, as if he had it from before.
+standing_permission() { inside "
+  const { createHouse } = require('/opt/ouro/dist/v2/house.js'), { createHouseTools } = require('/opt/ouro/dist/v2/tools-server.js'), tools = createHouseTools(createHouse('butler'))
+  const manage = async (args) => { const { text, isError } = await tools.call({ name: 'steward_policy_manage', args: { provenance: 'stated', ...args }, key: null, turn: { session: 'telegram:4242', owner: true, ownersWork: true }, signal: new AbortController().signal, progress: () => {} }); if (isError) throw new Error(text) }
+  await manage({ action: 'set_desired_state', key: 'container:lamp', value: 'on', source: 'the owner' })
+  await manage({ action: 'grant_routine_action', key: 'unraid.restart:lamp', routineAction: 'unraid.container.restart', targetsJson: '[\"lamp\"]', exclusionsJson: '[]', maxCount: 5, windowMs: 3600000, verificationRequired: true })" || fail "the standing permission wasn't taken"; }
+# Everything the engine says is wrong with him, except what a home that is made up, and on one machine, can't have.
+doctor_is_green() {
+  docker exec ouro-butler ouro-v2 doctor --bundle /home/ouro/AgentBundles/butler.ouro --json > "$OUT/doctor.json" || true
+  node -e '
+    const { lines } = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).data, red = lines.filter(({ ok }) => !ok)
+    const known = {
+      copies: "he lives on one server, and the engine wants every agent on two",
+      build: "until a release has #6012, his Telegram is built from another commit than the engine",
+    }
+    for (const { area, says, fix } of red) console.log(`${known[area] ? "expected" : "NOT EXPECTED"} red: ${area}: ${says}${known[area] ? ` (${known[area]})` : ` FIX: ${fix}`}`)
+    process.exit(red.some(({ area }) => !known[area]) ? 1 : 0)' "$OUT/doctor.json" | tee -a "$OUT/shown.txt" || fail "the engine says something is wrong with him"
+}
 # What the owner does with him besides writing. Only the v2 engine's own tools are tried; the releases before it have their own checks.
 everything_else() {
   local home=/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro models="state/tools/whisper-cpp/models" n
+  command -v espeak-ng >/dev/null && command -v ffmpeg >/dev/null || { apt-get update -q && apt-get install -y -q ffmpeg espeak-ng; } > "$OUT/apt.log" 2>&1
   ffmpeg -loglevel error -y -f lavfi -i color=c=orange:s=64x64 -frames:v 1 "$T/photo.jpg"
   owner photo "$T/photo.jpg"$'\n'"This is photo number 1"
   hears "he sees a photo" "I see photo number 1"
@@ -154,21 +195,40 @@ everything_else() {
   ffmpeg -loglevel error -y -i "$T/voice.wav" -c:a libopus "$T/voice.ogg"
   owner voice "$T/voice.ogg"
   hears "he hears a voice note" "I heard: .*(garden|lantern)"
-  n=$(cards)
+
   owner say "Restart the lamp 1"
-  asked lamp "$n"
-  hears "he restarts an app once his owner says yes" 'Restart 1: .*observedRestart.*true'
+  approves
+  hears "he restarts an app from a job, once his owner says yes in the chat" 'Restart 1: .*observedRestart.*true'
   n=$(cards)
   owner say "Run uptime 1"
-  asked uptime "$n"
-  hears "he runs a command on the server once his owner says yes" "Uptime 1: .*up [0-9]+ (minute|hour)"
+  taps uptime "$n"
+  hears "he runs a command on the server from a job, once his owner taps yes on the root service's card" "Uptime 1: .*up [0-9]+ (minute|hour)"
   owner say "Write down 1"
-  hears "he writes a note" "Written down 1"
+  hears "he writes a note in his files, from a job" "Written down 1"
   grep -q "blue pot" "$home/desk/_record/notes/blue-pot.md" || fail "his note isn't in his files"
+  docker exec ouro-butler cmp /opt/ouro/deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs /home/ouro/AgentBundles/butler.ouro/mcp/media-mcp.mjs || fail "his media tools aren't the ones of this release"
+  owner say "Unwatch the episode 1"
+  hears "he changes what Sonarr watches, in the chat" "Unwatch 1: .*monitoring_changed"
+  grep -q 'PUT /sonarr/api/v3/episode/monitor' <<< "$(replies sonarr)" || fail "Sonarr was told nothing"
+
+  # With nothing new his model isn't asked. What the house runner has to tell him, it tells him within seconds.
+  n=$(replies house)
+  house_check; sleep 20; house_check; sleep 20
+  test "$(replies house)" = "$n" || fail "his model was asked about a house in which nothing changed"
+  echo "ok: the check of the house asks no model when nothing changed" | tee -a "$OUT/shown.txt"
+  owner stop ""
+  # A first install also waits for the quarter hour at which he looks by himself.
+  if test "$WAY" = install; then hears "he looks at the house by himself every 15 minutes, and tells of an app that stopped" "The house: .*lamp is exited" 17
+  else house_check; hears "he tells of an app that stopped" "The house: .*lamp is exited"; fi
+  standing_permission
+  owner say "Start the lamp 1"
+  hears "he starts a stopped app in the chat, with no question, under a standing permission" 'Start 1: .*observedRestart.*true'
+  doctor_is_green
 }
-# to_release <version> <options>: moves him with the installer, once he has a model that answers on that release.
+# to_release <version>: moves him with the installer, once he has a model that answers on that release.
 to_release() {
-  made_here "$1" || docker pull -q "$REPO:$1"
+  # An update deletes the releases before the last one.
+  if ! made_here "$1"; then docker pull -q "$REPO:$1"; elif ! docker image inspect "$REPO:$1" >/dev/null 2>&1; then made_release "$BUILT" "$1"; fi
   "$HERE/model.sh" "$REPO:$1"
   run /tmp/ouro-butler-install.sh --update --version "$1"
 }
@@ -260,7 +320,10 @@ fi
 PROCESS=$(telegram_process)
 sleep 60
 test "$(telegram_process)" = "$PROCESS" || fail "his Telegram started again within a minute, so it is crashing"
-docker restart -t 20 ouro-butler >/dev/null
+if on_v2; then
+  echo "== connecting Sonarr, which restarts him"
+  ANSWERS=("${MEDIA[@]}"); run /tmp/ouro-butler-install.sh --media; ANSWERS=("${INSTALL[@]}")
+else docker restart -t 20 ouro-butler >/dev/null; fi
 answers "after a restart"
 if on_v2; then everything_else; fi
 if test "$WAY" = update; then
@@ -269,8 +332,21 @@ if test "$WAY" = update; then
   to_release "$FROM"
   test "$(running)" = "$FROM" || fail "he runs $(running), not $FROM"
   answers "back on $FROM"
-  test -z "$WROTE" || grep -q "blue pot" /mnt/user/appdata/ouro-butler/agent/sanctuary.ouro/desk/_record/notes/blue-pot.md || fail "going back lost a note he wrote"
+  if test -n "$WROTE"; then
+    HOME_FOLDER=/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro
+    # kept <when> <file> <words>...: he still has each of these
+    kept() { local when=$1 file=$2 words; shift 2; for words in "$@"; do grep -qF -- "$words" "$file" || fail "$when, \"$words\" is gone from $file"; done; echo "ok: $when, he has kept: $*" | tee -a "$OUT/shown.txt"; }
+    kept "back on $FROM" "$HOME_FOLDER/desk/_record/notes/blue-pot.md" "blue pot"
+    echo "== and forward to $BEFORE again"
+    BACK=$ASKED
+    to_release "$BEFORE"
+    test "$(running)" = "$BEFORE" || fail "he runs $(running), not $BEFORE"
+    answers "on $BEFORE again"
+    kept "on $BEFORE again" "$HOME_FOLDER/desk/_record/notes/blue-pot.md" "blue pot"
+    # What was said before he first moved, on the new engine, and while he was back, all in the one chat he goes on in.
+    kept "in the chat on $BEFORE again" "$(ls "$HOME_FOLDER"/state/sessions/telegram_4242*.history.json)" "I am here 1." "I see photo number 1" "I am here $BACK."
+  fi
 fi
 # The release this tried. It is marked once every way has passed on the same one.
 echo "$BEFORE" > "$OUT/version"
-echo "ok: $WAY${FROM:+ from $FROM} to $NOW${HOW:+ ($HOW)}" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+{ echo "ok: $WAY${FROM:+ from $FROM} to $NOW${HOW:+ ($HOW)}"; if test -f "$OUT/shown.txt"; then sed 's/^/- /' "$OUT/shown.txt"; fi; } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

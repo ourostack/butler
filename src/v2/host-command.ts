@@ -279,7 +279,7 @@ export function createHostCommands(options: {
         const unavailable = (why: string): HostCommandAnswer => ({ key, decision: "unavailable", ran: false, message: `${why} Nothing ran.` })
         if (!await answered(port.refresh()).catch(() => false)) return unavailable("The root service isn't answering, so the owner can't be asked.")
         const owner = port.ownerMessage()
-        if (!owner) return { key, decision: "no_recent_owner_message", ran: false, message: "The owner hasn't written in the last five minutes, so root won't ask them. Nothing ran. Tell them what you want to run, and ask again once they have answered." }
+        if (!owner) return { key, decision: "no_recent_owner_message", ran: false, message: "The owner hasn't written in the last five minutes, so root won't ask them. Nothing ran. Ask them to write to you again, with what you want to run, and call this again within five minutes of their message." }
         const opened = { requestDigest, askedAt: now(), proposal: proposalFor(request, port.pins.expectedTargetHost, {
           digest: owner.observationDigest, updateId: owner.updateId, userId: owner.userId, chatId: owner.chatId, messageId: owner.messageId!,
         }) }

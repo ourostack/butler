@@ -31,9 +31,9 @@ import { machineConfig, makeBundle, OWNER_CHAT, startFakeUnraid, writeOwner, typ
 
 useButlerProduct()
 
-const OWNER: McpTurn = { session: OWNER_CHAT, owner: true }
-const HABIT: McpTurn = { session: "habit:house-care", owner: false }
-const PEER: McpTurn = { session: "a2a:did:key:z6Mk", owner: false }
+const OWNER: McpTurn = { session: OWNER_CHAT, owner: true, ownersWork: true }
+const HABIT: McpTurn = { session: "habit:house-care", owner: false, ownersWork: false }
+const PEER: McpTurn = { session: "a2a:did:key:z6Mk", owner: false, ownersWork: false }
 
 let root: string
 let unraid: FakeUnraid
@@ -68,6 +68,9 @@ describe("his tools on v2", () => {
     expect(asks.sort()).toEqual(["sanctuary_resume_download_queue", "unraid_restart_container_with_approval"])
     expect(listed.filter(({ name }) => /^(?:unraid|sanctuary)_(?:get|list|check|search)/u.test(name)).every(({ annotations }) => annotations.readOnlyHint)).toBe(true)
     expect(listed.flatMap(({ name, _meta }) => (_meta?.["ouro.bot/needs-family"] ? [[name, _meta["ouro.bot/needs-family"]]] : []))).toEqual([["steward_policy_manage", ["key"]], ["sanctuary_host_execute", true]])
+    // What the engine leaves him in a chat beside what reads (`only_records` in ouro-mcp). Host commands, sweeps and call_app are for a job.
+    const inChat = listed.filter(({ annotations: { readOnlyHint, destructiveHint, openWorldHint } }) => !readOnlyHint && destructiveHint === false && !openWorldHint).map(({ name }) => name)
+    expect(inChat.sort()).toEqual(["failure_reports", "house_digest_send", "report_failure", "steward_policy_manage", "unraid_restart_container"])
     // Without this the engine never says that the owner asked, and his own request counts as the Butler's idea.
     expect(listed.filter(({ _meta }) => _meta?.["ouro.bot/wants-turn"] !== true)).toEqual([])
     // An app connected after the engine listed the tools can still be called.
@@ -160,7 +163,7 @@ describe("a restart", () => {
   const approved = (container: string, over: Partial<McpCall> = {}) => use("unraid_restart_container_with_approval", { container }, over)
 
   it("without a standing permission does nothing and names the tool that asks, which restarts once for one request", async () => {
-    expect((await restart("shelf")).text).toContain("in their chat, call unraid_restart_container_with_approval, which asks them.")
+    expect((await restart("shelf")).text).toContain("unraid_restart_container_with_approval, in a job handed off from their chat, asks them.")
     expect(unraid.restarted).toEqual([])
     const first = await approved("shelf", { key: "one", turn: null })
     expect(JSON.parse(first.text)).toMatchObject({ ok: true, data: { beforeState: "exited", afterState: "running", observedRestart: true } })

@@ -234,8 +234,10 @@ describe("the move to v2", () => {
     it("is pushed by v2 with the program that alone can read the key, without his state or chats", async () => {
       git("init", "-q", "-b", "main")
       git("add", "-f", "state/awaits/address-watch.json")
+      git("remote", "add", "origin", "git@github.invalid:made-up/butler.git")
       put(bundle, ".gitignore", "tmp/")
       await toV2(where, depsFor(bundle))
+      expect(json("agent.json").sync.enabled).toBe(true)
       expect(read(".gitignore")).toBe("tmp/\nstate/\n")
       expect(git("ls-files", "state")).toBe("")
       expect(has("state/awaits/address-watch.json")).toBe(true)
@@ -244,6 +246,18 @@ describe("the move to v2", () => {
       expect(git("status", "--porcelain", "--untracked-files=all")).not.toMatch(/telegram-history|state\//u)
       await backToV1(where, depsFor(bundle))
       expect(git("config", "core.sshCommand") + git("config", "ssh.variant")).toBe("")
+    })
+
+    it("isn't tried for, again and again, while there is nowhere to push it to", async () => {
+      git("init", "-q", "-b", "main")
+      await toV2(where, depsFor(bundle))
+      expect(json("agent.json").sync).toEqual({ enabled: false, branch: "main" })
+      await backToV1(where, depsFor(bundle))
+      expect(json("agent.json").sync).toEqual({ enabled: true, branch: "main" })
+      await toV2(where, depsFor(bundle))
+      git("remote", "add", "origin", "git@github.invalid:made-up/butler.git")
+      await backToV1(where, depsFor(bundle))
+      expect(json("agent.json").sync.enabled).toBe(false)
     })
 
     it("keeps the ssh setting of somebody whose key isn't mounted, and rules that are enough", async () => {

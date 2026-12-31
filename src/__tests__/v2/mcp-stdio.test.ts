@@ -47,12 +47,14 @@ describe("the tools server's protocol", () => {
     say({ id: 2, method: "tools/call", params: { name: "look", _meta: turn("telegram:43", "friend") } })
     say({ id: 3, method: "tools/call", params: { name: "look", _meta: turn("a2a:did:key:z", "family") } })
     say({ id: 4, method: "tools/call", params: { name: "look", _meta: turn(undefined, "family") } })
-    await heard(5)
+    say({ id: 5, method: "tools/call", params: { name: "look", _meta: turn("scheduled:handoff-1", "family") } })
+    await heard(6)
     expect(calls.map(({ args, key, turn: from }) => ({ args, key, turn: from }))).toEqual([
-      { args: { at: "shelf" }, key: "k1", turn: { session: "telegram:42", owner: true } },
-      { args: {}, key: null, turn: { session: "telegram:43", owner: false } },
-      { args: {}, key: null, turn: { session: "a2a:did:key:z", owner: false } },
+      { args: { at: "shelf" }, key: "k1", turn: { session: "telegram:42", owner: true, ownersWork: true } },
+      { args: {}, key: null, turn: { session: "telegram:43", owner: false, ownersWork: false } },
+      { args: {}, key: null, turn: { session: "a2a:did:key:z", owner: false, ownersWork: false } },
       { args: {}, key: null, turn: null },
+      { args: {}, key: null, turn: { session: "scheduled:handoff-1", owner: false, ownersWork: true } },
     ])
   })
 
