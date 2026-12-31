@@ -2847,9 +2847,10 @@ async function hereBeside(passed, request, library) {
 function withBeside(answer, { here, told }) {
   if (!here.length && !told.length) return answer
   const names = here.map((c) => `"${c.title}"${c.year ? ` (${c.year})` : ""}`).join(" and ")
+  const unknown = "unknown_library_unreadable", notKnown = answer.reason === unknown || answer.request?.shelf_state === unknown
   return { ...answer, ...(told.length ? { notes: [...new Set([...(answer.notes ?? []), ...told])] } : {}),
     ...(here.length ? { other_library_matches: [...here, ...(answer.other_library_matches ?? []).filter((m) => !here.some((c) => candidateKey(c) === candidateKey(m)))].slice(0, 5),
-      other_library_matches_note: `The one above isn't on the shelf yet, but ${names} is, and can be what they mean. Name both and ask which. ${SAY_BOTH}` } : {}) }
+      other_library_matches_note: `${notKnown ? "Whether the one above is on the shelf isn't known" : "The one above isn't on the shelf yet"}, but ${names} is, and can be what they mean. Name both and ask which. ${SAY_BOTH}` } : {}) }
 }
 const ofItsOwn = (missing) => missing.slice(0, 3).map(({ kind, title, year, tmdb_id }) =>
   `"${title}" is a ${kind === "series" ? "show" : "film"} of its own (${year ? `${year}, ` : ""}tmdb_id ${tmdb_id}), and it isn't on the shelf. If that's the one they mean, media_request gets it.`)
@@ -3203,13 +3204,13 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   // A file put on the shelf by hand is only in Jellyfin (#452). What Sonarr or Radarr has is theirs to say: Jellyfin can still list a file they just removed.
   let copy = null, shelfUnread = null
   if (!entity && (!result.chain_error || refused) && (media.tmdbId || media.tvdbId) && JELLYFIN.url && JELLYFIN.apiKey) {
-    const inJellyfin = (tvdbId) => withinTime(jellyfinCopy(kind, { title: media.title, tmdbId: media.tmdbId, tvdbId })).catch((e) => { shelfUnread = jellyfinSilent(e); return null })
-    copy = await inJellyfin(media.tvdbId)
+    const inJellyfin = (ids) => withinTime(jellyfinCopy(kind, { title: media.title, ...ids })).catch((e) => { shelfUnread = jellyfinSilent(e); return null })
+    copy = await inJellyfin({ tmdbId: media.tmdbId, tvdbId: media.tvdbId })
     // Jellyfin can have a show by its TVDB number only, and Sonarr knows that one when Jellyseerr doesn't (#451).
     if (!copy && !shelfUnread && kind === "series" && media.tmdbId && !media.tvdbId) {
       const known = media.title ? media : (await findExistingRequest(media.tmdbId, kind, true).catch(() => null))?.media
       const tvdbId = known?.tvdbId ?? (known?.title ? await tvdbInSonarr(known.title, media.tmdbId).catch((e) => { shelfUnread = sonarrUnsure(e); return 0 }) : 0)
-      if (tvdbId) copy = await inJellyfin(tvdbId)
+      if (tvdbId) copy = await inJellyfin({ tvdbId })
     }
     if (copy) {
       result.file = { ...copy.file, only_in_jellyfin: true, title_in_jellyfin: copy.title }
@@ -3217,8 +3218,8 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
     }
     if (copy || shelfUnread) result.request.shelf_state = copy ? "available" : "unknown_library_unreadable"
     if (shelfUnread) result.notes = [shelfUnread]
-    if (shelfUnread && refused) result.request[kind === "series" ? "sonarr_id" : "radarr_id"] = null // nothing is left under that number to act on
   }
+  if (refused) result.request[kind === "series" ? "sonarr_id" : "radarr_id"] = null // nothing is left under that number to act on
 
   const grabs = (history ?? []).filter((h) => h.eventType === "grabbed")
   result.search = {
@@ -3548,15 +3549,14 @@ async function fixTitle(a, before, startedAt, patiently) {
   if (before.diagnosis?.stuck_reason === "library_unreadable" && !(before.request.sonarr_id ?? before.request.radarr_id)) {
     return { action, result: "library_unreadable", before, after: null, next: null, message: `Nothing was changed. ${before.diagnosis.summary}`, human_action_required: false, human_action_reason: null }
   }
-  if (a.dry_run) {
-    return { action, dry_run: true, result: "would_apply", before,
-             would_do: describeAction(action), human_action_required: false }
-  }
-
   const kind = before.request.kind
   const svcId = kind === "series" ? before.request.sonarr_id : before.request.radarr_id
   if (!svcId) return { action, result: "manual_required", before, after: null, human_action_required: true,
                        human_action_reason: "This request is not yet mapped into Sonarr/Radarr, so no search can be triggered." }
+  if (a.dry_run) {
+    return { action, dry_run: true, result: "would_apply", before,
+             would_do: describeAction(action), human_action_required: false }
+  }
 
   if (action === "replace_stalled") {
     // The status read above already spent some of this call's time.

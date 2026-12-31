@@ -498,7 +498,11 @@ describe("media MCP: playing what is on the shelf", () => {
               expect(changed).toEqual([])
             }
           }
-          films = []; onJellyfin = []
+          // While Jellyfin can't be read, the requested one isn't said to be missing.
+          films = [film(7, name, true, { tmdbId: id, year })]; onJellyfin = []; down = ["jellyfin"]
+          const unsure = await inEach(title)
+          for (const answer of [unsure.status, unsure.playing]) expect(answer.other_library_matches_note).toMatch(/^Whether the one above is on the shelf isn't known, but/u)
+          films = []; down = []
           const { status, playing } = await inEach(title)
           for (const answer of [status, playing]) expect(answer.other_library_matches_note).toBeUndefined()
         })
@@ -3137,6 +3141,10 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await mod.mediaRequestStatus(ask)).toMatchObject({ request: { shelf_state: "available" }, file: { title_in_jellyfin: "Le Vent", episodes_on_disk: 3 } })
         expect(await play(ask)).toMatchObject({ playable: true })
       }
+      // An entry left without its files, under the other number, doesn't hide the one that has them.
+      onJellyfin.unshift(inJellyfin("j7", "Series", "Kite Wars", 4005, 0))
+      expect(await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })).toMatchObject({ file: { title_in_jellyfin: "Le Vent", episodes_on_disk: 3 } })
+      onJellyfin.shift()
       lookup = () => json({}, 503)
       const unsure = await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })
       expect(unsure).toMatchObject({ request: { shelf_state: "unknown_library_unreadable" }, diagnosis: { stuck_reason: "library_unreadable" } })
@@ -3178,6 +3186,8 @@ describe("media MCP: playing what is on the shelf", () => {
       const answers = globalThis.fetch
       vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("/movie/77") ? Promise.resolve(json({}, 404)) : answers(url, init)))
       for (const how of [{}, { dry_run: true }, { action: "rescan" }]) expect(await fix(how)).toMatchObject({ result: "library_unreadable", next: null })
+      down = []; onJellyfin = []
+      for (const how of [{}, { dry_run: true }, { action: "rescan" }]) expect(await fix(how)).toMatchObject({ result: "manual_required" })
       expect(changed).toEqual([])
     })
   })
