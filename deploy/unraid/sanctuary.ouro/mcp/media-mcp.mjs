@@ -172,7 +172,7 @@ const noticing = (work) => (outages.getStore() ? work() : outages.run({ first: n
 const seerrSaid = keptFor("seerrSaid")
 const keepingSeerr = (work) => (seerrSaid.getStore() ? work() : seerrSaid.run({ titles: new Map(), numbers: new Map(), unsearched: new Set(), failed: new Map(), silent: null }, work))
 const unanswered = (said, path, opts, e) => {
-  if (!said || /_http_40[04]$/u.test(e.code ?? "")) return
+  if (!said || /_http_40[04]$/u.test(e.code ?? "") || /^\/request\/\d+$/u.test(path)) return // an old request says nothing about a title
   const number = /^\/(?:tv|movie)\/\d+$/u.test(path)
   if (path === "/search") said.unsearched.add(opts.query?.query)
   if (number) said.failed.set(path, e)
@@ -3488,10 +3488,10 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   const sameTitle = (m) => m.kind === asked.request.kind && ((m.tmdb_id && m.tmdb_id === asked.request.tmdb_id) || (m.service_id && m.service_id === (asked.request.sonarr_id ?? asked.request.radarr_id)))
   if (!exact.length && (!asked.found || episodeUnread(a, asked.request)) && !near.some((m) => m.match !== "subject")) {
     const catalogue = []
-    const named = await showNamed(a, await library(), { askJellyfin: !silentJellyfin(notes), askSeerr: !notes.some((n) => n.startsWith("requests_unavailable")), preferShelved: true, catalogue })
+    const named = await showNamed(a, await library(), { askJellyfin: !silentJellyfin(notes), askSeerr: !notes.some((n) => n !== unread && aboutRequests(n)), preferShelved: true, catalogue })
     asked.passed ??= []
     if (!asked.passed.catalogue?.length) asked.passed.catalogue = catalogue
-    if (catalogue.missed && !notes.some((n) => n.startsWith("requests_unavailable"))) notes.push(`requests_unavailable: Jellyseerr didn't answer a search for part of this title (${catalogue.missed.message}), so other titles they could mean may be missing here.`)
+    if (catalogue.missed && !notes.some((n) => n !== unread && aboutRequests(n))) notes.push(`requests_unavailable: Jellyseerr didn't answer a search for part of this title (${catalogue.missed.message}), so other titles they could mean may be missing here.`)
     if (named?.near) return whichWith(named.near, true)
     if (named?.show) {
       const { show, cut, ...how } = named
@@ -3579,7 +3579,8 @@ const numbersOf = ({ kind, tmdb_id }) => (kind && kind !== "any" ? [kind] : ["mo
 async function requestKnown(a, notes, unread) {
   const said = seerrSaid.getStore()
   if (unread && !a.title && !a.tmdb_id) return { state: "unknown" } // the old request was all there was to go by
-  if (!notes.some((n) => n !== unread && aboutRequests(n))) return { state: "unrequested", settled: Boolean(unread) }
+  // One such note is enough for an answer, so with the old request's there, a later silence may have none of its own.
+  if (!notes.some((n) => n !== unread && aboutRequests(n)) && !(unread && said.silent)) return { state: "unrequested", settled: Boolean(unread) }
   if (!a.tmdb_id) {
     const found = a.title ? await requestsNamed(a) : null
     return found ?? (said.silent || said.failed.size ? { state: "unknown" } : { state: "unrequested", settled: true })

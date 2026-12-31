@@ -2904,6 +2904,14 @@ describe("media MCP: playing what is on the shelf", () => {
       expect((await play({ title })).next ?? null).not.toBe("media_request")
     })
 
+    it("an old request id that couldn't be read doesn't hide that a search went unanswered too", async () => {
+      failing({ at: "/request/9" })
+      failing({ search: "Harbour Lights" })
+      for (const title of ["Harbour Lights", "please watch Harbour Lights", "Harbour Lights S01E02"]) {
+        expect(await play({ title, request_id: "9" }), title).toMatchObject({ next: null, diagnosis: { stuck_reason: "requests_unavailable" } })
+      }
+    })
+
     describe("with a number", () => {
       const lost = (id: number, status: number) => { failing({ at: `/movie/${id}` }, status); failing({ at: `/tv/${id}` }, 500) }
 
