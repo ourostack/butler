@@ -2074,6 +2074,25 @@ describe("media MCP: playing what is on the shelf", () => {
         changed.length = 0
       })
 
+      it.each([
+        ...["(Part 2)", "(Extended)", "(Part 2) (2011)", "(2011) (Part 2)"].map((after) => [2011, `Denny's ${after}`, ["Denny's (2011)", "Denny's 2011", "2011 Denny's"]]),
+        ...["", " (UK)", " {tvdb-101}"].flatMap((after) => [2010, 2011].map((year) => [year, `Denny's 2011${after}`, ["Denny's"]])),
+      ] as [number, string, string[]][])("asks between Dennys (%s) and %s from 2011 for %j", async (year, name, said) => {
+        for (const kind of ["series", "movie"] as const) {
+          shelve(kind, [["Dennys", year], [name, 2011]])
+          for (const title of said) await asks(kind, title, [11, 12])
+        }
+      })
+
+      it.each([
+        [2011, "Denny's (Part 2)", "Denny's (2011)"], [2010, "Denny's 2011", "Denny's"],
+      ] as const)("goes on with Dennys (%s) beside %s from 2015 for %s", async (year, name, said) => {
+        for (const kind of ["series", "movie"] as const) {
+          shelve(kind, [["Dennys", year], [name, 2015]])
+          await goesOn(kind, said, 11)
+        }
+      })
+
       it("still asks between years and keeps to the year that was said", async () => {
         shelve("series", [["Dennys", 2010], ["Denny's (2011)", 2011], ["Denny's (2012)", 2012]])
         await asks("series", "Denny's", [12, 13])

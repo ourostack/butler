@@ -4318,15 +4318,21 @@ function shelvedNames(title, any = false) {
 }
 /** Whether a title on the shelf is spelled like that, whatever is shelved after its name. */
 const spelledAs = (said, title, as = spelledOut, any = false) => shelvedNames(title, any).some((name) => as(name) === as(said))
-/** The titles here that only their apostrophe sets apart from one spelled as said: Dennys, when they say "Denny's" and that is here too. */
+/** The titles here that only their apostrophe sets apart from what they said, when they gave one: "Denny's", with Dennys here.
+ *  They are `aside` when the title spelled as said is here too. When that one has more after its name, "Denny's (Part 2)" or "Denny's 2011" from 2011, it may be another, so all are `unsure`. */
 function otherSpellings(said, kind, library) {
-  if (!spelling(said).includes("'")) return []
+  const none = { names: [], aside: [], unsure: [] }
+  if (!spelling(said).includes("'")) return none
   const { readings } = yearReadings(said, kind)
   // "Denny's (2011)" is Denny's from 2011, and a title called Denny's 2011 only when that is from 2011 too.
   const names = readings.length && ONLY_WHEN.test(saidPlainly(said)) ? [...readings, ...readings.map(({ year }) => ({ title: said, year }))] : [{ title: said }, ...readings]
-  const isIt = (c, as) => names.some(({ title, year }) => spelledAs(title, c.title, as, Boolean(as)) && (as || !year || [c.year, shelvedYear(c.title)?.year].includes(year)))
-  const its = library.filter((c) => isIt(c))
-  return its.length ? library.filter((c) => !its.includes(c) && isIt(c, unmarked)) : []
+  const calls = (c, title, as, any) => spelledAs(title, c.title, as, any) || (any && c.year && shelvedNames(c.title, true).some((name) => as(name) === as(`${title} ${c.year}`)))
+  const from = (c, year) => !year || c.year === year || shelvedNames(c.title, true).some((name) => shelvedYear(name)?.year === year)
+  const fits = (as, any) => library.filter((c) => names.some(({ title, year }) => calls(c, title, as, any) && from(c, year)))
+  const its = fits(spelledOut, false)
+  if (its.length) return { ...none, aside: library.filter((c) => !its.includes(c) && names.some(({ title }) => calls(c, title, unmarked, true)) && !names.some(({ title }) => calls(c, title, spelledOut, true))) }
+  const maybe = fits(spelledOut, true), others = fits(unmarked, true).filter((c) => !maybe.includes(c))
+  return maybe.length && others.length ? { ...none, names, unsure: [...maybe, ...others] } : none
 }
 
 /** What Jellyseerr has under exactly these words, and from that year when one is given, other than the title here: "Orbit 2024" can be a film that isn't here, as well as the Orbit from 2024 that is. */
@@ -4472,11 +4478,16 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
     candidates = hit
   } else if (a.title) {
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
-    const everything = read ?? await readLibrary(a.kind), setAside = otherSpellings(a.title, a.kind, everything), library = Object.assign(everything.filter((c) => !setAside.includes(c)), { notes: everything.notes, unread: everything.unread })
+    const everything = read ?? await readLibrary(a.kind), { names, aside: setAside, unsure } = otherSpellings(a.title, a.kind, everything), library = Object.assign(everything.filter((c) => !setAside.includes(c)), { notes: everything.notes, unread: everything.unread })
     const isAside = (c) => setAside.some((x) => x.service_id === c.service_id)
     const elsewhereNamed = async (wanted, here) => {
       const { others, unlooked } = await otherwiseNamed(a, wanted, here, everything, checkCatalog)
       return { others: others.filter((c) => !c.service_id || !isAside(c)), unlooked }
+    }
+    if (unsure.length) {
+      const here = unsure.map(({ overview, ...c }) => ({ ...c, match: "spacing" })), { others } = await otherwiseNamed(a, names, undefined, everything, checkCatalog)
+      return { result: "ambiguous", candidates: [...here, ...others.filter((c) => !here.some((x) => x.service_id === c.service_id))].slice(0, 10),
+        message: `${checkCatalog ? "Nothing was started. " : ""}More than one title here has those words. Ask which they mean, then call again with its service_id and no ${titleArg}.` }
     }
     const without = await withoutMore(a, everything, { checkCatalog, titleArg })
     if (without) return without
