@@ -53,6 +53,7 @@ const FOLDERS: Record<string, (folder: string) => void> = {
   "closed (0000)": (folder) => fs.chmodSync(at(folder), 0),
   "a link": (folder) => { fs.renameSync(at(folder), path.join(home, `real-${folder}`)); fs.symlinkSync(path.join(home, `real-${folder}`), at(folder)) },
   "a file": (folder) => { fs.rmSync(at(folder), { recursive: true }); fs.writeFileSync(at(folder), "") },
+  "closed (0300)": (folder) => fs.chmodSync(at(folder), 0o300),
   gone: (folder) => fs.rmSync(at(folder), { recursive: true }),
 }
 const hold = (): void => { migrateSanctuaryPackageManagedBundle({ packageRoot: RELEASE, agentRoot, retainRollback: true, rollbackImageId: `sha256:${"1".repeat(64)}`, targetImageId: `sha256:${"9".repeat(64)}` }) }
@@ -62,23 +63,26 @@ const passes = (): boolean => {
 }
 
 const names = (list: string | undefined): string[] => [...(list ?? "").matchAll(/([^\s,]+) \(/gu)].map((match) => match[1]!)
+const toMend = (note: string): string[] => names(/keeping what they hold: (.*?\))\./u.exec(note)?.[1])
 const toChmod = (note: string): string[] => names(/(?:^| )chmod 600: (.*?\))\./u.exec(note)?.[1])
 const toReplace = (note: string): string[] => names(/chmod it 600: (.*?\))\./u.exec(note)?.[1])
-/** Does what the note says and nothing else. */
-const follow = (note: string): void => {
+/** Does what the note says and nothing else, or all of it but one step. */
+const follow = (note: string, except?: string): void => {
   let moved = 0
   const aside = (from: string): string => { const to = path.join(home, `aside-${moved++}`); fs.renameSync(from, to); return to }
   const there = (file: string): fs.Stats | undefined => fs.lstatSync(file, { throwIfNoEntry: false })
-  for (const named of (/keeping what they hold: (.*?)\. (?:chmod|Move)/u.exec(note)?.[1] ?? "").split(", ").filter(Boolean)) {
+  for (const named of toMend(note)) {
+    if (named === except) continue
     const folder = path.resolve(agentRoot, named)
     if (there(folder)?.isDirectory()) { fs.chmodSync(folder, 0o700); continue }
     const old = there(folder) && aside(folder)
-    fs.mkdirSync(folder)
-    if (old && fs.statSync(old).isDirectory()) fs.cpSync(fs.realpathSync(old), folder, { recursive: true })
+    if (old && fs.statSync(old).isDirectory()) fs.renameSync(fs.realpathSync(old), folder)
+    else fs.mkdirSync(folder)
     fs.chmodSync(folder, 0o700)
   }
-  for (const file of toChmod(note)) fs.chmodSync(at(file), 0o600)
+  for (const file of toChmod(note)) if (file !== except) fs.chmodSync(at(file), 0o600)
   for (const file of toReplace(note)) {
+    if (file === except) continue
     if (there(at(file))) aside(at(file))
     fs.copyFileSync(path.join(RELEASE, file), at(file))
     fs.chmodSync(at(file), 0o600)
@@ -142,25 +146,34 @@ describe("what the Butler is told when he edits one of his release's files (#480
   })
 
   it("speaks up when the folder becomes a link, and when a copy lands behind that link", () => {
-    expect(told(() => { fs.renameSync(at("mcp"), path.join(home, "mcp")); fs.symlinkSync(path.join(home, "mcp"), at("mcp")) })).toContain(`${TOOL} (behind a link at mcp)`)
-    const later = new Date(Date.now() + 5_000)
-    expect(told(() => { fs.copyFileSync(path.join(RELEASE, TOOL), at(TOOL)); fs.utimesSync(at(TOOL), later, later) })).toContain(`${TOOL} (behind a link at mcp)`)
-    expect(told(() => { fs.rmSync(at("mcp")); fs.writeFileSync(at("mcp"), "") })).toContain(`${TOOL} (mcp isn't a folder)`)
+    expect(told(() => FOLDERS["a link"]!("mcp"))).toContain("keeping what they hold: mcp (a link).")
+    expect(told(() => edit(TOOL, "\n"))).toContain("keeping what they hold: mcp (a link).")
+    expect(told(() => { fs.rmSync(at("mcp")); fs.writeFileSync(at("mcp"), "") })).toContain("keeping what they hold: mcp (not a folder).")
   })
 
   describe.each([["with no update held", false], ["while an update is held", true]])("%s", (_when, held) => {
-    /** What he is told after `change`, checked against what the health check really does, before and after he does what he's told. */
-    const check = (change: () => void, what: string): string => {
-      if (held) hold()
-      const note = told(change)!
-      expect(note, what).toBeDefined()
-      expect(note.length, `${what}: ${note}`).toBeLessThanOrEqual(1_000)
-      expect(note.includes("Your health check fails now"), `${what}: ${note}`).toBe(!passes())
-      const undone = [...toChmod(note), ...toReplace(note)]
-      expect(undone.length > 0, `${what}: ${note}`).toBe(!passes())
-      follow(note)
-      expect(passes(), `${what}: ${note}`).toBe(true)
-      return note
+    /** Does all he is told, call after call, checking each note against what the health check really does. */
+    const settle = (first: string, what: string): void => {
+      let note: string | undefined = first
+      for (let round = 0; note; round += 1) {
+        const why = `${what}, note ${round + 1}: ${note}`
+        expect(round, why).toBeLessThan(5)
+        expect(note.length, why).toBeLessThanOrEqual(1_000)
+        expect(note.includes("Your health check fails now"), why).toBe(!passes())
+        expect(note, why).not.toContain("sanctuary_get_install_state")
+        expect([...toMend(note), ...toChmod(note), ...toReplace(note)].length > 0, why).toBe(!passes())
+        if (passes()) break
+        const said = note
+        note = told(() => follow(said))
+      }
+      expect(passes(), `${what}: ${first}`).toBe(true)
+    }
+    const check = (change: () => void, what: string, alreadyHeld = false): string => {
+      if (held && !alreadyHeld) hold()
+      const first = told(change)!
+      expect(first, what).toBeDefined()
+      settle(first, what)
+      return first
     }
 
     it.each(Object.keys(STATES).filter((state) => state !== "released"))("tells him how to pass the health check again when a file is %s", (state) => {
@@ -168,11 +181,11 @@ describe("what the Butler is told when he edits one of his release's files (#480
     })
 
     it.each(Object.keys(FOLDERS).filter((state) => state !== "as it was"))("and when a folder of release files is %s", (state) => {
-      expect(check(() => FOLDERS[state]!("mcp"), state)).toContain("First make these real folders with chmod 700, keeping what they hold: mcp.")
+      expect(check(() => FOLDERS[state]!("mcp"), state)).toContain("First make these real folders with chmod 700, keeping what they hold: mcp (")
     })
 
     it("and when a file has to go into a folder he can't write in", () => {
-      expect(check(() => { put(TOOL, "missing"); fs.chmodSync(at("mcp"), 0o500) }, "closed for writing")).toContain("keeping what they hold: mcp.")
+      expect(check(() => { put(TOOL, "missing"); fs.chmodSync(at("mcp"), 0o500) }, "closed for writing")).toContain("keeping what they hold: mcp (permissions 0500).")
     })
 
     it.each<[string, () => void]>([
@@ -186,9 +199,41 @@ describe("what the Butler is told when he edits one of his release's files (#480
     })
 
     it("and when he changes the permissions of everything in his home", () => {
-      const all = [...SANCTUARY_PACKAGE_MANAGED_FILES, META]
-      const note = check(() => all.forEach((file) => fs.chmodSync(at(file), 0o644)), "chmod -R")
+      const all = [...SANCTUARY_PACKAGE_MANAGED_FILES, META, ...(held ? [SANCTUARY_BUNDLE_ROLLBACK_FILE] : [])]
+      if (held) hold()
+      const note = check(() => all.forEach((file) => fs.chmodSync(at(file), 0o644)), "chmod -R", true)
       expect(toChmod(note)).toEqual(held ? all : [META])
+    })
+
+    it.each(["", "mcp", "habits", "awaiting", "product"].flatMap((folder) => [0, 0o300, 0o600].map((mode) => [folder || "his home", mode.toString(8), folder, mode] as const)))("and when %s has permissions 0%s, keeping the edits the check allows", (_folder, _mode, folder, mode) => {
+      edit(TOOL, "\n// mine")
+      const note = check(() => { if (folder === "product") fs.mkdirSync(at("product")); fs.chmodSync(at(folder), mode) }, folder)
+      expect([toMend(note), toChmod(note), toReplace(note)].map((list) => list.filter((item) => !(held && item === TOOL)))).toEqual([[folder || agentRoot], [], []])
+      if (!held) expect(fs.readFileSync(at(TOOL), "utf8")).toContain("// mine")
+    })
+
+    it("and when product is a file", () => {
+      expect(toMend(check(() => { edit(TOOL, "\n"); fs.writeFileSync(at("product"), "") }, "product"))).toEqual(["product"])
+    })
+
+    it("and when he can no longer read a file he edited, which is only opened again", () => {
+      edit(TOOL, "\n// mine")
+      const note = check(() => fs.chmodSync(at(TOOL), 0), "closed file")
+      expect([toChmod(note), toReplace(note)]).toEqual([[TOOL], []])
+      if (!held) expect(fs.readFileSync(at(TOOL), "utf8")).toContain("// mine")
+    })
+
+    it("and names nothing the check would pass without", () => {
+      const change = (): void => { put(TOOL, "missing"); put(PROFILES, "a link to the same content"); put("habits/sanctuary-health.md", "unreadable"); FOLDERS["closed (0600)"]!("awaiting"); fs.chmodSync(at(META), 0o644) }
+      const steps = [["awaiting"], ["habits/sanctuary-health.md", META], [PROFILES, TOOL]]
+      for (const except of steps.flat()) {
+        clear(); newHome()
+        if (held) hold()
+        const note = told(change)!
+        expect([toMend(note), toChmod(note), toReplace(note)]).toEqual(steps)
+        follow(note, except)
+        expect(passes(), except).toBe(false)
+      }
     })
 
     it("and for any mix of these, in one call or two, in at most 1,000 characters", () => {
@@ -203,13 +248,12 @@ describe("what the Butler is told when he edits one of his release's files (#480
         const second = (): void => { for (const [folder, state] of folders) FOLDERS[state]!(folder); fs.appendFileSync(at("provider-readiness.json.mine"), "") }
         const what = JSON.stringify({ states, folders, meta })
         if (states.every(([, state]) => state === "released") && meta === "released") continue
-        if (round % 2 || folders.every(([, state]) => state === "as it was")) check(() => { first(); second() }, what)
-        else {
-          if (held) hold()
-          told(first)
-          const note = told(second)
-          if (note) { expect(note.length, `${what}: ${note}`).toBeLessThanOrEqual(1_000); follow(note); expect(passes(), `${what}: ${note}`).toBe(true) }
-        }
+        if (round % 2) { check(() => { first(); second() }, what); continue }
+        if (held) hold()
+        told(first)
+        const note = told(second)
+        if (note) settle(note, what)
+        else if (!passes()) expect(folders.map(([, state]) => state), what).toEqual(["as it was", "as it was", "as it was"])
       }
     })
   })
@@ -228,6 +272,11 @@ describe("what the Butler is told when he edits one of his release's files (#480
 
   it("says nothing of a change to bundle-meta.json that the health check lets be", () => {
     expect(told(() => setMeta({ previousRuntimeVersion: "0.0.1" }))).toBeUndefined()
+    put(TOOL, "missing")
+    expect(toReplace(told(() => setMeta({ previousRuntimeVersion: "0.0.2" }))!)).toEqual([TOOL])
+    restore(TOOL)
+    fs.writeFileSync(at(META), "{")
+    expect(toReplace(told(() => fs.writeFileSync(at(META), "{{"))!)).toEqual([META])
   })
 
   it("asks for no report over permissions alone", () => {
@@ -235,6 +284,19 @@ describe("what the Butler is told when he edits one of his release's files (#480
     expect(note).toContain(`${TOOL} (permissions 0644)`)
     expect(note).not.toContain("report_failure")
     expect(told(() => fs.chmodSync(at(TOOL), 0o600))).toBeUndefined()
+  })
+
+  it("lets a link at product be, except while an update is held", () => {
+    fs.mkdirSync(path.join(home, "elsewhere"))
+    fs.symlinkSync(path.join(home, "elsewhere"), at("product"))
+    put(PROFILES, "missing")
+    expect(toMend(told(() => edit(TOOL, "\n"))!)).toEqual([])
+    fs.rmSync(at("product")); restore(PROFILES); restore(TOOL)
+    hold()
+    const note = told(() => fs.symlinkSync(path.join(home, "elsewhere"), at("product")))!
+    expect(toMend(note)).toEqual(["product"])
+    follow(note)
+    expect(passes()).toBe(true)
   })
 
   it("points at the update when that is in the way too", () => {

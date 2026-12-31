@@ -46,7 +46,7 @@ const failuresFile = (): string => inFolder("butler-health-failures.json")
 const editsFile = (): string => inFolder("butler-edited-files.json")
 /** His agent and his Telegram are separate processes and both make calls, so each look is a file of its own, named by when it began and by whom. */
 const CALL_EDITS = /^butler-edits-by-call\.(\d+)\.\d+\.json(\.tmp)?$/u
-/** When the last health check that could know better than a call's look began to look. */
+/** When the last health check began to look. */
 const lookedFile = (): string => inFolder("butler-files-looked-at")
 const startsFile = (): string => inFolder("butler-starts.json")
 const beganFile = (): string => inFolder("butler-health-check-began")
@@ -124,17 +124,18 @@ export function noteEditedFiles(files: ManagedFileDifference[], began: number): 
   quietly(() => {
     const seen = new Date(began).toISOString()
     if (files.length || readList(editsFile(), isSeenEdit).length) writeList(editsFile(), files.map(({ file, was }) => ({ file, was, seen })))
-    if (callLooks().length) fs.writeFileSync(lookedFile(), seen, { mode: 0o600 })
+    fs.writeFileSync(lookedFile(), seen, { mode: 0o600 })
   }, undefined)
 }
 
 /** The same from one of his own calls, right after it changed one of them. `began` is from before it looked. */
 export function noteEditByCall(files: ManagedFileDifference[], began: number): void {
   quietly(() => {
-    const older = callLooks().filter((look) => look.began < began)
+    // One from a time still to come was named before the clock was set back.
+    const older = callLooks().filter((look) => look.began < began || look.began > Date.now())
     writeList(inFolder(`butler-edits-by-call.${began}.${process.pid}.json`), [{ at: new Date(began).toISOString(), files }])
     // Half a file may still be another process's, so that one waits a minute.
-    for (const look of older) if (!look.half || began - look.began > 60_000) fs.rmSync(inFolder(look.name), { force: true })
+    for (const look of older) if (!look.half || Math.abs(began - look.began) > 60_000) fs.rmSync(inFolder(look.name), { force: true })
   }, undefined)
 }
 
@@ -145,12 +146,12 @@ function callLooks(): { name: string; began: number; half: boolean }[] {
   })
 }
 
-/** The release's files as whoever looked last found them: a health check, or one of his calls. */
-function lastSeenEdits(): SeenEdit[] {
-  const latest = callLooks().filter((look) => !look.half).sort((a, b) => a.began - b.began).at(-1)
+/** The release's files as whoever looked last before `at` found them: a health check, or one of his calls. */
+function lastSeenEdits(at: number): SeenEdit[] {
+  const latest = callLooks().filter((look) => !look.half && look.began <= at).sort((a, b) => a.began - b.began).at(-1)
   const call = latest && readList(inFolder(latest.name), isCallEdits).at(-1)
   const looked = fs.existsSync(lookedFile()) ? Date.parse(fs.readFileSync(lookedFile(), "utf8")) : NaN
-  if (!call || Date.parse(call.at) < looked) return readList(editsFile(), isSeenEdit)
+  if (!call || (looked <= at && Date.parse(call.at) < looked)) return readList(editsFile(), isSeenEdit)
   return call.files.map(({ file, was }) => ({ file, was, seen: call.at }))
 }
 
@@ -172,7 +173,7 @@ export function noteButlerStart(input: { version: string; differs: ManagedFileDi
     const open = failures().filter((failure) => !failure.ended && !(before && failure.last < before.at)), last = open.at(-1)?.last
     // Another release's files differ without anyone's edit, and an update may have put them back already, so there only what a check saw counts.
     const edited = before?.version === input.version ? input.differs
-      : lastSeenEdits().filter((edit) => !(before && edit.seen < before.at)).map(({ file, was }) => ({ file, was }))
+      : lastSeenEdits(input.at).filter((edit) => !(before && edit.seen < before.at)).map(({ file, was }) => ({ file, was }))
     writeList(startsFile(), withStart(kept, {
       at: when, earlier: [], version: input.version, edited,
       ...(before && before.version !== input.version ? { updatedFrom: before.version } : {}),
