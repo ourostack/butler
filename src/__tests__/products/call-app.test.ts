@@ -433,6 +433,8 @@ describe("calling a connected app", () => {
       remove()
       expect((await create("filter_action=add&filter_text=c")).answer.note).toContain("The feed is off")
       remove()
+      expect((await create("enable=1")).answer.note).not.toContain("only of a filter")
+      remove()
       for (const wrong of ["filter_action=add&index=1&filter_text=c", "filter_action=delete&index=0"]) expect((await create(wrong)).text).toContain("A new feed's first filter is number 0")
       turns = ["refused"]
       expect((await create("filter_action=add&filter_text=c")).text).toMatch(/busy "New" can't be read back/u)
