@@ -110,8 +110,8 @@
       "id": "sanctuary_container_logs",
       "name": "sanctuary_container_logs",
       "label": "Read bounded container logs",
-      "description": "Read the trailing bounded log lines (up to 200 lines / 64 KiB) for one exact Docker container name.",
-      "agent": "Inspect recent logs of one exact failing container before recommending or requesting a restart. Read-only.",
+      "description": "Read the trailing bounded log lines (up to 200 lines / 64 KiB) for one exact Docker container name. Unraid's API may omit stderr.",
+      "agent": "Inspect recent logs of one exact failing container before recommending or requesting a restart. Empty or nonempty results may omit stderr; follow the result's warning. Read-only.",
       "consent": "read",
       "when": "Pick this after `sanctuary_unraid_inspect(scope='containers')` shows a container failing or restarting.",
       "inputSchema": {
@@ -147,11 +147,19 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "required": [
           "text",
-          "truncated"
+          "truncated",
+          "degraded",
+          "warning"
         ]
       },
       "annotations": {
