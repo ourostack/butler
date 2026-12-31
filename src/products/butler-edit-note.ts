@@ -103,7 +103,7 @@ function whatIsWrong(agentRoot: string, packageRoot: string, held: boolean, reco
   for (const file of recorded) {
     const steps = file.split("/").map((_, index, all) => all.slice(0, index + 1).join("/"))
     const bad = steps.find((step) => { const stat = lstat(path.join(agentRoot, step)); return stat && !(step === file ? stat.isFile() : stat.isDirectory()) })
-    if (bad) note(bad, () => ({ how: "aside", wrong: lstat(path.join(agentRoot, bad))!.isSymbolicLink() ? "a link" : bad === file ? "not a file" : "not a folder" }))
+    if (bad && !found.has(bad)) note(bad, () => ({ how: "aside", wrong: lstat(path.join(agentRoot, bad))!.isSymbolicLink() ? "a link" : bad === file ? "not a file" : "not a folder" }))
   }
   for (const record of RECORDS) {
     note(record, () => {
