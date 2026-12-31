@@ -323,14 +323,21 @@ export function matchKind(query, title) {
 
 // How many letters two whole names are apart. The word-by-word match has no order: "Read Lantern" fits Lantern Road as well as Reed Lantern.
 const apart = (said, title) => editDistance(unspaced(said), unspaced(bareTitle(title)))
-// Whether the words said are the title's own, in its order, give or take a slip in each. The title can have more.
+// Whether the words said are the whole title's, in its order, give or take a slip in each. "Balde Runner" isn't Blade Runner 2049:
+// nobody can look up a misspelled name, so whether a title of just those words exists isn't known. Only words such as "of" can be left out.
 function onlySlips(said, title) {
-  const words = normalizeTitle(title).split(" ")
-  let at = 0
-  return normalizeTitle(said).split(" ").every((w) => {
-    while (at < words.length && editDistance(w, words[at]) > (w.length >= 8 ? 2 : 1)) at += 1
-    return at++ < words.length
-  })
+  const wholly = (words) => {
+    const skip = () => { while (/^(?:an?|and|of|the)$/u.test(words[at] ?? "")) at += 1 }
+    let at = 0
+    const all = normalizeTitle(said).split(" ").every((w) => {
+      const near = () => at < words.length && editDistance(w, words[at]) <= (w.length >= 8 ? 2 : 1)
+      if (!near()) skip()
+      return near() && ++at
+    })
+    skip()
+    return all && at === words.length
+  }
+  return [normalizeTitle(title), bareTitle(title)].some((t) => wholly(t.split(" ")))
 }
 
 // Below zero when x is nearer to what was asked than y. Both have to match it.

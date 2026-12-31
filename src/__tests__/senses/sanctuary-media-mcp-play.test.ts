@@ -2862,11 +2862,24 @@ describe("media MCP: playing what is on the shelf", () => {
         expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false, library_matches: both })
       })
 
-      it.each([["Lantrn Road", "Lantern Road: The Long Way"], ["Keeper Lantrn Road", "The Keeper of Lantern Road"], ["Lantrn Road", "Lantern Road (2025)"]])("%s still goes straight to %s", async (title, name) => {
+      it.each([["Mtarix", "The Matrix"], ["Balde Runner 2049", "Blade Runner 2049"], ["Keeper Lantrn Road", "The Keeper of Lantern Road"], ["Lantrn Road", "Lantern Road (2025)"], ["Lantrn Road", "Lantern Road (US)"]])("%s still goes straight to %s", async (title, name) => {
         onJellyfin = []; requests = [{ ...road, title: name }]; films = [film(7, name, true)]
         const plays = await play({ title })
         expect(plays).toMatchObject({ playable: true, title: name })
         expect(plays.notes).toBeUndefined()
+      })
+
+      it.each([
+        ["Balde Runner", "Blade Runner 2049"], ["Jhon Wick", "John Wick: Chapter 2"], ["Btaman", "Batman Returns"], ["Mtarix", "The Matrix Reloaded"],
+        ["Hmoe Alone", "Home Alone 2: Lost in New York"], ["Lantrn Road", "Lantern Road: The Long Way"], ["Lantrn Road movie", "Lantern Road 2"],
+      ])("%s asks whether they mean the longer %s (#266)", async (title, name) => {
+        onJellyfin = []; requests = [{ ...road, title: name }]; films = [film(7, name, true)]
+        for (const needsWords of [true, false]) {
+          seerrNeedsWords = needsWords
+          expect(await play({ title })).toMatchObject({ playable: false, reason: "which_title", candidates: [{ title: name, tmdb_id: 3007 }] })
+          expect(await mod.mediaRequestStatus({ title })).toMatchObject({ found: false, library_matches: [{ title: name }] })
+        }
+        expect(await play({ kind: "movie", tmdb_id: 3007 })).toMatchObject({ playable: true, title: name })
       })
     })
 
