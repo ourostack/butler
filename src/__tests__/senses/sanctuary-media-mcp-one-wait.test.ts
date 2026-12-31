@@ -12,6 +12,9 @@ const film = { id: 7, title: "Red Barn", year: 2019, tmdbId: 3007, path: "/media
 describe("media MCP: one answer waits for each service once (#450)", () => {
   let mod: any
   let hangs: (host: string, path: string, asked: URLSearchParams) => boolean
+  let takes: (host: string, path: string) => number
+  let breaks: (host: string, path: string) => boolean
+  let pages: Record<string, unknown> // what a service's page gives, by "host /path"
   let shows: any[]
   let onJellyfin: any[]
   let found: any[] // what Jellyseerr's search gives
@@ -19,7 +22,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
   let asked: string[]
 
   beforeEach(async () => {
-    hangs = () => false; shows = [show]; onJellyfin = []; found = []; requested = null; asked = []
+    hangs = () => false; takes = () => 0; breaks = () => false; pages = {}; shows = [show]; onJellyfin = []; found = []; requested = null; asked = []
     const path = join(mkdtempSync(join(tmpdir(), "media-one-wait-")), "c.json")
     const service = (name: string) => ({ url: `http://${name}`, apiKey: "k" })
     writeFileSync(path, JSON.stringify(Object.fromEntries(["jellyseerr", "sonarr", "radarr", "prowlarr", "jellyfin"].map((name) => [name, service(name)]))))
@@ -32,8 +35,12 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     })
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const { host, pathname, searchParams } = new URL(url), at = pathname.replace(/^\/api\/v\d/u, "")
-      asked.push(`${host} ${at}`)
+      asked.push(`${init.method === "POST" ? "POST " : ""}${host} ${at}`)
       if (hangs(host, at, searchParams)) return new Promise((_, no) => { init.signal.addEventListener("abort", () => no(init.signal.reason)) })
+      const ms = takes(host, at)
+      if (ms) await new Promise<void>((done, no) => { setTimeout(done, ms); init.signal.addEventListener("abort", () => no(init.signal.reason)) })
+      if (breaks(host, at)) return json({}, 500)
+      if (`${host} ${at}` in pages) return json(pages[`${host} ${at}`])
       if (host === "jellyfin") {
         if (at !== "/Items") return json([])
         const words = (searchParams.get("searchTerm") ?? "").toLowerCase()
@@ -130,7 +137,160 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     hangs = only("prowlarr")
     const { answer, took } = await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))
     expect(took).toBeLessThan(12_000)
-    expect(answer.chain).toMatchObject({ healthy: false, problems: [{ service: "prowlarr", message: expect.stringContaining("did not respond") }] })
+    expect(answer.chain).toMatchObject({ healthy: null, problems: [{ service: "prowlarr", message: expect.stringContaining("did not respond") }] })
+  })
+
+  const fix = (more = {}) => mod.mediaDiagnoseAndFix({ title: "Slate Harbor", kind: "series", action: "rescan", ...more })
+  const searches = () => asked.filter((x) => x.startsWith("POST "))
+  const OUTAGE = /Nothing can download|not syncing|zero indexers|currently failing|DOWN/u
+
+  describe.each(["jellyseerr", "sonarr", "radarr", "prowlarr", "jellyfin"])("%s takes 3.5 seconds over everything", (app) => {
+    it.each(TOOLS)("%s answers as if it were fast", async (_name, ask) => {
+      onJellyfin = [{ Id: "j7", Type: "Movie", Name: "Red Barn", ProductionYear: 2019, ProviderIds: { Tmdb: "3007" } }]
+      for (const title of ["Slate Harbor", "Red Barn", "Copper Lane"]) {
+        const fast = await timed(() => ask(title))
+        takes = (host) => (host === app ? 3500 : 0)
+        const slow = await timed(() => ask(title))
+        takes = () => 0
+        expect(slow.took, title).toBeLessThan(28_000)
+        expect(slow.text, title).toBe(fast.text)
+      }
+    })
+  })
+
+  describe("what Prowlarr didn't say isn't an outage", () => {
+    const PAGES = ["/indexer", "/indexerstatus", "/applications", "/health"]
+    const cases: Array<[string, () => void]> = [
+      ["slow", () => { takes = (host) => (host === "prowlarr" ? 3500 : 0) }],
+      ["silent", () => { hangs = only("prowlarr") }],
+      ["refusing", () => { breaks = only("prowlarr") }],
+      ...PAGES.flatMap((page): Array<[string, () => void]> => [
+        [`silent over ${page}`, () => { hangs = (host, at) => host === "prowlarr" && at === page }],
+        [`refusing ${page}`, () => { breaks = (host, at) => host === "prowlarr" && at === page }],
+      ]),
+    ]
+    it.each(cases)("when it is %s", async (_name, arrange) => {
+      arrange()
+      const { answer, text, took } = await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))
+      expect(took).toBeLessThan(28_000)
+      expect(text).not.toMatch(OUTAGE)
+      expect(answer.diagnosis.human_action_required).toBe(false)
+      if (answer.chain.healthy === null) expect(answer.diagnosis.summary).toContain("Prowlarr couldn't be asked")
+      expect((await timed(() => mod.mediaChainHealth())).text).not.toMatch(OUTAGE)
+      expect((await timed(() => fix())).answer.result).toBe("queued_for_search")
+      expect(searches()).toEqual(["POST sonarr /command"])
+    })
+
+    it.each([
+      ["no indexers", { "prowlarr /indexer": [] }, "zero indexers"],
+      ["every indexer failing", { "prowlarr /indexerstatus": [{ indexerId: 1 }] }, "currently failing"],
+      ["no apps connected", { "prowlarr /applications": [] }, "not syncing"],
+    ])("and %s still is one", async (_name, given, said) => {
+      pages = given
+      const { answer } = await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))
+      expect(answer.diagnosis).toMatchObject({ stuck_reason: "acquisition_chain_down", human_action_required: true, summary: expect.stringContaining(said) })
+      expect((await timed(() => fix())).answer.result).toBe("rejected_fix_unsafe")
+      expect(searches()).toEqual([])
+    })
+  })
+
+  it.each([["healthy", "answers"], ["healthy", "breaks"], ["none", "answers"], ["none", "breaks"], ["none", "hangs"]])("with indexers %s and a show's page that %s, a fix searches only when a search can find something", async (indexers, page) => {
+    if (indexers === "none") pages = { "prowlarr /indexer": [] }
+    const theirs = (host: string, at: string) => host === "sonarr" && at === "/series/1"
+    if (page === "breaks") breaks = theirs
+    if (page === "hangs") hangs = theirs
+    pages["jellyseerr /request/11"] = { id: 11, status: 2, type: "tv", media: { tmdbId: 1001, tvdbId: 2001, externalServiceId: 1 } }
+    const { answer } = await timed(() => fix({ title: undefined, request_id: "jellyseerr:11" }).catch((e: Error) => ({ result: e.message })))
+    if (indexers === "none") {
+      expect(answer.result).toBe("rejected_fix_unsafe")
+      expect(searches()).toEqual([])
+    } else expect(searches()).toEqual(["POST sonarr /command"])
+  })
+
+  it("a list that takes 16 seconds is still used", async () => {
+    takes = (host, at) => (host === "sonarr" && at === "/series" ? 16_000 : 0)
+    expect((await timed(() => mod.mediaSearch({ query: "Slate Harbor" }))).answer.library_matches).toMatchObject([{ title: "Slate Harbor" }])
+    expect((await timed(() => fix())).answer.result).toBe("queued_for_search")
+    takes = () => 0
+    hangs = (host, at) => host === "sonarr" && at === "/series"
+    const { answer, text } = await timed(() => fix())
+    expect(text).toMatch(/sonarr did/iu)
+    expect(answer.next ?? null).toBeNull()
+  })
+
+  it("browsing waits for a slow Jellyseerr, and names a silent one", async () => {
+    pages = { "jellyseerr /discover/movies": { results: [{ id: 3007, title: "Red Barn", releaseDate: "2019-01-01" }], totalPages: 1 } }
+    takes = (_host, at) => (at === "/discover/movies" ? 16_000 : 0)
+    expect((await timed(() => mod.mediaSearch({ kind: "movie", genres: ["Drama"] }))).answer.items).toMatchObject([{ title: "Red Barn", on_shelf: true }])
+    hangs = only("jellyseerr")
+    expect((await timed(() => mod.mediaSearch({ kind: "movie", genres: ["Drama"] }).catch((e: Error) => e.message))).text).toContain("jellyseerr did not respond")
+  })
+
+  describe.each(TOOLS.slice(0, 2))("%s of a title only the lookup knows", (_name, ask) => {
+    const lookup = (host: string, at: string) => host === "sonarr" && at === "/series/lookup"
+    it("offers it when the lookup is slow", async () => {
+      pages = { "sonarr /series/lookup": [{ title: "Copper Lane", year: 2020, tvdbId: 9001 }] }
+      takes = (host, at) => (lookup(host, at) ? 17_000 : 0)
+      const { answer, took } = await timed(() => ask("Copper Lane"))
+      expect(answer.lookup_candidates).toMatchObject([{ title: "Copper Lane" }])
+      expect(took).toBeLessThan(28_000)
+    })
+    it.each([["silent", () => { hangs = lookup }], ["broken", () => { breaks = lookup }]] as Array<[string, () => void]>)("says so when the lookup is %s", async (_state, arrange) => {
+      arrange()
+      const { text } = await timed(() => ask("Copper Lane"))
+      expect(text).toContain("Sonarr couldn't look for titles")
+      expect(text).not.toMatch(TELLS_TO_REQUEST)
+      expect(text.toLowerCase()).not.toContain("submit it with media_request")
+      expect(text).not.toContain("No matches for these filters")
+    })
+  })
+
+  it("still warns about the language when Jellyfin's whole list takes longer than the first look allows", async () => {
+    onJellyfin = [{ Id: "j7", Type: "Movie", Name: "La Grange", ProductionYear: 2019, ProviderIds: { Tmdb: "3007" }, Path: "/m/barn.mkv",
+      MediaSources: [{ Path: "/m/barn.mkv", DefaultAudioStreamIndex: 1, DefaultSubtitleStreamIndex: -1, MediaStreams: [{ Type: "Audio", Index: 1, Language: "eng" }, { Type: "Audio", Index: 2, Language: "fra" }] }] }]
+    const slowList = globalThis.fetch as any
+    pages = { "jellyfin /Users": [{ Id: "u1", Name: "Alex" }], "radarr /movie/7": { ...film, originalLanguage: { name: "French" }, movieFile: { relativePath: "barn.mkv" } }, "jellyfin /Users/u1/Items": { Items: onJellyfin } }
+    vi.stubGlobal("fetch", async (url: string, init: any) => {
+      const u = new URL(url)
+      if (u.host === "jellyfin" && u.pathname === "/Items" && !u.searchParams.has("searchTerm") && !u.searchParams.has("Ids")) await new Promise<void>((done, no) => { setTimeout(done, 6500); init.signal.addEventListener("abort", () => no(init.signal.reason)) })
+      return slowList(url, init)
+    })
+    for (const ask of [TOOLS[1]![1], TOOLS[2]![1]]) {
+      const { text, took } = await timed(() => ask("Red Barn"))
+      expect(text).not.toContain("did not respond")
+      expect(text).toMatch(/French/u)
+      expect(took).toBeLessThan(28_000)
+    }
+  })
+
+  it.each([["series", "Slate Harbor", "sonarr", "/history/series"], ["movie", "Tin Orchard", "radarr", "/history/movie"]])("never says a %s was never grabbed when its history wasn't read", async (kind, title, app, path) => {
+    pages = { "radarr /movie": [{ ...film, title: "Tin Orchard", hasFile: false }], "radarr /movie/7": { ...film, title: "Tin Orchard", hasFile: false } }
+    const status = async () => (await timed(() => mod.mediaRequestStatus({ title, kind }))).answer
+    const its = (host: string, at: string) => host === app && at === path
+    expect((await status()).diagnosis.summary).toContain("nothing has ever been grabbed")
+    pages[`${app} ${path}`] = [{ eventType: "grabbed", sourceTitle: "A.Release", date: "2024-01-01" }]
+    expect((await status()).diagnosis.summary).toContain("It was grabbed (A.Release)")
+    for (const arrange of [() => { hangs = its }, () => { hangs = () => false; breaks = its }]) {
+      arrange()
+      const answer = await status()
+      expect(answer.search.grab_attempts).toBeNull()
+      expect(answer.diagnosis).toMatchObject({ stuck_reason: "history_unreadable", summary: expect.stringContaining("history couldn't be read") })
+    }
+  })
+
+  it.each([["sonarr", "silent"], ["sonarr", "refusing"], ["radarr", "silent"], ["radarr", "refusing"]])("browsing with %s %s doesn't say a title isn't on the shelf", async (app, how) => {
+    if (how === "silent") hangs = only(app)
+    else breaks = only(app)
+    pages = { "jellyseerr /discover/movies": { results: [{ id: 3007, title: "Red Barn", releaseDate: "2019-01-01" }], totalPages: 1 }, "jellyseerr /discover/tv": { results: [{ id: 1001, name: "Slate Harbor", firstAirDate: "2021-01-01" }], totalPages: 1 } }
+    const browse = async (more = {}) => (await timed(() => mod.mediaSearch({ genres: ["Drama"], ...more }))).answer
+    const [theirs, other] = app === "sonarr" ? ["Slate Harbor", "Red Barn"] : ["Red Barn", "Slate Harbor"]
+    const { items, notes } = await browse()
+    expect(items.find((i: any) => i.title === theirs)).toMatchObject({ on_shelf: null, shelf_state: "unknown_library_unreadable" })
+    expect(items.find((i: any) => i.title === other).on_shelf).toBe(other === "Red Barn")
+    expect(notes.join()).toContain(app)
+    const alone = await browse({ kind: app === "sonarr" ? "series" : "movie", on_shelf: true })
+    expect(alone.notes.join()).toContain(app)
+    expect(alone.note).not.toContain("No matches for these filters")
   })
 
   it("a title nobody has can still be requested when everything answers", async () => {

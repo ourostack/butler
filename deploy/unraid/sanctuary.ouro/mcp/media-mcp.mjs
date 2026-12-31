@@ -166,41 +166,55 @@ const keptFor = (name) => ({ getStore: () => answering.getStore()?.[name], run: 
 // on that can't say a title was never requested.
 const outages = keptFor("outages")
 const noticing = (work) => (outages.getStore() ? work() : outages.run({ first: null, byNumber: new Map(), listed: new Set(), failed: new Set() }, work))
-// One answer waits for each app once (#450). While a question is slow, the app is asked whether it's there at all. If it
-// isn't, nothing more is asked of it in this answer. If it is, only that question is given up on, and the next one it is
-// too slow for is the last. The Butler stops waiting for a tool after 30 s, so the whole answer has less than that.
+// One answer waits for a silent app once (#450). While a question is slow, the app is asked whether it's there at all. If
+// nothing whatever comes back, nothing more is asked of it in this answer. An app that is there but slow gets the time the
+// answer has, less a little for the others. The Butler stops waiting for most tools after 30 s, so an answer has less than
+// that; a tool he waits minutes for passes its own.
 const waits = keptFor("waits")
-const ANSWER_WITHIN_MS = 25_000, FIRST_WAIT_MS = 15_000, NEXT_WAIT_MS = 8000
+const ANSWER_WITHIN_MS = 25_000, KEPT_FOR_OTHERS_MS = 5000, NEXT_WAIT_MS = 8000
 // Jellyfin gets longer to say it's there: disks that were asleep can take this long.
-const ASK_IF_THERE_AFTER_MS = 3000, STILL_THERE_MS = { jellyfin: 6000 }, STILL_THERE_DEFAULT_MS = 3000
-const waitingOnce = (work, ms = ANSWER_WITHIN_MS) => (waits.getStore() ? work() : waits.run({ until: Date.now() + ms, apps: new Map() }, work))
+const ASK_IF_THERE_AFTER_MS = 3000, STILL_THERE_MS = { jellyfin: 6000 }, STILL_THERE_DEFAULT_MS = 5000
+const waitingOnce = (work, ms = ANSWER_WITHIN_MS) => (waits.getStore() ? work() : waits.run({ until: Date.now() + ms, long: ms > ANSWER_WITHIN_MS ? ms : 0, apps: new Map() }, work))
 const waitedFor = (service) => waits.getStore()?.apps.get(service)
 const tooLate = (service) => new ServiceError(`${service}_unreachable`, `${service} did not respond: timeout`)
-const isThere = (base, service, { key, header }) => {
+const isTimeout = (e) => /: timeout$/u.test(e.message)
+const isThere = (base, service, { key, header }, ms) => {
   const path = { jellyfin: "/System/Info/Public", jellyseerr: "/api/v1/status", prowlarr: "/api/v1/system/status" }[service] ?? "/api/v3/system/status"
-  return reqNow(base, path, { key, header, timeoutMs: STILL_THERE_MS[service] ?? STILL_THERE_DEFAULT_MS }).then(() => true, (e) => !/: timeout$/u.test(e.message))
+  return reqNow(base, path, { key, header, timeoutMs: ms }).then(() => true, (e) => !isTimeout(e))
 }
 async function inPatience(base, path, { wholeList = false, ...opts }) {
   const kept = waits.getStore(), service = serviceOf(base)
   if (!kept || service === "service") return reqNow(base, path, opts)
-  if (!kept.apps.has(service)) kept.apps.set(service, { late: new Map(), there: null, gone: null, waiting: new Set() })
+  if (!kept.apps.has(service)) kept.apps.set(service, { late: new Map(), there: null, heard: 0, gone: null, waiting: new Set() })
   const app = kept.apps.get(service), question = wholeList ? "its whole list" : `${path} ${JSON.stringify(opts.query ?? {})}`
   if (app.late.size) await app.there
-  if (app.gone || app.late.has(question)) throw app.gone ?? app.late.get(question)
+  if (app.gone) throw app.gone
   const left = kept.until - Date.now()
   if (left <= 0) throw new ServiceError(`${service}_unreachable`, `${service} wasn't asked, because the rest of the answer had taken all the time there was`)
-  const timeoutMs = Math.min(opts.timeoutMs ?? TIMEOUT_MS, app.late.size ? NEXT_WAIT_MS : FIRST_WAIT_MS, left)
+  const timeoutMs = Math.min(opts.timeoutMs ?? TIMEOUT_MS, app.late.size && !kept.long ? NEXT_WAIT_MS : TIMEOUT_MS, app.late.size ? left : Math.max(left - KEPT_FOR_OTHERS_MS, Math.min(left, KEPT_FOR_OTHERS_MS)))
+  // It was given this long already and didn't answer.
+  const before = app.late.get(question)
+  if (before && before.ms >= timeoutMs) throw before.error
   let giveUp
   const late = new Promise((_, no) => { giveUp = () => no(tooLate(service)) })
   const look = setTimeout(() => {
-    app.there ??= isThere(base, service, opts).then((there) => { if (!there) { app.gone ??= tooLate(service); for (const end of app.waiting) end() } })
+    const since = Date.now()
+    app.there ??= isThere(base, service, opts, Math.max(STILL_THERE_MS[service] ?? STILL_THERE_DEFAULT_MS, kept.long / 10)).then((there) => {
+      if (there || app.heard >= since) return
+      app.gone ??= tooLate(service)
+      for (const end of app.waiting) end()
+    })
   }, ASK_IF_THERE_AFTER_MS)
   app.waiting.add(giveUp)
-  try { return await Promise.race([reqNow(base, path, { ...opts, timeoutMs }), late]) } catch (e) {
-    if (/: timeout$/u.test(e.message)) {
-      if (!app.there || (app.late.size && !app.late.has(question))) app.gone ??= e
-      app.late.set(question, e)
-    }
+  try {
+    const answer = await Promise.race([reqNow(base, path, { ...opts, timeoutMs }), late])
+    app.heard = Date.now()
+    return answer
+  } catch (e) {
+    if (isTimeout(e)) {
+      if ((!app.there && !app.heard) || (app.late.size && !before)) app.gone ??= e
+      app.late.set(question, { error: e, ms: timeoutMs })
+    } else app.heard = Date.now()
     throw e
   } finally { clearTimeout(look); app.waiting.delete(giveUp) }
 }
@@ -269,11 +283,11 @@ function requestStateOf(info) {
   return REQUEST_STATUS[info.requests[info.requests.length - 1].status] ?? "requested"
 }
 
-export function shelfItem(item, library) {
+export function shelfItem(item, library, unread = library?.unread) {
   const kind = item.mediaType === "tv" ? "series" : item.mediaType === "movie" ? "movie" : (item.firstAirDate ? "series" : "movie")
   const date = item.releaseDate ?? item.firstAirDate ?? ""
   const info = item.mediaInfo ?? {}
-  const status = shelfOf(library, kind, item.id, info.tvdbId)
+  const seen = shelfOf(library, kind, item.id, info.tvdbId), status = seen === "not_on_shelf" && unread?.includes(kind) ? "unknown_library_unreadable" : seen
   return {
     title: item.title ?? item.name ?? null,
     year: date ? Number(date.slice(0, 4)) : null,
@@ -283,7 +297,7 @@ export function shelfItem(item, library) {
     genres: genreNames(item),
     overview: typeof item.overview === "string" ? item.overview.slice(0, 400) : null,
     // The two fields that stop a second call:
-    on_shelf: library ? status === "available" : null,
+    on_shelf: status === "unknown_library_unreadable" ? null : status === "available",
     shelf_state: status,
     request_state: requestStateOf(info),
     poster_path: item.posterPath ? `https://image.tmdb.org/t/p/w500${item.posterPath}` : null,
@@ -394,10 +408,12 @@ export async function readLibrary(kind = "any") {
     const [list, queue] = await Promise.all([arrFor(k)(k === "series" ? "/series" : "/movie"), itemQueue(k)])
     return (Array.isArray(list) ? list : []).map((i) => libraryCandidate(k, i, queue.some((r) => (r.seriesId ?? r.movieId) === i.id)))
   }
-  const settled = await Promise.allSettled(kind === "any" ? [read("series"), read("movie")] : [read(kind)])
+  const kinds = kind === "any" ? ["series", "movie"] : [kind], settled = await Promise.allSettled(kinds.map(read))
   if (settled.every((r) => r.status === "rejected")) throw settled[0].reason
-  return Object.defineProperty(settled.flatMap((r) => (r.status === "fulfilled" ? r.value : [])), "notes",
-    { value: settled.flatMap((r) => (r.status === "rejected" ? [`library_unavailable: ${r.reason?.message ?? r.reason}`] : [])) })
+  return Object.defineProperties(settled.flatMap((r) => (r.status === "fulfilled" ? r.value : [])), {
+    notes: { value: settled.flatMap((r) => (r.status === "rejected" ? [`library_unavailable: ${r.reason?.message ?? r.reason}`] : [])) },
+    unread: { value: kinds.filter((_, i) => settled[i].status === "rejected") },
+  })
 }
 
 // Subject matching. People name a film by what it is about as often as by its title: on 2026-11-19 the owner asked for
@@ -489,13 +505,15 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
 
 // The catalogue fallback, used only when the library has no candidate. These are
 // titles Sonarr/Radarr could add, so they are labelled not_in_library.
+const lookupUnread = (note) => note.startsWith("lookup_unavailable")
 export async function lookupCandidates(term, kind = "any") {
   const out = []
-  const jobs = []
-  if (kind !== "movie") jobs.push(sonarr("/series/lookup", { query: { term } }).then((l) => (Array.isArray(l) ? l : []).forEach((i) => out.push({ kind: "series", source: "sonarr_lookup", service_id: i.id ?? null, title: i.title, year: i.year ?? null, tmdb_id: i.tmdbId ?? null, tvdb_id: i.tvdbId ?? null, in_library: Boolean(i.id), match: matchKind(term, i.title) ?? "lookup" }))).catch(() => {}))
-  if (kind !== "series") jobs.push(radarr("/movie/lookup", { query: { term } }).then((l) => (Array.isArray(l) ? l : []).forEach((i) => out.push({ kind: "movie", source: "radarr_lookup", service_id: i.id ?? null, title: i.title, year: i.year ?? null, tmdb_id: i.tmdbId ?? null, tvdb_id: null, in_library: Boolean(i.id), match: matchKind(term, i.title) ?? "lookup" }))).catch(() => {}))
+  const jobs = [], notes = []
+  const unread = (app) => (e) => { notes.push(`lookup_unavailable: ${app} couldn't look for titles that aren't here yet (${e.message}), so one may be missing from this answer.`) }
+  if (kind !== "movie") jobs.push(sonarr("/series/lookup", { query: { term } }).then((l) => (Array.isArray(l) ? l : []).forEach((i) => out.push({ kind: "series", source: "sonarr_lookup", service_id: i.id ?? null, title: i.title, year: i.year ?? null, tmdb_id: i.tmdbId ?? null, tvdb_id: i.tvdbId ?? null, in_library: Boolean(i.id), match: matchKind(term, i.title) ?? "lookup" }))).catch(unread("Sonarr")))
+  if (kind !== "series") jobs.push(radarr("/movie/lookup", { query: { term } }).then((l) => (Array.isArray(l) ? l : []).forEach((i) => out.push({ kind: "movie", source: "radarr_lookup", service_id: i.id ?? null, title: i.title, year: i.year ?? null, tmdb_id: i.tmdbId ?? null, tvdb_id: null, in_library: Boolean(i.id), match: matchKind(term, i.title) ?? "lookup" }))).catch(unread("Radarr")))
   await Promise.all(jobs)
-  return out.sort((x, y) => (MATCH_RANK[x.match] ?? 4) - (MATCH_RANK[y.match] ?? 4)).slice(0, 10)
+  return Object.defineProperty(out.sort((x, y) => (MATCH_RANK[x.match] ?? 4) - (MATCH_RANK[y.match] ?? 4)).slice(0, 10), "notes", { value: notes })
 }
 
 // In-library candidates first; the lookup fallback only when there are none.
@@ -507,8 +525,8 @@ async function resolutionOf(library, term, kind = "any") {
   if (library.length) return { library_matches: library, lookup_candidates: [], not_in_library: false, notes: library.notes ?? [] }
   // With a part of the library unread, nobody can say the title isn't in it.
   const missing = library.notes ? null : true
-  const lookup = (await lookupCandidates(term, kind)).filter((c) => !c.in_library).map((c) => ({ ...c, not_in_library: missing }))
-  return { library_matches: [], lookup_candidates: lookup, not_in_library: missing, notes: library.notes ?? [] }
+  const found = await lookupCandidates(term, kind), lookup = found.filter((c) => !c.in_library).map((c) => ({ ...c, not_in_library: missing }))
+  return { library_matches: [], lookup_candidates: lookup, not_in_library: missing, notes: [...(library.notes ?? []), ...found.notes] }
 }
 
 // People add an episode or a year to a title: "Copper Lane S01E03", "episode 3 of Copper Lane", "Copper Lane (2025)".
@@ -1400,7 +1418,9 @@ async function searchFor(a) {
   const kind = a.kind ?? "any"
   const limit = Math.min(Math.max(a.limit ?? 12, 1), 20)
   const onShelf = a.on_shelf // true | false | undefined(any)
-  const library = await readLibrary(kind).catch(() => null)
+  let shelfNotes = []
+  const library = await readLibrary(kind).catch((e) => { shelfNotes = [`library_unavailable: ${e.message}`]; return null })
+  if (library) shelfNotes = library.notes
   let raw = []
   let source, silent = null
 
@@ -1468,7 +1488,7 @@ async function searchFor(a) {
     resolution.library_matches = withHere(withOtherNames(tenOf(resolution.library_matches, [], left), fitting), here, left)
     resolution.lookup_candidates = notKnown(resolution.lookup_candidates, known)
     // Whatever else matched, a result isn't called missing when Jellyfin has it.
-    if (raw.concat(more).some((r) => ["movie", "tv"].includes(r.mediaType) && !shelfItem(r, [...library, ...resolution.library_matches]).on_shelf)) {
+    if (raw.concat(more).some((r) => ["movie", "tv"].includes(r.mediaType) && !shelfItem(r, [...library, ...resolution.library_matches], library.unread).on_shelf)) {
       const late = !silentJellyfin(told) && !(read && (onShelf !== undefined || await shelfReadBriefly(library)))
       if (late) { unread = true; told.push("Jellyfin was too slow to say what else it has, so an item whose on_shelf is null may be here under another name.") } else there = (await allHere(library, told)).filter(shelved)
     }
@@ -1477,8 +1497,8 @@ async function searchFor(a) {
   const again = more.filter((r, i) => ![...raw, ...more.slice(0, i)].some((x) => x.id === r.id && x.mediaType === r.mediaType) && yearFits(shelfItem(r, library), asked.year))
 
   let items = [...raw, ...again].filter((r) => r.mediaType !== "person").map((r) => {
-    const item = shelfItem(r, library && [...library, ...(resolution?.library_matches ?? [])])
-    if (item.on_shelf !== false) return item
+    const item = shelfItem(r, library && [...library, ...(resolution?.library_matches ?? [])], library?.unread)
+    if (item.on_shelf) return item
     const isIt = (x, m) => isCatalogued({ ...shelfItem(x, null), from: { result: x } }, m), mine = there.filter((m) => isIt(r, m))
     // One in Jellyfin with neither number nor year can be any of the titles of that name.
     const sure = mine.some((m) => m.tmdb_id || m.tvdb_id || m.year || [...raw, ...again].filter((x) => isIt(x, m)).length === 1)
@@ -1496,18 +1516,20 @@ async function searchFor(a) {
   if (onShelf !== undefined) items = items.filter((i) => i.on_shelf === onShelf)
   if (a.sort === "release_year") items.sort((x, y) => (y.year ?? 0) - (x.year ?? 0))
 
+  const partly = resolution?.notes?.some((n) => !lookupUnread(n))
   return {
     source,
     ...(episode ? { episode_asked: episode.say } : {}),
     ...(language ? { before_saying_ready: language } : {}),
     matched: items.length,
     items: items.slice(0, limit),
-    ...(resolution ? { library_matches: resolution.library_matches, lookup_candidates: resolution.lookup_candidates, notes: [...(resolution.notes ?? []), ...aside] } : {}),
+    ...(resolution ? { library_matches: resolution.library_matches, lookup_candidates: resolution.lookup_candidates, notes: [...(resolution.notes ?? []), ...aside] } : shelfNotes.length ? { notes: shelfNotes } : {}),
     applied_filters: { kind, year_range: a.year_range ?? null, genres: a.genres ?? [], keywords: a.keywords ?? [], on_shelf: onShelf ?? "any" },
     // So the agent never claims something is missing when the filter caused it:
     note: resolution?.library_matches.length ? `library_matches lists items already tracked in Sonarr/Radarr (or on the Jellyfin shelf) whose titles match, best first, then any whose overview names what was asked. match: subject means the overview matched (matched_overview), not the title. match: other_year means the title fits but not the year they gave. match: other_kind means it is a film, and they named an episode or season. match: other_name means it is here under another name than the one they gave.${resolution.library_matches.some((c) => c.also_called) ? ` ${SAY_BOTH}` : ""}`
-      : items.length === 0 && resolution?.lookup_candidates.length ? `Nothing in ${resolution.notes.length ? "the part of the library that answered (see notes)" : "the library"} matches; lookup_candidates are TVDB/TMDB titles that ${resolution.notes.length ? "may not be" : "are not"} in the library.`
-      : items.length === 0 && silent ? "No matches in the sources that answered; Jellyseerr may know more." : items.length === 0 ? "No matches for these filters; looser year_range, genres or keywords may find more." : null,
+      : items.length === 0 && resolution?.lookup_candidates.length ? `Nothing in ${partly ? "the part of the library that answered (see notes)" : "the library"} matches; lookup_candidates are TVDB/TMDB titles that ${partly ? "may not be" : "are not"} in the library.`
+      : items.length === 0 && silent ? "No matches in the sources that answered; Jellyseerr may know more."
+      : items.length === 0 && (shelfNotes.length || resolution?.notes?.some(lookupUnread)) ? "No matches in the sources that answered (see notes); the one that didn't may know more." : items.length === 0 ? "No matches for these filters; looser year_range, genres or keywords may find more." : null,
   }
 }
 
@@ -2204,41 +2226,32 @@ async function bookAdd(a) {
 // forever. That must be a first-class, named answer — never something the agent
 // has to infer from an empty release list.
 async function chainHealth() {
-  const out = { indexers: { total: 0, enabled: 0, failing: [], ok: [] }, apps: [], problems: [], healthy: true }
-  let unread = false
+  const out = { indexers: { total: 0, enabled: 0, failing: [], ok: [] }, apps: [], problems: [], not_known: [], healthy: true }
+  // A page that wasn't read says nothing either way, so it's named as unknown and never taken for an outage.
+  const page = (path, what) => prowlarr(path).catch((e) => { out.not_known.push(`Prowlarr couldn't be asked ${what} (${e.message})`); return null })
   try {
     const list = await prowlarr("/indexer")
     out.indexers.total = list.length
     out.indexers.enabled = list.filter((i) => i.enable).length
-    const status = await prowlarr("/indexerstatus").catch(() => [])
+    const status = await page("/indexerstatus", "which indexers are failing")
     const disabled = new Set((status ?? []).map((s) => s.indexerId))
     for (const i of list) {
-      if (!i.enable) continue
+      if (!i.enable || !status) continue
       ;(disabled.has(i.id) ? out.indexers.failing : out.indexers.ok).push(i.name)
     }
     const health = await prowlarr("/health").catch(() => [])
     for (const h of health ?? []) {
       if (h.type === "error" && /indexer/i.test(h.source ?? "")) out.problems.push({ service: "prowlarr", message: h.message })
     }
-    out.apps = (await prowlarr("/applications").catch(() => [])).map((x) => ({ name: x.name, sync: x.syncLevel }))
+    const apps = await page("/applications", "whether it's connected to Sonarr and Radarr")
+    out.apps = (apps ?? []).map((x) => ({ name: x.name, sync: x.syncLevel }))
+    const down = (message) => { out.healthy = false; out.problems.push({ service: "prowlarr", message }) }
+    if (out.indexers.total === 0) down("Prowlarr has zero indexers configured. Nothing can ever be found or downloaded until indexers are added.")
+    else if (status && out.indexers.ok.length === 0) down("Every enabled indexer is currently failing. Searches will return nothing.")
+    if (apps && out.apps.length === 0) down("Prowlarr is not syncing to Sonarr/Radarr, so they have no working indexers.")
   } catch (e) {
-    unread = true
-    out.healthy = false
+    out.not_known.push(`Prowlarr couldn't be asked which indexers there are (${e.message})`)
     out.problems.push({ service: "prowlarr", message: e.message })
-  }
-
-  if (unread) {
-    // Prowlarr didn't say what it has, so nothing is said about its indexers.
-  } else if (out.indexers.total === 0) {
-    out.healthy = false
-    out.problems.push({ service: "prowlarr", message: "Prowlarr has zero indexers configured. Nothing can ever be found or downloaded until indexers are added." })
-  } else if (out.indexers.ok.length === 0) {
-    out.healthy = false
-    out.problems.push({ service: "prowlarr", message: "Every enabled indexer is currently failing. Searches will return nothing." })
-  }
-  if (!unread && out.apps.length === 0) {
-    out.healthy = false
-    out.problems.push({ service: "prowlarr", message: "Prowlarr is not syncing to Sonarr/Radarr, so they have no working indexers." })
   }
 
   for (const [name, call] of [["sonarr", sonarr], ["radarr", radarr]]) {
@@ -2252,8 +2265,10 @@ async function chainHealth() {
       }
     } catch (e) { out.problems.push({ service: name, message: e.message }) }
   }
+  if (out.healthy && out.not_known.length) out.healthy = null
   return out
 }
+const chainUnread = (chain) => (chain.not_known?.length ? ` Whether anything can download isn't known: ${chain.not_known.join("; ")}.` : "")
 
 // --------------------------------------------------- tool: request status
 
@@ -2810,7 +2825,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
       silent ??= passed.unlooked
       noticeSilence()
     }
-    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.some((n) => !n.startsWith("requests_unavailable") && !aside.includes(n)) || said.some((n) => n.startsWith("jellyfin_unavailable") && !aside.includes(n))
+    const said = [...new Set([...(resolution?.notes ?? []), ...notes])], some = resolution?.library_matches.length, silentLibrary = notes.some((n) => !n.startsWith("requests_unavailable") && !aside.includes(n)) || said.some((n) => (n.startsWith("jellyfin_unavailable") || lookupUnread(n)) && !aside.includes(n))
     // Nobody requested this one title. With no kind, or another title given, that says nothing about any other, so name it.
     const [only] = numbered
     if (!silent && numbered.length === 1 && only.title && (!a.kind || misfit(only))) {
@@ -2874,7 +2889,9 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   }
   if (media.title) result.request.title = media.title // Sonarr's or Radarr's own name replaces it
 
-  let entity = null, queueRecs = [], history = []
+  const app = kind === "series" ? "Sonarr" : "Radarr"
+  let entity = null, queueRecs = [], history = [], historyUnread = null
+  const noHistory = (e) => { historyUnread = `${app}'s history couldn't be read (${e.message}).`; return [] }
   // Jellyseerr learns a show's number in Sonarr only at a scan, so one that was taken out and added again has a new number, or none yet.
   const byTvdb = async () => (media.tvdbId ? (await sonarr("/series")).find((show) => show.tvdbId === media.tvdbId) : undefined)
   try {
@@ -2887,7 +2904,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
         return again
       })
       queueRecs = await itemQueue(kind, svcId)
-      history = await sonarr("/history/series", { query: { seriesId: svcId } }).catch(() => [])
+      history = await sonarr("/history/series", { query: { seriesId: svcId } }).catch(noHistory)
       result.request.title = entity.title
       const extras = entity.seasons?.find((s) => s.seasonNumber === 0)?.statistics
       result.file = { on_shelf: (entity.statistics?.episodeFileCount ?? 0) > 0,
@@ -2898,7 +2915,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
     } else if (kind === "movie" && svcId) {
       entity = await radarr(`/movie/${svcId}`)
       queueRecs = await itemQueue(kind, svcId)
-      history = await radarr("/history/movie", { query: { movieId: svcId } }).catch(() => [])
+      history = await radarr("/history/movie", { query: { movieId: svcId } }).catch(noHistory)
       result.request.title = entity.title
       result.file = { on_shelf: Boolean(entity.hasFile), size_bytes: entity.sizeOnDisk ?? 0, path: entity.path ?? null }
     }
@@ -2913,7 +2930,8 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
 
   const grabs = (history ?? []).filter((h) => h.eventType === "grabbed")
   result.search = {
-    grab_attempts: grabs.length,
+    grab_attempts: historyUnread ? null : grabs.length,
+    ...(historyUnread ? { history_unread: historyUnread } : {}),
     last_grab_at: grabs[0]?.date ?? null,
     last_grab_title: grabs[0]?.sourceTitle ?? null,
     monitored: entity ? Boolean(entity.monitored) : null,
@@ -2926,9 +2944,8 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
 
   const chain = await chainHealth()
   result.chain = chain
-  const app = kind === "series" ? "Sonarr" : "Radarr"
-  result.diagnosis = result.chain_error ? { stuck_stage: null, stuck_reason: "library_unreadable", likely_fix: null, human_action_required: false,
-    summary: `${app} couldn't be read (${result.chain_error}), so how far this has come isn't known. It may be here already; ask again when ${app} answers.` } : diagnose({ result, chain, entity, kind })
+  result.diagnosis = result.chain_error ? { stuck_stage: null, stuck_reason: "library_unreadable", likely_fix: null, human_action_required: chain.healthy === false,
+    summary: `${app} couldn't be read (${result.chain_error}), so how far this has come isn't known. It may be here already; ask again when ${app} answers.${chain.healthy === false ? ` Nothing new can download either: ${chain.problems.map((p) => p.message).join(" ")}` : ""}` } : diagnose({ result, chain, entity, kind })
   const titleMatches = byTitle?.().catch(() => [])
   if (language && result.file?.on_shelf) {
     const starts = await startsIn(kind, entity)
@@ -3116,7 +3133,7 @@ function diagnoseRest({ result, chain, entity, kind }) {
              human_action_required: false, detail: result.download.errors,
              summary: `The download client reported: ${result.download.errors.join("; ")}` }
   }
-  if (!chain.healthy) {
+  if (chain.healthy === false) {
     return { stuck_stage: "indexers", stuck_reason: "acquisition_chain_down",
              likely_fix: "restore_indexers", human_action_required: true,
              detail: chain.problems,
@@ -3134,19 +3151,23 @@ function diagnoseRest({ result, chain, entity, kind }) {
     return { stuck_stage: "import", stuck_reason: "partially_imported", likely_fix: "rescan", human_action_required: false,
              summary: `Only extras are on the shelf: 0 of ${file.episodes_total} regular episodes are here. The rest still need grabbing.` }
   }
+  if (result.search.grab_attempts === null && !(onShelf && !complete)) {
+    return { stuck_stage: "search", stuck_reason: "history_unreadable", likely_fix: "rescan", human_action_required: false,
+             summary: `It isn't here, and nothing is downloading. Whether it was ever grabbed isn't known: ${result.search.history_unread} A fresh search (media_diagnose_and_fix action=rescan) is the next step.${chainUnread(chain)}` }
+  }
   if (result.search.grab_attempts === 0) {
     return { stuck_stage: "search", stuck_reason: "no_search_run_or_no_acceptable_release",
              likely_fix: "rescan", human_action_required: false,
-             summary: "Indexers are healthy but nothing has ever been grabbed. A fresh search (media_diagnose_and_fix action=rescan) is the next step." }
+             summary: `${chain.healthy ? "Indexers are healthy but nothing" : "Nothing"} has ever been grabbed. A fresh search (media_diagnose_and_fix action=rescan) is the next step.${chainUnread(chain)}` }
   }
   if (onShelf && !complete) {
     return { stuck_stage: "import", stuck_reason: "partially_imported", likely_fix: "rescan",
              human_action_required: false,
-             summary: `Partly here: ${file.episodes_on_disk} of ${file.episodes_total} episodes. The rest still need grabbing.` }
+             summary: `Partly here: ${file.episodes_on_disk} of ${file.episodes_total} episodes. The rest still need grabbing.${chainUnread(chain)}` }
   }
   return { stuck_stage: "import", stuck_reason: "grabbed_but_not_imported", likely_fix: "rescan",
            human_action_required: false,
-           summary: `It was grabbed (${result.search.last_grab_title ?? "unknown release"}) but didn't land on the shelf, and the queue has nothing for it now. A fresh search gets another copy.` }
+           summary: `It was grabbed (${result.search.last_grab_title ?? "unknown release"}) but didn't land on the shelf, and the queue has nothing for it now. A fresh search gets another copy.${chainUnread(chain)}` }
 }
 
 // -------------------------------------------------- tool: diagnose_and_fix
@@ -3157,6 +3178,7 @@ function fillResult(outcome) {
   return did("blocklisted_stalled") ? "replaced" : did("grabbed") ? "grabbed" : outcome.goal_met ? (outcome.not_monitored_missing ? "not_monitored" : "already_on_shelf") : "kept_downloads"
 }
 
+const FIX_READS_WITHIN_MS = 150_000 // the Butler waits four minutes for this tool
 export async function mediaDiagnoseAndFix(a) {
   const startedAt = Date.now()
   const readOnce = once(() => readLibrary(a.kind))
@@ -3165,7 +3187,7 @@ export async function mediaDiagnoseAndFix(a) {
     const both = await Promise.all([readOnce(), readLibrary(a.kind === "movie" ? "series" : "movie")])
     return withNotes(both.flat(), both.flatMap((l) => l.notes ?? []))
   }
-  const before = await mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false, readOnce })
+  const before = await waitingOnce(() => mediaRequestStatus({ request_id: a.request_id, tmdb_id: a.tmdb_id, title: a.title, kind: a.kind }, { language: false, readOnce }), FIX_READS_WITHIN_MS)
   // The number and the title disagree, whoever answered: they have to say which, and then this can go ahead.
   if (!before.found && before.reason === "which_title") return { result: "which_title", before, after: null, message: `Nothing was changed. ${before.note}`,
                               candidates: before.library_matches, human_action_required: false, human_action_reason: null, next: "media_diagnose_and_fix" }
@@ -3195,7 +3217,7 @@ async function fixTitle(a, before, startedAt) {
   }
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
-  if (before.diagnosis?.stuck_reason === "acquisition_chain_down" && action !== "report_only") {
+  if ((before.diagnosis?.stuck_reason === "acquisition_chain_down" || (before.chain_error && before.chain?.healthy === false)) && action !== "report_only") {
     return { action, dry_run: Boolean(a.dry_run), result: "rejected_fix_unsafe", before, after: null,
              human_action_required: true,
              human_action_reason: "The acquisition chain itself is down (see before.chain.problems); a search finds nothing until the indexers are back." }
@@ -3271,7 +3293,7 @@ async function fixTitle(a, before, startedAt) {
     after: { diagnosis: after.diagnosis, grab_attempts: after.search.grab_attempts, active_downloads: after.download.active_downloads },
     ...unread,
     result: after.download.active_downloads > before.download.active_downloads ? "grabbed_and_downloading"
-          : after.search.grab_attempts > before.search.grab_attempts ? "grabbed"
+          : before.search.grab_attempts !== null && after.search.grab_attempts > before.search.grab_attempts ? "grabbed"
           : "queued_for_search",
     human_action_required: Boolean(after.diagnosis?.human_action_required),
     human_action_reason: after.diagnosis?.human_action_required ? after.diagnosis.summary : null,
@@ -3585,7 +3607,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   }
 
   const couldNotCheck = notes.some((n) => /^(library|jellyfin)_unavailable/u.test(n))
-  const nothing = !status && !matches.length, silent = nothing && unheard()
+  const nothing = !status && !matches.length, silent = nothing && (unheard() || notes.some(lookupUnread))
   return { ...answer(status ?? { kind: a.kind }, tracked), reason: couldNotCheck ? "unknown_library_unreadable" : a.request_id && !asked.found ? "no_matching_request" : "not_on_shelf",
            diagnosis: status?.diagnosis ?? (couldNotCheck ? null : asked.diagnosis ?? null), human_action_required: false,
            next: couldNotCheck ? null : status?.request.id ? "media_diagnose_and_fix" : !nothing ? "media_search_now" : silent ? null : "media_request" }
@@ -3719,14 +3741,15 @@ async function withinTime(work) {
 
 // --------------------------------------------------------- tool: chain health
 
-async function mediaChainHealth() {
-  const chain = await chainHealth()
+export async function mediaChainHealth() {
+  const chain = await waitingOnce(chainHealth)
   return {
     healthy: chain.healthy,
     indexers: chain.indexers,
     app_sync: chain.apps,
     problems: chain.problems,
-    summary: chain.healthy
+    ...(chain.not_known.length ? { not_known: chain.not_known } : {}),
+    summary: chain.healthy === null ? chainUnread(chain).trim() : chain.healthy
       ? `Acquisition chain healthy: ${chain.indexers.ok.length} of ${chain.indexers.enabled} enabled indexers responding${chain.indexers.failing.length ? `, failing: ${chain.indexers.failing.join(", ")}` : ""}.`
       : `Acquisition chain DOWN. ${chain.problems.map((p) => p.message).join(" ")}`,
   }
