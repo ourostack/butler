@@ -237,7 +237,7 @@ describe("media MCP: the language a title starts in", () => {
 
     it("says it for a title found by another of its names", async () => {
       const answer = await find({ query: "Drachenserie" })
-      expect(answer.library_matches).toEqual([])
+      expect(answer.library_matches).toEqual([expect.objectContaining({ service_id: 191 })])
       expect(answer.before_saying_ready).toContain(SAID)
     })
 
@@ -552,6 +552,50 @@ describe("media MCP: the language a title starts in", () => {
 
     it("still says when nothing has that name", async () => {
       expect(await search("Glass Orchard S01E03")).toMatchObject({ matched: 0, library_matches: [], lookup_candidates: [] })
+    })
+  })
+
+  describe("a Jellyfin that is slow (#349)", () => {
+    const slowest = async (ask: () => Promise<any>, wait: (url: URL, nth: number) => number) => {
+      vi.useFakeTimers()
+      const answers = globalThis.fetch
+      let nth = 0
+      try {
+        vi.stubGlobal("fetch", (url: string, init: any) => {
+          const u = new URL(url)
+          if (u.host !== "jellyfin") return answers(url, init)
+          const ms = wait(u, nth++), limit = u.pathname === "/System/Info/Public" ? 2000 : u.searchParams.get("Limit") === "25" && !/^(?:Series|Movie)$/u.test(u.searchParams.get("IncludeItemTypes") ?? "") ? 5000 : 8000
+          return new Promise((done, no) => { setTimeout(() => (ms < limit ? done(answers(url, init)) : no(Object.assign(new Error("late"), { name: "TimeoutError" }))), Math.min(ms, limit)) })
+        })
+        const began = Date.now()
+        let took = 0
+        const asked = ask().then((x) => { took = Date.now() - began; return x })
+        await vi.advanceTimersByTimeAsync(90_000)
+        return { answer: JSON.stringify(await asked), took }
+      } finally { vi.useRealTimers(); vi.stubGlobal("fetch", answers) }
+    }
+    const title = (u: URL) => u.searchParams.has("searchTerm")
+
+    it.each([
+      ["answers at once", () => 0, true],
+      ["misses only the first question", (_: URL, nth: number) => (nth === 0 ? 1e6 : 0), true],
+      ["takes six seconds over a title", (u: URL) => (title(u) ? 6000 : 0), true],
+      ["never answers", () => 1e6, false],
+    ] as Array<[string, (u: URL, nth: number) => number, boolean]>)("still says what the title starts in when it %s", async (_, wait, warned) => {
+      films = [{ ...film, title: "Red Barn" }]
+      shows = []
+      found = [{ id: 83867, mediaType: "movie", title: "Red Barn" }]
+      jellyfinTitles = [{ Id: "j1", Name: "Red Barn", Type: "Movie", ProviderIds: { Tmdb: "83867" } }]
+      filesFor = () => [{ Id: "j1", MediaSources: [{ Path: "/data/movies/film.mkv", MediaStreams: [audio(1, "eng"), audio(2, "fra")], DefaultAudioStreamIndex: 1, DefaultSubtitleStreamIndex: -1 }] }]
+      for (const ask of [() => mod.mediaPlayOrResolve({ title: "Red Barn" }), () => mod.mediaRequestStatus({ title: "Red Barn" })]) {
+        const { answer, took } = await slowest(ask, wait)
+        if (warned) expect(answer).toMatch(/French[^"]*English|English[^"]*French/u)
+        else {
+          expect(answer).toContain("Jellyfin took too long to answer, so what it starts with wasn't checked.")
+          expect(took).toBeLessThan(9000)
+        }
+        expect(answer).not.toContain("did not respond: timeout\"")
+      }
     })
   })
 
