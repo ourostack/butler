@@ -44,11 +44,11 @@ function mark(agentRoot: string, relative: string): string {
 function wrongFolder(folder: string, relative: string, held: boolean): Wrong | undefined {
   const stat = lstat(folder)
   if (!stat) return undefined
-  // Nothing of the release is in a retired file's folder, so a link there only stops an update that is held.
-  const mayLink = !held && !COMPARED.some((file) => relative === "" || file.startsWith(`${relative}/`))
-  if (stat.isSymbolicLink() && !mayLink) return { how: "folder", wrong: "a link" }
+  // Nothing of the release is in a retired file's folder, so it only has to be listed, and a link there only stops an update that is held.
+  const onlyListed = !COMPARED.some((file) => relative === "" || file.startsWith(`${relative}/`))
+  if (stat.isSymbolicLink() && (held || !onlyListed)) return { how: "folder", wrong: "a link" }
   if (!stat.isSymbolicLink() && !stat.isDirectory()) return { how: "folder", wrong: "not a folder" }
-  return can(folder, fs.constants.R_OK | fs.constants.X_OK) ? undefined : { how: "folder", wrong: stat.isSymbolicLink() ? "a link" : `permissions ${permissions(stat)}` }
+  return can(folder, onlyListed ? fs.constants.R_OK : fs.constants.R_OK | fs.constants.X_OK) ? undefined : { how: "folder", wrong: stat.isSymbolicLink() ? "a link" : `permissions ${permissions(stat)}` }
 }
 
 /** What the health check compares of a file's content. */
