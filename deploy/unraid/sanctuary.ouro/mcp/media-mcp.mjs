@@ -3080,6 +3080,17 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
     refused = /_http_404$/u.test(e.code ?? "") // it answered, and doesn't have that number
     if (kind === "series" && !svcId) result.request.shelf_state = "unknown_library_unreadable"
   }
+  // A file put on the shelf by hand is only in Jellyfin (#452). What Sonarr or Radarr has is theirs to say: Jellyfin can still list a file they just removed.
+  let copy = null, shelfUnread = null
+  if (!entity && (!result.chain_error || refused) && (media.tmdbId || media.tvdbId) && JELLYFIN.url && JELLYFIN.apiKey) {
+    copy = await withinTime(jellyfinCopy(kind, { title: media.title, tmdbId: media.tmdbId, tvdbId: media.tvdbId })).catch((e) => { shelfUnread = jellyfinSilent(e); return null })
+    if (copy) {
+      result.file = { ...copy.file, only_in_jellyfin: true, title_in_jellyfin: copy.title }
+      result.request.title ??= copy.title
+    }
+    if (copy || shelfUnread) result.request.shelf_state = copy ? "available" : "unknown_library_unreadable"
+    if (shelfUnread) result.notes = [shelfUnread]
+  }
 
   const grabs = (history ?? []).filter((h) => h.eventType === "grabbed")
   result.search = {
@@ -3098,9 +3109,11 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   const chain = await chainHealth(kind)
   result.chain = chain
   result.diagnosis = result.chain_error && !refused ? { stuck_stage: null, stuck_reason: "library_unreadable", likely_fix: null, human_action_required: chain.healthy === false,
-    summary: `${app} couldn't be read (${result.chain_error}), so how far this has come isn't known. It may be here already; ask again when ${app} answers.${chain.healthy === false ? ` Nothing new can download either: ${chain.problems.map((p) => p.message).join(" ")}` : ""}` } : diagnose({ result, chain, entity, kind })
+    summary: `${app} couldn't be read (${result.chain_error}), so how far this has come isn't known. It may be here already; ask again when ${app} answers.${chain.healthy === false ? ` Nothing new can download either: ${chain.problems.map((p) => p.message).join(" ")}` : ""}` } : copy ? readyInJellyfin(result, app) : diagnose({ result, chain, entity, kind })
+  if (shelfUnread) Object.assign(result.diagnosis, { stuck_stage: null, stuck_reason: "library_unreadable", likely_fix: null, human_action_required: chain.healthy === false,
+    summary: `Jellyfin couldn't be read, so this may be on the shelf already; ask again when Jellyfin answers. If it isn't there: ${result.diagnosis.summary}` })
   const titleMatches = byTitle?.().catch(() => [])
-  if (language && result.file?.on_shelf) {
+  if (language && result.file?.on_shelf && !copy) {
     const starts = await startsIn(kind, entity)
     if (starts) result.file.starts_in = starts
     const say = [starts?.not_known, starts?.tell_them, starts?.not_certain].filter(Boolean).join(" ")
@@ -3110,7 +3123,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
   // person meant the Elizabeth Holmes documentary Radarr was waiting on. Name the other matches so the answer can too.
   if (titleMatches) {
     const library = await titleMatches
-    if (library.notes) result.notes = library.notes
+    if (library.notes) result.notes = [...new Set([...(result.notes ?? []), ...library.notes])]
     const others = library
       .filter((c) => !(c.kind === kind && ((c.tmdb_id && c.tmdb_id === result.request.tmdb_id) || (svcId && c.service_id === svcId))))
       .slice(0, 5)
@@ -3120,6 +3133,12 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
     }
   }
   return result
+}
+
+function readyInJellyfin({ request, file }, app) {
+  const named = bareTitle(request.title) === bareTitle(file.title_in_jellyfin) ? "" : ` as "${file.title_in_jellyfin}"`, n = file.episodes_on_disk
+  return { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false,
+           summary: `Ready to watch: it's on the shelf in Jellyfin${named}. Nothing is stuck.${n === undefined ? "" : ` ${n} episode${n === 1 ? " is" : "s are"} there. Whether that's all of them isn't known, because ${app} would have to say.`} ${file.starts_in.not_known}` }
 }
 
 // The deterministic core, split out so it can be tested without a live
@@ -3380,6 +3399,9 @@ async function fixTitle(a, before, startedAt, patiently) {
       before.file?.on_shelf && before.file.episodes_on_disk >= before.file.episodes_total) {
     return { action: null, result: "already_on_shelf", before, after: null, human_action_required: false, human_action_reason: null }
   }
+  if (a.action !== "report_only" && before.file?.only_in_jellyfin) {
+    return { action: null, result: "already_on_shelf", before, after: null, message: `Nothing was changed. ${before.diagnosis.summary}`, human_action_required: false, human_action_reason: null }
+  }
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
   if ((before.diagnosis?.stuck_reason === "acquisition_chain_down" || (before.chain_error && before.chain?.healthy === false)) && action !== "report_only") {
@@ -3393,6 +3415,10 @@ async function fixTitle(a, before, startedAt, patiently) {
              human_action_required: false, human_action_reason: null }
   }
   if (action === "report_only") return { action, result: "reported", before, after: null, human_action_required: false, human_action_reason: null }
+  // Only Jellyfin could say whether it's here already, and there is nothing in Sonarr or Radarr to act on.
+  if (before.diagnosis?.stuck_reason === "library_unreadable" && !before.chain_error && !(before.request.sonarr_id ?? before.request.radarr_id)) {
+    return { action, result: "library_unreadable", before, after: null, next: null, message: `Nothing was changed. ${before.diagnosis.summary}`, human_action_required: false, human_action_reason: null }
+  }
   if (a.dry_run) {
     return { action, dry_run: true, result: "would_apply", before,
              would_do: describeAction(action), human_action_required: false }
@@ -3671,7 +3697,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
     return { playable: Boolean(file?.on_shelf), title: title ?? null, kind, tmdb_id: tmdb_id ?? null,
              ...(file ? { episodes_on_disk: file.episodes_on_disk ?? null, episodes_total: file.episodes_total ?? null, path: file.path, size_bytes: file.size_bytes } : {}),
              ...(file?.starts_in ? { starts_in: file.starts_in } : {}),
-             play_url: file?.on_shelf && JELLYFIN_WEB ? `${JELLYFIN_WEB}/web/index.html#!/search.html?query=${encodeURIComponent(found.link ?? title ?? "")}` : null, // by the name Jellyfin has it under
+             play_url: file?.on_shelf && JELLYFIN_WEB ? `${JELLYFIN_WEB}/web/index.html#!/search.html?query=${encodeURIComponent(found.link ?? file.title_in_jellyfin ?? title ?? "")}` : null, // by the name Jellyfin has it under
              diagnosis: found.diagnosis ?? null, ...(others.length ? { other_library_matches: others } : {}), ...(notes.length ? { notes: [...new Set(notes)] } : {}) }
   }
   const statusOfMatch = async (m) => {
@@ -3736,7 +3762,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   // A request for something with a similar name doesn't hide the title that was asked for.
   let status = asked.found && (!exact.length || exact.some(sameTitle)) ? asked : null
   if (status?.chain_error) notes.push(`library_unavailable: ${status.chain_error}`)
-  if (status && !status.file) {
+  if (status && (!status.file || status.file.only_in_jellyfin)) {
     // Requested, but Jellyseerr doesn't know where it went: Sonarr or Radarr may have it all the same.
     const tracked = (await library()).find(sameTitle)
     notes.push(...(await library()).notes)

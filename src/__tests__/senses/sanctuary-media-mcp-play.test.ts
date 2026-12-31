@@ -2985,6 +2985,67 @@ describe("media MCP: playing what is on the shelf", () => {
     expect(await mod.mediaDiagnoseAndFix({ title: "glass orchard", kind: "movie", action: "report_only" })).toMatchObject({ result: "reported" })
   })
 
+  describe("a requested title that only Jellyfin has (#452)", () => {
+    const status = (more: object = {}) => mod.mediaRequestStatus({ title: "Kite Wars: The Long Wind", ...more })
+    const fix = (more: object = {}) => mod.mediaDiagnoseAndFix({ title: "Kite Wars: The Long Wind", kind: "movie", ...more })
+    beforeEach(() => {
+      requests = [{ id: 9, type: "movie", title: "Kite Wars: The Long Wind", media: { tmdbId: 4000 } }]
+      onJellyfin = [inJellyfin("j9", "Movie", "Le Vent", 4000)]
+    })
+
+    it.each([["by title", {}], ["by number", { title: undefined, tmdb_id: 4000, kind: "movie" }], ["when Radarr no longer knows its number", { gone: true }]])("status says it's ready, %s", async (_how, { gone, ...more }: any) => {
+      if (gone) {
+        requests[0].media.externalServiceId = 77
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => (url.includes("/movie/77") ? Promise.resolve(json({}, 404)) : answers(url, init)))
+      }
+      const said = await status(more)
+      expect(said).toMatchObject({ found: true, request: { tmdb_id: 4000, shelf_state: "available" }, file: { on_shelf: true, title_in_jellyfin: "Le Vent", size_bytes: 500 }, diagnosis: { stuck_reason: null, likely_fix: null, human_action_required: false } })
+      expect(said.diagnosis.summary).toContain('as "Le Vent"')
+      expect(said.diagnosis.summary).toContain("language it starts in wasn't checked")
+    })
+
+    it("a show gives its episodes, and says the total isn't known", async () => {
+      requests = [{ id: 9, type: "tv", title: "Kite Wars", media: { tmdbId: 4005, tvdbId: 7000 } }]
+      onJellyfin = [{ ...inJellyfin("j8", "Series", "Le Vent", undefined, 3), ProviderIds: { Tvdb: "7000" } } as any]
+      const { file, diagnosis } = await mod.mediaRequestStatus({ tmdb_id: 4005, kind: "series" })
+      expect(file).toMatchObject({ on_shelf: true, episodes_on_disk: 3 })
+      expect(diagnosis.stuck_reason).toBeNull()
+      expect(diagnosis.summary).toMatch(/3 episodes are there. Whether that's all of them isn't known/u)
+    })
+
+    it.each([["", undefined], [", when a search is asked for", "rescan"]])("a fix changes nothing and doesn't call for a person%s", async (_how, action) => {
+      expect(await fix({ action })).toMatchObject({ result: "already_on_shelf", human_action_required: false, message: expect.stringContaining("Nothing was changed. Ready to watch") })
+      expect(changed).toEqual([])
+    })
+
+    it("play opens it by Jellyfin's name", async () => {
+      const said = await play({ title: "Kite Wars: The Long Wind" })
+      expect(said).toMatchObject({ playable: true, title: "Kite Wars: The Long Wind" })
+      expect(said.play_url).toContain("query=Le%20Vent")
+    })
+
+    it("one that is nowhere is still stuck, and one Radarr has without a file is Radarr's to tell", async () => {
+      onJellyfin = []
+      expect(await status()).toMatchObject({ file: null, request: { shelf_state: "not_on_shelf" }, diagnosis: { stuck_reason: expect.any(String) } })
+      expect((await fix()).result).toBe("manual_required")
+      onJellyfin = [inJellyfin("j9", "Movie", "Le Vent", 4000)]
+      films = [film(7, "Kite Wars: The Long Wind", false, { tmdbId: 4000 })]
+      requests[0].media.externalServiceId = 7
+      expect((await status()).file).toMatchObject({ on_shelf: false })
+    })
+
+    it("isn't called stuck while Jellyfin can't say", async () => {
+      down = ["jellyfin"]
+      const said = await status()
+      expect(said).toMatchObject({ request: { shelf_state: "unknown_library_unreadable" }, diagnosis: { stuck_reason: "library_unreadable", human_action_required: false } })
+      expect(said.diagnosis.summary).toContain("may be on the shelf already")
+      expect(JSON.stringify(said.notes)).toContain("jellyfin_unavailable")
+      expect(await fix()).toMatchObject({ result: "library_unreadable", human_action_required: false, next: null })
+      expect(changed).toEqual([])
+    })
+  })
+
   describe("a title given with an episode or season (#188)", () => {
     const status = (title: string, more = {}) => mod.mediaRequestStatus({ title, ...more })
     const soon = new Date(Date.now() + 5 * 864e5).toISOString()
