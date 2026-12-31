@@ -4166,7 +4166,7 @@ async function requestKnown(a, notes, unread) {
     const theirs = { title: a.title, kind: a.kind }
     await searchBarest(a.title)
     const found = await requestsNamed(theirs) ?? (unread && !noOnes ? await requestKnown(theirs, notes, unread) : null)
-    if (found?.state === "requested" || (unread && !noOnes)) return { ...found, note: noOnes ? `Jellyseerr has no ${a.kind === "series" ? "show" : a.kind === "movie" ? "film" : "title"} under the number ${a.tmdb_id}.`
+    if (found?.state === "requested" || (unread && !noOnes)) return { ...found, note: noOnes ? noTitleUnder(a, found?.named)
       : `The number ${a.tmdb_id} is for ${itself.map(([p, x]) => `the ${p.startsWith("/tv/") ? "show" : "film"} "${x.title ?? x.name}"`).join(" and ")}, and the title given with it was "${a.title}".` }
   }
   if (!a.tmdb_id) {
@@ -4184,8 +4184,11 @@ async function requestKnown(a, notes, unread) {
   if (!refused) return { state: "unknown" }
   const found = a.title ? await requestsNamed({ title: a.title }) : null
   if (!found) return { state: "unknown", refused }
-  const names = found.named.slice(0, 3).map((t) => `"${t.title}" as the ${t.kind === "series" ? "show" : "film"} with tmdb_id ${t.tmdb_id}`).join(", and ")
-  return { ...found, note: `Jellyseerr has no ${a.kind === "series" ? "show" : a.kind === "movie" ? "film" : "title"} under the number ${a.tmdb_id}. Its search gives ${names}. Use that number and kind.` }
+  return { ...found, note: noTitleUnder(a, found.named) }
+}
+function noTitleUnder({ kind, tmdb_id }, named = []) {
+  const names = named.slice(0, 3).map((t) => `"${t.title}" as the ${t.kind === "series" ? "show" : "film"} with tmdb_id ${t.tmdb_id}`).join(", and ")
+  return `Jellyseerr has no ${kind === "series" ? "show" : kind === "movie" ? "film" : "title"} under the number ${tmdb_id}.${names ? ` Its search gives ${names}. Use that number and kind.` : ""}`
 }
 const searchTitle = (query) => seerr("/search", { query: { query, page: 1 }, timeoutMs: SHORTER_SEARCH_MS }).catch(() => null)
 /** Every way of reading the words, the fullest name first, so "Open Season 2" is that film before it is a season of Open. */
