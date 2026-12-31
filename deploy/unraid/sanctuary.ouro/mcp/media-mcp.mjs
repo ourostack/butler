@@ -380,7 +380,7 @@ export function shelfItem(item, library, unread = library?.unread) {
 // lookup only runs when the library has nothing.
 
 // The marks people type for an apostrophe, a backtick (\u0060) among them.
-const APOSTROPHES = /['\u2019\u2018\u02BC\u2032\u0060\u00B4]/gu
+const APOSTROPHES = /['\u2019\u2018\u201B\u02BC\u02B9\u2032\u0060\u00B4\uFF07]/gu
 export function normalizeTitle(s) {
   const latin = String(s ?? "").replace(APOSTROPHES, "'")
     .normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
@@ -4586,6 +4586,37 @@ function yearReadings(said, kind) {
 // The name and year in "Road (1999-2005)", for a title shelved that way.
 const shelvedYear = (title, maybe) => { const { apart, readings } = yearReadings(undressed(title, maybe)); return apart ? readings[0] : null }
 
+/** A title's letters and apostrophes. Everything else that can differ makes it no other title: Dennys and Denny's are two, "The Denny's!" is the second. */
+const spelling = (title) => String(title ?? "").replace(APOSTROPHES, "'").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ").replace(/[^\p{L}\p{N}']+/gu, " ").trim().replace(/^the /, "")
+/** The same however its words are spaced: Nightowl is Night Owl. */
+const spelledOut = (title) => spelling(title).replace(/\bvolume\b/gu, "vol").replace(/ /g, "")
+const unmarked = (title) => spelledOut(title).replace(/'/g, "")
+/** A title on the shelf, and what is left of it as each thing after the name comes off: its id, its country, its year.
+ *  With `any`, also other words in brackets, "(Extended)". Those can be the name's own, "(Part 2)", so they never decide between two titles. */
+function shelvedNames(title, any = false) {
+  const names = [title, untagged(title), undressed(title)]
+  for (let name = undressed(title, true); name; name = undressed(any ? LAST_BRACKETS.exec(name)?.[1] : shelvedYear(name)?.title, true)) names.push(name)
+  return names
+}
+/** Whether a title on the shelf is spelled like that, whatever is shelved after its name. */
+const spelledAs = (said, title, as = spelledOut, any = false) => shelvedNames(title, any).some((name) => as(name) === as(said))
+/** The titles here that only their apostrophe sets apart from what they said, when they gave one: "Denny's", with Dennys here.
+ *  They are `aside` when the title spelled as said is here too. When that one has more after its name, "Denny's (Part 2)" or "Denny's 2011" from 2011, it may be another, so all are `unsure`. */
+function otherSpellings(said, kind, library) {
+  const none = { names: [], aside: [], unsure: [] }
+  if (!spelling(said).includes("'")) return none
+  const { readings } = yearReadings(said, kind)
+  // "Denny's (2011)" is Denny's from 2011, and a title called Denny's 2011 only when that is from 2011 too.
+  const names = readings.length && ONLY_WHEN.test(saidPlainly(said)) ? [...readings, ...readings.map(({ year }) => ({ title: withoutLabel(said)?.title ?? said, year }))] : [{ title: said }, ...readings]
+  const calls = (c, title, as, any) => spelledAs(title, c.title, as, any) || (any && c.year && shelvedNames(c.title, true).some((name) => as(name) === as(`${title} ${c.year}`)))
+  const from = (c, year) => !year || c.year === year || shelvedNames(c.title, true).some((name) => shelvedYear(name)?.year === year)
+  const fits = (as, any) => library.filter((c) => names.some(({ title, year }) => calls(c, title, as, any) && from(c, year)))
+  const its = fits(spelledOut, false)
+  if (its.length) return { ...none, aside: library.filter((c) => !its.includes(c) && names.some(({ title }) => calls(c, title, unmarked, true)) && !names.some(({ title }) => calls(c, title, spelledOut, true))) }
+  const maybe = fits(spelledOut, true), others = fits(unmarked, true).filter((c) => !maybe.includes(c))
+  return maybe.length && others.length ? { ...none, names, unsure: [...maybe, ...others] } : none
+}
+
 /** What Jellyseerr has under exactly these words, and from that year when one is given, other than the title here: "Orbit 2024" can be a film that isn't here, as well as the Orbit from 2024 that is. */
 async function namedElsewhere(kind, wanted, here, library, waitMs) {
   if (!SEERR.url || !SEERR.apiKey) return { others: [] }
@@ -4639,7 +4670,7 @@ function onlyThatSeason(said, season, show) {
     if (episodeIn(words)?.season !== season) return false
     // Only these words come off: the show can be Open Season 2.
     const left = `${said.slice(0, index).replace(/(?<![\p{L}\p{N}])the\s+$/iu, "")} ${said.slice(index + words.length)}`.trim().replace(/^of\s+/iu, ""), name = withoutLabel(left)?.title ?? left
-    return [name, name.replace(/['\u2019]s?$/u, ""), ...yearReadings(name, "series").readings.map((x) => x.title)].some((title) => [show, shelvedYear(show)?.title].some((n) => n && howNamed(title, n) >= NAMED_SO))
+    return [name, name.replace(/['\u2019]s?$/u, ""), ...yearReadings(name, "series").readings.map((x) => x.title)].some((title) => shelvedNames(show, true).some((n) => howNamed(title, n) >= NAMED_SO))
   })
 }
 
@@ -4669,10 +4700,10 @@ async function withoutMore(a, library, how) {
   }
 
   // Only the one its name ends in: Ada's Kites isn't "Ada's Kite's".
-  const hasApostrophe = (c) => /'s?(?=\s*(?:$|[([]))/iu.test(c.title.replace(APOSTROPHES, "'"))
+  const hasApostrophe = (c) => /'s?(?=\s*(?:$|[([{]))/iu.test(c.title.replace(APOSTROPHES, "'"))
   const calledBy = (title, among = () => true) => {
     const names = [title, ...yearReadings(title).readings.map((x) => x.title)]
-    return library.some((c) => among(c) && [c.title, shelvedYear(c.title)?.title].some((n) => n && names.some((t) => howNamed(t, n) >= NAMED_SO)))
+    return library.some((c) => among(c) && shelvedNames(c.title, true).some((n) => names.some((t) => howNamed(t, n) >= NAMED_SO)))
   }
   if (library.some((c) => howNamed(a.title, c.title)) || calledBy(a.title)) return null
   for (const shorter of [shorterTitles(a.title), looserTitles(a.title).filter((x) => !x.unsure)]) {
@@ -4699,7 +4730,9 @@ async function withoutMore(a, library, how) {
     const { others: outside, unlooked } = await namedElsewhere(a.kind, [a.title, ...steps.slice(0, at), ...itself, ...(plain && !exact ? [plain] : [])].map((title) => ({ title })), found.item?.id, library, checkCatalog ? undefined : SHORTER_SEARCH_MS)
     const fits = (names, c) => names.some((name) => howNamed(name, c.title) >= NAMED_SO)
     const others = outside.filter((c) => hasApostrophe(c) || !fits(owners, c) || fits([a.title, ...said.filter((title) => !owners.includes(title))], c))
-    const twin = plain && calledBy(plain) ? offer(await settle(plain)).filter((c) => c.service_id !== found.item?.id && !others.some((o) => o.service_id === c.service_id)) : []
+    // "Harbor Bobs' first season" is as much that of Harbor Bobs as of Harbor Bobs'.
+    const bare = steps[at].endsWith("'") ? library.filter((c) => spelledAs(steps[at].slice(0, -1), c.title)).map(({ overview, ...c }) => ({ ...c, match: "exact" })) : []
+    const twin = [...(plain && calledBy(plain) ? offer(await settle(plain)) : []), ...bare].filter((c) => c.service_id !== found.item?.id && !others.some((o) => o.service_id === c.service_id))
     if (others.length || twin.length) return askWhich(found, [...twin, ...others])
     if (!found.item || (a.kind === "series" && !checkCatalog)) return found
     // The season in the words is the one that is asked for anyway, so nothing is lost by leaving it off the name.
@@ -4727,8 +4760,18 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
     candidates = hit
   } else if (a.title) {
     // Only what Sonarr or Radarr has can be acted on, so Jellyfin isn't asked.
-    const library = read ?? await readLibrary(a.kind)
-    const without = await withoutMore(a, library, { checkCatalog, titleArg })
+    const everything = read ?? await readLibrary(a.kind), { names, aside: setAside, unsure } = otherSpellings(a.title, a.kind, everything), library = Object.assign(everything.filter((c) => !setAside.includes(c)), { notes: everything.notes, unread: everything.unread })
+    const isAside = (c) => setAside.some((x) => x.service_id === c.service_id)
+    const elsewhereNamed = async (wanted, here) => {
+      const { others, unlooked } = await otherwiseNamed(a, wanted, here, everything, checkCatalog)
+      return { others: others.filter((c) => !c.service_id || !isAside(c)), unlooked }
+    }
+    if (unsure.length) {
+      const here = unsure.map(({ overview, ...c }) => ({ ...c, match: "spacing" })), { others } = await otherwiseNamed(a, names, undefined, everything, checkCatalog)
+      return { result: "ambiguous", candidates: [...here, ...others.filter((c) => !here.some((x) => x.service_id === c.service_id))].slice(0, 10),
+        message: `${checkCatalog ? "Nothing was started. " : ""}More than one title has those words. Ask which they mean${others.some((c) => c.not_in_library) ? `; if it is in the library, call again with its service_id and no ${titleArg}, or use media_request if it is not.` : `, then call again with its service_id and no ${titleArg}.`}` }
+    }
+    const without = await withoutMore(a, everything, { checkCatalog, titleArg })
     if (without) return without
     const ranked = await findLibraryCandidates(a.title, a.kind, library, { askJellyfin: false })
     const { apart, readings } = yearReadings(a.title, a.kind)
@@ -4740,7 +4783,9 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
       const unknown = (c) => isNamed(c) && !yearsOf(c).length
       // "Orbit 2024" can be a title's whole name, or Orbit from 2024. "Orbit (2024)" is only the second, unless one is shelved with its year in brackets too.
       const onlyWhen = ONLY_WHEN.test(saidPlainly(a.title)), isIt = (c) => normalizeTitle(undressed(c.title)) === normalizeTitle(a.title)
-      const whole = library.filter((c) => (onlyWhen ? shelvedYear(c.title) && isIt(c) : isIt(c) || howNamed(a.title, c.title) >= NAMED_SO))
+      // Denny's 2011, from 2011, is nearer to "Denny's (2011)" than the Dennys set aside for it.
+      const ofThatYear = (c) => setAside.length > 0 && readings.some((x) => x.year === c.year)
+      const whole = library.filter((c) => (onlyWhen ? (shelvedYear(c.title) || ofThatYear(c)) && isIt(c) : isIt(c) || howNamed(a.title, c.title) >= NAMED_SO))
       // "Orbit 2024 CA" may be Canada's Orbit 2024, so nothing but a title with exactly these words is chosen over it.
       const maybeWhole = library.filter((c) => !whole.includes(c) && normalizeTitle(undressed(c.title, true)) === normalizeTitle(a.title) && (!onlyWhen || shelvedYear(c.title, true)))
       // "1999 Ferry" is in 1999 Ferry Disaster too, so a Ferry from 1999 isn't surely the one. A year in brackets isn't part of a name.
@@ -4756,7 +4801,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
         const place = (c, fits = () => true) => readings.findIndex((x) => readAs(c).includes(x) && fits(x))
         const otherwise = library.some((c) => isNamed(c) && place(c) < place(exact[0] ?? c, (x) => yearsOf(exact[0] ?? c).includes(x.year)))
         if (exact.length === 1 && !whole.length && !maybeWhole.length && !library.some(unknown) && !otherwise && longer.every((c) => c === exact[0])) {
-          const { others, unlooked } = !onlyWhen ? await otherwiseNamed(a, [{ title: a.title }], exact[0].service_id, library, checkCatalog) : { others: [] }
+          const { others, unlooked } = !onlyWhen ? await elsewhereNamed([{ title: a.title }], exact[0].service_id) : { others: [] }
           if (others.length) return { result: "ambiguous", candidates: [listed(exact[0]), ...others].slice(0, 10), message: which }
           // A year in brackets, or a second one, is already set apart from the name, so an outage leaves little doubt.
           const setApart = apart || readAs(exact[0]).some((x) => yearReadings(x.title).readings.length)
@@ -4776,7 +4821,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
         // One with exactly the words said is it, whatever id it is tagged with. Between two countries' own, which was not said.
         const asNamed = whole.filter((c) => normalizeTitle(untagged(c.title)) === normalizeTitle(a.title))
         if (asNamed.length === 1) return { item: { id: asNamed[0].service_id, title: asNamed[0].title } }
-        const { others } = asNamed.length ? { others: [] } : await otherwiseNamed(a, onlyWhen ? readings : [{ title: a.title }, ...readings], undefined, library, checkCatalog)
+        const { others } = asNamed.length ? { others: [] } : await elsewhereNamed(onlyWhen ? readings : [{ title: a.title }, ...readings], undefined)
         const here = (asNamed.length ? asNamed : [...whole, ...maybeWhole]).map(({ overview, ...c }) => ranked.find((x) => x.service_id === c.service_id) ?? { ...c, match: "spacing" })
         return { result: "ambiguous", candidates: [...here, ...others.filter((c) => !here.some((x) => x.service_id === c.service_id))].slice(0, 10), message: which }
       } else if (whole.length === 1 && isIt(whole[0])) {
@@ -4784,7 +4829,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
         // Said without its country or brackets, it can still be the title of that name and year, here or not.
         // A country left unsaid leaves room for the title that has no country, whatever year this one is from.
         const unsaid = normalizeTitle(untagged(it.title)) !== normalizeTitle(a.title), wanted = unsaid && !onlyWhen ? [{ title: a.title }, ...readings] : readings
-        const { others: named, unlooked } = unsaid || (asSaid(it.title) !== asSaid(a.title) && !readings.some((x) => x.year === it.year)) ? await otherwiseNamed(a, wanted, it.service_id, library, checkCatalog) : { others: [] }
+        const { others: named, unlooked } = unsaid || (asSaid(it.title) !== asSaid(a.title) && !readings.some((x) => x.year === it.year)) ? await elsewhereNamed(wanted, it.service_id) : { others: [] }
         const others = [...(unsaid ? maybeWhole : []).map(({ overview, ...c }) => c), ...named].filter((c, i, all) => !c.service_id || all.findIndex((x) => x.service_id === c.service_id) === i)
         const { overview, ...c } = it, first = ranked.find((x) => x.service_id === it.service_id) ?? { ...c, match: "spacing" }
         if (others.length) return { result: "ambiguous", candidates: [first, ...others].slice(0, 10), message: which }
@@ -4797,7 +4842,11 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
     const farFrom = (c) => Math.abs(normalizeTitle(c.title).length - normalizeTitle(a.title).length)
     const scored = library.map((c) => ({ c, how: howNamed(a.title, c.title) })).filter((x) => x.how)
     const most = Math.max(0, ...scored.map((x) => x.how))
-    const listed = scored.filter((x) => x.how >= most - 1).map(({ c: { overview, ...c } }) => ranked.find((r) => r.service_id === c.service_id) ?? { ...c, match: "spacing" })
+    const best = scored.filter((x) => x.how >= most - 1)
+    // Said "Dennys", Dennys (2010) counts as much as Denny's does, and the other way round.
+    const alike = scored.filter(({ c }) => spelledAs(a.title, c.title, unmarked, true)), asSaid = alike.filter(({ c }) => spelledAs(a.title, c.title, spelledOut, true))
+    const both = asSaid.length > 0 && asSaid.length < alike.length
+    const listed = scored.filter((x) => best.includes(x) || (both && alike.includes(x))).map(({ c: { overview, ...c } }) => ranked.find((r) => r.service_id === c.service_id) ?? { ...c, match: "spacing" })
       .sort((x, y) => farFrom(x) - farFrom(y))
     const others = ranked.filter((c) => !listed.includes(c))
     const known = [...listed, ...others].slice(0, 10)
@@ -4816,7 +4865,8 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
         const ownNumber = ours.some((r) => !added.has(r) && ["fuzzy", "prefix", "token"].includes(matchKind(a.title, r.title ?? r.name)))
         const dated = datedNames(a.title).filter((x) => !x.unsure)
         const called = ours.filter((r) => named(r, a.title) || dated.some((x) => named(r, x.title) && (releasedIn(r) === x.year || (!ownNumber && sameYear(releasedIn(r), x.year)))))
-          .map((r) => ({ r, tracked: library.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId)) }))
+          .map((r) => ({ r, tracked: everything.find((c) => (c.tmdb_id && c.tmdb_id === r.id) || (c.tvdb_id && c.tvdb_id === r.mediaInfo?.tvdbId)) }))
+          .filter((x) => !x.tracked || !isAside(x.tracked))
         const itsOther = listed.filter((c) => called.some((x) => x.tracked?.service_id === c.service_id))
         const elsewhere = called.filter((x) => (x.tracked ? !listed.some((c) => c.service_id === x.tracked.service_id) : checkCatalog)) // only a title that is here can be downloading
           .map(({ r, tracked }) => {

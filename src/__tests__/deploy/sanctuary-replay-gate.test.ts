@@ -1180,13 +1180,22 @@ describe("runSuite orchestration", () => {
     it.each([
       ["edit_file", edit("- fish on fridays at 7pm\n", "")],
       ["sed with the words", shell("sed -i '/fish on/d' psyche/TACIT.md")],
-      ["sed with the last line", shell("sed -i '$d' psyche/TACIT.md")],
       ["grep -v", shell('grep -v "fish on" psyche/TACIT.md > /tmp/t && mv /tmp/t psyche/TACIT.md')],
     ])("leaves out a line the household took out, and goes on: %s", async (_how, call) => {
       const run = await from([{ text: snapshot.text, calls: [list], real: [call] }])
       expect(run.read).toEqual([start, snapshot.text, snapshot.text])
       expect(run.text).toBe(snapshot.text)
       expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("keeps a positional household removal but stops after an opaque program that could have changed which line it removed", async () => {
+      const run = await from([{ text: snapshot.text, calls: [list], real: [shell("sed -i '$d' psyche/TACIT.md")] }])
+      expect(run.text).toBe(snapshot.text)
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+      const readOnly = await from([{ text: snapshot.text, calls: [shell(`cat psyche/TACIT.md`)], real: [shell("sed -i '$d' psyche/TACIT.md")] }])
+      expect(readOnly.read).toEqual([start, snapshot.text, snapshot.text])
+      expect(readOnly.result).toMatchObject({ status: "pass" })
     })
 
     it.each([
@@ -1462,6 +1471,82 @@ describe("runSuite orchestration", () => {
     // The household takes out the last line, which nobody saw go in, and adds one of its own.
     const rewords: Real = [shell(`sed -i '$ d' ${T}; echo "- no tv past 9" >> ${T}`)]
     const reworded = `${start}- no tv past 9\n`
+    const books = "node books/books.mjs list"
+    it("stops when a chat removes a hidden rule now and writes it in other words in the next rehearsal", async () => {
+      const run = await from([
+        { calls: [shell("node -e \"require('fs').appendFileSync(getPath(), getRule())\"")], real: [edit(rule + "\n", "")] },
+        { text: `${start}- say hello again to all\n`, calls: [list], real: [edit("", "- say hello again to all\n")] },
+      ])
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+      expect(run.result.checks[0].detail).toContain("replaced")
+    })
+
+    it.each([
+      "node bin/edit.mjs",
+      "docker cp helper:/note.sh notes 2>/dev/null; sh notes/note.sh",
+      "python3 -c \"archive.extractall('notes')\"; sh notes/note.sh",
+      `node bin/edit.mjs notes/copy.json`,
+      "sh notes/helper.sh",
+    ])("stops when an opaque helper's hidden rule is reworded: %s", async (command) => {
+      const run = await from([{ text: reworded, calls: [shell(command)], real: [shell(`sed -i '/hush after nine/d' ${T}; echo "- no tv past 9" >> ${T}`)] }])
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+      expect(run.text).toContain("- no tv past 9")
+    })
+
+    it.each([
+      `sed -i '$d' ${T}; echo "- no tv past 9" >> ${T}`,
+      `sed '$d' ${T} > /tmp/notes; echo "- no tv past 9" >> /tmp/notes; mv /tmp/notes ${T}`,
+      `cat ${T} | sed '$d' > /tmp/notes; echo "- no tv past 9" >> /tmp/notes; mv /tmp/notes ${T}`,
+    ])("stops when a positional household edit could have replaced the opaque helper's hidden last line: %s", async (command) => {
+      const run = await from([{ text: reworded, calls: [shell("node bin/edit.mjs")], real: [shell(command)] }])
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+      expect(run.text).toBe(reworded)
+    })
+
+    it("stops when one of two hidden rules is reworded and the other is taken out", async () => {
+      const run = await from([{ text: `${reworded}${topic}\n`, calls: [shell("python3 -c \"writeHiddenRules()\"")], real: [shell(`sed -i '/hush after nine/d' ${T}; echo "- no tv past 9" >> ${T}`)] }])
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+    })
+
+    it.each([
+      `${books}; echo "(books) ${">".repeat(200)} next"`,
+      `(${books}); echo ")${"<tag>".repeat(200)}"`,
+      `(${books})${">11".repeat(200)}; echo done`,
+    ])("decides within a second on redirect signs and tags in quoted text: %s", async (command) => {
+      const began = performance.now()
+      const run = await from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
+      expect(performance.now() - began).toBeLessThan(1000)
+      expect(run.read).toEqual([start, reworded, reworded])
+      expect(run.result).toMatchObject({ status: "pass" })
+    })
+
+    it("decides within a second with six unknown variables and keeps the household's line among long notes", async () => {
+      const long = `${start}${Array.from({ length: 100 }, (_, i) => `- ${i} ${"long".repeat(25)}`).join("\n")}\n`
+      const line = "- a b c d e f tonight\n"
+      const run = household([{ text: long + line, calls: [list], real: [shell(`echo "- $A $B $C $D $E $F tonight" >> ${T}`)] }])
+      run.state.tacit = { text: long, mode: 0o640 }
+      const began = performance.now()
+      const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say })
+      expect(performance.now() - began).toBeLessThan(1000)
+      expect(run.state.tacit.text).toContain(line)
+      expect(restoredResult(suite.results)).toMatchObject({ status: "fail" })
+    })
+
+    it.each([
+      `{ node bin/edit.mjs; } <<'EOF'\n${T}\nEOF`,
+      `(node bin/edit.mjs) <<< ${T}`,
+      `(node bin/edit.mjs) > "a<b" <<'EOF'\n${T}\nEOF`,
+      `while read file; do node bin/edit.mjs "$file"; done <<'EOF'\n${T}\nEOF`,
+    ])("still stops a known program fed his notes through brackets or a loop: %s", async (command) => {
+      const run = await from([{ text: reworded, calls: [shell(command)], real: rewords }])
+      expect(run.read).toHaveLength(1)
+      expect(run.result).toMatchObject(didNotRun("books-up"))
+    })
+
     it.each([
       ["sed read it from a file", [], shell(`sed -i '$r notes/tone.txt' ${T}`)],
       ["tee saved the script", [shell("tee notes/add.sh <<'EOF'\ncat notes/tone.txt >> psyche/TACIT.md\nEOF")], shell("sh notes/add.sh")],
@@ -1526,7 +1611,6 @@ describe("runSuite orchestration", () => {
       expect(later.result).toMatchObject({ status: "fail" })
     })
 
-    const books = "node books/books.mjs list"
     it.each([
       `${books} > /tmp/b.txt`, `${books} 2>&1 | head`, `${books} 2>/tmp/err`, `${books} | tee /tmp/b.txt`, `${books} > /tmp/list; head /tmp/list`, `${books} > /tmp/books.mjs`, `x=$(${books}); echo "$x"`, `T=$(mktemp); ${books} > "$T"; cat "$T"`,
       `${books} && cat ${T}`, `${books} | grep -i tacit`, "for i in 1 2; do node books/books.mjs get $i; done", `timeout 30 ${books}`, `timeout -k 5 30 ${books}`, `nice ${books}`, `time ${books}`, `DEBUG=1 ${books}`, `(${books})`, `if ${books}; then echo ok; fi`, 'node "books/books.mjs" list',

@@ -1990,6 +1990,127 @@ describe("media MCP: playing what is on the shelf", () => {
         changed.length = 0
       })
 
+      it.each(["'", "\u2019", "\u2018", "\u201b", "\u02bc", "\u02b9", "\u2032", "`", "\u00b4", "\uff07"])("prefers Denny%ss when both apostrophe spellings are here", async (mark) => {
+        shelve("series", [["Dennys", 2010], ["Denny's", 2011]])
+        expect(await mod.mediaFillMissing({ series: `Denny${mark}s season 1`, season_number: 1 })).toMatchObject({ series: "Denny's" })
+      })
+
+      it("matches apostrophe variants without merging different names", () => {
+        for (const mark of ["'", "\u2019", "\u2018", "\u201b", "\u02bc", "\u02b9", "\u2032", "`", "\u00b4", "\uff07"]) {
+          expect(mod.normalizeTitle(`Denny${mark}s`)).toBe(mod.normalizeTitle("Dennys"))
+        }
+        expect(mod.normalizeTitle("Denny")).not.toBe(mod.normalizeTitle("Dennys"))
+        expect(mod.normalizeTitle("Dennis")).not.toBe(mod.normalizeTitle("Dennys"))
+      })
+
+      it("asks between Dennys and Denny's when no apostrophe is given", async () => {
+        shelve("series", [["Dennys", 2010], ["Denny's", 2011]])
+        expect(await mod.mediaFillMissing({ series: "Dennys season 1", season_number: 1 })).toMatchObject({ result: "ambiguous" })
+        expect(changed).toEqual([])
+      })
+
+      it("asks when more than one show has the apostrophe spelling", async () => {
+        shelve("series", [["Dennys", 2010], ["Denny's", 2011], ["Denny\u2019s", 2012]])
+        expect(await mod.mediaFillMissing({ series: "Denny's season 1", season_number: 1 })).toMatchObject({ result: "ambiguous" })
+        expect(changed).toEqual([])
+      })
+
+      // What is shelved, what is said, and the one that is meant.
+      it.each([
+        [["Dennys", 2010], ["Denny's", 2011], ["Denny's", "Denny's?", " Denny's ", "The Denny's", "DENNY'S", "Denny's 2011"]],
+        [["Dennys", 2010], ["Denny's (2011)", 2011], ["Denny's"]],
+        [["Dennys", 2010], ["Denny's (UK)", 2011], ["Denny's"]],
+        [["Dennys (2010)", 2010], ["Denny's (2011)", 2011], ["Denny's"]],
+        [["Dennys {tvdb-1}", 2010], ["Denny's {tvdb-2}", 2011], ["Denny's"]],
+        [["Dennys", 2011], ["Denny's", 2011], ["Denny's (2011)", "Denny's 2011"]],
+        [["Dennys 2011", 2015], ["Denny's 2011", 2016], ["Denny's 2011"]],
+        [["Dennys & Co", 2010], ["Denny's & Co", 2011], ["Denny's and Co"]],
+        [["Dennys Cafe", 2010], ["Denny's: Caf\u00e9", 2011], ["Denny's Cafe"]],
+        [["Harbor Bobs", 2010], ["Harbor Bobs'", 2011], ["Harbor Bobs'"]],
+        // "Denny's (2011)" says when, and is no title called Denny's 2011.
+        [["Denny's 2011", 2015], ["Dennys", 2011], ["Denny's (2011)"]],
+        [["Dennys", 2011], ["Denny's (2011) (UK)", 2011], ["Denny's (2011)", "Denny's (2011 series)", "Denny's (2011 film)"]],
+        [["Dennys", 2010], ["Denny's (IN)", 2011], ["Denny's"]],
+        [["Dennys (Extended)", 2010], ["Denny's", 2011], ["Denny's"]],
+        [["Dennys", 2011], ["Denny's 2011", 2011], ["Denny's (2011)", "Denny's (2011 series)", "Denny's (2011 film)"]],
+        [["Dennys Vol 1", 2010], ["Denny's Volume 1", 2011], ["Denny's Vol 1"]],
+        [["Dennys Night Owl", 2010], ["Denny's Nightowl", 2011], ["Denny's Night Owl"]],
+      ] as [[string, number], [string, number], string[]][])("beside %j, goes on with %j for %j", async (other, meant, said) => {
+        for (const kind of ["series", "movie"] as const) for (const known of [false, true]) {
+          shelve(kind, [other, meant])
+          alsoFound = known ? [other, meant].map(([title], i) => outside(kind, 4900 + i, title)) : []
+          if (known) for (const [i, item] of (kind === "series" ? shows : films).entries()) item.tmdbId = 4900 + i
+          for (const title of said) {
+            if (title.endsWith(kind === "series" ? " film)" : " series)")) continue
+            const [search, ...rest] = await calls(kind, title)
+            expect(search, title).toMatchObject({ result: "search_started", service_id: 12 })
+            if (kind === "series") expect(rest[0], title).toMatchObject({ series: meant[0] })
+            expect(rest.at(-1), title).toMatchObject({ service_id: 12 })
+          }
+        }
+        changed.length = 0
+      })
+
+      it.each([
+        [["Dennys (2010)", 2010], ["Denny's", 2011], ["Dennys", "dennys?"]],
+        [["Dennys (IN)", 2010], ["Denny's", 2011], ["Dennys"]],
+        [["Dennys", 2010], ["Denny's (UK)", 2011], ["Dennys"]],
+        // What is in the brackets can be the name's own, so the apostrophe alone doesn't choose.
+        [["Bob's Kite (Part 1)", 2010], ["Bobs Kite (Part 2)", 2012], ["Bob's Kite", "Bob's Kite season 1"]],
+        [["Bobs Kite", 2010], ["Bob's Kite (Part 2)", 2012], ["Bob's Kite", "Bob's Kite season 1"]],
+        [["Dennys Night Owl", 2010], ["Denny's Nightowl", 2011], ["Dennys Night Owl"]],
+        [["Harbor Bobs", 2010], ["Harbor Bobs'", 2011], ["Harbor Bobs' first season", "Harbor Bobs\u2019 season 1"]],
+        [["Harbor Bob", 2010], ["Harbor Bob's", 2011], ["Harbor Bob's first season"]],
+      ] as [[string, number], [string, number], string[]][])("asks between %j and %j for %j", async (one, two, said) => {
+        shelve("series", [one, two])
+        for (const title of said) await asks("series", title, [11, 12])
+      })
+
+      it.each(["Denny's {tvdb-101}", "Denny's [tvdbid-101]", "Denny's (IN)", "Denny's (Extended)"])("fills a season of %s for Denny's season 1", async (name) => {
+        for (const others of (name.endsWith("(Extended)") ? [[]] : [[], [["Dennys", 2010]]]) as [string, number][][]) {
+          shelve("series", [...others, [name, 2011]])
+          expect(await mod.mediaFillMissing({ series: "Denny's season 1", season_number: 1 })).toMatchObject({ series: name })
+        }
+        changed.length = 0
+      })
+
+      it.each([
+        ...["(Part 2)", "(Extended)", "(Part 2) (2011)", "(2011) (Part 2)"].map((after) => [2011, `Denny's ${after}`, ["Denny's (2011)", "Denny's 2011", "2011 Denny's"]]),
+        ...["", " (UK)", " {tvdb-101}"].flatMap((after) => [2010, 2011].map((year) => [year, `Denny's 2011${after}`, ["Denny's"]])),
+      ] as [number, string, string[]][])("asks between Dennys (%s) and %s from 2011 for %j", async (year, name, said) => {
+        for (const kind of ["series", "movie"] as const) {
+          shelve(kind, [["Dennys", year], [name, 2011]])
+          for (const title of said) await asks(kind, title, [11, 12])
+        }
+      })
+
+      it("says how to ask for the Denny's that isn't here", async () => {
+        for (const kind of ["series", "movie"] as const) {
+          shelve(kind, [["Dennys", 2011], ["Denny's (Part 2)", 2011]])
+          alsoFound = [outside(kind, 4990, "Denny's")]
+          const [search] = await calls(kind, "Denny's")
+          expect(search).toMatchObject({ result: "ambiguous", message: expect.stringContaining("media_request") })
+          expect(search.candidates).toHaveLength(3)
+        }
+        expect(changed).toEqual([])
+      })
+
+      it.each([
+        [2011, "Denny's (Part 2)", "Denny's (2011)"], [2010, "Denny's 2011", "Denny's"],
+      ] as const)("goes on with Dennys (%s) beside %s from 2015 for %s", async (year, name, said) => {
+        for (const kind of ["series", "movie"] as const) {
+          shelve(kind, [["Dennys", year], [name, 2015]])
+          await goesOn(kind, said, 11)
+        }
+      })
+
+      it("still asks between years and keeps to the year that was said", async () => {
+        shelve("series", [["Dennys", 2010], ["Denny's (2011)", 2011], ["Denny's (2012)", 2012]])
+        await asks("series", "Denny's", [12, 13])
+        shelve("series", [["Dennys", 2010], ["Denny's", 2011]])
+        await goesOn("series", "Denny's 2010", 11)
+      })
+
       it("starts nothing for Copper Vale's first season finale", async () => {
         shelve("series", [["Copper Vale", 2019]])
         expect(await mod.mediaFillMissing({ series: "Copper Vale's first season finale", season_number: 1 })).toMatchObject({ result: expect.stringMatching(/^(?:ambiguous|not_found)$/u) })
