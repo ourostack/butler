@@ -4,7 +4,7 @@ import * as path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { describeButlerRestarts, noteButlerStart } from "../../heart/daemon/butler-restarts"
-import { ensureSanctuaryPackageManagedBundle, inspectSanctuaryPackageManagedBundle, managedFilesThatDiffer, migrateSanctuaryPackageManagedBundle, onlyEditedSinceStart, SANCTUARY_PACKAGE_MANAGED_FILES } from "../../heart/daemon/sanctuary-bundle-migration"
+import { ensureSanctuaryPackageManagedBundle, inspectSanctuaryPackageManagedBundle, migrateSanctuaryPackageManagedBundle, onlyEditedSinceStart, SANCTUARY_BUNDLE_ROLLBACK_FILE, SANCTUARY_PACKAGE_MANAGED_FILES } from "../../heart/daemon/sanctuary-bundle-migration"
 import { product } from "../../products/butler"
 import { butlerPackageVersion } from "../../products/butler-package"
 
@@ -44,9 +44,49 @@ const put = (file: string, state: string): void => {
   fs.rmSync(at(file), { recursive: true, force: true })
   STATES[state]!(file)
 }
+const META = "bundle-meta.json"
+const setMeta = (change: Record<string, unknown>): void => fs.writeFileSync(at(META), JSON.stringify({ ...JSON.parse(fs.readFileSync(at(META), "utf8")), ...change }))
+/** Each way a folder of release files can be. */
+const FOLDERS: Record<string, (folder: string) => void> = {
+  "as it was": () => {},
+  "closed (0600)": (folder) => fs.chmodSync(at(folder), 0o600),
+  "closed (0000)": (folder) => fs.chmodSync(at(folder), 0),
+  "a link": (folder) => { fs.renameSync(at(folder), path.join(home, `real-${folder}`)); fs.symlinkSync(path.join(home, `real-${folder}`), at(folder)) },
+  "a file": (folder) => { fs.rmSync(at(folder), { recursive: true }); fs.writeFileSync(at(folder), "") },
+  gone: (folder) => fs.rmSync(at(folder), { recursive: true }),
+}
+const hold = (): void => { migrateSanctuaryPackageManagedBundle({ packageRoot: RELEASE, agentRoot, retainRollback: true, rollbackImageId: `sha256:${"1".repeat(64)}`, targetImageId: `sha256:${"9".repeat(64)}` }) }
+const passes = (): boolean => {
+  const state = inspectSanctuaryPackageManagedBundle(installed())
+  return (state.ok && state.data.ready) || onlyEditedSinceStart(state)
+}
+
+const names = (list: string | undefined): string[] => [...(list ?? "").matchAll(/([^\s,]+) \(/gu)].map((match) => match[1]!)
+const toChmod = (note: string): string[] => names(/(?:^| )chmod 600: (.*?\))\./u.exec(note)?.[1])
+const toReplace = (note: string): string[] => names(/chmod it 600: (.*?\))\./u.exec(note)?.[1])
+/** Does what the note says and nothing else. */
+const follow = (note: string): void => {
+  let moved = 0
+  const aside = (from: string): string => { const to = path.join(home, `aside-${moved++}`); fs.renameSync(from, to); return to }
+  const there = (file: string): fs.Stats | undefined => fs.lstatSync(file, { throwIfNoEntry: false })
+  for (const named of (/keeping what they hold: (.*?)\. (?:chmod|Move)/u.exec(note)?.[1] ?? "").split(", ").filter(Boolean)) {
+    const folder = path.resolve(agentRoot, named)
+    if (there(folder)?.isDirectory()) { fs.chmodSync(folder, 0o700); continue }
+    const old = there(folder) && aside(folder)
+    fs.mkdirSync(folder)
+    if (old && fs.statSync(old).isDirectory()) fs.cpSync(fs.realpathSync(old), folder, { recursive: true })
+    fs.chmodSync(folder, 0o700)
+  }
+  for (const file of toChmod(note)) fs.chmodSync(at(file), 0o600)
+  for (const file of toReplace(note)) {
+    if (there(at(file))) aside(at(file))
+    fs.copyFileSync(path.join(RELEASE, file), at(file))
+    fs.chmodSync(at(file), 0o600)
+  }
+}
 
 describe("what the Butler is told when he edits one of his release's files (#480)", () => {
-  beforeEach(() => {
+  const newHome = (): void => {
     home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "butler-edit-note-")))
     agentRoot = path.join(home, "butler.ouro")
     fs.mkdirSync(path.join(home, ".ouro-cli"))
@@ -54,15 +94,21 @@ describe("what the Butler is told when he edits one of his release's files (#480
     fs.mkdirSync(agentRoot)
     ensureSanctuaryPackageManagedBundle(installed())
     noteButlerStart({ version: "1.0.0", differs: [], at: Date.now() - 60_000 })
-  })
-  afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(home, { recursive: true, force: true }) })
+  }
+  const clear = (): void => {
+    vi.unstubAllEnvs()
+    for (const folder of ["", "mcp", "habits", "awaiting", "product"]) if (fs.lstatSync(at(folder), { throwIfNoEntry: false })?.isDirectory()) fs.chmodSync(at(folder), 0o700)
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+  beforeEach(newHome)
+  afterEach(clear)
 
   it("says whose the file is, that the change won't last and where a lasting fix goes", () => {
     const note = told(() => edit(TOOL, "\n// mine"))
-    expect(note).toContain(`${TOOL} (changed): not as your release installed it.`)
-    expect(note).toContain(`this won't last: your next restart or update puts the release's copy back. The release's copy: ${RELEASE}.`)
-    expect(note).toContain("send it with report_failure, or open an issue at https://github.com/ourostack/butler/issues")
-    expect(note).toContain("That page is public, so leave out names, titles and anything else about this house")
+    expect(note).toContain(`No longer as your release installed: ${TOOL} (changed).`)
+    expect(note).toContain(`The release's files are in ${RELEASE}. You only ever start with those, so a change to them won't last.`)
+    expect(note).toContain("use report_failure, or open an issue at https://github.com/ourostack/butler/issues")
+    expect(note).toContain("That page is public: leave out names, titles and anything else about this house")
     expect(note).not.toContain("health check")
     expect(note!.length).toBeLessThan(1_000)
   })
@@ -73,7 +119,7 @@ describe("what the Butler is told when he edits one of his release's files (#480
     const note = told(() => edit(PROFILES, "\n"))
     expect(note).toContain(PROFILES)
     expect(note).not.toContain(TOOL)
-    expect(told(() => { edit(TOOL, "\n// three"); fs.chmodSync(path.join(agentRoot, PROFILES), 0o644) })).toMatch(/tool-profiles\.json \(changed\).*: not as your release installed them\. They belong .* copies back/)
+    expect(told(() => { edit(TOOL, "\n// three"); fs.chmodSync(path.join(agentRoot, PROFILES), 0o644) })).toContain(`No longer as your release installed: ${PROFILES} (changed), ${TOOL} (changed).`)
   })
 
   it("says nothing when no such file changed, or when the release's copy is back", () => {
@@ -82,13 +128,6 @@ describe("what the Butler is told when he edits one of his release's files (#480
     edit(TOOL, "\n// mine")
     expect(told(() => {})).toBeUndefined()
     expect(told(() => restore(TOOL))).toBeUndefined()
-  })
-
-  it("warns that a file that's gone gets him restarted", () => {
-    const note = told(() => SANCTUARY_PACKAGE_MANAGED_FILES.forEach((file) => fs.rmSync(path.join(agentRoot, file))))
-    expect(note).toContain(`${TOOL} (missing)`)
-    expect(note).toContain("Your health check fails over this, and then you're restarted. Put them back now: clear what stands at the path")
-    expect(note!.length).toBeLessThan(1_000)
   })
 
   it.each(SANCTUARY_PACKAGE_MANAGED_FILES)("speaks up whenever a call changes how %s stands, and only while it isn't the release's own", (file) => {
@@ -110,33 +149,101 @@ describe("what the Butler is told when he edits one of his release's files (#480
   })
 
   describe.each([["with no update held", false], ["while an update is held", true]])("%s", (_when, held) => {
-    it.each(Object.keys(STATES).filter((state) => state !== "released"))("says of a file that is %s what the health check and the next start really do", (state) => {
-      if (held) migrateSanctuaryPackageManagedBundle({ packageRoot: RELEASE, agentRoot, retainRollback: true, rollbackImageId: `sha256:${"1".repeat(64)}`, targetImageId: `sha256:${"9".repeat(64)}` })
-      const note = told(() => put(TOOL, state))!
-      expect(note.length).toBeLessThan(1_000)
-      const passes = onlyEditedSinceStart(inspectSanctuaryPackageManagedBundle(installed()))
-      expect(note.includes("Your health check fails over this")).toBe(!passes)
-      let back = false
-      try { ensureSanctuaryPackageManagedBundle(installed()); back = managedFilesThatDiffer(installed()).length === 0 } catch { /* he doesn't start */ }
-      expect(note.includes("your next restart or update puts the release's copy back")).toBe(back)
-      expect(note.includes("can't be counted on to mend it")).toBe(!back)
+    /** What he is told after `change`, checked against what the health check really does, before and after he does what he's told. */
+    const check = (change: () => void, what: string): string => {
+      if (held) hold()
+      const note = told(change)!
+      expect(note, what).toBeDefined()
+      expect(note.length, `${what}: ${note}`).toBeLessThanOrEqual(1_000)
+      expect(note.includes("Your health check fails now"), `${what}: ${note}`).toBe(!passes())
+      const undone = [...toChmod(note), ...toReplace(note)]
+      expect(undone.length > 0, `${what}: ${note}`).toBe(!passes())
+      follow(note)
+      expect(passes(), `${what}: ${note}`).toBe(true)
+      return note
+    }
+
+    it.each(Object.keys(STATES).filter((state) => state !== "released"))("tells him how to pass the health check again when a file is %s", (state) => {
+      check(() => put(TOOL, state), state)
+    })
+
+    it.each(Object.keys(FOLDERS).filter((state) => state !== "as it was"))("and when a folder of release files is %s", (state) => {
+      expect(check(() => FOLDERS[state]!("mcp"), state)).toContain("First make these real folders with chmod 700, keeping what they hold: mcp.")
+    })
+
+    it("and when a file has to go into a folder he can't write in", () => {
+      expect(check(() => { put(TOOL, "missing"); fs.chmodSync(at("mcp"), 0o500) }, "closed for writing")).toContain("keeping what they hold: mcp.")
+    })
+
+    it.each<[string, () => void]>([
+      ["is gone", () => fs.rmSync(at(META))],
+      ["has other permissions", () => fs.chmodSync(at(META), 0o644)],
+      ["has another version", () => setMeta({ runtimeVersion: "0.0.1" })],
+      ["isn't JSON", () => fs.writeFileSync(at(META), "{")],
+      ["is null", () => fs.writeFileSync(at(META), "null")],
+    ])("and when bundle-meta.json %s", (what, change) => {
+      expect(check(change, what)).toContain(`${META} (`)
+    })
+
+    it("and when he changes the permissions of everything in his home", () => {
+      const all = [...SANCTUARY_PACKAGE_MANAGED_FILES, META]
+      const note = check(() => all.forEach((file) => fs.chmodSync(at(file), 0o644)), "chmod -R")
+      expect(toChmod(note)).toEqual(held ? all : [META])
+    })
+
+    it("and for any mix of these, in one call or two, in at most 1,000 characters", () => {
+      let seed = 480
+      const pick = <T>(list: T[]): T => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return list[Math.floor(seed / 65_536) % list.length]! }
+      for (let round = 0; round < 60; round += 1) {
+        if (round) { clear(); newHome() }
+        const states = SANCTUARY_PACKAGE_MANAGED_FILES.map((file) => [file, pick(Object.keys(STATES))] as const)
+        const folders = ["mcp", "habits", "awaiting"].map((folder) => [folder, pick([...Object.keys(FOLDERS), "as it was", "as it was", "as it was"])] as const)
+        const meta = pick(["released", "missing", "other permissions", "a folder", "a link to nothing", "unreadable"])
+        const first = (): void => { for (const [file, state] of states) put(file, state); put(META, meta) }
+        const second = (): void => { for (const [folder, state] of folders) FOLDERS[state]!(folder); fs.appendFileSync(at("provider-readiness.json.mine"), "") }
+        const what = JSON.stringify({ states, folders, meta })
+        if (states.every(([, state]) => state === "released") && meta === "released") continue
+        if (round % 2 || folders.every(([, state]) => state === "as it was")) check(() => { first(); second() }, what)
+        else {
+          if (held) hold()
+          told(first)
+          const note = told(second)
+          if (note) { expect(note.length, `${what}: ${note}`).toBeLessThanOrEqual(1_000); follow(note); expect(passes(), `${what}: ${note}`).toBe(true) }
+        }
+      }
     })
   })
 
-  it("names the other files to put back when the health check fails", () => {
+  it("leaves his harmless edits alone when another file fails the health check", () => {
     put(TOOL, "missing")
-    expect(told(() => edit(PROFILES, "\n"))).toContain(`Put it back now, and ${TOOL} too:`)
+    const note = told(() => edit(PROFILES, "\n"))!
+    expect(note).toContain(`No longer as your release installed: ${PROFILES} (changed).`)
+    expect([toChmod(note), toReplace(note)]).toEqual([[], [TOOL]])
+    // And says what is left when a call puts back only one of two.
+    put(PROFILES, "missing")
+    const left = told(() => restore(PROFILES))!
+    expect([toChmod(left), toReplace(left)]).toEqual([[], [TOOL]])
+    expect(left).not.toContain("report_failure")
   })
 
-  it("tells him exactly what is left when he puts a file back without its permissions, and nothing to report", () => {
-    for (const file of SANCTUARY_PACKAGE_MANAGED_FILES) {
-      put(file, "missing")
-      const note = told(() => fs.writeFileSync(at(file), fs.readFileSync(path.join(RELEASE, file)), { mode: 0o644 }))
-      expect(note).toContain(`${file} (the release's own content, but permissions 0644 where it has 0600)`)
-      expect(note).toContain("chmod 600 makes it right; there is nothing to report.")
-      expect(note).not.toContain("report_failure")
-      expect(told(() => fs.chmodSync(at(file), 0o600))).toBeUndefined()
-    }
+  it("says nothing of a change to bundle-meta.json that the health check lets be", () => {
+    expect(told(() => setMeta({ previousRuntimeVersion: "0.0.1" }))).toBeUndefined()
+  })
+
+  it("asks for no report over permissions alone", () => {
+    const note = told(() => fs.chmodSync(at(TOOL), 0o644))
+    expect(note).toContain(`${TOOL} (permissions 0644)`)
+    expect(note).not.toContain("report_failure")
+    expect(told(() => fs.chmodSync(at(TOOL), 0o600))).toBeUndefined()
+  })
+
+  it("points at the update when that is in the way too", () => {
+    hold()
+    fs.renameSync(at(SANCTUARY_BUNDLE_ROLLBACK_FILE), at(`${SANCTUARY_BUNDLE_ROLLBACK_FILE}.committing`))
+    const note = told(() => put(TOOL, "missing"))!
+    expect(note).toContain("An unfinished update is in the way too: see sanctuary_get_install_state.")
+    expect(note.length).toBeLessThanOrEqual(1_000)
+    expect(told(() => restore(TOOL))).toContain("The release's files aren't why: see sanctuary_get_install_state.")
   })
 
   it("keeps the edit for an update that comes before the next health check", () => {

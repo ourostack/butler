@@ -122,7 +122,8 @@ export function writeSanctuaryGitExclude(agentRoot: string): { initialized: bool
   return { initialized, written: true }
 }
 
-const BUNDLE_META_VERSION_FIELDS = ["runtimeVersion", "bundleSchemaVersion", "lastUpdated"] as const
+/** What the health check compares of `bundle-meta.json`. */
+export const BUNDLE_META_VERSION_FIELDS = ["runtimeVersion", "bundleSchemaVersion", "lastUpdated"] as const
 
 export type SanctuaryInstallMismatchCode =
   | "managed_file_missing"

@@ -198,6 +198,8 @@ describe("container healthcheck", () => {
     packageManagement.inspect.mockImplementation(() => { at = NOW + 3_000; return ready })
     statSync.mockReturnValue({ mtimeMs: NOW + 2_500 })
     expect(slow).not.toThrow()
+    // What it says of the release's files is from before it looked at them.
+    expect(noted.edited.mock.calls.map(([, lookedAt]) => lookedAt)).toEqual([NOW])
     // And his Telegram first asks for messages while the processes are listed.
     execFileSync.mockImplementation(() => { at = NOW + 4_000; return ps(`${AGENT}\n${TELEGRAM}\n${SUPERCRONIC}\n`) })
     started.read.mockReturnValue({ pid: "101", at: NOW + 3_500 })
