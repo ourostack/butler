@@ -373,6 +373,9 @@ describe("calling a connected app", () => {
       theFeed().filter1 = ["films", "", "", null, "b", "1", "1"]
       await rss("filter_action=update&index=1&enabled=0")
       expect(theFeed().filter1).toEqual(["films", "", "", null, "b", "1", "0"])
+      theFeed().filter1 = [null, null, null, "R", "b", null, "1"]
+      await rss("filter_action=update&index=1&enabled=0")
+      expect(theFeed().filter1).toEqual(["", "", "", "R", "b", "", "0"])
     })
 
     it("keeps the feed's own settings however a filter's change ends, or says what is wrong now", async () => {
