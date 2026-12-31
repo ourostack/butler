@@ -116,5 +116,5 @@ grep -h reconnecting /var/log/ouro-gateway.log || echo "the keeper restarted not
 docker logs ouro-butler 2>&1 | grep -i "managedFilesUpdated\|migration_end" | tail -3 | cut -c1-400
 echo "== a restart after it"; docker restart -t 20 ouro-butler >/dev/null; answers "after the replay"
 curl -fsS -o /dev/null -d "Do the long job again" http://127.0.0.1:8788/say; sleep 45
-cp /home/ouro/.ouro-cli/container-* "$OUT/" 2>/dev/null || true; find /mnt/user/appdata/ouro-butler -name 'container-health*' -exec cp {} "$OUT/" \; || true
+cp /home/ouro/.ouro-cli/butler-*.json "$OUT/" 2>/dev/null || true; find /mnt/user/appdata/ouro-butler \( -name 'butler-health-failures.json' -o -name 'butler-starts.json' \) -exec cp {} "$OUT/" \; || true
 cat "$OUT/results.txt"
