@@ -127,6 +127,8 @@ describe("calling a connected app", () => {
   describe("in SABnzbd", () => {
     type Fields = Record<string, unknown>
     let config: Record<string, Fields | Fields[]>, broken: "" | "refuses" | "forgets" | "unreadable"
+    /** What becomes of each change to a feed in turn: refused before or after SABnzbd changed the feed, or taken. */
+    let turns: ("refused" | "half" | "taken" | "unreadable")[]
     const changes = () => seen.map((request) => new URL(request.url, "http://sab").searchParams).filter((query) => /^(?:set|del)_/u.test(query.get("mode")!))
     const sab = async (question: string) => {
       const { ok, text } = await callApp(file, "sabnzbd", `/api/?${question}`)
@@ -137,6 +139,7 @@ describe("calling a connected app", () => {
 
     beforeEach(async () => {
       broken = ""
+      turns = []
       config = {
         misc: { bandwidth_perc: 100, api_key: "hush", email_pwd: "****", cleanup_list: ["nfo"], proxy: "socks5://robin:hush@proxy.example:1080" },
         servers: [
@@ -163,12 +166,25 @@ describe("calling a connected app", () => {
         if (!Array.isArray(kept)) { kept[keyword] = values.value; return send({ config: { [section]: { [keyword]: values.value } } }) }
         config[section] = kept.filter((entry) => entry.name !== keyword)
         if (mode === "del_config") return send({ status: true })
-        if (values.filter_action === "delete") { const { filter1: _, ...left } = kept.find((entry) => entry.name === keyword)!; config[section].push(left); return send({ config: {} }) }
-        // It gives a filter's fields to the feed as well, and the feed's switch is one of them. Of the filter it keeps nothing that isn't sent, and without its text it leaves it alone.
-        if (values.filter_action === "update") {
-          const shared = Object.fromEntries(["cat", "pp", "script", "priority", "enable"].filter((field) => field in values).map((field) => [field, values[field]]))
-          const own = (field: string) => query.get(field) ?? "None"
-          config[section].push({ ...kept.find((entry) => entry.name === keyword)!, ...shared, ...(query.get("filter_text") && { [`filter${query.get("index") ?? 0}`]: [own("cat"), query.get("pp") ?? "", own("script"), own("filter_type"), own("filter_text"), own("priority"), query.get("enabled") ?? "0"] }) })
+        if (section === "rss") {
+          const turn = turns.shift() ?? "taken", was = kept.find((entry) => entry.name === keyword)
+          if (turn === "refused") { if (was) config[section].push(was); return void response.writeHead(500).end("busy") }
+          if (turn === "unreadable") broken = "unreadable"
+          // It gives a filter's fields to the feed as well, and only then looks at the filter.
+          const start = Object.entries(was ?? { name: keyword, uri: "", cat: "", pp: "", script: "", priority: -100, enable: 0, fetch_duplicates: 0, filter0: ["", "", "", "A", "*", -100, "1"] })
+          const feed: Fields = Object.fromEntries(start.filter(([field]) => !/^filter\d/u.test(field)))
+          const filters = start.filter(([field]) => /^filter\d/u.test(field)).map(([, filter]) => filter)
+          for (const field of ["uri", "cat", "pp", "script", "priority", "enable", "fetch_duplicates"]) if (query.has(field)) feed[field] = field === "uri" ? query.getAll(field) : ["enable", "fetch_duplicates"].includes(field) ? Number(Number(query.get(field)) > 0) : values[field]
+          const save = () => { (config[section] as Fields[]).push({ ...feed, ...Object.fromEntries(filters.map((filter, i) => [`filter${i}`, filter])) }) }
+          const index = Number(query.get("index") ?? 0), own = (field: string) => query.get(field) ?? "None"
+          if (turn === "half" || !Number.isInteger(index)) { save(); return void response.writeHead(500).end("invalid literal for int()") }
+          if (values.filter_action === "delete") filters.splice(index, 1)
+          // Of a filter it keeps nothing that isn't sent, and without its text it leaves it alone.
+          else if (values.filter_action && query.get("filter_text")) {
+            filters.splice(index, 1, [own("cat"), query.get("pp") ?? "", own("script"), query.get("filter_type"), own("filter_text"), own("priority"), query.get("enabled") ?? "0"])
+            if (query.has("new_index")) filters.splice(Number(query.get("new_index")), 0, ...filters.splice(index, 1))
+          }
+          save()
           return send({ config: {} })
         }
         for (const list of ["sort_type", "sort_cats", "uri"]) if (list in values) values[list] = query.getAll(list)
@@ -221,7 +237,7 @@ describe("calling a connected app", () => {
         ["mode=config&name=set_apikey", "lock you out"],
         ["section=rss&keyword=Feed&filter1=c", "replaces all the feed's others"],
         ["section=rss&keyword=Feed&enable=0&index=1", "index can only be sent for a filter"],
-        ["section=rss&keyword=Feed&enabled=0", "The whole feed's own switch is enable"],
+        ["section=rss&keyword=Feed&enabled=0", "enable is the whole feed's switch"],
         ["section=rss&keyword=Feed&filter_action=update&index=1&enabled=0&enable=0", "switch the whole feed too"],
         ["section=sorters&keyword=New&create=1&sort_type=films", "only numbers"],
         ["section=misc&keyword=bandwidth_perc", "&value=<new>"],
@@ -269,8 +285,143 @@ describe("calling a connected app", () => {
     it("leaves on a filter that has no switch saved yet, new or from an older SABnzbd", async () => {
       const feed = (config.rss as Fields[])[0]
       feed.filter0 = ["", "", "", "A", "a"]
-      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&filter_text=d&priority=0")).answer.now).toEqual({ filter0: ["", "", "", "A", "d", "0", "1"] })
+      expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=0&filter_text=d&priority=0")).answer.now).toEqual({ filter0: ["", "", "", "A", "d", "0", "1"] })
       expect((await sab("mode=set_config&section=rss&keyword=Feed&filter_action=update&index=2&filter_type=A&filter_text=e&cat=tv&script=&priority=0")).answer.now).toEqual({ filter2: ["tv", "", "", "A", "e", "0", "1"] })
+    })
+
+    const rss = (question: string) => sab(`mode=set_config&section=rss&keyword=Feed&${question}`)
+    const theFeed = () => (config.rss as Fields[]).find((entry) => entry.name === "Feed")!
+
+    it("refuses a call for a filter or its feed that doesn't say plainly what is meant, and changes nothing", async () => {
+      for (const [question, why] of [
+        ["filter=1&enable=0", "no field filter."],
+        ["filter_index=1&enable=0", "no field filter_index."],
+        ["filter_id=1&enable=0", "no field filter_id."],
+        ["filter_enabled=0", "no field filter_enabled."],
+        ["filter1_enabled=0&enable=0", "no field filter1_enabled."],
+        ["filter_action=update&filter_id=1&enabled=0", "no field filter_id."],
+        ["filter_action=switch&index=1&enabled=0", "filter_action is update, add or delete"],
+        ["filter_action=update&enabled=0", '0 (A "a"), 1 (R "b")'],
+        ["filter_action=delete", '0 (A "a"), 1 (R "b")'],
+        ["filter_action=update&index=&enabled=0", "There is no filter ."],
+        ["filter_action=update&index=1.0&enabled=0", "There is no filter 1.0."],
+        ["filter_action=update&index=-1&enabled=0", "There is no filter -1."],
+        ["filter_action=update&index=7&enabled=0", "There is no filter 7."],
+        ["filter_action=add&index=7&filter_text=c", "There is no filter 7."],
+        ["filter_action=delete&index=2", "There is no filter 2."],
+        ["filter_action=add&index=1&filter_text=c", "adding doesn't replace one. Leave index out to add it as 2"],
+        ["filter_action=add&cat=films", "needs its filter_text"],
+        ["filter_action=update&index=2&enabled=0", "needs its filter_text"],
+        ["filter_action=update&index=1&enabled=0&filter_text=", "needs its filter_text"],
+        ["filter_action=update&index=1&filter_type=accept", "A to accept"],
+        ["filter_action=update&index=1&new_index=2", "new_index is the number"],
+        ["filter_action=update&index=1&new_index=first", "new_index is the number"],
+        ["filter_action=update&index=1&enabled=disabled", "enabled is 1, true, yes or on"],
+        ["filter_action=update&index=1&enabled=None", "enabled is 1, true, yes or on"],
+        ["filter_action=update&index=1&enabled=%200", "enabled is 1, true, yes or on"],
+        ["filter_action=update&index=1&enabled=", "enabled is 1, true, yes or on"],
+        ["enable=disabled", "enable is 1, true, yes or on"],
+        ["filter_action=update&index=1&priority=100", "-100 for default"],
+      ]) {
+        const { ok, text } = await rss(question)
+        expect([question, ok, text]).toEqual([question, false, expect.stringContaining(why)])
+        expect(text).toMatch(/^Nothing was changed\. /u)
+      }
+      expect(changes()).toEqual([])
+    })
+
+    it("switches a feed or a server on for any word that means on", async () => {
+      for (const [off, on] of [["false", "true"], ["off", "on"], ["no", "yes"], ["0", "1"]]) {
+        await rss(`enable=${off}`)
+        expect(theFeed().enable).toBe(0)
+        await rss(`enable=${on}`)
+        expect(theFeed().enable).toBe(1)
+        await sab(`mode=set_config&section=servers&keyword=news.example&enable=${off}`)
+        expect(server("news.example").enable).toBe(0)
+        await sab(`mode=set_config&section=servers&keyword=news.example&enable=${on}`)
+        expect(server("news.example").enable).toBe(1)
+      }
+    })
+
+    it("adds a filter after the others, on and with the default of each field that isn't sent", async () => {
+      const before = structuredClone(theFeed())
+      expect((await rss("filter_action=add&filter_text=c")).answer).toEqual({ name: "Feed", before: { filter2: null }, now: { filter2: ["", "", "", "A", "c", "-100", "1"] } })
+      await rss("filter_action=add&index=3&filter_text=d&filter_type=r&cat=films&priority=2&enabled=0")
+      await rss("filter_action=update&index=4&filter_text=e")
+      expect(theFeed()).toEqual({ ...before, filter2: ["", "", "", "A", "c", "-100", "1"], filter3: ["films", "", "", "R", "d", "2", "0"], filter4: ["", "", "", "A", "e", "-100", "1"] })
+    })
+
+    it("moves a filter, and removes only the one named", async () => {
+      const { filter0, filter1 } = structuredClone(theFeed())
+      await rss("filter_action=update&index=1&new_index=0")
+      expect(theFeed()).toMatchObject({ filter0: filter1, filter1: filter0 })
+      await rss("filter_action=delete&index=0&cat=films&enable=0")
+      expect(theFeed()).toMatchObject({ cat: "tv", enable: 1, filter0 })
+      expect(theFeed()).not.toHaveProperty("filter1")
+      await rss("filter_action=delete&index=0")
+      expect((await rss("filter_action=delete&index=0")).text).toContain("It has no filters.")
+    })
+
+    it("keeps what a filter was given when it is switched, the script None too", async () => {
+      theFeed().filter1 = ["films", "2", "None", "R", "b", "None", "1"]
+      await rss("filter_action=update&index=1&enabled=0")
+      expect(theFeed().filter1).toEqual(["films", "2", "None", "R", "b", "None", "0"])
+      theFeed().filter1 = ["films", "", "", null, "b", "1", "1"]
+      await rss("filter_action=update&index=1&enabled=0")
+      expect(theFeed().filter1).toEqual(["films", "", "", null, "b", "1", "0"])
+    })
+
+    it("keeps the feed's own settings however a filter's change ends, or says what is wrong now", async () => {
+      const before = structuredClone(theFeed())
+      const change = "filter_action=update&index=1&cat=films&priority=2"
+      turns = ["half"]
+      expect(await rss(change)).toMatchObject({ ok: false, text: expect.stringMatching(/invalid literal.*The feed's own settings are as they were/su) })
+      expect(theFeed()).toEqual(before)
+      turns = ["taken", "refused"]
+      expect((await rss(change)).answer.now).toEqual({ filter1: ["films", "", "", "R", "b", "2", "1"] })
+      expect(theFeed()).toEqual({ ...before, filter1: ["films", "", "", "R", "b", "2", "1"] })
+      for (const first of ["taken", "half"] as const) {
+        turns = [first, "refused", "refused"]
+        expect(await rss(change)).toMatchObject({ ok: false, text: expect.stringMatching(/couldn't be put back\. The feed's own should be cat=tv&priority=-100, and now it has cat=films&priority=2\./u) })
+        await rss("cat=tv&priority=-100")
+      }
+      turns = ["unreadable"]
+      expect(await rss(change)).toMatchObject({ ok: false, text: expect.stringMatching(/The feed's own should be cat=tv&pp=&script=&priority=-100\. Read the feed/u) })
+    })
+
+    // ourostack/butler#435: a category meant for the filter of a new feed was saved on the feed.
+    it("gives a new feed's filter what is sent with it, and the feed what is sent without one", async () => {
+      const create = (question: string) => sab(`mode=set_config&section=rss&keyword=New&create=1&uri=https://a.example/r&${question}`)
+      const made = () => (config.rss as Fields[]).find((entry) => entry.name === "New")
+      const remove = () => { config.rss = (config.rss as Fields[]).filter((entry) => entry.name !== "New") }
+      for (const how of ["filter_action=add", "filter_action=update&index=0"]) {
+        const { answer } = await create(`enable=1&${how}&filter_text=c&cat=films&priority=1`)
+        expect(made()).toEqual({ name: "New", uri: ["https://a.example/r"], cat: "", pp: "", script: "", priority: -100, enable: 1, fetch_duplicates: 0, filter0: ["films", "", "", "A", "c", "1", "1"] })
+        expect(answer).toEqual({ added: made(), note: expect.stringMatching(/on the filter only.*are the default ones\.$/u) })
+        remove()
+      }
+      expect((await create("cat=films&priority=1")).answer).toEqual({ added: made(), note: expect.stringMatching(/the feed's own\. Its one filter accepts everything\. The feed is off/u) })
+      expect(made()).toMatchObject({ cat: "films", priority: 1, enable: 0, filter0: ["", "", "", "A", "*", -100, "1"] })
+      remove()
+      expect((await create("filter_action=add&filter_text=c")).answer.note).toContain("The feed is off")
+      remove()
+      for (const wrong of ["filter_action=add&index=1&filter_text=c", "filter_action=delete&index=0"]) expect((await create(wrong)).text).toContain("A new feed's first filter is number 0")
+      turns = ["refused"]
+      expect((await create("filter_action=add&filter_text=c")).text).toMatch(/busy "New" can't be read back/u)
+      expect(made()).toBeUndefined()
+      turns = ["unreadable"]
+      expect((await create("filter_action=add&filter_text=c")).text).toMatch(/^SABnzbd took this\. "New" can't be read back/u)
+    })
+
+    it("survives losing SABnzbd between a filter's change and the feed's own", async () => {
+      const real = globalThis.fetch
+      let changed = false
+      vi.stubGlobal("fetch", async (...[url, init]: Parameters<typeof fetch>) => {
+        if (changed) throw new TypeError("fetch failed")
+        changed = String(url).includes("mode=set_config")
+        return real(url, init)
+      })
+      try { expect(await rss("filter_action=update&index=1&cat=films")).toMatchObject({ ok: false, text: expect.stringContaining("The feed's own should be cat=tv") }) } finally { vi.unstubAllGlobals() }
     })
 
     it("switches a whole feed off and on, and its filters stay as they were", async () => {
