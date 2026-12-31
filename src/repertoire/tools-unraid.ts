@@ -193,7 +193,7 @@ export function createUnraidReadTools(client: ReadClient) {
         return { ok: true, data: {
           container: { id: target.id, name: target.name }, text: suffix, originalBytes, returnedBytes, truncated: returnedBytes < originalBytes,
           degraded: true,
-          warning: "Unraid's API may omit stderr lines, so these logs may be incomplete; empty text does not mean the container logged nothing. Ask the owner to check the container's logs in Unraid's Docker page or run docker logs on the host. For the Butler's own container, also inspect state/daemon/logs in his agent bundle for his daemon log files.",
+          warning: "Unraid's API may omit stderr lines, so these logs may be incomplete; empty text does not mean the container logged nothing. Ask the owner to run docker logs --tail 200 <container> 2>&1 on the host, replacing <container> with the exact container name, to capture both stdout and stderr. Unraid's Docker log viewer may use the same incomplete API. For the Butler's own container, his daemon log files are also under state/daemon/logs in his agent bundle.",
         } }
       } catch (error) {
         return fail(error)

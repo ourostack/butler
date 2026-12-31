@@ -213,14 +213,16 @@ describe("Unraid typed read tools", () => {
     const read = vi.fn()
       .mockResolvedValueOnce({ docker: { containers: [{ id: "Docker:fixture", names: [container], state: "RUNNING", status: "Up 1 hour", autoStart: true }] } })
       .mockResolvedValueOnce({ docker: { logs: { containerId: "Docker:fixture", lines: emitted.filter((line) => line.stream === "stdout") } } })
-    const result = await createUnraidReadTools({ read } as any).getContainerLogs({ container, tailLines: 10 })
+    const result = await createUnraidReadTools({ read }).getContainerLogs({ container, tailLines: 10 })
     expect(result).toMatchObject({
       ok: true,
       data: { text: expectedText, truncated: false, degraded: true, warning: expect.stringMatching(/stderr/u) },
     })
     if (result.ok) {
       expect(result.data.warning).toEqual(expect.stringMatching(/empty.*does not mean/iu))
-      expect(result.data.warning).toEqual(expect.stringMatching(/Unraid.*Docker.*logs/iu))
+      expect(result.data.warning).toEqual(expect.stringContaining("docker logs --tail 200 <container> 2>&1 on the host"))
+      expect(result.data.warning).toEqual(expect.stringContaining("both stdout and stderr"))
+      expect(result.data.warning).toEqual(expect.stringContaining("Docker log viewer may use the same incomplete API"))
       expect(result.data.warning).toEqual(expect.stringContaining("state/daemon/logs"))
     }
   })
