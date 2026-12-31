@@ -45,7 +45,7 @@ it("says what to do when it can't", async () => {
 it("reaches for the real programs when it isn't given others", async () => {
   makeHome(home)
   refresh.mockResolvedValue({ ok: true, config: {} })
-  vi.stubEnv("PATH", path.dirname(process.execPath))
+  vi.stubEnv("PATH", `${path.dirname(process.execPath)}:/usr/bin:/bin`)
   failed = ""
   expect(await runMove(["to-v2"], () => undefined, (text) => { failed += text })).toBe(1)
   expect(failed).toContain("ouro-v2 migrate-arc did not work")

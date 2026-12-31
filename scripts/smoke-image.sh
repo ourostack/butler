@@ -48,6 +48,16 @@ docker run --rm --entrypoint /bin/sh "$IMAGE" -euc '
   ouro-v2 run-turn --bundle /tmp/smoke.ouro --synthetic --message hello --json
 ' "$ENGINE" | tail -c 2000
 
+echo "== the starter files move to the v2 engine and back in it, on two mounts as on a server, the way back with no network"
+mkdir -p "$WORK/move/cli"
+cp -R "$ROOT/deploy/unraid/sanctuary.ouro" "$WORK/move/bundle"
+sudo chown -R 10001:10001 "$WORK/move"
+move() { docker run --rm --mount "type=bind,src=$WORK/move/cli,dst=/home/ouro/.ouro-cli" --mount "type=bind,src=$WORK/move/bundle,dst=/home/ouro/AgentBundles/butler.ouro" "${@:2}" --entrypoint node "$IMAGE" /opt/ouro/dist/v2/move-main.js "$1"; }
+move to-v2 | grep '"state": "v2"'
+sudo test -s "$WORK/move/bundle/state/ouro.db"
+move back-to-v1 --network=none | grep '"state": "v1"'
+sudo test ! -e "$WORK/move/bundle/state/ouro.db"
+
 echo "== his product loads in the harness, and his healthcheck runs"
 docker run --rm --entrypoint node "$IMAGE" -e '
   const { loadProduct } = require("/opt/ouro/node_modules/@ouro.bot/cli/dist/heart/product/active.js")
