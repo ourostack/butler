@@ -29,7 +29,7 @@ describe("what the Butler can read about his restarts", () => {
     expect(said()).toContain("failing now: health state stale, 2 since 2026-12-31T06:03:00.000Z; managed agent is not running, 1 since")
     start(T + 3 * CHECK, "1.0.0", [mcp])
     expect(said()).toContain("last start: 2026-12-31T06:04:30.000Z, on 1.0.0; failed health checks recorded right before it: 3 (health state stale; managed agent is not running), the last at 2026-12-31T06:04:00.000Z; the server restarts you after 3 in a row")
-    expect(said()).toContain("to be replaced by the release's copy then: mcp/media-mcp.mjs (changed)")
+    expect(said()).toContain("edited before it: mcp/media-mcp.mjs (changed); a start that gets through puts the release's copy back")
     expect(said()).not.toContain("failing now")
     // The next check fails too: that belongs to this start, not to the ones before it.
     noteHealthCheck("health state stale", T + 4 * CHECK)
@@ -46,7 +46,7 @@ describe("what the Butler can read about his restarts", () => {
     expect(said()).toBe("- last start: 2026-12-31T06:06:00.000Z, on 1.0.0; nothing recorded here says why")
     failTimes(3, "health state stale", T + 10 * CHECK)
     start(T + 3_600_000)
-    expect(said()).toContain("- last start: 2026-12-31T07:03:00.000Z, on 1.0.0; nothing recorded here says why")
+    expect(said()).toBe("- last start: 2026-12-31T07:03:00.000Z, on 1.0.0; nothing recorded here says why\n  - the same once before that: 2026-12-31T06:06:00.000Z")
   })
 
   it("tells of an update, and of the edits a check had seen before it, not of what the new release changed", () => {
@@ -59,7 +59,7 @@ describe("what the Butler can read about his restarts", () => {
     start(T + 5 * CHECK, "1.0.1", [{ file: "habits/sanctuary-health.md", was: "changed" }])
     expect(said().split("\n").slice(0, 2)).toEqual([
       "- last start: 2026-12-31T06:05:30.000Z, on 1.0.1; the start before it was on 1.0.0, so the release was changed",
-      "  - release files that had been edited before it, to be replaced by the release's copy then: mcp/media-mcp.mjs (changed), provider-readiness.json (missing)",
+      "  - release files that had been edited before it: mcp/media-mcp.mjs (changed), provider-readiness.json (missing); a start that gets through puts the release's copy back",
     ])
     // An update right after that one: no check has looked since, so the same edits aren't undone twice.
     start(T + 6 * CHECK, "1.0.2")
@@ -91,8 +91,43 @@ describe("what the Butler can read about his restarts", () => {
     expect(said()).toContain("- earlier start: 2026-12-31T06:04:30.000Z, on 1.0.1; failed health checks recorded right before it: 3 (health state stale)")
     expect(said()).toContain("mcp/media-mcp.mjs (changed)")
     expect(said()).not.toContain("2026-12-29")
-    // Failing the same way all day is told once, beside the last start.
+    // Failing the same way all day is told once, with how often.
     expect(kept("butler-starts.json")).toHaveLength(4)
+    expect(said()).toContain("  - the same 49 times before that: the first at 2026-12-31T06:14:30.000Z, the latest at ")
+  })
+
+  it("tells of a restart for the same reason later that day, and of when each was", () => {
+    const hour = 3_600_000
+    for (const at of [T, T + 4 * hour]) {
+      failTimes(3, "health state stale", at)
+      start(at + 3 * CHECK)
+      noteHealthCheck(null, at + 4 * CHECK)
+    }
+    start(T + 4 * hour + 5 * CHECK)
+    const second = "- earlier start: 2026-12-31T10:04:30.000Z, on 1.0.0; failed health checks recorded right before it: 3 (health state stale), the last at 2026-12-31T10:04:00.000Z; the server restarts you after 3 in a row"
+    expect(said().split("\n")).toEqual(["- last start: 2026-12-31T10:05:30.000Z, on 1.0.0; nothing recorded here says why", second, "  - the same once before that: 2026-12-31T06:04:30.000Z"])
+    start(T + 25 * hour)
+    expect(said().split("\n")).toEqual(["- last start: 2027-01-01T07:03:00.000Z, on 1.0.0; nothing recorded here says why", "  - the same once before that: 2026-12-31T10:05:30.000Z", second, "  - the same once before that: 2026-12-31T06:04:30.000Z"])
+    // A day after the first of them, only the second is told.
+    failTimes(3, "health state stale", T + 26 * hour)
+    start(T + 26 * hour + 3 * CHECK)
+    expect(said()).toContain("  - the same once before that: 2026-12-31T10:04:30.000Z")
+  })
+
+  it("still tells what came first when every start since refuses over the same file", () => {
+    start(T - CHECK)
+    start(T, "1.0.1")
+    failTimes(3, "package-managed Sanctuary bundle is not ready", T + CHECK)
+    for (let n = 0; n < 40; n++) start(T + 4 * CHECK + n * 60_000, "1.0.1", [mcp])
+    const lines = said().split("\n")
+    expect(lines).toHaveLength(7)
+    expect(lines.slice(0, 3)).toEqual([
+      "- last start: 2026-12-31T06:44:00.000Z, on 1.0.1; nothing recorded here says why",
+      "  - release files that had been edited before it: mcp/media-mcp.mjs (changed); a start that gets through puts the release's copy back",
+      expect.stringMatching(/^  - the same 38 times before that: the first at 2026-12-31T06:06:00.000Z, the latest at .*2026-12-31T06:43:00.000Z$/),
+    ])
+    expect(lines[3]).toContain("failed health checks recorded right before it: 3 (package-managed Sanctuary bundle is not ready)")
+    expect(lines[5]).toContain("the start before it was on 1.0.0")
   })
 
   it("names the release's files that differ now, and what comes of it", () => {
@@ -101,22 +136,30 @@ describe("what the Butler can read about his restarts", () => {
   })
 
   it("keeps only the latest", () => {
-    for (let n = 0; n < 40; n++) { noteHealthCheck(`reason ${n}`, T + n); start(T + n) }
+    for (let n = 0; n < 40; n++) { noteHealthCheck(`reason ${n}`, T + n); start(T + n, `1.0.${n}`) }
     expect(kept("butler-health-failures.json").map(({ reason }) => reason)).toEqual(Array.from({ length: 20 }, (_, n) => `reason ${n + 20}`))
     expect(kept("butler-starts.json")).toHaveLength(30)
   })
 
-  it("tells of checks that were killed before they finished", () => {
+  it("tells of checks that were killed for taking too long, and doesn't call one that he was stopped during a failure", () => {
     start(T - CHECK)
     for (let n = 0; n < 3; n++) noteCheckBegan(T + n * CHECK)
-    // One that is still going isn't a failure.
-    start(T + 2 * CHECK + 1_000)
-    expect(said()).toContain("failed health checks recorded right before it: 2 (the check didn't finish in time), the last at 2026-12-31T06:03:30.000Z")
-    start(T + 2 * CHECK + 15_000)
-    expect(said()).not.toContain("last start: 2026-12-31T06:04:01")
+    start(T + 2 * CHECK + 6_000)
+    const killed = "2026-12-31T06:04:06.000Z, on 1.0.0; failed health checks recorded right before it: 2 (the check didn't finish in time), the last at 2026-12-31T06:03:30.000Z; the server restarts you after 3 in a row; a health check that began at 2026-12-31T06:04:00.000Z never ended: it ran out of its 5 seconds, or you were stopped during it"
+    expect(said().split("\n")[0]).toBe(`- last start: ${killed}`)
+    // Told once: neither the next start nor the next check counts it again.
     noteCheckBegan(T + 3 * CHECK)
+    expect(said()).not.toContain("failing now")
     noteHealthCheck(null, T + 3 * CHECK)
-    noteCheckBegan(T + 5 * CHECK)
+    noteCheckBegan(T + 4 * CHECK)
+    start(T + 5 * CHECK)
+    expect(said().split("\n").slice(0, 2)).toEqual(["- last start: 2026-12-31T06:05:30.000Z, on 1.0.0; a health check that began at 2026-12-31T06:05:00.000Z never ended: it ran out of its 5 seconds, or you were stopped during it", `- earlier start: ${killed}`])
+    // One begun long before says nothing about this start, and one still going isn't a failure.
+    noteCheckBegan(T + 6 * CHECK)
+    start(T + 3_600_000)
+    expect(said().split("\n")[0]).toBe("- last start: 2026-12-31T07:03:00.000Z, on 1.0.0; nothing recorded here says why")
+    noteCheckBegan(T + 3_700_000)
+    noteCheckBegan(T + 3_701_000)
     expect(said()).not.toContain("failing now")
   })
 
@@ -145,9 +188,10 @@ describe("what the Butler can read about his restarts", () => {
       expect(said()).toContain("mcp/media-mcp.mjs (changed)")
     }
     put("butler-starts.json", JSON.stringify([
-      { at: "soon", version: "1", edited: [] }, { at: "2026-12-31T06:00:00.000Z", version: "1", edited: [null] },
-      { at: "2026-12-31T06:00:00.000Z", version: "1", edited: [], failedChecks: null }, { at: "2026-12-31T06:00:00.000Z", version: "1", edited: [], failedChecks: { times: 1 } },
-      { at: "2026-12-31T06:00:00.000Z", version: "1", edited: [], updatedFrom: 3 },
+      { at: "soon", version: "1", earlier: [], edited: [] }, { at: "2026-12-31T06:00:00.000Z", version: "1", earlier: [], edited: [null] },
+      { at: "2026-12-31T06:00:00.000Z", version: "1", earlier: [], edited: [], failedChecks: null }, { at: "2026-12-31T06:00:00.000Z", version: "1", earlier: [], edited: [], failedChecks: { times: 1 } },
+      { at: "2026-12-31T06:00:00.000Z", version: "1", earlier: [], edited: [], updatedFrom: 3 },
+      { at: "2026-12-31T06:00:00.000Z", version: "1", earlier: ["then"], edited: [] }, { at: "2026-12-31T06:00:00.000Z", version: "1", earlier: [], edited: [], cutOff: "then" }, { at: "2026-12-31T06:00:00.000Z", version: "1", edited: [] },
     ]))
     put("butler-health-failures.json", JSON.stringify([{ reason: "x", first: "then", last: "now", times: 1 }, { reason: "x", first: "2026-12-31T06:00:00.000Z", last: "2026-12-31T06:00:00.000Z", times: 1, ended: 5 }]))
     expect(said()).toBe("")

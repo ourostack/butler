@@ -65,7 +65,7 @@ describe("the audio rule's timer", () => {
     expect(() => startup.prepareManagedBundle()).toThrow("no space left")
     expect(vi.getTimerCount()).toBe(0)
     const status = readButlerOperationalVisibility(agentRoot, "butler").restarts!.join("\n")
-    expect(status).toContain("to be replaced by the release's copy then: ")
+    expect(status).toContain("release files that had been edited before it: ")
     expect(status).toContain("mcp/media-mcp.mjs (changed)")
     expect(status).toContain("mcp/media-mcp.mjs (missing)")
     expect(status).toContain("the health check fails over this")
