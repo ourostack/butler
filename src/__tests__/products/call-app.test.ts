@@ -224,6 +224,7 @@ describe("calling a connected app", () => {
     it("takes a feed's address for a feed's, also when there is no news server yet", async () => {
       config.servers = []
       expect(await sab("mode=set_config&section=servers&keyword=Docs&create=1&uri=https://a.example/r")).toMatchObject({ ok: false, text: expect.stringContaining("is in section=rss") })
+      expect(await sab("mode=set_config&section=servers&keyword=New&create=1")).toMatchObject({ ok: false, text: expect.stringMatching(/No field was given\. Change one with &<field>=<new>\.$/u) })
       expect(changes()).toEqual([])
       expect((await sab("mode=set_config&section=servers&keyword=New&create=1&host=news.new.example&port=563&ssl=1")).answer).toMatchObject({ added: { name: "New", host: "news.new.example" } })
     })
