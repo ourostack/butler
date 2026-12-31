@@ -5,6 +5,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+// Every test loads its own copy of the module, and each promise carries every storage still in use. Left on, those of a
+// thousand earlier copies make the later tests many times slower.
+const storages = vi.hoisted(() => [] as { disable: () => void }[])
+vi.mock("node:async_hooks", async (original) => {
+  const real = await original<typeof import("node:async_hooks")>()
+  class Storage<T> extends real.AsyncLocalStorage<T> { constructor() { super(); storages.push(this) } }
+  return { ...real, AsyncLocalStorage: Storage }
+})
+
 const json = (body: unknown, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) })
 
 describe("media MCP: playing what is on the shelf", () => {
@@ -68,7 +77,7 @@ describe("media MCP: playing what is on the shelf", () => {
     // @ts-expect-error - untyped hand-written module deployed verbatim
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
   })
-  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE })
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE; for (const storage of storages.splice(0)) storage.disable() })
 
   const play = (a: Record<string, unknown>) => mod.mediaPlayOrResolve(a)
 
