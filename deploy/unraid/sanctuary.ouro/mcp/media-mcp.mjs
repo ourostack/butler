@@ -4149,11 +4149,10 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
 
   const near = matches.filter((m) => m.match !== "exact" && onShelf(m))
   // Requested, not here yet and given by what it was first called: what is here under that very name is another title.
-  const firstNamed = async () => {
-    const own = a.kind && await outages.run(noOutages(), () => findExistingRequest(a.tmdb_id, a.kind, true, SHORTER_SEARCH_MS).catch(() => null))
-    return own?.hasRequest && !own.declined && givenItsFirstName(a.title, { kind: a.kind, title: own.media.title, tmdb_id: a.tmdb_id }, [own.media.year])
-  }
-  if (a.tmdb_id && a.title && !exact.length && near.length && !(await firstNamed())) { // the id and the title disagree
+  const disagree = a.tmdb_id && a.title && !exact.length && near.length
+  const own = disagree && a.kind ? await outages.run(noOutages(), () => findExistingRequest(a.tmdb_id, a.kind, true, SHORTER_SEARCH_MS).catch(() => null)) : null
+  const byFirstName = own?.hasRequest && !own.declined && Boolean(await givenItsFirstName(a.title, { kind: a.kind, title: own.media.title, tmdb_id: a.tmdb_id }, [own.media.year]))
+  if (disagree && !byFirstName) { // the id and the title disagree
     return whichTitle([...near, ...matches.filter((m) => m.match === "id_only" && !near.includes(m))], notes)
   }
   asked = await mediaRequestStatus(sure ? { ...a, kind: sure } : a, { titled, readOnce, requestedOnly: true }).catch((e) => {
@@ -4233,7 +4232,7 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
   }
   if (!exact.length && (a.tmdb_id || a.jellyfin_id) && !a.request_id && !asked.found && !near.length) near.push(...await knownAs(a, library))
   // One of that very name was requested and hasn't come, so there is nothing to ask. One of nearly that name is offered too.
-  const requestedItself = Boolean(a.title && status) && [bareTitle(status.request?.title), normalizeTitle(status.request?.title)].some((n) => [a.title, ...datedNames(a.title).map((x) => x.title)].some((t) => normalizeTitle(t) === n))
+  const requestedItself = Boolean(a.title && status) && (byFirstName || [bareTitle(status.request?.title), normalizeTitle(status.request?.title)].some((n) => [a.title, ...datedNames(a.title).map((x) => x.title)].some((t) => normalizeTitle(t) === n)))
   const awaited = asked.found && asked.request.tmdb_id && !near.some(sameTitle) ? [{ kind: asked.request.kind, title: asked.request.title ?? null, tmdb_id: asked.request.tmdb_id, match: "request" }] : []
   if (!exact.length && near.length && !requestedItself) {
     return whichWith([...awaited, ...near, ...(asked.beside?.here ?? []).filter((c) => !near.some((m) => candidateKey(m) === candidateKey(c)))], false, awaited)
