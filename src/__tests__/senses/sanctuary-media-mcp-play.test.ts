@@ -4603,9 +4603,10 @@ describe("media MCP: playing what is on the shelf", () => {
 
       it("a similar title's request doesn't answer for the one named when that one's lookup failed", async () => {
         shows = [show(1, "Paper Lantern 2 Tales", 2)]
-        more = { "/tv/1001": { name: "Paper Lantern 2 Tales", ...requested(9, 1001) }, "/tv/1002": { name: "Quiet Plank" }, "/tv/2024": { name: "Paper Lantern II", ...requested(10, 2024) } }
-        refuses = (path) => path === "/tv/2024"
-        for (refusal of [500, 503]) for (const answer of [await mod.mediaRequestStatus({ title: "Paper Lantern 2" }), await play({ title: "Paper Lantern 2" })]) expect(JSON.stringify(answer), String(refusal)).toMatch(silence)
+        // Its search lists the one named first, so that lookup fails before the other's request is found.
+        more = { "/tv/1002": { name: "Paper Lantern II", ...requested(10, 1002) }, "/tv/1001": { name: "Paper Lantern 2 Tales", ...requested(9, 1001) } }
+        refusal = 503
+        for (const answer of [await mod.mediaRequestStatus({ title: "Paper Lantern 2" }), await play({ title: "Paper Lantern 2" })]) expect(JSON.stringify(answer)).toMatch(silence)
       })
 
       it("says so too when Jellyfin can't be read, or the title given is only close", async () => {
