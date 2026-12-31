@@ -4248,7 +4248,7 @@ describe("media MCP — media_fill_missing", () => {
         history.push({ ...history.at(-1), id: 90_001, eventType: "downloadFolderImported", date: new Date(Date.now() - 30_000).toISOString() })
         const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: Date.now() })
         expect(deletes()).toEqual([])
-        expect(out.summary).toContain("is on the shelf, though it is the same torrent that was turned down before")
+        expect(out.summary).toContain("is on the shelf for S02E01, though it is the same torrent that was turned down before")
         expect(out.summary).toContain("retry_ids set to [77]")
         const kept = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "keep it", retry_ids: [77] }, { nowMs: Date.now() })
         expect(blocklist).toEqual([])
@@ -4269,7 +4269,7 @@ describe("media MCP — media_fill_missing", () => {
         expect(deletes()).toEqual(["/blocklist/bulk"])
       })
 
-      it.each([[404, true], [504, false]])("takes a copy fetched after a %s for somebody's pick only when that was a clear no", async (status, theirs) => {
+      it.each([[404, true], [500, true], [504, false]])("takes a copy fetched after a %s for somebody's pick only when that was a clear no", async (status, theirs) => {
         episodes[0].title = "Lantern Parade"
         releases["seasonNumber=2"]!.pop()
         const base = (globalThis as any).fetch
@@ -4305,6 +4305,22 @@ describe("media MCP — media_fill_missing", () => {
         const out = await mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
         expect(grabbed()).toHaveLength(1)
         expect(out.errors).toBeUndefined()
+      })
+
+      it("asks once, marks nothing and says it isn't known when the answer to a retry was a server error and the history doesn't show it", async () => {
+        releases["seasonNumber=2"]!.pop()
+        Object.assign(releases["seasonNumber=2"]![0], { infoHash: OLD })
+        const base = (globalThis as any).fetch
+        let asks = 0
+        vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+          if (!init.body || !url.endsWith("/release")) return base(url, init)
+          asks++
+          return { ok: false, status: 504, text: async () => "Gateway Timeout" }
+        })
+        const out = await mod.mediaFillMissing({ service_id: 191, retry_blocklisted: "yes, that very one", retry_ids: [77] }, { nowMs: now })
+        expect(asks).toBe(1)
+        expect(posts().filter((c) => c.url.includes("/history/failed/"))).toEqual([])
+        expect(JSON.stringify(out)).toContain("whether it is being fetched isn't known")
       })
 
       it.each(["client", "shelf"])("says that a named copy stays in the %s also when the call takes several passes", async (where) => {
