@@ -274,8 +274,10 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
     }
     if (wrong.length) return no(`${answer.ok ? "" : `${answer.text} `}SABnzbd may have given the feed "${name}" what was meant for its filter, and it couldn't be put back. ${shouldBe(wrong)}${now ? `, and now it has ${wrong.map((field) => `${field}=${String(now![field])}`).join("&")}` : ""}. Read the feed, and send those without filter_action. Tell them if that fails too.`)
     if (!answer.ok) return no(`${answer.text} The feed's own settings are as they were. Read the feed before you say what became of the filter.`)
-    const both = shared.filter((field) => fields.includes(field) && String(now![field]) === asked.get(field) && asked.get(field) !== String(NEW_FEED[field]))
-    const twice = both.length ? `The whole feed has ${both.map((field) => `${field}=${asked.get(field)}`).join("&")} too. If they said that only of this filter, take it off the feed now, without filter_action: ${both.map((field) => `${field}=${NEW_FEED[field]}`).join("&")}. ` : ""
+    // Only a feed that still has just the filter it was made with can have been made in this same request.
+    const fresh = json(found?.filter0) === json(NEW_FEED.filter0) && !found?.filter1
+    const both = shared.filter((field) => fresh && fields.includes(field) && String(now![field]) === asked.get(field) && asked.get(field) !== String(NEW_FEED[field]))
+    const twice = both.length ? `The whole feed has ${both.map((field) => `${field}=${asked.get(field)}`).join("&")} too. If you put any of that there for this request and they said it only of this filter, take just that off the feed again, without filter_action: ${both.map((field) => `${field}=${NEW_FEED[field]}`).join(" or ")}. Leave what the feed had before, and what they want for all of it. ` : ""
     if (found) return changed(name, found, now!, new Map(), section, `${twice}${effect(now!, asked)}`.trim())
     return { ok: true, text: json({ added: withoutSecrets(now), note: `What was sent is on the filter only. The feed's own category, processing, script and priority are the default ones. ${effect(now!, asked)}${now!.enable ? "" : OFF}`.trim() }) }
   }
