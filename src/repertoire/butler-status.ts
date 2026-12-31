@@ -11,6 +11,9 @@ import { FileTelegramAdmissionStore, type TelegramAdmissionStatus } from "@ouro.
 import { readSanctuaryHealthState, type HealthState } from "../senses/sanctuary-health"
 import { readRunLedger, type RunLedgerRecord } from "@ouro.bot/cli/heart/run-ledger"
 import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
+import { describeButlerRestarts } from "../heart/daemon/butler-restarts"
+import { inspectSanctuaryPackageManagedBundle, managedFilesThatDiffer, onlyEditedSinceStart } from "../heart/daemon/sanctuary-bundle-migration"
+import { butlerPackageRoot, butlerPackageVersion } from "../products/butler-package"
 
 // The Butler's operational status, which query_active_work adds after the live world-state for the Butler (J7): its
 // house health, steward policy, routine actions, awaits, Telegram effects and admissions, events and provider lanes.
@@ -28,6 +31,8 @@ export interface ButlerOperationalVisibility {
   routineActions?: RoutineActionReceipt[]
   providerLanes?: { outward: { provider: string; model: string }; inner: { provider: string; model: string } } | null
   lastAutomatedEventRun?: RunLedgerRecord | null
+  /** Why he was last started, and which of his release's files differ. */
+  restarts?: string[]
   senseStatusLines: string[]
   sourceErrors: Partial<Record<"external_events" | "awaits" | "telegram_effects" | "telegram_admissions" | "daemon_health" | "health_state" | "routine_actions" | "run_ledger" | "provider" | "senses" | "steward_policy", string>>
 }
@@ -75,6 +80,7 @@ export function readButlerOperationalVisibility(agentRoot = getAgentRoot(), agen
       }))
     } finally { journal.close() }
   }, [])
+  const installed = { packageRoot: path.join(butlerPackageRoot(), "deploy", "unraid", "sanctuary.ouro"), agentRoot, runtimePackageVersion: butlerPackageVersion() }
   const admissionsRoot = path.join(agentRoot, "state", "senses", "telegram", "admissions")
   const telegramAdmissions = read("telegram_admissions", () => {
     if (!fs.existsSync(admissionsRoot)) throw new Error("Telegram admission store has not been created yet")
@@ -105,6 +111,7 @@ export function readButlerOperationalVisibility(agentRoot = getAgentRoot(), agen
     lastAutomatedEventRun: read("run_ledger", () => readRunLedger(agentRoot)
       .filter((row) => row.sourceKind === "private-runtime" && row.senseOrHabit === "external-event" && row.lifecycle === "completed")
       .sort((left, right) => (right.endedAt ?? right.recordedAt).localeCompare(left.endedAt ?? left.recordedAt))[0] ?? null, null),
+    restarts: describeButlerRestarts(managedFilesThatDiffer(installed), onlyEditedSinceStart(inspectSanctuaryPackageManagedBundle(installed))),
     senseStatusLines: read("senses", () => readSenseStatusLines(), []),
     sourceErrors,
   }
@@ -128,6 +135,7 @@ export function formatButlerOperationalVisibility(status: ButlerOperationalVisib
   if (show("health")) {
     lines.push(`- daemon: ${error("daemon_health") ?? daemon?.status ?? "unavailable"}${daemon ? `; mode ${daemon.mode}; pid ${daemon.pid}` : ""}`)
     lines.push(`- butler: ${agentHealth ? `${agentHealth.status}; pid ${agentHealth.pid ?? "none"}; crashes ${agentHealth.crashes}` : "unavailable"}`)
+    lines.push(...(status.restarts ?? []))
     lines.push("- senses:")
     lines.push(...(error("senses") ? [`  - ${error("senses")}`] : status.senseStatusLines.length > 0 ? status.senseStatusLines.map((line) => `  ${line}`) : ["  - unavailable"]))
     const health = status.healthState

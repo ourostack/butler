@@ -413,7 +413,7 @@ describe("query_active_work tool", () => {
     const result = formatButlerOperationalVisibility({
       agentName: "sanctuary",
       daemonHealth: { status: "partial", mode: "production", pid: 11, startedAt: "2026-08-29T00:00:00.000Z", uptimeSeconds: 30, safeMode: null, degraded: [], agents: { sanctuary: { status: "running", pid: 12, crashes: 0 } }, habits: {} },
-      senseStatusLines: ["- Telegram: ready", "- Mail: disabled"],
+      restarts: ["- last start: 2026-12-31T06:04:50.000Z"], senseStatusLines: ["- Telegram: ready", "- Mail: disabled"],
       stewardPolicy: { schemaVersion: 1, version: 4, desiredStates: { "container:books": { value: "intentionally_off", provenance: "stated", version: 4, source: "telegram" } }, routineActionGrants: { restart: { action: "unraid.container.restart", targets: ["jellyfin"], maxCount: 2, windowMs: 60000, verificationRequired: true, exclusions: [], provenance: "stated", issuer: "rowan", authorizedAt: "2026-08-29T00:00:00.000Z", authorizingSessionEvent: "evt", version: 4 } }, updatedAt: "2026-08-29T00:00:00.000Z" },
       awaits: [{ name: "top-up", condition: "Rowan says the account is topped up", cadence: "1h", alert: "telegram", mode: "full", max_age: null, status: "pending", created_at: "2026-08-29T00:00:00.000Z", filed_from: "telegram", filed_for_friend_id: "rowan", filed_from_key: "owner", request_id: "req", obligation_id: null, body: "check credit", resolved_at: null, resolution_observation: null, expired_at: null, last_observation_at_expiry: null, canceled_at: null, cancel_reason: null }],
       telegramEffects: [{ id: "effect-1", authorClass: "butler", targetKind: "approved_relationship", state: "accepted", updatedAt: "2026-08-29T00:00:00.000Z" }],
@@ -431,6 +431,7 @@ describe("query_active_work tool", () => {
     expect(result).toContain("Telegram admissions: 1")
     expect(result).toContain("admission-1: pending; code WARM-OWL")
     expect(result).toContain("daemon: partial")
+    expect(result).toContain("\n- last start: 2026-12-31T06:04:50.000Z\n- senses:")
     expect(result).toContain("Telegram: ready")
   })
 
