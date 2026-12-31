@@ -114,11 +114,13 @@ describe("what the Butler can read about his restarts", () => {
     expect(said()).toContain("  - the same once before that: 2026-12-31T10:04:30.000Z")
   })
 
-  it.each([[3, 1], [1, 3]])("keeps a restart after %i failed checks apart from one after %i for the same reason", (first, second) => {
+  it.each([[3, 1], [1, 3], [2, 1], [1, 2]])("keeps a restart after %i failed checks apart from one after %i for the same reason", (first, second) => {
     failTimes(first)
+    noteCheckBegan(T + 3 * CHECK - 6_000)
     start(T + 3 * CHECK)
     noteHealthCheck(null, T + 4 * CHECK)
     failTimes(second, "health state stale", T + 3_600_000)
+    noteCheckBegan(T + 3_600_000 + 3 * CHECK - 6_000)
     start(T + 3_600_000 + 3 * CHECK)
     const lines = said().split("\n")
     expect(lines).toHaveLength(2)

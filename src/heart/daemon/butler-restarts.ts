@@ -116,7 +116,7 @@ export function noteEditedFiles(files: ManagedFileDifference[], at: number): voi
 }
 
 /** What a start has to tell, whenever it was. */
-const story = ({ version, updatedFrom, edited, failedChecks, cutOff }: ButlerStart): string => JSON.stringify([version, updatedFrom, edited, failedChecks && [failedChecks.times >= RESTARTS_AFTER, ...[...failedChecks.reasons].sort()], cutOff !== undefined])
+const story = ({ version, updatedFrom, edited, failedChecks, cutOff }: ButlerStart): string => JSON.stringify([version, updatedFrom, edited, failedChecks && [Math.min(failedChecks.times, RESTARTS_AFTER), ...[...failedChecks.reasons].sort()], cutOff !== undefined])
 
 /** Adds a start. One that tells the same as another that day joins it, so failing the same way all day pushes nothing out. */
 function withStart(kept: ButlerStart[], start: ButlerStart): ButlerStart[] {
