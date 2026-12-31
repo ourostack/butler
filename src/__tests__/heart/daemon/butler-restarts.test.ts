@@ -3,7 +3,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { describeButlerRestarts, noteButlerStart, noteHealthCheck } from "../../../heart/daemon/butler-restarts"
+import { describeButlerRestarts, noteButlerStart, noteEditedFiles, noteHealthCheck } from "../../../heart/daemon/butler-restarts"
 
 const T = Date.parse("2026-12-31T06:03:00.000Z")
 const CHECK = 30_000
@@ -17,48 +17,71 @@ afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(home, { recursive: true, force: 
 
 const kept = (file: string): any[] => JSON.parse(fs.readFileSync(path.join(home, ".ouro-cli", file), "utf8"))
 const said = (): string => describeButlerRestarts([]).join("\n")
-const start = (at: number, version = "1.0.0", putBack: Parameters<typeof noteButlerStart>[0]["putBack"] = []): void => noteButlerStart({ version, putBack, at })
+const mcp = { file: "mcp/media-mcp.mjs", was: "changed" as const }
+const start = (at: number, version = "1.0.0", differs: Parameters<typeof noteButlerStart>[0]["differs"] = []): void => noteButlerStart({ version, differs, at })
 const failTimes = (times: number, reason = "health state stale", from = T): void => { for (let n = 0; n < times; n++) noteHealthCheck(reason, from + n * CHECK) }
 
-describe("why the Butler was restarted", () => {
-  it("says which failed checks restarted him, and which files that put back", () => {
+describe("what the Butler can read about his restarts", () => {
+  it("tells of the failed checks right before a start, and of the edits the start undid", () => {
     start(T - 3_600_000)
     failTimes(2)
     failTimes(1, "managed agent is not running", T + 2 * CHECK)
-    expect(said()).toContain("failing now: health state stale, 2 in a row since 2026-12-31T06:03:00.000Z; managed agent is not running, 1 in a row")
-    start(T + 3 * CHECK, "1.0.0", [{ file: "mcp/media-mcp.mjs", was: "changed" }])
-    expect(said()).toContain("last start: 2026-12-31T06:04:30.000Z, on 1.0.0; why: the container's health check had failed 3 times in a row (health state stale; managed agent is not running), the last at 2026-12-31T06:04:00.000Z")
-    expect(said()).toContain("what they said before is gone: mcp/media-mcp.mjs (changed)")
+    expect(said()).toContain("failing now: health state stale, 2 since 2026-12-31T06:03:00.000Z; managed agent is not running, 1 since")
+    start(T + 3 * CHECK, "1.0.0", [mcp])
+    expect(said()).toContain("last start: 2026-12-31T06:04:30.000Z, on 1.0.0; failed health checks recorded right before it: 3 (health state stale; managed agent is not running), the last at 2026-12-31T06:04:00.000Z; the server restarts you after 3 in a row")
+    expect(said()).toContain("now the release's own copy again: mcp/media-mcp.mjs (changed)")
     expect(said()).not.toContain("failing now")
+    // The next check fails too: that belongs to this start, not to the ones before it.
+    noteHealthCheck("health state stale", T + 4 * CHECK)
+    noteHealthCheck("managed agent is not running", T + 5 * CHECK)
+    expect(said()).toContain("failing now: health state stale, 1 since 2026-12-31T06:05:00.000Z; managed agent is not running, 1 since")
   })
 
-  it("doesn't blame checks that passed again, were too few or were long before", () => {
+  it("leaves out checks that passed again and ones long before", () => {
     failTimes(4)
     noteHealthCheck(null, T + 4 * CHECK)
     noteHealthCheck(null, T + 5 * CHECK)
     expect(kept("butler-health-failures.json")).toEqual([{ reason: "health state stale", first: "2026-12-31T06:03:00.000Z", last: "2026-12-31T06:04:30.000Z", times: 4, ended: "2026-12-31T06:05:00.000Z" }])
     start(T + 6 * CHECK)
-    expect(said()).toContain("why: not recorded here")
-    failTimes(2, "health state stale", T + 7 * CHECK)
-    start(T + 9 * CHECK)
-    expect(said()).toContain("why: not recorded here")
+    expect(said()).toBe("- last start: 2026-12-31T06:06:00.000Z, on 1.0.0; nothing recorded here says why")
     failTimes(3, "health state stale", T + 10 * CHECK)
     start(T + 3_600_000)
-    expect(said()).toContain("why: not recorded here")
+    expect(said()).toContain("- last start: 2026-12-31T07:03:00.000Z, on 1.0.0; nothing recorded here says why")
   })
 
-  it("says when an update started him", () => {
+  it("tells of an update, and of the edits a check had seen before it, not of what the new release changed", () => {
+    noteEditedFiles([{ file: "tool-profiles.json", was: "changed" }], T - CHECK)
     start(T)
-    start(T + CHECK, "1.0.1")
-    expect(said()).toContain("on 1.0.1; why: an update from 1.0.0 to 1.0.1")
-    start(T + 2 * CHECK, "1.0.1")
-    expect(said()).toContain("why: not recorded here")
+    noteEditedFiles([], T + CHECK)
+    noteEditedFiles([mcp], T + 2 * CHECK)
+    noteEditedFiles([mcp], T + 3 * CHECK)
+    noteEditedFiles([mcp, { file: "provider-readiness.json", was: "missing" }], T + 4 * CHECK)
+    expect(kept("butler-edited-files.json").map(({ seen }) => seen)).toEqual(["2026-12-31T06:04:00.000Z", "2026-12-31T06:05:00.000Z"])
+    start(T + 5 * CHECK, "1.0.1", [{ file: "habits/sanctuary-health.md", was: "changed" }])
+    expect(said().split("\n").slice(0, 2)).toEqual([
+      "- last start: 2026-12-31T06:05:30.000Z, on 1.0.1; the start before it was on 1.0.0, so the release was changed",
+      "  - release files that had been edited before it, now the release's own copy again: mcp/media-mcp.mjs (changed), provider-readiness.json (missing)",
+    ])
+    // An update right after that one: no check has looked since, so the same edits aren't undone twice.
+    start(T + 6 * CHECK, "1.0.2")
+    expect(said().split("\n").slice(0, 2)).toEqual([
+      "- last start: 2026-12-31T06:06:00.000Z, on 1.0.2; the start before it was on 1.0.1, so the release was changed",
+      "- earlier start: 2026-12-31T06:05:30.000Z, on 1.0.1; the start before it was on 1.0.0, so the release was changed",
+    ])
+  })
+
+  it("still tells of an earlier start the same day", () => {
+    start(T - 48 * 3_600_000)
+    failTimes(3)
+    start(T + 3 * CHECK, "1.0.0", [mcp])
+    start(T + 3_600_000)
+    expect(said()).toContain("- earlier start: 2026-12-31T06:04:30.000Z, on 1.0.0; failed health checks recorded right before it: 3")
+    expect(said()).toContain("mcp/media-mcp.mjs (changed)")
+    expect(said()).not.toContain("2026-12-29")
   })
 
   it("names the release's files that differ now", () => {
-    expect(describeButlerRestarts([{ file: "tool-profiles.json", was: "changed" }])).toEqual([
-      "- release files that differ from the release's copy: tool-profiles.json (changed); this lasts until your next start or update, which puts the release's copy back",
-    ])
+    expect(describeButlerRestarts([mcp]).join("\n")).toContain("- release files that differ from the release's copy: mcp/media-mcp.mjs (changed); your next start or update puts the release's copy back")
   })
 
   it("keeps only the latest", () => {
@@ -67,12 +90,32 @@ describe("why the Butler was restarted", () => {
     expect(kept("butler-starts.json")).toHaveLength(5)
   })
 
-  it("never stops a check or a start when its files can't be read or written", () => {
-    fs.writeFileSync(path.join(home, ".ouro-cli", "butler-starts.json"), "{}")
-    fs.writeFileSync(path.join(home, ".ouro-cli", "butler-health-failures.json"), "cut off")
+  it("skips what makes no sense in its files, and goes on", () => {
+    const put = (name: string, text: string): void => fs.writeFileSync(path.join(home, ".ouro-cli", name), text)
+    for (const text of ["cut off", "{}", "null", "[null, {}, 3]"]) {
+      put("butler-starts.json", text)
+      put("butler-health-failures.json", text)
+      put("butler-edited-files.json", text)
+      expect(said()).toBe("")
+      failTimes(1); noteEditedFiles([mcp], T); start(T + CHECK)
+      expect(said()).toContain("failed health checks recorded right before it: 1 (health state stale)")
+      expect(said()).toContain("mcp/media-mcp.mjs (changed)")
+    }
+    put("butler-starts.json", JSON.stringify([
+      { at: "soon", version: "1", edited: [] }, { at: "2026-12-31T06:00:00.000Z", version: "1", edited: [null] },
+      { at: "2026-12-31T06:00:00.000Z", version: "1", edited: [], failedChecks: null }, { at: "2026-12-31T06:00:00.000Z", version: "1", edited: [], failedChecks: { times: 1 } },
+    ]))
+    put("butler-health-failures.json", JSON.stringify([{ reason: "x", first: "then", last: "now", times: 1 }, { reason: "x", first: "2026-12-31T06:00:00.000Z", last: "2026-12-31T06:00:00.000Z", times: 1, ended: 5 }]))
     expect(said()).toBe("")
-    fs.rmSync(path.join(home, ".ouro-cli"), { recursive: true })
+  })
+
+  it("never stops a check, a start or the status when its files can't be read or written, and writes over none it couldn't read", () => {
+    fs.mkdirSync(path.join(home, ".ouro-cli", "butler-health-failures.json"))
     expect(() => { failTimes(1); start(T) }).not.toThrow()
+    expect(describeButlerRestarts([])).toEqual([])
+    expect(fs.existsSync(path.join(home, ".ouro-cli", "butler-starts.json"))).toBe(false)
+    fs.rmSync(path.join(home, ".ouro-cli"), { recursive: true })
+    expect(() => { failTimes(1); noteEditedFiles([mcp], T); start(T) }).not.toThrow()
     expect(said()).toBe("")
   })
 })

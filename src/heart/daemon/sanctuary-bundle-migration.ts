@@ -648,6 +648,15 @@ export function inspectSanctuaryPackageManagedBundle(input: { packageRoot: strin
   }
 }
 
+/**
+ * Whether the only thing wrong is that files the release installs were edited. A start only goes on with the release's own files,
+ * so that is an edit made since, and the next start puts it back. A missing file or another release's metadata is something else.
+ */
+export function onlyEditedSinceStart(state: SanctuaryPackageManagedBundleInspection): boolean {
+  return state.ok && state.data.journalState === "absent" && state.data.parity === "mismatch"
+    && state.data.mismatchCodes.every((code) => code === "managed_file_content" || code === "managed_file_mode")
+}
+
 export interface ManagedFileDifference { file: string; was: "changed" | "missing" | "given other permissions" | "unreadable" }
 
 /** Which of the files the release installs are no longer as it installed them. The next start puts them back. */

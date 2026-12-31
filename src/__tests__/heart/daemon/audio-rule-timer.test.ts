@@ -7,7 +7,7 @@ const prepared = vi.hoisted(() => vi.fn())
 vi.mock("../../../heart/daemon/sanctuary-package-management", async (original) => ({ ...await original<object>(), prepareSanctuaryPackageManagedBundle: prepared }))
 
 import { keepAudioRuleCurrent, lookAtAudioRule } from "../../../heart/daemon/audio-rule-timer"
-import { describeButlerRestarts } from "../../../heart/daemon/butler-restarts"
+import { describeButlerRestarts, noteButlerStart } from "../../../heart/daemon/butler-restarts"
 import { product } from "../../../products/butler"
 
 const MINUTE = 60_000
@@ -58,6 +58,7 @@ describe("the audio rule's timer", () => {
     const startup = product.startup!({ mode: "production", argv: ["node", "daemon-entry.js", "--package-managed-agent", "butler"], managedAgents: ["butler"], bundlesRoot: path.join(root, "bundles") })
     startup.preflight()
     expect(vi.getTimerCount()).toBe(0)
+    noteButlerStart({ version: (JSON.parse(fs.readFileSync("package.json", "utf8")) as { version: string }).version, differs: [], at: Date.now() - MINUTE })
     startup.prepareManagedBundle()
     expect(prepared).toHaveBeenCalledOnce()
     // It keeps which of his files it is about to put back.

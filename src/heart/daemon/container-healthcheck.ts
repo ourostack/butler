@@ -6,8 +6,8 @@ import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { getAgentBundlesRoot, getRepoRoot } from "@ouro.bot/cli/heart/identity"
 import { butlerPackageRoot, butlerPackageVersion } from "../../products/butler-package"
 import { hasManagedAgentProcess, hasManagedSupercronicProcess, hasManagedTelegramProcess } from "@ouro.bot/cli/heart/daemon/container-runtime"
-import { noteHealthCheck } from "./butler-restarts"
-import { inspectSanctuaryPackageManagedBundle } from "./sanctuary-bundle-migration"
+import { noteEditedFiles, noteHealthCheck } from "./butler-restarts"
+import { inspectSanctuaryPackageManagedBundle, managedFilesThatDiffer, onlyEditedSinceStart } from "./sanctuary-bundle-migration"
 import { resolveSanctuaryPackageManagementActivation } from "./sanctuary-package-management"
 import { failureCodeLine } from "@ouro.bot/cli/heart/daemon/cli-commands/failure-code"
 import { butlerOnDisk, isButlerAgent } from "../butler-agent"
@@ -40,10 +40,9 @@ export function runContainerHealthcheck(options: { argv?: string[]; now?: () => 
   } catch {
     fail("package-managed Sanctuary inspection unavailable")
   }
-  // A start only goes on with the release's own files, so a difference now is an edit made since. The next start puts them back;
-  // failing over it would have the host restart him in the middle of his turn. An unfinished update still fails.
-  const edited = installState.ok && installState.data.parity === "mismatch" && installState.data.journalState === "absent"
-  if (!installState.ok || !(installState.data.ready || edited)) fail("package-managed Sanctuary bundle is not ready")
+  if (installState.ok) noteEditedFiles(installState.data.parity === "mismatch" ? managedFilesThatDiffer(packageManagement) : [], checkedAt)
+  // Failing over his own edit would have the host restart him in the middle of his turn, and undo it.
+  if (!installState.ok || !(installState.data.ready || onlyEditedSinceStart(installState))) fail("package-managed Sanctuary bundle is not ready")
   const healthPath = path.join(os.homedir(), ".ouro-cli", "daemon-health.json")
   let stat: fs.Stats
   let health: Record<string, unknown>

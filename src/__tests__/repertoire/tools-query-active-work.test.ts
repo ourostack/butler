@@ -431,6 +431,7 @@ describe("query_active_work tool", () => {
     expect(result).toContain("Telegram admissions: 1")
     expect(result).toContain("admission-1: pending; code WARM-OWL")
     expect(result).toContain("daemon: partial")
+    expect(result).toContain("\n- last start: 2026-12-31T06:04:50.000Z\n- senses:")
     expect(result).toContain("Telegram: ready")
   })
 
