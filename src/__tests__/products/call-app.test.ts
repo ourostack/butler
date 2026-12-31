@@ -64,7 +64,8 @@ describe("calling a connected app", () => {
     expect(await read("/api/v3/indexer/2")).toEqual({ ...entries[1], priority_meaning: note })
     for (const path of ["/api/v3/indexer/", "/api/v3/indexer/schema", "/media/api/v3/indexer", "/api/v5/indexer"]) expect(await read(path)).toEqual(entries.map((entry) => ({ ...entry, priority_meaning: note })))
     expect(JSON.parse((await callApp(file, app, "/api/v3/indexer/bulk", "PUT", JSON.stringify(entries))).text)).toEqual(entries.map((entry) => ({ ...entry, priority_meaning: note })))
-    expect(await read("/api/v3/queue")).toEqual(entries)
+    expect(await read("/api/v3/indexer#top")).toEqual(entries.map((entry) => ({ ...entry, priority_meaning: note })))
+    for (const path of ["/api/v3/queue", "/api/v3/queue#/api/v3/indexer"]) expect(await read(path)).toEqual(entries)
     const body = JSON.stringify({ ...entries[1], priority: 1 })
     expect(JSON.parse((await callApp(file, app, "/api/v3/indexer/2", "PUT", body)).text)).toEqual({ ...entries[1], priority: 1, priority_meaning: note })
     expect(seen.at(-1)?.body).toBe(body)
@@ -125,6 +126,11 @@ describe("calling a connected app", () => {
       await start("old")
       expect(await callApp(file, app, "/api/v1/tag/1?apikey=wrong", method, body)).toMatchObject({ ok: false, text: expect.stringContaining("HTTP 401") })
       expect(changes).toEqual([])
+    })
+
+    it("never says a saved key was used when there is none", async () => {
+      await start("")
+      for (const key of ["apikey=wrong", "apikey=", "apikey=[hidden]"]) expect(await callApp(file, app, `/api/v1/history?${key}`)).toMatchObject({ ok: false, text: "It refused this (HTTP 401). " })
     })
 
     it("sends what isn't its key as it was asked, once", async () => {

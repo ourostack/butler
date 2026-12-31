@@ -369,11 +369,11 @@ export async function callApp(credentialsPath: string, app: string, path: string
     const again = !hidden && keyless !== undefined && reply.status === 401
     if (again) reply = await call(keyless)
     const answer = await answerOf(reply)
-    const text = answer.ok && answer.body && ["sonarr", "radarr"].includes(app) && /^[^?]*\/api\/v\d+\/indexer(?:\/(?:\d+|bulk|schema))?\/?(?:\?.*)?$/iu.test(keyless ?? within)
+    const text = answer.ok && answer.body && ["sonarr", "radarr"].includes(app) && /\/api\/v\d+\/indexer(?:\/(?:\d+|bulk|schema))?\/?$/iu.test(new URL(asked).pathname)
       ? json(withOrder(answer.body, "indexers"))
       : answer.text
     // First, so a long answer that is cut still says it.
-    return { ...answer, text: hidden || again ? `The key in that address didn't work, so this went with the saved key. Leave keys out: the saved one is always added.\n${text}` : text }
+    return { ...answer, text: apiKey && (hidden || again) ? `The key in that address didn't work, so this went with the saved key. Leave keys out: the saved one is always added.\n${text}` : text }
   } catch (error) {
     // Its message can hold the address it tried, and SABnzbd's has the key in it.
     const { name, cause } = error as Error & { cause?: { code?: string } }
