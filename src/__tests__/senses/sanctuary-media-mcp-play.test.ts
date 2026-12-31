@@ -5858,26 +5858,74 @@ describe("media MCP: playing what is on the shelf", () => {
         { mine: lantern, other: glass, own: "sonarr", theirs: "radarr", shelve: () => { shows = [show(1, "Paper Lantern", 0)] }, shelveOther: () => { films = [orchard(false)] } },
       ]
       const requestOf = (x: typeof glass | typeof lantern, status: number, linked = false) => ({ ...wanted(x.type), ...x, status, media: { tmdbId: 1001, ...(linked ? { externalServiceId: 1 } : {}) } })
+      const hideRequestDetails = () => {
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/request/8")
+          ? Promise.resolve(json({ id: 8, type: "movie", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } }))
+          : answers(url, init))
+      }
 
       it("accepts Jellyseerr's year when the request id has no title or year and the shelf differs", async () => {
         films = [{ ...orchard(false), year: 2016 }]
         shows = [show(1, "Paper Lantern", 0, { year: 2019 })]
         requests = [requestOf(glass, 2)]
-        const answers = globalThis.fetch
-        vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/request/8")
-          ? Promise.resolve(json({ id: 8, type: "movie", status: 2, media: { tmdbId: 1001, externalServiceId: 1 } }))
-          : answers(url, init))
+        hideRequestDetails()
         const by = { request_id: "8", title: "Glass Orchard 2015" }
         const answersByTool = [
           ["status", () => mod.mediaRequestStatus(by)],
           ["play", () => play(by)],
-          ["repair", () => mod.mediaDiagnoseAndFix({ ...by, action: "rescan" })],
+          ["repair", () => mod.mediaDiagnoseAndFix({ ...by, action: "report_only" })],
         ] as const
         for (const [tool, ask] of answersByTool) {
           const answer = await ask()
           expect(JSON.stringify(answer), tool).not.toMatch(/which_title|which the id is for/u)
           expect(nameIn(answer), tool).toBe("Glass Orchard")
         }
+      })
+
+      it("accepts a Jellyseerr year for an unrequested title with another shelf year", async () => {
+        films = [{ ...orchard(false), year: 2016 }]
+        shows = [show(1, "Paper Lantern", 0, { year: 2019 })]
+        alsoFound = [{ id: 1001, mediaType: "movie", title: "Glass Orchard", releaseDate: "2015-03-01", mediaInfo: { status: 5, requests: [] } }]
+        const title = "Glass Orchard 2015"
+        for (const answer of [
+          await play({ tmdb_id: 1001, kind: "movie", title }),
+          await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, title, action: "report_only" }),
+        ]) expect(JSON.stringify(answer)).not.toMatch(/which_title|which the id is for/u)
+      })
+
+      it("accepts a Jellyseerr year for a requested title only on Jellyfin", async () => {
+        onJellyfin = [inJellyfin("f1", "Movie", "Glass Orchard", 1001, 1, 2015)]
+        requests = [requestOf(glass, 2)]
+        hideRequestDetails()
+        const by = { request_id: "8", title: "Glass Orchard 2015" }
+        for (const answer of [
+          await mod.mediaRequestStatus(by),
+          await play(by),
+          await mod.mediaDiagnoseAndFix({ ...by, action: "report_only" }),
+        ]) expect(JSON.stringify(answer)).not.toMatch(/which_title|which the id is for/u)
+      })
+
+      it("accepts the shelf or Jellyseerr year when a requested title is only on Jellyfin", async () => {
+        onJellyfin = [inJellyfin("f1", "Movie", "Glass Orchard", 1001, 1, 2016)]
+        requests = [requestOf(glass, 2)]
+        for (const [title, tool] of [["Glass Orchard 2016", "status"], ["Glass Orchard 2016", "repair"]] as const) {
+          const answer = tool === "status"
+            ? await mod.mediaRequestStatus({ tmdb_id: 1001, title })
+            : await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, title, action: "report_only" })
+          expect(JSON.stringify(answer), `${tool}: ${title}`).not.toMatch(/which_title|which the id is for/u)
+        }
+        requests = []
+        alsoFound = [{ id: 1001, mediaType: "movie", title: "Glass Orchard", releaseDate: "2015-03-01", mediaInfo: { status: 5, requests: [] } }]
+        const answers = globalThis.fetch
+        vi.stubGlobal("fetch", (url: string, init: any) => url.endsWith("/movie/1001")
+          ? Promise.resolve(json({ title: "Glass Orchard", releaseDate: "2015-03-01", mediaInfo: { status: 5, requests: [] } }))
+          : answers(url, init))
+        const title = "Glass Orchard 2015"
+        for (const answer of [
+          await mod.mediaRequestStatus({ tmdb_id: 1001, title }),
+          await mod.mediaDiagnoseAndFix({ tmdb_id: 1001, title, action: "report_only" }),
+        ]) expect(JSON.stringify(answer), title).not.toMatch(/which_title|which the id is for/u)
       })
 
       it.each(sides)("a declined request for what its own library has settles nothing while the other is unread ($own)", async ({ mine, other, theirs, shelve, shelveOther }) => {
