@@ -1,4 +1,5 @@
-# Keeps one pull request open that moves him to the newest harness; his own tests decide whether it merges.
+# Keeps two pull requests open: one moves him to the newest harness (@ouro.bot/cli, the v1 he runs on), the other to the newest
+# v2 engine his image carries (ouroEngine). His own tests decide whether each merges.
 #
 # It needs three repository settings: "Allow GitHub Actions to create and approve pull requests", auto-merge, and a ruleset
 # that requires the check `tests` on main. Without that rule auto-merge would not wait for the tests, so the job checks it.
@@ -19,10 +20,16 @@ permissions:
 
 jobs:
   bump:
+    name: bump (${{ matrix.pin }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pin: [harness, engine]
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PIN: ${{ matrix.pin }}
     steps:
       - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
@@ -30,6 +37,7 @@ jobs:
         with: { node-version: 22 }
       # A merge made with the workflow token starts no workflow, so an earlier bump may still need its tests and release.
       - name: Test and release main if it is ahead of the last release
+        if: matrix.pin == 'harness'
         run: |
           if node scripts/next-version.mjs | grep -q '^version=.'; then
             gh workflow run release.yml --ref main
@@ -37,28 +45,42 @@ jobs:
           fi
       - name: Open or refresh the pull request
         run: |
-          pinned() { git show "$1:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).dependencies["@ouro.bot/cli"]'; }
-          version=$(npm view @ouro.bot/cli dist-tags.latest)
+          pinned() { git show "$1:package.json" | node -p 'const his = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.env.PIN === "engine" ? his.ouroEngine : his.dependencies["@ouro.bot/cli"]'; }
+          if [ "$PIN" = engine ]; then
+            # The highest version whose Linux archives and checksums are all up: a release gets them one after another.
+            version=$(gh api "repos/ourostack/ouroboros/releases?per_page=100" --jq '
+              [.[] | select((.draft or .prerelease | not) and (.tag_name | test("^v2-[0-9]+[.][0-9]+[.][0-9]+$")))
+                | . as $release | select(["ouro-v2-\(.tag_name)-x86_64-unknown-linux-gnu.tar.gz", "ouro-v2-\(.tag_name)-aarch64-unknown-linux-gnu.tar.gz", "SHA256SUMS.txt"] - [$release.assets[].name] == [])
+                | .tag_name] | max_by(ltrimstr("v2-") | split(".") | map(tonumber)) // empty')
+            if [ -z "$version" ]; then echo "::error::none of the last 100 releases of ourostack/ouroboros has a v2 engine for Linux"; exit 1; fi
+          else
+            version=$(npm view @ouro.bot/cli dist-tags.latest)
+          fi
           if [ "$version" = "$(pinned HEAD)" ]; then echo "already on $version"; exit 0; fi
           # The tests need the harness's source at its tag, which its release job makes a little after npm has the version.
-          if ! git ls-remote --exit-code https://github.com/ourostack/ouroboros.git "refs/tags/v$version" >/dev/null; then echo "$version has no tag yet"; exit 0; fi
+          if [ "$PIN" = harness ] && ! git ls-remote --exit-code https://github.com/ourostack/ouroboros.git "refs/tags/v$version" >/dev/null; then echo "$version has no tag yet"; exit 0; fi
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' | grep -qx tests \
             || { echo "::error::main does not require the check 'tests', so auto-merge would not wait for it"; exit 1; }
           bot="41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git config user.email "$bot"
-          number=$(gh pr list --head harness/update --json number --jq '.[0].number // empty')
+          number=$(gh pr list --head "$PIN/update" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
-            if [ "$version" = "$(pinned origin/harness/update)" ]; then echo "#$number already moves to $version"; exit 0; fi
+            if [ "$version" = "$(pinned origin/$PIN/update)" ]; then echo "#$number already moves to $version"; exit 0; fi
             # Someone fixing what the new harness broke works on this branch, and their commits stay theirs.
-            if git log --format=%ae origin/main..origin/harness/update | grep -vqxF "$bot"; then echo "#$number holds someone's work, so it stays on its version"; exit 0; fi
+            if git log --format=%ae "origin/main..origin/$PIN/update" | grep -vqxF "$bot"; then echo "#$number holds someone's work, so it stays on its version"; exit 0; fi
           fi
-          git switch -c harness/update
-          npm install --package-lock-only --save-exact --no-audit --no-fund "@ouro.bot/cli@$version"
-          title="Run on Ouroboros $version"
+          git switch -c "$PIN/update"
+          if [ "$PIN" = engine ]; then
+            npm pkg set "ouroEngine=$version"
+            title="Carry the Ouroboros engine $version" body="Moves the v2 engine in the Butler's image to the newest release. It merges on its own when his tests pass."
+          else
+            npm install --package-lock-only --save-exact --no-audit --no-fund "@ouro.bot/cli@$version"
+            title="Run on Ouroboros $version" body="Moves the Butler to the newest harness. It merges on its own when his tests pass."
+          fi
           git commit -am "$title"
-          git push --force origin harness/update
+          git push --force origin "$PIN/update"
           if [ -n "$number" ]; then gh pr edit "$number" --title "$title"
-          else number=$(gh pr create --head harness/update --title "$title" --body "Moves the Butler to the newest harness. It merges on its own when his tests pass." | grep -o '[0-9]*$'); fi
-          gh workflow run tests.yml --ref harness/update
+          else number=$(gh pr create --head "$PIN/update" --title "$title" --body "$body" | grep -o '[0-9]*$'); fi
+          gh workflow run tests.yml --ref "$PIN/update"
           gh pr merge "$number" --auto --squash --subject "$title (#$number)" --body ""

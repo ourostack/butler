@@ -5461,8 +5461,138 @@ describe("media MCP — media_fill_missing", () => {
           expect(out.could_not_take_back[0]).toMatchObject({ turned_down: true, waits_for_sonarr_restart: true, why: expect.stringContaining("until Sonarr restarts") })
           expect(out.next_step).toContain("unraid_restart_container")
           expect(out.actions).toEqual([])
-          // That grab was the fill's own, so it doesn't undo the refusal.
-          expect((await fill()).blocklisted_matches[0]).toMatchObject({ turned_down: true })
+        })
+
+        describe("and waits for that restart", () => {
+          const other = "The Kite Show [Season 2] (2020) [WEB DL 720p]"
+          let started: number
+          const waits = async (setUp = () => turnedDown([])) => {
+            setUp()
+            commandEnd = "completed"
+            downloadIds["g-2020"] = HASH
+            releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-other", title: other, seeders: 90, rejections: [] })
+            started = Date.now() - 3_600_000
+            const base = (globalThis as any).fetch
+            vi.stubGlobal("fetch", async (url: string, init: any = {}) => (url.endsWith("/system/status") ? json({ startTime: new Date(started).toISOString() }) : base(url, init)))
+            await fill(yes)
+            calls = []
+            await fill()
+            expect(grabs()).toEqual([])
+          }
+          afterEach(() => { vi.useRealTimers() })
+
+          it("keeps its episodes, so no second copy is fetched for them", async () => {
+            await waits()
+            const out = await fill()
+            expect(grabs()).toEqual([])
+            expect(out.in_flight).toEqual([expect.objectContaining({ title: name, state: "waits_for_sonarr_restart", episodes: s2 })])
+            expect(out.summary).toContain("waits for Sonarr to restart, so nothing else is fetched for S02E01")
+            expect(out.next_step).toContain("unraid_restart_container")
+            // A second yes for it is for what already waits.
+            const again = await fill(yes)
+            expect(grabs()).toEqual([])
+            expect(again.next_step).not.toContain("No copy listed now has the id")
+          })
+
+          it("gives them up once it is turned down again", async () => {
+            await waits()
+            audited({ at: new Date(Date.now() + 1000).toISOString(), action: "turned_down", download_ids: [HASH] })
+            await fill()
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
+          })
+
+          it("gives them up when Sonarr has restarted and still doesn't list it a few minutes later", async () => {
+            await waits()
+            started = Date.now() + 1000
+            await fill()
+            expect(grabs()).toEqual([])
+            vi.useFakeTimers({ toFake: ["Date"] })
+            vi.setSystemTime(started + 6 * 60_000)
+            await fill()
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
+          })
+
+          it("gives them up once it failed again", async () => {
+            await waits()
+            history.push({ ...event("downloadFailed", all[0]!, HASH), date: new Date(Date.now() + 1000).toISOString() })
+            await fill()
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-other"])
+          })
+
+          const single = "The Kite Show S02E01 [WEB DL 720p]"
+          const instead = { retry_blocklisted: "take the smaller one for the first", retry_ids: [79] }
+          it("gives up only the episode somebody named another copy for", async () => {
+            await waits()
+            blocklist.push({ id: 79, seriesId: 191, sourceTitle: single, episodeIds: [all[0]!] })
+            releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-single", title: single, fullSeason: false, episodeNumbers: [1], mappedEpisodeInfo: [{ id: all[0] }], seeders: 9 })
+            const out = await fill(instead)
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-single"])
+            expect(out.in_flight).toContainEqual(expect.objectContaining({ title: name, state: "waits_for_sonarr_restart", episodes: s2.slice(1) }))
+          })
+
+          it("keeps them all when the other copy somebody named isn't listed", async () => {
+            await waits()
+            blocklist.push({ id: 79, seriesId: 191, sourceTitle: single, episodeIds: [all[0]!] })
+            const out = await fill(instead)
+            expect(grabs()).toEqual([])
+            expect(out.not_found).toEqual([])
+            expect(out.in_flight).toEqual([expect.objectContaining({ title: name, state: "waits_for_sonarr_restart", episodes: s2 })])
+          })
+
+          it("fetches every copy somebody named for them, also past the third", async () => {
+            await waits()
+            for (const [n, id] of all.entries()) {
+              const title = `The Kite Show S02E0${n + 1} [WEB DL 720p]`
+              blocklist.push({ id: 80 + n, seriesId: 191, sourceTitle: title, episodeIds: [id] })
+              releases["seasonNumber=2"]!.push({ ...listing(), guid: `g-${n}`, title, fullSeason: false, episodeNumbers: [n + 1], mappedEpisodeInfo: [{ id }], seeders: 9 })
+            }
+            const out = await fill({ retry_blocklisted: "take the singles", retry_ids: all.map((_, n) => 80 + n) })
+            const got = grabs().map((c) => c.body.guid)
+            expect(got).not.toContain("g-other")
+            expect(got.length === 5 || out.deferred.length === 5 - got.length).toBe(true)
+          })
+
+          it("goes on waiting when the other copy somebody named is the same torrent", async () => {
+            await waits()
+            blocklist.push({ id: 79, seriesId: 191, sourceTitle: "The Kite Show [Season 2] (2020) [WEB DL 480p]", episodeIds: [...all] })
+            releases["seasonNumber=2"]!.push({ ...listing(), guid: "g-same", title: "The Kite Show [Season 2] (2020) [WEB DL 480p]", seeders: 9 })
+            downloadIds["g-same"] = HASH
+            await fill(instead)
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-same"])
+            await fill()
+            expect(grabs()).toHaveLength(1)
+          })
+
+          it("isn't called unknown when it is asked for again and only failed before", async () => {
+            await waits(() => { grabbedOnce(HASH); history.push(event("downloadFailed", all[0]!, HASH)) })
+            expect((await fill(yes)).next_step).not.toContain("No copy listed now has the id")
+            expect(grabs()).toEqual([])
+          })
+
+          it("isn't also called missing when it is asked for again and something else is fetched", async () => {
+            await waits()
+            const e1 = { ...episodes[0], id: 14001, seasonNumber: 1, episodeNumber: 1, hasFile: false, monitored: true, title: "Lift Off" }
+            episodes = [...episodes.filter((e) => e.seasonNumber !== 1), e1]
+            releases["seasonNumber=1"] = [rel("g-one", "The Kite Show S01E01 1080p", 50, { seasonNumber: 1, episodeNumbers: [1], mappedEpisodeInfo: [{ id: e1.id }] })]
+            const out = await fill(yes)
+            expect(grabs().map((c) => c.body.guid)).toEqual(["g-one"])
+            expect(out.could_not_take_back).toBeUndefined()
+          })
+
+          it("keeps the episodes it already had when it is fetched for one more", async () => {
+            const first = (hasFile: boolean) => { episodes = episodes.map((e) => (e.id === all[0] ? { ...e, hasFile } : e)) }
+            first(true)
+            await waits()
+            first(false)
+            const others = releases["seasonNumber=2"]!
+            releases["seasonNumber=2"] = others.filter((r: any) => r.guid !== "g-other")
+            await fill(yes)
+            expect(grabs().map((c) => c.body)).toEqual([expect.objectContaining({ guid: "g-2020", episodeIds: [all[0]] })])
+            releases["seasonNumber=2"] = others
+            const out = await fill()
+            expect(grabs()).toHaveLength(1)
+            expect(out.in_flight).toEqual([expect.objectContaining({ state: "waits_for_sonarr_restart", episodes: s2 })])
+          })
         })
 
         it("reaches the shelf after that restart, because somebody asked for it", async () => {
