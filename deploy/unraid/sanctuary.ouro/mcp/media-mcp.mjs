@@ -7349,8 +7349,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   const deferred = new Set()
   // The history has a grab before Sonarr answers it, so only a failed or late read is worth another look.
-  const grabId = async (guid, forMs = GRAB_LOOK.forMs) => {
-    const until = Date.now() + forMs
+  const grabId = async (guid) => {
+    const until = Date.now() + GRAB_LOOK.forMs
     for (;;) {
       const rows = await grabRecords("series", seriesId).catch(() => [])
       const row = rows.find((h) => h.data?.guid === guid && !grabsBefore.has(h.id))
@@ -7450,9 +7450,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   // What Sonarr's refusal says about the torrent. qBittorrent turns away one it already has without saying so, and Sonarr then
   // reports a failed connection or a torrent that couldn't be added. Sonarr's own test of that client tells the first from an outage.
-  const unanswered = (e) => /_(?:no_reply|reply_cut_short)$/u.test(e.code ?? "")
-  // A server error, such as a proxy's 504, leaves open whether the fetch went through.
-  const saidNo = (e) => /_http_4\d\d$/u.test(e.code ?? "")
+  // Sonarr's own refusals are a 4xx or a 500. Any other 5xx comes from a proxy that heard nothing, so the fetch may have gone through.
+  const unanswered = (e) => /_(?:no_reply|reply_cut_short|http_5(?!00)\d\d)$/u.test(e.code ?? "")
   const readRefusal = async (e, c) => {
     if (unanswered(e)) return { kind: "unknown", said: e.message }
     const said = (/"message":\s*"((?:[^"\\]|\\.)*)/u.exec(e.message)?.[1] ?? e.message).replace(/\\[\s\S]*$/u, "").replace(/[\s.]+$/u, "")
@@ -7532,11 +7531,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
           lostIt()
           unsure.push({ title: c.raw.title ?? null, episodes: ids.map((id) => sxe(byId.get(id))) })
           ids.forEach((id) => remaining.delete(id))
-        } else if (saidNo(e)) sentNothing = true
-        else {
-          if ((await grabId(c.raw.guid, 0)).id) return {}
-          lostIt()
-        }
+        } else sentNothing = true
         errors.push({ step: `grab ${c.raw.title}`, error: e.code ?? "failed", message: e.message })
         return undefined
       })
@@ -7578,18 +7573,11 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
         continue
       }
       let refusal
-      let leftOpen = false
       const fetchAgain = async () => {
         try { return await post() } catch (e) {
           refusal = await readRefusal(e, c)
           refusal.error = e
-          const open = refusal.kind === "other" && !saidNo(e)
-          leftOpen ||= open || refusal.kind === "unknown"
-          sentNothing = !leftOpen
-          if (open) {
-            if ((await grabId(c.raw.guid, 0)).id) return {}
-            lostIt()
-          }
+          sentNothing = refusal.kind !== "unknown"
           // It may have gone through though the answer got lost.
           if (refusal.kind !== "unknown") return undefined
           if ((await grabId(c.raw.guid)).id) return {}
