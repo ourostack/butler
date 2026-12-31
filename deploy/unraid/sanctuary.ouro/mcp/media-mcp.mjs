@@ -3887,7 +3887,7 @@ async function requestKnown(a, notes, unread) {
   const said = seerrSaid.getStore()
   if (unread && !a.title && !a.tmdb_id) return { state: "unknown" } // the old request was all there was to go by
   // A lookup refused with a 500 has no note, but its search listed that title, so the refusal doesn't say it was never requested.
-  const refusedTheirs = () => !a.tmdb_id && Boolean(a.title) && [...said.failed.keys()].some((p) => said.titles.get(p)?.mediaInfo && mayBeNamed(a.title, said.titles.get(p)))
+  const refusedTheirs = () => !a.tmdb_id && Boolean(a.title) && [...said.failed.keys()].some((p) => said.titles.get(p)?.mediaInfo && readingsOf(a.title).some((x) => mayBeNamed(x.title, said.titles.get(p))))
   const noted = notes.some((n) => n !== unread && aboutRequests(n))
   if (!a.tmdb_id) {
     const lookedAgain = a.title ? await searchBarest(a.title) : false

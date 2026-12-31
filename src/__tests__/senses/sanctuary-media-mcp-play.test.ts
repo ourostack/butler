@@ -3232,6 +3232,7 @@ describe("media MCP: playing what is on the shelf", () => {
 
     describe.each(["", "play ", "watch ", "the film "])("with \"%s\" before the title", (words) => {
       const asks = [{ title: `${words}Harbour Lights` }, { title: `${words}Harbour Lights`, request_id: "77" }]
+      beforeEach(() => { seerrNeedsWords = true })
 
       it.each([500, 503, "late"] as const)("isn't to be requested when that title's own lookup fails (%s)", async (how) => {
         requests = [requested(4, "Harbour Lights")]
