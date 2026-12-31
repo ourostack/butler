@@ -2551,7 +2551,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
     const { listed, failed, unread } = outages.getStore()
     if (a.tmdb_id || !a.title || failed.has("search") || failed.has("request")) return false
     const readings = [a.title, ...allShorter(a.title).map((x) => x.title), ...datedNames(a.title).map((x) => x.title)]
-    const called = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean).some((n) => readings.some((t) => bareTitle(n) === bareTitle(t) || unspaced(bareTitle(n)) === unspaced(t) || namedTitle(t, n)))
+    const called = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean).some((n) => readings.some((t) => bareTitle(n) === bareTitle(t) || unspaced(bareTitle(n)) === unspaced(t) || namedTitle(t, n) || nameFit(t, n) !== null))
     return [...unread].every((path) => (a.kind && !path.startsWith(numberPath({ kind: a.kind, tmdb_id: "" }))) || (listed.has(path) && (!listed.get(path).mediaInfo || !called(listed.get(path)))))
   }
   const answeredByName = async () => {
