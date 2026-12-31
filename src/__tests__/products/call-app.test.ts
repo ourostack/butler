@@ -71,6 +71,73 @@ describe("calling a connected app", () => {
     expect(JSON.parse((await callApp(file, app, "/api/v3/indexer/2", "DELETE")).text)).toBe("removed")
   })
 
+  it.each(["sonarr", "radarr", "prowlarr"])("reaches %s with the saved key when he puts another in the address", async (app) => {
+    // As in the apps' own ApiKeyAuthenticationHandler: a key in the address comes first, even an empty one.
+    const url = await listen((request, response) => {
+      const given = [...new URL(request.url, "http://app").searchParams].find(([name]) => name.toLowerCase() === "apikey")?.[1] ?? request.headers["x-api-key"]
+      response.writeHead(given === "hush" ? 200 : 401).end("[]")
+    })
+    save({ [app]: { url, apiKey: "hush" } })
+    for (const [asked, sent] of [
+      ["/api/v3/indexer?apikey=", "/api/v3/indexer"],
+      ["/api/v3/indexer?ApiKey=made-up", "/api/v3/indexer"],
+      ["/api/v3/indexer?apikey=[hidden]", "/api/v3/indexer"],
+      ["/api/v3/history?page=2&apikey&sortKey=date", "/api/v3/history?page=2&sortKey=date"],
+      ["/api/v3/parse?title=What?&myapikey=x", "/api/v3/parse?title=What?&myapikey=x"],
+    ]) {
+      expect(await callApp(file, app, asked)).toMatchObject({ ok: true })
+      expect(seen.at(-1)?.url).toBe(sent)
+    }
+  })
+
+  describe.each(["sonarr", "radarr", "bookshelf"])("with a key in the address of a call to %s", (app) => {
+    let changes: string[]
+    const start = async (saved: string) => {
+      changes = []
+      // As in the apps' own ApiKeyAuthenticationHandler: a key in the address comes first, even an empty one.
+      const url = await listen((request, response) => {
+        const given = [...new URL(request.url, "http://app").searchParams].find(([name]) => name.toLowerCase() === "apikey")?.[1] ?? request.headers["x-api-key"]
+        if (given !== "n3wkey") return void response.writeHead(401).end()
+        if (request.method !== "GET") changes.push(request.method)
+        response.end('{"version":"4"}')
+      })
+      save({ [app]: { url, apiKey: saved } })
+    }
+    const noted = /^The key in that address didn't work, so this went with the saved key\..*\n\{"version":"4"\}$/u
+
+    it.each(["apikey=", "apikey", "ApiKey=made-up", "api%6Bey=made-up", "\napikey=", "apikey#top", "apikey=[hidden]", "apikey=%5Bhidden%5D"])("answers with the saved key instead of %j, and says so", async (key) => {
+      await start("n3wkey")
+      expect(await callApp(file, app, `/api/v1/history?page=2&${key}`)).toMatchObject({ ok: true, text: expect.stringMatching(noted) })
+      expect(seen.at(-1)?.url).toBe("/api/v1/history?page=2")
+    })
+
+    it.each(["POST", "PUT", "DELETE"])("makes a change once with %s when either key is right, and never when neither is", async (method) => {
+      await start("n3wkey")
+      const body = method === "DELETE" ? "" : '{"a":1}'
+      expect(await callApp(file, app, "/api/v1/tag/1?apikey=wrong", method, body)).toMatchObject({ ok: true, text: expect.stringMatching(noted) })
+      expect(changes).toEqual([method])
+      expect(seen.at(-1)?.body).toBe(body)
+      for (const saved of ["old", ""]) {
+        await start(saved)
+        expect(await callApp(file, app, "/api/v1/tag/1?apikey=n3wkey", method, body)).toMatchObject({ ok: true, text: '{"version":"4"}' })
+        expect(changes).toEqual([method])
+      }
+      await start("old")
+      expect(await callApp(file, app, "/api/v1/tag/1?apikey=wrong", method, body)).toMatchObject({ ok: false, text: expect.stringContaining("HTTP 401") })
+      expect(changes).toEqual([])
+    })
+
+    it("sends what isn't its key as it was asked, once", async () => {
+      await start("n3wkey")
+      for (const asked of ["/api/v1/parse?title=apikey%3Dx&myapikey=y", "/api/v1/history?page=2&sortKey=date"]) expect(await callApp(file, app, asked)).toMatchObject({ ok: true, text: '{"version":"4"}' })
+      expect(seen.map((request) => request.url)).toEqual(["/api/v1/parse?title=apikey%3Dx&myapikey=y", "/api/v1/history?page=2&sortKey=date"])
+      await start("old")
+      const before = seen.length
+      expect(await callApp(file, app, "/api/v1/history")).toEqual({ ok: false, text: "It refused this (HTTP 401). " })
+      expect(seen.length).toBe(before + 1)
+    })
+  })
+
   it("answers as the call_app tool, for the agent whose turn it is", async () => {
     const url = await listen((request, response) => { response.end(request.url === "/long" ? `/data/deluge/tv k3y/0f"s0narr k3y%2F0f%22s0narr k3y/0f\\"s0narr ${"x".repeat(40_000)}` : '{"version":"4"}') })
     const agentRoot = path.dirname(file)

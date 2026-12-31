@@ -57,6 +57,16 @@ function withOrder(value: unknown, kind: keyof typeof ORDER_PRIORITY): unknown {
   ]))
 }
 
+/** The address without the key he put in it, or nothing when it has none. Names are read as the app will read them. */
+function withoutKey(address: string): string | undefined {
+  const url = new URL(address)
+  const fields = url.search.slice(1).split("&")
+  const kept = fields.filter((field) => ![...new URLSearchParams(field).keys()].some((name) => name.toLowerCase() === "apikey"))
+  if (kept.length === fields.length) return undefined
+  url.search = kept.join("&")
+  return url.href
+}
+
 /** What stands for a saved key in what he is shown, here and in the harness, also as an address writes it. Saved in an app, it would replace the real key. */
 const STAND_IN = /(?:\[|%5B)hidden(?:[\]:]|%5D|%3A)/iu
 
@@ -342,18 +352,28 @@ export async function callApp(credentialsPath: string, app: string, path: string
     const plain = path.replace(/^['"<\s]+|['">\s]+$/gu, "")
     const within = plain.startsWith(`${base}/`) ? plain.slice(base.length) : plain.replace(/^(?!\/)/u, "/")
     if (/^\/\w+:\/\//u.test(within)) return no(`Give only the path after ${base}.`)
-    if (app !== "sabnzbd" && STAND_IN.test(within + body)) return no(`Nothing was sent. [hidden] stands for a saved key, and the app could save it in place of the real one. Leave that field out if the app keeps what isn't sent. If it needs the whole entry, make this one call from the shell, with the key read from ${credentialsPath} into a variable and never printed.`)
     if (app === "sabnzbd") return await sabnzbd(send, base, apiKey, within, body)
+    const asked = base + within
+    const keyless = withoutKey(asked)
+    const hidden = keyless !== undefined && STAND_IN.test(within) && !STAND_IN.test(keyless)
+    if (STAND_IN.test((hidden ? keyless : within) + body)) return no(`Nothing was sent. [hidden] stands for a saved key, and the app could save it in place of the real one. Leave that field out if the app keeps what isn't sent. If it needs the whole entry, make this one call from the shell, with the key read from ${credentialsPath} into a variable and never printed.`)
     if (app === "deluge") return await deluge(send, base, password, body)
     if (method === "GET" && body) return no("Nothing was sent. GET takes no body. If this path reads what you ask from a body, send the same call again with method POST. Otherwise put the question in the path.")
-    const answer = await answerOf(await send(base + within, {
+    const call = (to: string) => send(to, {
       method: method || (body ? "POST" : "GET"),
       headers: { Accept: "application/json", [app === "jellyfin" ? "X-Emby-Token" : "X-Api-Key"]: apiKey, ...(body && { "Content-Type": "application/json" }) },
       ...(body && { body }),
-    }))
-    return answer.ok && answer.body && ["sonarr", "radarr"].includes(app) && /^[^?]*\/api\/v\d+\/indexer(?:\/(?:\d+|bulk|schema))?\/?(?:\?.*)?$/iu.test(within)
-      ? { ...answer, text: json(withOrder(answer.body, "indexers")) }
-      : answer
+    })
+    // Sonarr and its kin take a key in the address over the saved one, even an empty one. A 401 comes before anything is changed, so the same call can go again without it.
+    let reply = await call(hidden ? keyless : asked)
+    const again = !hidden && keyless !== undefined && reply.status === 401
+    if (again) reply = await call(keyless)
+    const answer = await answerOf(reply)
+    const text = answer.ok && answer.body && ["sonarr", "radarr"].includes(app) && /^[^?]*\/api\/v\d+\/indexer(?:\/(?:\d+|bulk|schema))?\/?(?:\?.*)?$/iu.test(keyless ?? within)
+      ? json(withOrder(answer.body, "indexers"))
+      : answer.text
+    // First, so a long answer that is cut still says it.
+    return { ...answer, text: hidden || again ? `The key in that address didn't work, so this went with the saved key. Leave keys out: the saved one is always added.\n${text}` : text }
   } catch (error) {
     // Its message can hold the address it tried, and SABnzbd's has the key in it.
     const { name, cause } = error as Error & { cause?: { code?: string } }
