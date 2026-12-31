@@ -92,9 +92,25 @@ describe("what the Butler can read about his restarts", () => {
     expect(edits()).toBe(false)
   })
 
+  it("keeps the latest look when his two processes write in any order, even beside a half-written one", () => {
+    const profiles = { file: "tool-profiles.json", was: "changed" as const }
+    start(T)
+    noteEditByCall([mcp, profiles], T + 2)
+    noteEditByCall([mcp], T + 1)
+    fs.writeFileSync(path.join(home, ".ouro-cli", `butler-edits-by-call.${T + 3}.1.json.tmp`), "half")
+    start(T + CHECK, "1.0.1")
+    expect(said()).toContain("mcp/media-mcp.mjs (changed), tool-profiles.json (changed)")
+    noteEditByCall([profiles], T + 2 * CHECK)
+    start(T + 3 * CHECK, "1.0.2")
+    expect(said().split("\n").slice(0, 2).join()).toContain("before it: tool-profiles.json (changed)")
+    // Each look clears the ones before it.
+    noteEditByCall([], T + 5 * CHECK)
+    expect(fs.readdirSync(path.join(home, ".ouro-cli")).filter((name) => name.startsWith("butler-edits-by-call"))).toEqual([`butler-edits-by-call.${T + 5 * CHECK}.${process.pid}.json`])
+  })
+
   it("keeps a call's edit while a health check is writing", () => {
     start(T)
-    put("butler-edited-files.json.tmp", "half")
+    fs.writeFileSync(path.join(home, ".ouro-cli", "butler-edited-files.json.tmp"), "half")
     noteEditByCall([mcp], T + CHECK)
     start(T + 2 * CHECK, "1.0.1")
     expect(said()).toContain("mcp/media-mcp.mjs (changed)")

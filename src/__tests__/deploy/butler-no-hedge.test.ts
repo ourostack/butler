@@ -78,7 +78,7 @@ describe("the Butler never hedges", () => {
 
   it("LORE says the psyche is mine", () => {
     const lore = psyche("LORE")
-    expect(lore).toContain("My psyche is mine. I write what I learn into TACIT, and I change the rest when {{owner}} asks.")
+    expect(lore).toContain("My psyche is mine. I write what I learn into TACIT, and when I learn something about who I am, I change the rest myself, without being asked.")
     for (const stale of ["read-only", "pull request", "report_failure", "feature request"]) expect(lore).not.toContain(stale)
   })
 

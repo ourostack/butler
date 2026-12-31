@@ -6,8 +6,8 @@ import type { ManagedFileDifference } from "./sanctuary-bundle-migration"
 
 // What came before each start of the Butler's container. Docker keeps only a container's last five health checks, so by the time
 // he can look, the reason is gone. These files are in ~/.ouro-cli, which the host keeps when his container is restarted or
-// replaced. Each has one writer: the health check, the start, or his own
-// calls, so none can undo what another just kept. Nothing here changes what a check answers or whether he starts.
+// replaced. Each has one writer: the health check, the start, or one look by one of his calls, so none can undo what another
+// just kept. Nothing here changes what a check answers or whether he starts.
 
 /** The host restarts him after this many failed checks in a row (the container's `--health-retries`). */
 const RESTARTS_AFTER = 3
@@ -44,8 +44,9 @@ interface ButlerStart {
 const inFolder = (name: string): string => path.join(os.homedir(), ".ouro-cli", name)
 const failuresFile = (): string => inFolder("butler-health-failures.json")
 const editsFile = (): string => inFolder("butler-edited-files.json")
-const callEditsFile = (): string => inFolder("butler-edits-by-call.json")
-/** When the last health check that could know better than `callEditsFile` began to look. */
+/** His agent and his Telegram are separate processes and both make calls, so each look is a file of its own, named by when it began and by whom. */
+const CALL_EDITS = /^butler-edits-by-call\.(\d+)\.\d+\.json(\.tmp)?$/u
+/** When the last health check that could know better than a call's look began to look. */
 const lookedFile = (): string => inFolder("butler-files-looked-at")
 const startsFile = (): string => inFolder("butler-starts.json")
 const beganFile = (): string => inFolder("butler-health-check-began")
@@ -123,18 +124,31 @@ export function noteEditedFiles(files: ManagedFileDifference[], began: number): 
   quietly(() => {
     const seen = new Date(began).toISOString()
     if (files.length || readList(editsFile(), isSeenEdit).length) writeList(editsFile(), files.map(({ file, was }) => ({ file, was, seen })))
-    if (fs.existsSync(callEditsFile())) fs.writeFileSync(lookedFile(), seen, { mode: 0o600 })
+    if (callLooks().length) fs.writeFileSync(lookedFile(), seen, { mode: 0o600 })
   }, undefined)
 }
 
 /** The same from one of his own calls, right after it changed one of them. `began` is from before it looked. */
 export function noteEditByCall(files: ManagedFileDifference[], began: number): void {
-  quietly(() => writeList(callEditsFile(), [{ at: new Date(began).toISOString(), files }]), undefined)
+  quietly(() => {
+    const older = callLooks().filter((look) => look.began < began)
+    writeList(inFolder(`butler-edits-by-call.${began}.${process.pid}.json`), [{ at: new Date(began).toISOString(), files }])
+    // Half a file may still be another process's, so that one waits a minute.
+    for (const look of older) if (!look.half || began - look.began > 60_000) fs.rmSync(inFolder(look.name), { force: true })
+  }, undefined)
+}
+
+function callLooks(): { name: string; began: number; half: boolean }[] {
+  return fs.readdirSync(inFolder("")).flatMap((name) => {
+    const match = CALL_EDITS.exec(name)
+    return match ? [{ name, began: Number(match[1]), half: match[2] !== undefined }] : []
+  })
 }
 
 /** The release's files as whoever looked last found them: a health check, or one of his calls. */
 function lastSeenEdits(): SeenEdit[] {
-  const call = readList(callEditsFile(), isCallEdits).at(-1)
+  const latest = callLooks().filter((look) => !look.half).sort((a, b) => a.began - b.began).at(-1)
+  const call = latest && readList(inFolder(latest.name), isCallEdits).at(-1)
   const looked = fs.existsSync(lookedFile()) ? Date.parse(fs.readFileSync(lookedFile(), "utf8")) : NaN
   if (!call || Date.parse(call.at) < looked) return readList(editsFile(), isSeenEdit)
   return call.files.map(({ file, was }) => ({ file, was, seen: call.at }))
