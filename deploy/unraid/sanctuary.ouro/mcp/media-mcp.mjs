@@ -282,7 +282,9 @@ const bookshelf = (path, opts = {}) => req(BOOKSHELF.url, `/api/v1${path}`, { ke
 
 // ------------------------------------------------------------------ mapping
 
-const REQUEST_STATUS = { 1: "pending_approval", 2: "approved", 3: "declined", 4: "failed" }
+// Completed means Jellyseerr is done with the request. The files can be gone since, so only the shelf says what is here.
+const REQUEST_STATUS = { 1: "pending_approval", 2: "approved", 3: "declined", 4: "failed", 5: "completed" }
+const requestStatusOf = (request, unsaid) => REQUEST_STATUS[request.status] ?? (request.status == null ? unsaid : `unknown_status_${request.status}`)
 
 const TMDB_GENRES = {
   28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy", 80: "Crime", 99: "Documentary",
@@ -308,7 +310,7 @@ const serviceIds = (kind, m) => ({ tvdb_id: m?.tvdbId ?? null, sonarr_id: kind =
 function requestStateOf(info) {
   if (!Array.isArray(info.requests)) return info.status ? "unknown_check_media_request_status" : "never_requested"
   if (info.requests.length === 0) return "never_requested"
-  return REQUEST_STATUS[info.requests[info.requests.length - 1].status] ?? "requested"
+  return requestStatusOf(info.requests[info.requests.length - 1], "requested")
 }
 
 export function shelfItem(item, library, unread = library?.unread) {
@@ -2009,7 +2011,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   const shelf = { shelf_state: look.on_shelf === null ? "unknown_library_unreadable" : !look.on_shelf ? "not_on_shelf" : look.can_search === undefined ? "on_shelf_total_unknown" : look.can_search ? "partly_available" : "available",
     season_asked: look.on_shelf !== false ? look.say : !show ? `None of season ${season} of ${title} is on the shelf.` : !now.listed ? `Sonarr lists no episodes for season ${season} of ${title}.` : look.say }
   const answer = (approval_state, note, request = null, isNew = false) => ({ resolved: true, ...about, request_id: request && `jellyseerr:${request.id}`, approval_state,
-    duplicate_of: request && !isNew ? `jellyseerr:${request.id}` : null, jellyseerr_status: request && (REQUEST_STATUS[request.status] ?? "unknown"), ...shelf, submitted_at: request?.createdAt ?? null,
+    duplicate_of: request && !isNew ? `jellyseerr:${request.id}` : null, jellyseerr_status: request && requestStatusOf(request, "unknown"), ...shelf, submitted_at: request?.createdAt ?? null,
     ...serviceIds("series", { tvdbId: show?.tvdbId ?? media?.tvdbId, externalServiceId: show?.id ?? media?.externalServiceId }), seasons_requested: isNew ? [season] : (request?.seasons ?? []).map((s) => s.seasonNumber), note })
   const nothing = (why) => ({ resolved: false, reason: "nothing_to_request", ...about, ...shelf, seasons_asked: [season], human_action_required: true, human_action_reason: `Nothing was requested. ${why}` })
 
@@ -2123,7 +2125,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
       return show ? `${counts}, and the indexer hunt for the other ${wanted} ${runs}` : `The indexer hunt ${runs}`
     })()
   // A season Sonarr doesn't list can't be on there yet.
-  return { ...(created.status === 2 && (!show || inSonarr) ? { sending: true } : {}), ...answer(REQUEST_STATUS[created.status] ?? "submitted", `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
+  return { ...(created.status === 2 && (!show || inSonarr) ? { sending: true } : {}), ...answer(requestStatusOf(created, "submitted"), `Submitted. ${next}`, created, true), ...(show ? {} : serviceIds("series", { tvdbId: media?.tvdbId, ...created.media })) }
 }
 
 // "Seasons 2 and 3" and "season 1-3": season_number takes one, and the whole show is more than they asked for.
@@ -2234,7 +2236,7 @@ export async function mediaRequest(asked) {
       request_id: existing.id && `jellyseerr:${existing.id}`,
       approval_state: existing.hasRequest ? "already_requested" : "already_available",
       duplicate_of: existing.id && `jellyseerr:${existing.id}`,
-      jellyseerr_status: REQUEST_STATUS[existing.status] ?? "unknown",
+      jellyseerr_status: requestStatusOf(existing, "unknown"),
       shelf_state: shelf,
       submitted_at: existing.createdAt,
       ...serviceIds(kind, existing.media),
@@ -2254,9 +2256,9 @@ export async function mediaRequest(asked) {
   return {
     resolved: true, title: resolvedTitle, year: resolvedYear, kind, tmdb_id: tmdbId,
     request_id: `jellyseerr:${created.id}`,
-    approval_state: REQUEST_STATUS[created.status] ?? "submitted",
+    approval_state: requestStatusOf(created, "submitted"),
     duplicate_of: null,
-    jellyseerr_status: REQUEST_STATUS[created.status] ?? "submitted",
+    jellyseerr_status: requestStatusOf(created, "submitted"),
     shelf_state: await shelfOfTitle(kind, { tmdbId, ...created.media }),
     submitted_at: created.createdAt,
     ...serviceIds(kind, created.media),
@@ -3153,7 +3155,7 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       kind,
       tmdb_id: media.tmdbId ?? null,
       tvdb_id: media.tvdbId ?? null,
-      jellyseerr_status: request.id ? REQUEST_STATUS[request.status] ?? "unknown" : request.unknown ? "unknown" : "never_requested",
+      jellyseerr_status: request.id ? requestStatusOf(request, "unknown") : request.unknown ? "unknown" : "never_requested",
       shelf_state: svcId ? "unknown_library_unreadable" : "not_on_shelf",
       submitted_at: request.createdAt,
       sonarr_id: kind === "series" ? svcId : null,
@@ -8476,7 +8478,7 @@ const TOOL_LIST = [
     name: "media_request_status",
     _meta: { [TIMEOUT_META_KEY]: 120_000 }, // a slow app gets its time; a silent one is given up on well inside 30 s
     annotations: { readOnlyHint: true },
-    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it. A null request.id can also mean Jellyseerr could not be asked: check jellyseerr_status and notes before saying it was never requested. One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. When the title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check. also_called is another name of that same title: say both.",
+    description: "What is wrong with a film or series, or how far it is, whether or not anybody requested it. A null request.id can also mean Jellyseerr could not be asked: check jellyseerr_status and notes before saying it was never requested. jellyseerr_status completed only means Jellyseerr is done with the request: file and shelf_state say whether it is here now. unknown_status_N is a state these tools don't know, with Jellyseerr's own number. One call, every stage: request, indexer search, download, file on disk, plus acquisition-chain health and a deterministic `diagnosis` block naming what is stuck, why, and the fix. Use this for any 'is it here yet?' or 'why hasn't X downloaded?' question. A queue row is not proof of progress: a release sitting at zero bytes comes back as stalled, not as downloading. diagnosis.summary names the cause from what each stage reports. When the title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show. For something on the shelf, file.starts_in says which audio and subtitle Jellyfin starts its newest files with, and for whom. When tell_them is there, say it before they press play. Only is_original: true means it starts in the original language. When not_known is there, or is_original is null, say you couldn't check. also_called is another name of that same title: say both.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string", description: "e.g. jellyseerr:42" },
       tmdb_id: { type: "number" },

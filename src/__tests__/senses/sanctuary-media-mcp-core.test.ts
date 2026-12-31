@@ -1613,6 +1613,32 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       expect((await mod.mediaRequest({ tmdb_id: 11219, kind: "movie" })).shelf_state).toBe("unknown_library_unreadable")
     })
 
+    // 2026-12-31: a show with every episode on the shelf read as "unknown", because its request was finished.
+    it.each([[5, "completed"], [8, "unknown_status_8"]])("a request in state %i reads as %s everywhere, and the shelf still says what is here", async (state, said) => {
+      const film: any = { id: 812, title: "Glass Orchard", year: 1955, tmdbId: 8201, hasFile: true, monitored: true }
+      movies.push(film)
+      let asked = true
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any) => {
+        const request = { id: 9, status: state, type: "movie", media: { status: 5, tmdbId: 8201, externalServiceId: 812 } }
+        if (url.startsWith("http://seerr") && url.includes("/movie/8201")) return json({ title: film.title, ...(asked ? { mediaInfo: { ...request.media, requests: [{ id: 9, status: state }] } } : {}) })
+        if (url.startsWith("http://seerr") && (url.includes("/request/9") || init?.method === "POST")) return json(request)
+        if (url.startsWith("http://seerr")) return json({})
+        if (url.startsWith("http://radarr/api/v3/movie/812")) return json(film)
+        if (url.includes("/history") || url.includes("/health") || url.startsWith("http://prowlarr")) return json([])
+        return base(url, init)
+      })
+      for (const [hasFile, shelf_state] of [[true, "available"], [false, "in_radarr_not_downloading"]] as const) {
+        film.hasFile = hasFile
+        expect(await mod.mediaRequest({ tmdb_id: 8201, kind: "movie" })).toMatchObject({ approval_state: "already_requested", jellyseerr_status: said, shelf_state })
+        const status = await mod.mediaRequestStatus({ tmdb_id: 8201, kind: "movie" })
+        expect(status.request).toMatchObject({ jellyseerr_status: said, shelf_state })
+        expect(/^On the shelf/u.test(status.diagnosis.summary)).toBe(hasFile)
+      }
+      asked = false
+      expect(await mod.mediaRequest({ tmdb_id: 8201, kind: "movie" })).toMatchObject({ approval_state: said, jellyseerr_status: said, shelf_state: "in_radarr_not_downloading" })
+    })
+
     it("checks a request's title against the id before submitting or reporting a duplicate", async () => {
       const base = (globalThis as any).fetch
       let existing = false
@@ -2886,6 +2912,8 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         info.requests = [request(3, [2]), request(4, [2], 3)]
         watching(2)
         expect(await season(2)).toMatchObject({ jellyseerr_status: "approved", request_id: "jellyseerr:3" })
+        info.requests = [request(3, [2], 8)]
+        expect(await season(2)).toMatchObject({ jellyseerr_status: "unknown_status_8", request_id: "jellyseerr:3" })
         watching()
         info.requests = [request(3, [2], 3), request(4, [2], 5)] // it came, and was deleted
         info.seasons = states([2, 7])
@@ -5345,7 +5373,9 @@ describe("shelfItem request and shelf state", () => {
     expect(tracked.radarr_id).toBe(42)
     expect(tracked.sonarr_id).toBeNull()
     expect(movie([], { status: 2, requests: [{ status: 1 }, { status: 2 }] }).request_state).toBe("approved")
-    expect(movie([], { status: 2, requests: [{ status: 9 }] }).request_state).toBe("requested")
+    expect(movie([], { status: 2, requests: [{}] }).request_state).toBe("requested")
+    expect(movie([], { status: 2, requests: [{ status: 9 }] }).request_state).toBe("unknown_status_9")
+    expect(movie([], { status: 5, requests: [{ status: 5 }] })).toMatchObject({ request_state: "completed", on_shelf: false, shelf_state: "not_on_shelf" })
   })
 
   it("says it does not know when the payload carries no request list", () => {
