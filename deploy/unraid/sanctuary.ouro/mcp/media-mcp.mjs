@@ -4126,9 +4126,10 @@ const serviceName = (r) => (r.seriesId !== undefined ? "Sonarr" : "Radarr")
 const refusedAsSample = (files) => files.length > 0 && files.every((f) => rejectionTexts(f).some((reason) => reason.trim().toLowerCase() === "sample"))
 const saysSample = (r) => (r.statusMessages ?? []).some((m) => (m?.messages ?? []).some((line) => String(line).trim().toLowerCase() === "sample"))
 
-// The only files a sample may have beside it: anything else could be the episode itself, as a packed one of any size could.
+// The files a sample may have beside it. Any other could be the episode itself, packed, unless all of those together are too small for one.
 const BESIDE_A_SAMPLE = /\.(srt|ass|ssa|sub|idx|sup|vtt|smi|nfo|txt|jpe?g|png|gif|bmp|webp|url|html?|sfv|md5|nzb|srr)$/iu
 const BESIDE_MAX_BYTES = 50 * 1024 * 1024
+const EPISODE_MIN_BYTES = 5 * 1024 * 1024
 const FOLDERS_MAX = 20
 
 /**
@@ -4140,7 +4141,7 @@ async function holdsMore(outputPath, videos) {
   if (!outputPath) return null
   const unseen = new Set(videos.map((v) => v.path))
   if (unseen.size === 1 && unseen.has(outputPath)) return false
-  let bytes = 0, unread = false
+  let bytes = 0, others = 0, unread = false
   const folders = [outputPath]
   for (let i = 0; i < folders.length; i += 1) {
     if (i === FOLDERS_MAX) return null
@@ -4151,11 +4152,11 @@ async function holdsMore(outputPath, videos) {
     for (const file of files) {
       const name = file.name ?? file.path
       if (unseen.delete(file.path) || FAKE_RELEASE_FILE.test(name)) continue
-      if (!BESIDE_A_SAMPLE.test(name)) return true
-      bytes += Number(file.size)
+      if (BESIDE_A_SAMPLE.test(name)) bytes += Number(file.size)
+      else others += Number(file.size)
     }
   }
-  if (!(bytes <= BESIDE_MAX_BYTES)) return true
+  if (!(bytes <= BESIDE_MAX_BYTES && others < EPISODE_MIN_BYTES)) return true
   return unread || unseen.size ? null : false
 }
 
@@ -5385,12 +5386,15 @@ export async function mediaManualImport(a) {
   }
   const sameDownload = (r) => String(r.downloadId ?? "").toUpperCase() === String(a.download_id).toUpperCase()
   const sample = !refusedAsSample(rows) ? null : await itemQueue("series", seriesId)
-    .then((queued) => unairedSample(queued.filter(sameDownload), [...rows, ...others]), () => ({ unsure: "Sonarr's queue couldn't be read, so whether it has aired yet isn't known" }))
-  if (sample) {
-    return { result: sample.fake ? "fake_release" : "may_be_fake", series_id: seriesId, download_id: a.download_id, files: previewReport(rows),
-             message: sample.fake ? `Nothing was imported: this is a fake. ${sample.fake}. media_queue for this show clears and blocklists it; don't offer to add it.`
-               : `Nothing was imported: Sonarr takes every video in it for a sample, and ${sample.unsure}. Don't offer to add it by hand. If a read failed, ask again later; otherwise somebody has to look at what is in it.` }
+    .then((queued) => unairedSample(queued.filter(sameDownload), [...rows, ...others]), () => ({ unread: true, unsure: "Sonarr's queue couldn't be read, so whether it has aired yet isn't known" }))
+  const mayBeFake = (why) => ({ result: "may_be_fake", series_id: seriesId, download_id: a.download_id, files: previewReport(rows),
+    message: `Nothing was imported: ${why}. Don't offer to add it by hand. If a read failed, ask again later; otherwise somebody has to look at what is in it. If they say themselves which episode it is, send that with mode import: a sample is added only as an episode that has aired.` })
+  if (sample?.fake) {
+    return { result: "fake_release", series_id: seriesId, download_id: a.download_id, files: previewReport(rows),
+             message: `Nothing was imported: this is a fake. ${sample.fake}. media_queue for this show clears and blocklists it; don't offer to add it.` }
   }
+  // The episodes the person names decide an import below, since Sonarr may have matched the download to none or to another.
+  if (sample && (sample.unread || a.mode !== "import")) return mayBeFake(`Sonarr takes every video in it for a sample, and ${sample.unsure}`)
   if (a.mode !== "import") return { mode: "preview", series_id: seriesId, download_id: a.download_id, files: previewReport(rows) }
   if (!Array.isArray(a.files) || !a.files.length || a.files.some((f) => !f || typeof f.path !== "string")) return { result: "files_required" }
   const paths = a.files.map((f) => f.path)
@@ -5398,7 +5402,12 @@ export async function mediaManualImport(a) {
   const byPath = new Map(rows.map((r) => [r.path, r]))
   const unknown = a.files.filter((f) => !byPath.has(f.path)).map((f) => f.path)
   if (unknown.length) return { result: "path_not_in_preview", paths: unknown, files: previewReport(rows) }
-  const seriesEps = await seriesEpisodes(seriesId)
+  const asSample = a.files.filter((f) => refusedAsSample([byPath.get(f.path)]))
+  let seriesEps
+  try { seriesEps = await seriesEpisodes(seriesId) } catch (error) {
+    if (!asSample.length) throw error
+    return mayBeFake("Sonarr takes it for a sample, and whether it has aired yet couldn't be read")
+  }
   const own = new Set(seriesEps.map((e) => e.id))
   const foreign = a.files.flatMap((f) => (f.episode_ids ?? []).filter((id) => !own.has(id)))
   if (foreign.length) return { result: "episode_id_not_for_series", foreign_episode_ids: foreign }
@@ -5406,6 +5415,9 @@ export async function mediaManualImport(a) {
   if (empty.length) return { result: "episode_ids_required", paths: empty }
   const targets = a.files.flatMap((f) => f.episode_ids.map(Number))
   if (new Set(targets).size !== targets.length) return { result: "episode_id_on_two_files" }
+  const sampled = new Set(asSample.flatMap((f) => f.episode_ids.map(Number)))
+  const early = seriesEps.filter((e) => sampled.has(e.id) && !(Date.parse(e.airDateUtc) <= Date.now()))
+  if (early.length) return mayBeFake(`Sonarr takes it for a sample, and ${listed(early.map(sxe))} ${early.length > 1 ? "aren't" : "isn't"} known to have aired`)
   const files = a.files.map((f) => {
     const r = byPath.get(f.path)
     return { path: f.path, seriesId, episodeIds: f.episode_ids.map(Number), quality: r.quality, languages: r.languages, releaseGroup: r.releaseGroup ?? "",

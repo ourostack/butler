@@ -208,6 +208,8 @@ describe("runHouseSweep queue findings", () => {
       ["the episode is still packed beside the sample", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.rar", 3e9)] } }, "It hasn't aired yet"],
       ["a file beside the sample has no size", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, { path: "/downloads/x/x.rar" }] } }, "It hasn't aired yet"],
       ["a packed file beside the sample is small", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.rar", 45e6)] } }, "It hasn't aired yet"],
+      ["what is beside the sample is too big for extras", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.sub", 60e6)] } }, "It hasn't aired yet"],
+      ["the packed episode is in many small parts", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, ...Array.from({ length: 30 }, (_, i) => file(`/downloads/x/x.r${i}`, 1e6))] } }, "It hasn't aired yet"],
       ["Sonarr can't open a folder in it, which it lists as empty", early, [video("Sample")], { "/downloads/x/": { directories: [{ path: "/downloads/x/cd1/" }], files: [sample] } }, "It hasn't aired yet"],
       ["Sonarr has no air date for it", [episode(1)], [video("Sample")], only, "has no air date for it"],
       ["the packed episode is in a folder of its own", early, [video("Sample")], { "/downloads/x/": { directories: [{ path: "/downloads/x/cd1/" }], files: [sample] }, "/downloads/x/cd1/": { directories: [], files: [file("/downloads/x/cd1/x.r00", 3e9)] } }, "It hasn't aired yet"],
@@ -222,7 +224,7 @@ describe("runHouseSweep queue findings", () => {
     })
 
     it("is still proven a fake with subtitles and pictures in folders of their own", async () => {
-      const folder = { "/downloads/x/": { directories: [{ path: "/downloads/x/Subs/" }], files: [sample] }, "/downloads/x/Subs/": { directories: [], files: [file("/downloads/x/Subs/x.srt", 90_000), file("/downloads/x/Subs/x.jpg", 300_000)] } }
+      const folder = { "/downloads/x/": { directories: [{ path: "/downloads/x/Subs/" }], files: [sample] }, "/downloads/x/Subs/": { directories: [], files: [file("/downloads/x/Subs/x.srt", 90_000), file("/downloads/x/Subs/x.jpg", 300_000), file("/downloads/x/Subs/README", 2000), file("/downloads/x/Subs/Thumbs.db", 9000)] } }
       expect((await found([row(1)], early, [video("Sample")], folder)).findings).toEqual([expect.objectContaining({ next: "fix" })])
     })
 

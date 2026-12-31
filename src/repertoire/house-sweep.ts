@@ -277,9 +277,10 @@ type Sample = "fake" | "unproven" | "undated" | "unread"
 const downloadOf = (row: Dict): string => lower(row.downloadId) || `row:${num(row.id)}`
 const isSample = (reason: unknown): boolean => lower(typeof reason === "string" ? reason : dict(reason).reason).trim() === "sample"
 
-/** BESIDE_A_SAMPLE in media-mcp.mjs: the only files a sample may have beside it. Anything else could be the episode itself. */
+/** BESIDE_A_SAMPLE in media-mcp.mjs: the files a sample may have beside it. Any other could be the episode itself, packed, unless all of those together are too small for one. */
 const BESIDE_A_SAMPLE = /\.(srt|ass|ssa|sub|idx|sup|vtt|smi|nfo|txt|jpe?g|png|gif|bmp|webp|url|html?|sfv|md5|nzb|srr)$/iu
 const BESIDE_MAX_BYTES = 50 * 1024 * 1024
+const EPISODE_MIN_BYTES = 5 * 1024 * 1024
 const FOLDERS_MAX = 20
 /** FAKE_RELEASE_FILE in media-mcp.mjs. */
 const FAKE_KIND = /\.(exe|scr|bat|msi|cmd|com|vbs|ps1|lnk|zip)$/iu
@@ -294,6 +295,7 @@ async function holdsMore(creds: ArrCredentials, outputPath: string, videos: Dict
   const unseen = new Set(videos.map((video) => text(video.path)))
   if (unseen.size === 1 && unseen.has(outputPath)) return false
   let bytes = 0
+  let unknownBytes = 0
   let unread = false
   const folders = [outputPath]
   for (let i = 0; i < folders.length; i += 1) {
@@ -303,11 +305,14 @@ async function holdsMore(creds: ArrCredentials, outputPath: string, videos: Dict
     const files = list(inside.files).map(dict)
     if (directories.length === 0 && files.length === 0) unread = true
     folders.push(...directories)
-    const others = files.filter((file) => !unseen.delete(text(file.path)) && !FAKE_KIND.test(text(file.path)))
-    if (others.some((file) => !BESIDE_A_SAMPLE.test(text(file.path)))) return true
-    bytes += others.reduce((sum, file) => sum + Number(file.size), 0)
+    for (const file of files) {
+      const where = text(file.path)
+      if (unseen.delete(where) || FAKE_KIND.test(where)) continue
+      if (BESIDE_A_SAMPLE.test(where)) bytes += Number(file.size)
+      else unknownBytes += Number(file.size)
+    }
   }
-  if (!(bytes <= BESIDE_MAX_BYTES)) return true
+  if (!(bytes <= BESIDE_MAX_BYTES && unknownBytes < EPISODE_MIN_BYTES)) return true
   return unread || unseen.size > 0 ? null : false
 }
 
@@ -320,7 +325,7 @@ async function unairedSamples(creds: ArrCredentials, queued: Dict[], onShelf: Re
   const downloads = new Map<string, Dict[]>()
   for (const row of queued) downloads.set(downloadOf(row), [...(downloads.get(downloadOf(row)) ?? []), row])
   const found = await Promise.all([...downloads].map(async ([id, rows]): Promise<[string, Sample] | null> => {
-    if (!rows.some((row) => list(row.statusMessages).map(dict).some((entry) => list(entry.messages).some(isSample))) || !rows.every((row) => (num(row.sizeleft) ?? 0) === 0)) return null
+    if (!rows.some((row) => list(row.statusMessages).map(dict).some((entry) => list(entry.messages).some(isSample))) || rows.some((row) => num(row.sizeleft)! > 0)) return null
     const own = rows.map((row) => onShelf.get(num(row.episodeId)))
     if (own.some((one) => one && one.airs <= nowMs)) return null
     if (rows.some((row) => num(row.episodeId) === null) || own.some((one) => one && !(one.airs > nowMs))) return [id, "undated"]
@@ -351,9 +356,9 @@ function shelfOf(rows: Dict[], service: "sonarr" | "radarr", onShelf: ReadonlyMa
   return { words: `, and no other copy is there of ${missing.slice(0, EPISODES_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`, missing: `:${missing.join()}` }
 }
 
-/** What of a fake's episodes can be watched now from another copy, and what stays wanted. */
+/** What of a proven fake's episodes, which are all known, can be watched now from another copy, and what stays wanted. */
 function watchable(rows: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>): string {
-  const known = rows.flatMap((row) => onShelf.get(num(row.episodeId)) ?? [])
+  const known = rows.map((row) => onShelf.get(num(row.episodeId))!)
   const codes = (has: boolean): string => known.filter((one) => one.has === has).map((one) => one.code).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).join(", ")
   return [[codes(true), "already there to watch"], [codes(false), "still wanted"]].filter(([which]) => which).map(([which, how]) => `${how}: ${which}`).join("; ")
 }
