@@ -177,6 +177,13 @@ describe("media MCP: playing what is on the shelf", () => {
       expect(await askAll({ tmdb_id: heist.id, kind: "series", title: "Latest La casa de papel episode" })).toEqual(NONE)
     })
 
+    it.each([["La casa de papel Season 2", "La casa de papel Season 2"], ["Latest La casa de papel", "Latest La casa de papel episode"], ["Latest Money Heist", "Latest Money Heist episode"]])("repairs nothing when the words also name another show here, %s", async (name, title) => {
+      inLibrary()
+      shows.push(show(9, name, 1, { tmdbId: 777, year: 2019 }))
+      expect(await mod.mediaDiagnoseAndFix({ tmdb_id: heist.id, kind: "series", title })).toMatchObject({ result: "which_title" })
+      expect(changed).toEqual([])
+    })
+
     it("still plays a copy Jellyfin has under the original name without its number", async () => {
       onJellyfin = [inJellyfin("j1", "Series", heist.original, undefined, 2, heist.year)]
       expect(await play({ tmdb_id: heist.id, title: heist.original })).toMatchObject({ playable: true, title: heist.original })
