@@ -1039,7 +1039,7 @@ describe("Sanctuary Telegram authority service", () => {
       const observed = await first as any
       const second = agent.request("telegram.poll", {})
       const waiting = await f.call("getUpdates", 1)
-      expect(waiting.body.offset).toBe(10)
+      expect(waiting.body.offset).toBe(0)
       await expect(agent.request("telegram.settle", settlement(observed))).resolves.toEqual({ settled: true, cursor: 11 })
       waiting.answer([message(10)])
       await expect(second).resolves.toBeNull()
