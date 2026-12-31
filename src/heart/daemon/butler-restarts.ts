@@ -6,7 +6,8 @@ import type { ManagedFileDifference } from "./sanctuary-bundle-migration"
 
 // What came before each start of the Butler's container. Docker keeps only a container's last five health checks, so by the time
 // he can look, the reason is gone. These files are in ~/.ouro-cli, which the host keeps when his container is restarted or
-// replaced. Each has one writer: the health check, or the start. Nothing here changes what a check answers or whether he starts.
+// replaced. Each has one writer: the health check, the start, or his own
+// calls, so none can undo what another just kept. Nothing here changes what a check answers or whether he starts.
 
 /** The host restarts him after this many failed checks in a row (the container's `--health-retries`). */
 const RESTARTS_AFTER = 3
@@ -43,12 +44,16 @@ interface ButlerStart {
 const inFolder = (name: string): string => path.join(os.homedir(), ".ouro-cli", name)
 const failuresFile = (): string => inFolder("butler-health-failures.json")
 const editsFile = (): string => inFolder("butler-edited-files.json")
+const callEditsFile = (): string => inFolder("butler-edits-by-call.json")
+/** When the last health check that could know better than `callEditsFile` began to look. */
+const lookedFile = (): string => inFolder("butler-files-looked-at")
 const startsFile = (): string => inFolder("butler-starts.json")
 const beganFile = (): string => inFolder("butler-health-check-began")
 
 const time = (value: unknown): boolean => typeof value === "string" && !Number.isNaN(Date.parse(value))
 const isEdit = (value: any): value is ManagedFileDifference => typeof value?.file === "string" && typeof value.was === "string"
 const isSeenEdit = (value: any): value is SeenEdit => isEdit(value) && time((value as SeenEdit).seen)
+const isCallEdits = (value: any): value is { at: string; files: ManagedFileDifference[] } => time(value?.at) && Array.isArray(value.files) && value.files.every(isEdit)
 const isFailure = (value: any): value is HealthFailure => typeof value?.reason === "string" && time(value.first) && time(value.last) && Number.isInteger(value.times) && (value.ended === undefined || time(value.ended))
 const isStart = (value: any): value is ButlerStart => time(value?.at) && typeof value.version === "string" && Array.isArray(value.edited) && value.edited.every(isEdit) && Array.isArray(value.earlier) && value.earlier.every(time) && (value.cutOff === undefined || time(value.cutOff)) && (value.updatedFrom === undefined || typeof value.updatedFrom === "string")
   && (value.failedChecks === undefined || (Number.isInteger(value.failedChecks?.times) && Array.isArray(value.failedChecks.reasons) && time(value.failedChecks.last)))
@@ -113,11 +118,26 @@ export function startsWithReleaseFiles(): boolean {
   return starts().length > 0
 }
 
-/** Keeps which of the release's files a health check or a call found edited, for an update that puts them back before he is started. */
-export function noteEditedFiles(files: ManagedFileDifference[], at: number): void {
+/** Keeps which of the release's files a health check found edited, for an update that puts them back before he is started. `began` is from before it looked. */
+export function noteEditedFiles(files: ManagedFileDifference[], began: number): void {
   quietly(() => {
-    if (files.length || readList(editsFile(), isSeenEdit).length) writeList(editsFile(), files.map(({ file, was }) => ({ file, was, seen: new Date(at).toISOString() })))
+    const seen = new Date(began).toISOString()
+    if (files.length || readList(editsFile(), isSeenEdit).length) writeList(editsFile(), files.map(({ file, was }) => ({ file, was, seen })))
+    if (fs.existsSync(callEditsFile())) fs.writeFileSync(lookedFile(), seen, { mode: 0o600 })
   }, undefined)
+}
+
+/** The same from one of his own calls, right after it changed one of them. `began` is from before it looked. */
+export function noteEditByCall(files: ManagedFileDifference[], began: number): void {
+  quietly(() => writeList(callEditsFile(), [{ at: new Date(began).toISOString(), files }]), undefined)
+}
+
+/** The release's files as whoever looked last found them: a health check, or one of his calls. */
+function lastSeenEdits(): SeenEdit[] {
+  const call = readList(callEditsFile(), isCallEdits).at(-1)
+  const looked = fs.existsSync(lookedFile()) ? Date.parse(fs.readFileSync(lookedFile(), "utf8")) : NaN
+  if (!call || Date.parse(call.at) < looked) return readList(editsFile(), isSeenEdit)
+  return call.files.map(({ file, was }) => ({ file, was, seen: call.at }))
 }
 
 /** What a start has to tell, whenever it was. */
@@ -138,7 +158,7 @@ export function noteButlerStart(input: { version: string; differs: ManagedFileDi
     const open = failures().filter((failure) => !failure.ended && !(before && failure.last < before.at)), last = open.at(-1)?.last
     // Another release's files differ without anyone's edit, and an update may have put them back already, so there only what a check saw counts.
     const edited = before?.version === input.version ? input.differs
-      : readList(editsFile(), isSeenEdit).filter((edit) => !(before && edit.seen < before.at)).map(({ file, was }) => ({ file, was }))
+      : lastSeenEdits().filter((edit) => !(before && edit.seen < before.at)).map(({ file, was }) => ({ file, was }))
     writeList(startsFile(), withStart(kept, {
       at: when, earlier: [], version: input.version, edited,
       ...(before && before.version !== input.version ? { updatedFrom: before.version } : {}),

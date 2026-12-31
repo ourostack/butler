@@ -3,7 +3,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { describeButlerRestarts, noteButlerStart, noteCheckBegan, noteEditedFiles, noteHealthCheck } from "../../../heart/daemon/butler-restarts"
+import { describeButlerRestarts, noteButlerStart, noteCheckBegan, noteEditByCall, noteEditedFiles, noteHealthCheck } from "../../../heart/daemon/butler-restarts"
 
 const T = Date.parse("2026-12-31T06:03:00.000Z")
 const CHECK = 30_000
@@ -67,6 +67,37 @@ describe("what the Butler can read about his restarts", () => {
       "- last start: 2026-12-31T06:06:00.000Z, on 1.0.2; the start before it was on 1.0.1, so the release was changed",
       "- earlier start: 2026-12-31T06:05:30.000Z, on 1.0.1; the start before it was on 1.0.0, so the release was changed",
     ])
+  })
+
+  it("goes by whoever looked last, a health check or one of his calls, whichever wrote last", () => {
+    const edits = (): boolean => said().split("\n").slice(0, 2).join().includes("mcp/media-mcp.mjs (changed)")
+    start(T)
+    noteEditByCall([mcp], T + CHECK)
+    start(T + 2 * CHECK, "1.0.1")
+    expect(edits()).toBe(true)
+    // A check that looked before the edit and writes after it.
+    noteEditByCall([mcp], T + 4 * CHECK)
+    noteEditedFiles([], T + 3 * CHECK)
+    start(T + 5 * CHECK, "1.0.2")
+    expect(edits()).toBe(true)
+    // The file was put back by something else, and a later check saw that.
+    noteEditByCall([mcp], T + 6 * CHECK)
+    noteEditedFiles([], T + 7 * CHECK)
+    start(T + 8 * CHECK, "1.0.3")
+    expect(edits()).toBe(false)
+    // A check saw the edit, and a call put the file back.
+    noteEditedFiles([mcp], T + 9 * CHECK)
+    noteEditByCall([], T + 10 * CHECK)
+    start(T + 11 * CHECK, "1.0.4")
+    expect(edits()).toBe(false)
+  })
+
+  it("keeps a call's edit while a health check is writing", () => {
+    start(T)
+    put("butler-edited-files.json.tmp", "half")
+    noteEditByCall([mcp], T + CHECK)
+    start(T + 2 * CHECK, "1.0.1")
+    expect(said()).toContain("mcp/media-mcp.mjs (changed)")
   })
 
   it("tells of an edit made again right after the start that undid it", () => {
