@@ -3195,8 +3195,10 @@ describe("media MCP: playing what is on the shelf", () => {
           await findsNothing(query, "Copper")
         })
 
-        it.each([["class reunion", "Glass"], ["Class Reunion 4k", "Glass"], ["Madea's Family Reunion", "Madea"], ["Bob's Burgers Christmas special of 2019", "Bob"], ["last week's special of 2019", "Weak"], ["Elm on Blu-ray", "Elk"], ["my Dune HDR", "June"], ["watch spider-man season 1", "Spider"]])("doesn't take %s for %s", findsNothing)
+        it.each([["class reunion", "Glass"], ["Class Reunion 4k", "Glass"], ["the class reunion", "Glass"], ["reunion of the class", "Glass"], ["cast reunion", "Cats"], ["the cast's reunion", "Cats"], ["Misty's Burgers reunion", "Misty"], ["Dad's reunion", "Dead"], ["house reunion", "Mouse"], ["Brian's episode", "Brain"], ["Madea's Family Reunion", "Madea"], ["Bob's Burgers Christmas special of 2019", "Bob"], ["last week's special of 2019", "Weak"], ["Elm on Blu-ray", "Elk"], ["my Dune HDR", "June"], ["watch spider-man season 1", "Spider"]])("doesn't take %s for %s", findsNothing)
         it.each(["the Ekl reunion", "Elk's reunion"])("finds the show in %s", (query) => finds(query, "Elk"))
+        it.each([["Wern reunion", "Wren"], ["Wrne reunion", "Wren"], ["Fenr reunion", "Fern"], ["Fren reunion", "Fern"], ["Mitsy reunion", "Misty"], ["Mistyy reunion", "Misty"], ["Carne reunion", "Crane"], ["Cranee reunion", "Crane"],
+          ["watch Wern reunion", "Wren"], ["the Wern reunion", "Wren"], ["Wern reunion 4k", "Wren"], ["Wern's reunion", "Wren"], ["the reunion of Wern", "Wren"], ["Wern reunion for mum", "Wren"], ["Wern cast reunion", "Wren"], ["Ekl reunion for mum", "Elk"]])("finds the show in %s, a name misspelt", finds)
 
         it.each(["Elk's Christmas special of 2019 in Italian", "Elk's Christmas special of 2019 4k", "let's watch Elk's Christmas special of 2019 please", "Elk's 2019 Christmas special", "Elk's New Year's Day special", "Elk's Christmas Day special",
           "Ekl Blu ray", "Ekl on Blu-ray", "Ekl full hd", "Ekl ultra hd", "Ekl DV", "Ekl SDR", "Ekl Atmos"])("finds the show in %s", (query) => finds(query, "Elk"))
