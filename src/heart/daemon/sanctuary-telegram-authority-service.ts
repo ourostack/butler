@@ -49,7 +49,22 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
  */
 function requestFailure(error: unknown): { message: string; code?: string } {
   if (!(error instanceof TelegramApiError)) return { message: "Sanctuary authority request failed" }
-  return { message: error.message, code: error.status === null ? "telegram_unanswered" : `telegram_${error.status}` }
+  // Telegram said yes but its answer couldn't be read, or no answer came: either way nobody knows what it did.
+  return { message: error.message, code: error.status === null || error.status < 400 ? "telegram_unanswered" : `telegram_${error.status}` }
+}
+
+/**
+ * How root's Telegram client waits when Telegram asks it to slow down. When the request's own time runs out during that
+ * wait, the answer is Telegram's "too many requests", not "no answer came": nothing was sent, so sending again is safe.
+ */
+export function waitAsTelegramAsked(milliseconds: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, milliseconds)
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer)
+      reject(new TelegramApiError(`Too Many Requests: retry after ${Math.ceil(milliseconds / 1_000)}`, { status: 429 }))
+    }, { once: true })
+  })
 }
 
 function emptyParams(value: unknown): value is Record<string, never> {
@@ -734,6 +749,8 @@ export function createSanctuaryTelegramAuthorityServer(options: {
         }
         const poll = frame.method === "telegram.poll"
         const answer = async () => {
+          // Nobody is left to hear it, and what Telegram has stays there for the next poll. Closing waits for one poll at most.
+          if (poll && connection.destroyed) return
           try {
             const result = await options.dispatch(frame.method as string, frame.params as Record<string, unknown>, ...(poll ? [inLine] : []))
             if (!connection.destroyed) connection.write(`${JSON.stringify({

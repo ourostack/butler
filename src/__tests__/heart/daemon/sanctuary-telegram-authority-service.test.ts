@@ -9,6 +9,7 @@ import {
   createSanctuaryTelegramAuthorityServer,
   SanctuaryTelegramAuthorityService,
   SocketSanctuaryTelegramAuthorityClient,
+  waitAsTelegramAsked,
 } from "../../../heart/daemon/sanctuary-telegram-authority-service"
 import {
   FileSanctuaryTelegramAuthorityGateway,
@@ -20,7 +21,7 @@ import { FileSanctuaryHostAuthority, type HostProposalRequestV1 } from "../../..
 import { FIXED_ADMISSION_ACKNOWLEDGEMENT } from "@harness/senses/telegram-effect-adapter"
 import { createLogger } from "@harness/nerves/index"
 import { setRuntimeLogger } from "@harness/nerves/runtime"
-import { TelegramApiError, TELEGRAM_TEST_ID_FLOOR } from "@harness/senses/telegram-client"
+import { createTelegramBotApi, TelegramApiError, TELEGRAM_TEST_ID_FLOOR } from "@harness/senses/telegram-client"
 import type { TelegramBotApi, TelegramUpdate } from "@harness/senses/telegram-client"
 
 const roots: string[] = []
@@ -961,6 +962,14 @@ describe("Sanctuary Telegram authority service", () => {
     await server.close()
   })
 
+  it("says 'too many requests' when its time runs out while it waits as Telegram asked", async () => {
+    const telegram = vi.fn(async () => new Response(JSON.stringify({ ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: 20 } }), { status: 429 }))
+    const api = createTelegramBotApi({ token: "123456:made-up", fetch: telegram, sleep: waitAsTelegramAsked })
+    await expect(api.request("sendMessage", {}, AbortSignal.timeout(20))).rejects.toMatchObject({ status: 429, message: expect.stringContaining("retry after 20") })
+    expect(telegram).toHaveBeenCalledOnce()
+    await expect(waitAsTelegramAsked(1, new AbortController().signal)).resolves.toBeUndefined()
+  })
+
   describe("a poll beside the other requests", () => {
     /** A server over the real service, with every Telegram call held until the test answers it. */
     async function live() {
@@ -1096,6 +1105,9 @@ describe("Sanctuary Telegram authority service", () => {
       const poll = agent.request("telegram.poll", {})
       void poll.catch(() => undefined)
       const waiting = await f.call("getUpdates")
+      // Polls still in line are dropped with their callers, so nobody can put closing off by queueing them.
+      const queued = Array.from({ length: 5 }, () => agent.request("telegram.poll", {}).catch(() => "dropped"))
+      await agent.request("telegram.cursor", {})
       let closed = false
       const closing = f.server.close().then(() => { closed = true })
       await expect(poll).rejects.toThrow(/closed/u)
@@ -1104,6 +1116,8 @@ describe("Sanctuary Telegram authority service", () => {
       waiting.answer([message(10)])
       await closing
       expect(f.gateway.poll()?.payload.updateId).toBe(10)
+      await expect(Promise.all(queued)).resolves.toEqual(Array(5).fill("dropped"))
+      expect(f.count("getUpdates")).toBe(1)
     })
   })
 
@@ -1183,6 +1197,7 @@ describe("Sanctuary Telegram authority service", () => {
         if (method === "fail") throw new Error("private root failure")
         if (method === "wait") throw new TelegramApiError("Too Many Requests: retry after 5", { status: 429 })
         if (method === "silent") throw new TelegramApiError("The operation was aborted due to timeout")
+        if (method === "garbled") throw new TelegramApiError("Telegram returned invalid JSON (HTTP 200)", { status: 200 })
         return true
       },
     })
@@ -1190,7 +1205,7 @@ describe("Sanctuary Telegram authority service", () => {
     const client = new SocketSanctuaryTelegramAuthorityClient(socketPath)
     await expect(client.request("fail", {})).rejects.toMatchObject({ code: "request_failed", message: "Sanctuary authority request failed" })
     await expect(client.request("wait", {})).rejects.toMatchObject({ code: "telegram_429", message: "Too Many Requests: retry after 5" })
-    await expect(client.request("silent", {})).rejects.toMatchObject({ code: "telegram_unanswered" })
+    for (const method of ["silent", "garbled"]) await expect(client.request(method, {})).rejects.toMatchObject({ code: "telegram_unanswered" })
     await expect(client.request("", {})).rejects.toThrow(/method/u)
     await expect(client.request("bad", null as never)).rejects.toThrow(/params/u)
     await expect(client.request("large", { value: "x".repeat(256) })).rejects.toThrow(/closed|large/u)
