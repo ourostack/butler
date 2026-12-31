@@ -37,6 +37,8 @@ export interface RootHostApprovalPort {
 export interface RootHostOwnerPort extends RootHostApprovalPort {
   /** The owner's message a proposal can name right now, or null when there is none or root isn't known to be healthy. */
   ownerMessage(): TelegramAuthorityTransportMetadata | null
+  /** Puts this ask to the owner, or gives the card it already has. After a lost answer it is safe to repeat, word for word. */
+  registerOnce(proposal: HostProposalRequestV1, requestKey: string): Promise<RootHostRegistration>
 }
 
 const IDENTITY_KEYS = ["targetHost", "botId", "ownerUserId", "ownerChatId", "publicKeyDigest"]
@@ -298,6 +300,14 @@ export function createRootHostApprovalPort(
       same(result.registration.payload.proposalDigest, authorityArtifactDigest("ouro.sanctuary.host-proposal.v1", { ...proposal, expiresAt: result.expiresAt }))
       requireValid(fresh(time(result.registration.payload.registeredAt), OBSERVATION_TTL))
       requireValid(Date.now() < time(result.expiresAt))
+      return result
+    },
+    async registerOnce(proposal, requestKey) {
+      requireValid(port.isHealthy())
+      validateHostProposalRequest(proposal, pins.expectedTargetHost)
+      // Root judges the owner's message. The card may be an old one by now, which its status then says.
+      const result = registration(await client.request("host.approval", { proposal, requestKey }))
+      same(result.registration.payload.proposalDigest, authorityArtifactDigest("ouro.sanctuary.host-proposal.v1", { ...proposal, expiresAt: result.expiresAt }))
       return result
     },
     async status(value) {

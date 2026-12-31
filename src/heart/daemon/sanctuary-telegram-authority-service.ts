@@ -13,7 +13,7 @@ import {
   FileSanctuaryTelegramAuthorityGateway,
   type SanctuaryTelegramSettlement,
 } from "./sanctuary-telegram-authority-gateway"
-import { FileSanctuaryHostAuthority, type HostProposalRequestV1 } from "./sanctuary-host-authority"
+import { FileSanctuaryHostAuthority, HostRequestKeyUsedError, type HostProposalRequestV1 } from "./sanctuary-host-authority"
 import type { SignedAuthorityPayload } from "./sanctuary-authority-codec"
 
 const PROTOCOL_VERSION = 1
@@ -48,6 +48,7 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
  * than that it failed.
  */
 function requestFailure(error: unknown): { message: string; code?: string } {
+  if (error instanceof HostRequestKeyUsedError) return { message: error.message, code: "request_key_used" }
   if (!(error instanceof TelegramApiError)) return { message: "Sanctuary authority request failed" }
   // Telegram said yes but its answer couldn't be read, or no answer came: either way nobody knows what it did.
   return { message: error.message, code: error.status === null || error.status < 400 ? "telegram_unanswered" : `telegram_${error.status}` }
@@ -421,9 +422,15 @@ export class SanctuaryTelegramAuthorityService {
       return result
     }
     if (method === "host.approval") {
-      if (!this.#hostAuthority || !this.#hostReady()) throw new Error("Sanctuary host authority is unavailable")
-      if (!exactKeys(params, ["proposal"])) throw new Error("Sanctuary host approval params are invalid")
-      const prepared = this.#hostAuthority.prepare(params.proposal as HostProposalRequestV1)
+      if (!this.#hostAuthority) throw new Error("Sanctuary host authority is unavailable")
+      const { requestKey } = params
+      if (!exactKeys(params, requestKey === undefined ? ["proposal"] : ["proposal", "requestKey"]) || (requestKey !== undefined && typeof requestKey !== "string")) {
+        throw new Error("Sanctuary host approval params are invalid")
+      }
+      const earlier = requestKey === undefined ? null : this.#hostAuthority.registered(requestKey, params.proposal as HostProposalRequestV1)
+      if (earlier) return earlier
+      if (!this.#hostReady()) throw new Error("Sanctuary host authority is unavailable")
+      const prepared = this.#hostAuthority.prepare(params.proposal as HostProposalRequestV1, requestKey)
       try {
         const sent = await this.#api.request("sendMessage", {
           chat_id: this.#gateway.identity().ownerChatId,

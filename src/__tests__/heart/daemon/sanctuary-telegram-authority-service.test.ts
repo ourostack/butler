@@ -17,7 +17,7 @@ import {
   sanctuaryTelegramAuthorityStatePath,
 } from "../../../heart/daemon/sanctuary-telegram-authority-gateway"
 import { authorityArtifactDigest, signAuthorityPayload, verifyAuthorityPayload } from "../../../heart/daemon/sanctuary-authority-codec"
-import { FileSanctuaryHostAuthority, type HostProposalRequestV1 } from "../../../heart/daemon/sanctuary-host-authority"
+import { FileSanctuaryHostAuthority, HostRequestKeyUsedError, type HostProposalRequestV1 } from "../../../heart/daemon/sanctuary-host-authority"
 import { FIXED_ADMISSION_ACKNOWLEDGEMENT } from "@harness/senses/telegram-effect-adapter"
 import { createLogger } from "@harness/nerves/index"
 import { setRuntimeLogger } from "@harness/nerves/runtime"
@@ -344,6 +344,42 @@ describe("Sanctuary Telegram authority service", () => {
       method: "editMessageText",
       body: { chat_id: "42", message_id: 501, text: "changed" },
     })).rejects.toThrow(/root-owned/u)
+  })
+
+  it("puts one ask to the owner once, however often it comes, and keeps its key from any other", async () => {
+    const f = fixture()
+    const polled = await f.service.dispatch("telegram.poll", {}) as any
+    const proposal = hostProposal(authorityArtifactDigest(polled.observation.domain, polled.observation.payload))
+    const requestKey = "a".repeat(64)
+    const ask = (params: Record<string, unknown>, service = f.service) => service.dispatch("host.approval", params) as Promise<any>
+    const cards = () => vi.mocked(f.api.request).mock.calls.filter(([method]) => method === "sendMessage").length
+    for (const bad of [7, "", "A".repeat(64), "a".repeat(63)]) await expect(ask({ proposal, requestKey: bad })).rejects.toThrow(/invalid/u)
+    expect(cards()).toBe(0)
+
+    vi.mocked(f.api.request).mockResolvedValueOnce({ message_id: 501 } as never)
+    const first = await ask({ proposal, requestKey })
+    // A lost answer, and a restart of root: the same card comes back, whatever has become of the owner's message.
+    vi.spyOn(f.gateway, "ownerObservation").mockReturnValue(null)
+    const restarted = new SanctuaryTelegramAuthorityService({ api: f.api, gateway: f.gateway, hostAuthority: f.hostAuthority, hostExecutor: f.hostExecutor })
+    await expect(ask({ proposal, requestKey })).resolves.toEqual(first)
+    await expect(ask({ proposal, requestKey }, restarted)).resolves.toEqual(first)
+    await expect(ask({ proposal: { ...proposal, timeoutMs: 1_000 }, requestKey })).rejects.toBeInstanceOf(HostRequestKeyUsedError)
+    // The card it has doesn't depend on the runner being ready at this moment.
+    const unready = new SanctuaryTelegramAuthorityService({ api: f.api, gateway: f.gateway, hostAuthority: f.hostAuthority })
+    await expect(ask({ proposal, requestKey }, unready)).resolves.toEqual(first)
+    // Another key opens nothing without the owner's message.
+    await expect(ask({ proposal, requestKey: "b".repeat(64) })).rejects.toThrow(/not root-authorized/u)
+    expect(cards()).toBe(1)
+  })
+
+  it("never sends a second card for an ask whose first one may have arrived without becoming valid", async () => {
+    const f = fixture()
+    const polled = await f.service.dispatch("telegram.poll", {}) as any
+    const params = { proposal: hostProposal(authorityArtifactDigest(polled.observation.domain, polled.observation.payload)), requestKey: "a".repeat(64) }
+    vi.mocked(f.api.request).mockRejectedValueOnce(new TelegramApiError("The operation was aborted due to timeout"))
+    await expect(f.service.dispatch("host.approval", params)).rejects.toThrow(/timeout/u)
+    await expect(f.service.dispatch("host.approval", params)).rejects.toThrow(/never became valid/u)
+    expect(vi.mocked(f.api.request).mock.calls.filter(([method]) => method === "sendMessage")).toHaveLength(1)
   })
 
   it("translates an exact root-observed host callback into one byte-stable signed decision", async () => {
@@ -1198,6 +1234,7 @@ describe("Sanctuary Telegram authority service", () => {
         if (method === "fail") throw new Error("private root failure")
         if (method === "wait") throw new TelegramApiError("Too Many Requests: retry after 5", { status: 429 })
         if (method === "silent") throw new TelegramApiError("The operation was aborted due to timeout")
+        if (method === "used") throw new HostRequestKeyUsedError("Sanctuary host request key is already used")
         if (method === "garbled") throw new TelegramApiError("Telegram returned invalid JSON (HTTP 200)", { status: 200 })
         return true
       },
@@ -1206,6 +1243,7 @@ describe("Sanctuary Telegram authority service", () => {
     const client = new SocketSanctuaryTelegramAuthorityClient(socketPath)
     await expect(client.request("fail", {})).rejects.toMatchObject({ code: "request_failed", message: "Sanctuary authority request failed" })
     await expect(client.request("wait", {})).rejects.toMatchObject({ code: "telegram_429", message: "Too Many Requests: retry after 5" })
+    await expect(client.request("used", {})).rejects.toMatchObject({ code: "request_key_used" })
     for (const method of ["silent", "garbled"]) await expect(client.request(method, {})).rejects.toMatchObject({ code: "telegram_unanswered" })
     await expect(client.request("", {})).rejects.toThrow(/method/u)
     await expect(client.request("bad", null as never)).rejects.toThrow(/params/u)
