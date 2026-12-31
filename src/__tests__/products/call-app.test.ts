@@ -470,6 +470,17 @@ describe("calling a connected app", () => {
       expect(config.rss).toEqual(before)
     })
 
+    it("says when the whole feed has what was just given to one filter", async () => {
+      const made = async (question: string) => (await sab(`mode=set_config&section=rss&keyword=New&${question}`)).answer.note
+      await made("create=1&uri=https://a.example/r&enable=1&cat=films&priority=1")
+      expect(await made("filter_action=update&index=0&filter_text=c&cat=films&priority=1")).toMatch(/^The whole feed has cat=films&priority=1 too\. .*without filter_action: cat=&priority=-100\.$/u)
+      expect(await made("filter_action=update&index=0&enabled=0")).not.toContain("whole feed")
+      await made("filter_action=update&index=0&enabled=1")
+      expect(await made("filter_action=update&index=0&cat=tv&priority=-100")).toBeUndefined()
+      await made("cat=&priority=-100")
+      expect(await made("filter_action=update&index=0&cat=films")).toBeUndefined()
+    })
+
     it("says when a filter that keeps things out comes after all that accept", async () => {
       const made = async (question: string) => (await sab(`mode=set_config&section=rss&keyword=New&${question}`)).answer.note
       await made("create=1&uri=https://a.example/r&enable=1&filter_action=add&filter_text=c")
