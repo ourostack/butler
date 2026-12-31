@@ -5340,11 +5340,12 @@ describe("media MCP: playing what is on the shelf", () => {
         const asked = (title?: string, kind?: string) => ({ tmdb_id: 1001, ...(title ? { title } : {}), ...(kind ? { kind } : {}) })
         for (const title of [undefined, "Kite", "latest episode of Paper Lantern"]) {
           const found = await done(mod.mediaRequestStatus(asked(title)))
-          expect(found.reason, title).toBe("requests_unavailable")
+          expect(found.reason, title).toBe("which_title")
           expect(found.library_matches.map((c: any) => c.title).sort(), title).toEqual(["Glass Orchard", "Paper Lantern"])
-          expect(found.note, title).toContain("None of these is surely the one")
+          expect(found.note, title).toContain("This number is both")
+          expect(JSON.stringify(found.notes), title).toContain("Jellyseerr couldn't be asked")
           expect(JSON.stringify(found.notes), title).not.toContain("This is about")
-          expect(await done(mod.mediaDiagnoseAndFix(asked(title))), title).toMatchObject({ result: "requests_unavailable", next: null })
+          expect(await done(mod.mediaDiagnoseAndFix(asked(title))), title).toMatchObject({ result: "which_title", after: null, next: "media_diagnose_and_fix" })
         }
         for (const [title, kind, only] of [["Paper Lantern", undefined, "Paper Lantern"], ["Glass Orchard", undefined, "Glass Orchard"], [undefined, "series", "Paper Lantern"], [undefined, "movie", "Glass Orchard"]]) {
           const found = await done(mod.mediaRequestStatus(asked(title, kind)))
