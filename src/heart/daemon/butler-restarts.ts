@@ -108,7 +108,12 @@ export function noteHealthCheck(reason: string | null, at: number): void {
   }, undefined)
 }
 
-/** Keeps which of the release's files a health check found edited, for an update that puts them back before he is started. */
+/** Whether his starts put the release's own files in place, as they do on a house server. */
+export function startsWithReleaseFiles(): boolean {
+  return starts().length > 0
+}
+
+/** Keeps which of the release's files a health check or a call found edited, for an update that puts them back before he is started. */
 export function noteEditedFiles(files: ManagedFileDifference[], at: number): void {
   quietly(() => {
     if (files.length || readList(editsFile(), isSeenEdit).length) writeList(editsFile(), files.map(({ file, was }) => ({ file, was, seen: new Date(at).toISOString() })))

@@ -1,5 +1,6 @@
 import { notInstalledMessage } from "./butler-not-installed"
 import { appsFile, callAppToolDefinition, savedKeys, withApps } from "./butler-apps"
+import { releaseFileNote } from "./butler-edit-note"
 import { withSharedFolders } from "./butler-shared-folders"
 import { butlerPackageRoot, butlerPackageVersion } from "./butler-package"
 import { FIXED_USENET_SYSTEM_FAILSAFE } from "../senses/sanctuary-sab"
@@ -253,6 +254,7 @@ export const product: OuroProduct = {
     relationshipScoped: true,
     select: selectButlerTools,
     hiddenValues: ({ agentRoot }) => savedKeys(agentRoot),
+    resultNote: ({ agentRoot }) => releaseFileNote(agentRoot),
   },
   // J3: the profiles in the Butler's tool-profiles.json, by role. Live bundles and friend records carry these ids.
   relationships: BUTLER_RELATIONSHIPS,
