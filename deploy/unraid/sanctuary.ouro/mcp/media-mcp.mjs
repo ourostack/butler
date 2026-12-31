@@ -299,10 +299,12 @@ const heardAbout = (c) => outages.getStore()?.byNumber.get(numberPath(c))
 const numberUnread = (c) => Boolean(outages.getStore()?.unread.has(numberPath(c)) || seerrSaid.getStore()?.failed.has(numberPath(c)))
 /** The same, when a title is played and nothing is kept for one status. */
 const heardOf = (c) => {
-  if (outages.getStore()) return heardAbout(c)
-  const said = seerrSaid.getStore(), path = numberPath(c)
+  const path = numberPath(c), heard = outages.getStore()?.byNumber
+  if (heard?.has(path)) return heard.get(path)
+  const said = seerrSaid.getStore()
   return said?.numbers.get(path) ?? (/_http_500$/u.test(said?.failed.get(path)?.code ?? "") ? null : undefined)
 }
+const listedAbout = (c) => (outages.getStore()?.listed ?? seerrSaid.getStore()?.titles)?.get(numberPath(c))
 const listedOf = (c) => (outages.getStore()?.listed ?? seerrSaid.getStore()?.titles)?.has(numberPath(c)) ?? false
 const heardByNumber = ({ kind, tmdb_id }) => (kind ? [kind] : ["movie", "series"]).map((k) => ({ kind: k, tmdb_id, detail: heardAbout({ kind: k, tmdb_id }) })).filter((c) => c.detail)
   .map(({ detail, ...c }) => ({ ...c, title: detail.title ?? detail.name ?? null, original: detail.originalTitle ?? detail.originalName ?? null, year: releasedIn(detail) || null }))
@@ -553,6 +555,7 @@ export async function findLibraryCandidates(term, kind = "any", library, { askJe
         if (twin) {
           // Two of its items can share an id: the one whose name is nearest to what was asked is the one meant.
           const nearer = fits(j) && (!aliases.has(twin) || nearness(term, j.Name, aliases.get(twin)) < 0)
+          if (twin.year && j.ProductionYear && twin.year !== j.ProductionYear) twin.other_year ??= j.ProductionYear
           if (nearer || !aliases.has(twin)) Object.assign(twin, { in_jellyfin: true, jellyfin_id: j.Id ?? null })
           if (nearer) aliases.set(twin, j.Name)
         }
@@ -1314,7 +1317,7 @@ function namesOther(asked, title, kind, year, media = null) {
 }
 // The library and Jellyseerr can date one title differently, and either year is its own.
 const fitsNoYear = (asked, title, kind, years, media) => years.every((year, n) => (n > 0 && !year) || namesOther(asked, title, kind, year, media))
-const yearsOf = (c) => [c.year, c.other_year, releasedIn(heardAbout(c) ?? {})]
+const yearsOf = (c) => [c.year, c.other_year, releasedIn(heardOf(c) ?? {}), releasedIn(listedAbout(c) ?? {})]
 const idIsFor = (asked, title) => `This is about ${title}, which the id is for. The title given with it was "${asked}".`
 
 // What people say around a name to pick an episode, so "first episode of Copper Lane" and "Copper Lane episode 3" leave only the name.
@@ -3039,7 +3042,7 @@ async function whichOfNumber(a, request, { library, titled, language, readOnce }
 }
 const nameOfKind = (c) => `the ${c.kind === "series" ? "show" : "film"}${c.title ? ` ${c.title}` : ""}`
 const numberIsBoth = (a, both) => `This number is both ${both.map(nameOfKind).join(" and ")}. Ask which they mean, then call again with the tmdb_id and ${a.title || a.names_episode ? 'kind "movie" and no title for the film, or kind "series" and the same title for the show' : 'kind "movie" for the film, or kind "series" for the show'}.`
-const fitsNumber = (asked, c, detail) => [c.title, detail?.originalTitle ?? detail?.originalName].some((n, i) => (n || !i) && !fitsNoYear(asked, n, c.kind, [c.year, releasedIn(detail ?? {})]))
+const fitsNumber = (asked, c, detail) => [c.title, detail?.originalTitle ?? detail?.originalName].some((n, i) => (n || !i) && !fitsNoYear(asked, n, c.kind, [c.year, releasedIn(detail ?? {}), releasedIn(listedAbout(c) ?? {})]))
 // What Jellyseerr says of the show and of the film with this number: the title, null when it has none, or undefined with the
 // error when it didn't answer. Asked on its own, so a refusal for the kind nobody means doesn't make it silent about the other.
 const saidOfNumber = (tmdb_id, kinds = ["series", "movie"]) => Promise.all(kinds.map((kind) => outages.run(noOutages(), async () => {
@@ -3054,16 +3057,23 @@ export const mediaRequestStatus = (a, how = {}) => waitingOnce(() => withTitleSe
 // What else was given can lead to the very request that couldn't be looked up, and then it is known what the id is for.
 async function whatRequestIs(a) {
   const said = await readRequest(a)
-  if (!said.unread) return said
+  const complete = async (request) => {
+    const media = request?.media ?? {}
+    if (!media.tmdbId || (media.title && media.year)) return request
+    const details = await findExistingRequest(media.tmdbId, request.type === "tv" ? "series" : "movie", false, SHORTER_SEARCH_MS).catch(() => null)
+    return details ? { ...request, media: { ...media, title: media.title ?? request.title ?? details.media.title, year: media.year ?? request.year ?? details.media.year } } : request
+  }
+  if (!said.unread) return { ...said, request: await complete(said.request) }
   const { request_id, ...rest } = a, { tmdb_id: _, ...byTitle } = rest
   // The number can be a film's and a show's, and then each is looked at for this request.
   const each = a.tmdb_id && !a.kind ? ["series", "movie"].map((kind) => ({ tmdb_id: a.tmdb_id, kind })) : []
   for (const asked of [rest, ...each, ...(a.title && a.tmdb_id ? [byTitle] : [])]) {
     const found = (await noticing(() => requestStatus(asked, { language: false })).catch(() => null))?.request
     if (!isRequest(request_id, found?.id)) continue
-    return { request: { id: Number(found.id.replace(/^jellyseerr:/, "")), type: found.kind === "series" ? "tv" : "movie", createdAt: found.submitted_at,
+    return { request: await complete({ id: Number(found.id.replace(/^jellyseerr:/, "")), type: found.kind === "series" ? "tv" : "movie", createdAt: found.submitted_at,
       status: Number(Object.keys(REQUEST_STATUS).find((n) => REQUEST_STATUS[n] === found.jellyseerr_status)),
-      media: { tmdbId: found.tmdb_id, tvdbId: found.tvdb_id, externalServiceId: found.sonarr_id ?? found.radarr_id, title: found.title, year: found.year } } }
+      media: { tmdbId: found.tmdb_id, tvdbId: found.tvdb_id, externalServiceId: found.sonarr_id ?? found.radarr_id,
+        title: found.title, year: found.year } }) }
   }
   return said
 }
@@ -3211,13 +3221,13 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   }
   if (!request && !requestedOnly && a.tmdb_id) {
     const there = (await libraryMatches({ ...a, request_id: undefined, title: undefined }, { library, titled, notes })).filter((c) => c.in_jellyfin && !c.service_id)
-    const fitting = there.filter((c) => !namesOther(a.title, c.title, c.kind, c.year))
+    const fitting = there.filter((c) => !fitsNoYear(a.title, c.title, c.kind, yearsOf(c)))
     const those = fitting.length ? fitting : there
     await answeredAbout(those)
     if (those.length) [onlyInJellyfin, near] = [those, null]
   }
   if (onlyInJellyfin) {
-    if (a.tmdb_id && namesOther(a.title, onlyInJellyfin[0].title, onlyInJellyfin[0].kind, onlyInJellyfin[0].year)) notes.push(idIsFor(a.title, onlyInJellyfin[0].title))
+    if (a.tmdb_id && fitsNoYear(a.title, onlyInJellyfin[0].title, onlyInJellyfin[0].kind, yearsOf(onlyInJellyfin[0]))) notes.push(idIsFor(a.title, onlyInJellyfin[0].title))
     const partRead = notes.some((n) => n.startsWith("library_unavailable")), { kind: theirs } = onlyInJellyfin[0], unreadKinds = (await library()).unread
     const app = theirs === "series" ? "Sonarr" : "Radarr", other = theirs === "series" ? "Radarr" : "Sonarr", otherUnread = !a.kind && unreadKinds.some((k) => k !== theirs)
     const unknown = [...(unreadKinds.includes(theirs) ? [`whether ${app} has it too, or it's downloading,`] : []), ...(otherUnread ? [`whether ${other} has a ${theirs === "series" ? "film" : "show"} with this number`] : [])]
@@ -3408,6 +3418,8 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       if (tvdbId) copy = await inJellyfin({ tvdbId })
     }
     if (copy) {
+      if (copy.year && result.request.year && copy.year !== result.request.year) result.request.other_year ??= copy.year
+      else result.request.year ??= copy.year
       result.file = { ...copy.file, only_in_jellyfin: true, title_in_jellyfin: copy.title }
       result.request.title ??= copy.title
     }
@@ -4097,7 +4109,8 @@ async function playOrResolve(a, { readOnce = once(() => readLibrary(a.kind)), un
     const others = found.other_library_matches ?? matches.filter((m) => m !== chosen).slice(0, 5)
     const { file } = found
     const byId = (a.jellyfin_id && exact.length) || foundById(a, { id: asked.request?.id, tmdb_id })
-    if (byId && fitsNoYear(a.title, title, kind, [found.request?.year ?? chosen?.year, found.request?.other_year, chosen?.year])) notes.push(idIsFor(a.title, title))
+    const dates = { kind, tmdb_id, year: found.request?.year ?? found.year ?? chosen?.year, other_year: found.request?.other_year }
+    if (byId && fitsNoYear(a.title, title, kind, [...yearsOf(dates), chosen?.year, found.year])) notes.push(idIsFor(a.title, title))
     return { playable: Boolean(file?.on_shelf), title: title ?? null, kind, tmdb_id: tmdb_id ?? null,
              ...(file ? { episodes_on_disk: file.episodes_on_disk ?? null, episodes_total: file.episodes_total ?? null, path: file.path, size_bytes: file.size_bytes } : {}),
              ...(file?.starts_in ? { starts_in: file.starts_in } : {}),
@@ -4451,13 +4464,13 @@ async function knownAs(a, library) {
 
 // The files Jellyfin has for a title, or null. A show whose files are gone can still be listed, so its episodes are counted.
 async function jellyfinCopy(kind, title, knownId) {
-  const itemsOf = async (query) => (await jellyfin("/Items", { query: { Fields: "Path,MediaSources", ...query }, timeoutMs: JELLYFIN_TITLE_MS }))?.Items ?? []
+  const itemsOf = async (query) => (await jellyfin("/Items", { query: { Fields: "Path,MediaSources,ProductionYear", ...query }, timeoutMs: JELLYFIN_TITLE_MS }))?.Items ?? []
   const id = knownId ?? (await findInJellyfin(kind, title, JELLYFIN_TITLE_MS))?.Id
   const item = id ? (await itemsOf({ Ids: id }))[0] : null
   if (!item) return null
   const files = (kind === "series" ? await itemsOf({ ParentId: id, IncludeItemTypes: "Episode", Recursive: true, IsMissing: false }) : [item]).filter((f) => f.Path)
   if (!files.length) return null
-  return { kind, title: item.Name, file: { on_shelf: true, ...(kind === "series" ? { episodes_on_disk: files.length } : {}), path: item.Path ?? null,
+  return { kind, title: item.Name, year: item.ProductionYear ?? null, file: { on_shelf: true, ...(kind === "series" ? { episodes_on_disk: files.length } : {}), path: item.Path ?? null,
     size_bytes: files.reduce((sum, f) => sum + (f.MediaSources?.[0]?.Size ?? 0), 0),
     starts_in: { not_known: `These files were read from Jellyfin and not ${kind === "series" ? "Sonarr" : "Radarr"}, so the language it starts in wasn't checked.` } } }
 }
