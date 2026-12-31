@@ -1,0 +1,84 @@
+name: v2-try
+on:
+  push:
+    branches: [slugger/v2-switch]
+permissions:
+  contents: read
+concurrency:
+  group: v2-try
+  cancel-in-progress: true
+env:
+  SENSE_REF: slugger/telegram-inbound-files
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - id: harness
+        run: echo "version=$(node -p 'require("./package.json").dependencies["@ouro.bot/cli"]')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with: { repository: ourostack/ouroboros, ref: "v${{ steps.harness.outputs.version }}", path: .harness }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22, cache: npm, cache-dependency-path: "**/package-lock.json" }
+      - run: npm ci --no-audit --no-fund && (cd .harness && npm ci --no-audit --no-fund)
+      - run: npm run typecheck && npm run build
+      - run: npx vitest run src/__tests__/v2 src/__tests__/heart/daemon/container-spec-auditor.test.ts src/__tests__/heart/daemon/sanctuary-authority-root-lifecycle.test.ts src/__tests__/heart/daemon/container-runtime.test.ts src/__tests__/deploy src/__tests__/scripts
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - uses: actions/checkout@v6
+        with: { repository: ourostack/ouroboros, ref: "${{ env.SENSE_REF }}", path: engine-src, fetch-depth: 0 }
+      - id: sense
+        run: echo "sha=$(git -C engine-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - id: kept
+        uses: actions/cache@v4
+        with: { path: sense-bin, key: "sense-telegram-${{ steps.sense.outputs.sha }}" }
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          cd engine-src/engine && cargo build --release --locked -p sense-telegram && mkdir -p ../../sense-bin && cp target/release/sense-telegram ../../sense-bin/
+      - run: rm -rf engine-src
+      - uses: actions/setup-node@v6
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --no-audit --no-fund
+      - run: node scripts/stamp-version.mjs 0.2.0-alpha.90000
+      - run: npm run build
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with: { context: ., file: deploy/unraid/Dockerfile, load: true, tags: "butler:base", cache-from: "type=gha,scope=butler-amd64" }
+      - run: |
+          printf 'FROM butler:base\nUSER root\nCOPY --chown=0:0 --chmod=0755 sense-telegram /usr/local/bin/sense-telegram\nUSER 10001:10001\n' > sense-bin/Dockerfile
+          docker buildx use default && docker build -t butler:try sense-bin
+          docker save butler:try | zstd -q -o image.tar.zst
+      - uses: actions/upload-artifact@v7
+        with: { name: image, path: image.tar.zst, retention-days: 1 }
+  try:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [install, "update 0.2.0-alpha.279", "update 0.2.0-alpha.114"]
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v6
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v8
+        with: { name: image }
+      - run: zstd -q -d -c image.tar.zst | docker load && rm image.tar.zst
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg espeak-ng >/dev/null
+      - env:
+          WAY: ${{ matrix.way }}
+        run: |
+          # shellcheck disable=SC2086
+          sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" BUILT=butler:try "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 40m scripts/try-release.sh $WAY
+      - if: failure()
+        run: sudo sh -c 'tail -n 80 /srv/try/out/*.log; docker inspect --format "{{json .State.Health}}" ouro-butler' | cut -c1-900
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "try-${{ strategy.job-index }}", path: /srv/try/out, retention-days: 3, if-no-files-found: ignore }

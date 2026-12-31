@@ -113,7 +113,7 @@ describe("starting the Butler on the v2 engine", () => {
   })
 
   it("notes that his model answered, once it has", async () => {
-    const silent = JSON.stringify({ data: { probe: { lanes: [{ lane: "inner", answered_ms: 5 }, { lane: "outward", answered_ms: null }] } } })
+    const silent = JSON.stringify({ data: { lines: [{ ok: true, says: "his vault opens" }, { ok: false, says: "the model is away." }, { ok: false, says: "no backup" }], probe: { lanes: [{ lane: "inner", answered_ms: 5 }, { lane: "outward", answered_ms: null }] } } })
     const { deps, asked, said, pauses, start } = parts(["not a report", silent, silent, silent, silent, silent, ANSWERED])
     fs.writeFileSync(deps.modelAnsweredFile, "from an earlier start")
     const { stop } = await start()
@@ -122,6 +122,8 @@ describe("starting the Butler on the v2 engine", () => {
     expect(asked).toHaveLength(7)
     expect(asked[0]).toEqual(["ouro-v2", "doctor", "--probe", "--json", "--bundle", bundle])
     expect(said.filter((line) => line.startsWith("his model hasn't answered"))).toHaveLength(6)
+    expect(said).toContain("his model hasn't answered a test question yet: the engine gave no report. Asking again in 5 s")
+    expect(said).toContain("his model hasn't answered a test question yet: the model is away. Asking again in 10 s")
     expect(pauses.filter((pause) => pause >= 5_000)).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000])
     stop()
   })

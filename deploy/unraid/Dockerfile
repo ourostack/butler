@@ -71,8 +71,7 @@ RUN apt-get update \
 
 COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
 RUN whisper-cli --help >/dev/null 2>&1 && ffmpeg -version >/dev/null
-# Nothing starts these yet: he still runs on the harness in /opt/ouro. v2 needs an id for the machine, and dist/v2/start.js keeps
-# one in his own folder, where an update keeps it. tini is for v2 too: the first process has to clear away what orphans leave.
+# v2 needs an id for the machine, and dist/v2/start.js keeps one in his own folder, where an update keeps it.
 RUN ln -sf /home/ouro/.ouro-cli/v2/machine-id /etc/machine-id
 COPY --from=engine /engine/bin/ /usr/local/bin/
 WORKDIR /opt/ouro
@@ -117,5 +116,7 @@ RUN BW_VERIFY_ROOT="$(mktemp -d)" \
   && rm -rf -- "$BW_VERIFY_ROOT" \
   && trap - 0 \
   && test ! -e "/home/ouro/.config/Bitwarden CLI"
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["node","/opt/ouro/dist/heart/daemon/container-healthcheck.js","--agent","butler","--package-managed-agent","butler"]
-ENTRYPOINT ["node","/opt/ouro/dist/heart/daemon/daemon-entry.js","--package-managed-agent","butler"]
+# The first start on a home from v1 moves his files, and every start opens his vault and asks his model one line.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 CMD ["node","/opt/ouro/dist/v2/health-check.js"]
+# tini is the first process, so what orphans leave is cleared away. The upgrade script reads his name after --package-managed-agent.
+ENTRYPOINT ["tini","--","node","/opt/ouro/dist/v2/start.js","--package-managed-agent","butler"]

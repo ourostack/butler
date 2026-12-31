@@ -65,11 +65,13 @@ const senseArguments = (bundle: string, sense: string): string[] => ["--sense-so
 async function proveModel(bundle: string, deps: StartDeps, stopped: () => boolean): Promise<void> {
   for (let pause = 5_000; !stopped(); pause = Math.min(pause * 2, LONGEST_PROBE_PAUSE_MS)) {
     const report = await deps.output(["ouro-v2", "doctor", "--probe", "--json", "--bundle", bundle])
+    let why = "the engine gave no report."
     try {
-      const lanes = JSON.parse(report).data.probe.lanes as { lane: string; answered_ms: number | null }[]
-      if (lanes.some(({ lane, answered_ms }) => lane === "outward" && answered_ms !== null)) return fs.writeFileSync(deps.modelAnsweredFile, new Date(deps.now()).toISOString())
-    } catch { /* no report, so no answer yet */ }
-    deps.say(`his model hasn't answered a test question yet. Asking again in ${pause / 1_000} s; \`ouro-v2 doctor --probe\` says why`)
+      const { probe, lines } = JSON.parse(report).data as { probe: { lanes: { lane: string; answered_ms: number | null }[] }; lines: { ok: boolean; says: string }[] }
+      if (probe.lanes.some(({ lane, answered_ms }) => lane === "outward" && answered_ms !== null)) return fs.writeFileSync(deps.modelAnsweredFile, new Date(deps.now()).toISOString())
+      why = lines.filter(({ ok, says }) => !ok && /model|credential|vault/iu.test(says)).map(({ says }) => says).join(" ")
+    } catch { /* said below */ }
+    deps.say(`his model hasn't answered a test question yet: ${why} Asking again in ${pause / 1_000} s`)
     await deps.sleep(pause)
   }
 }
