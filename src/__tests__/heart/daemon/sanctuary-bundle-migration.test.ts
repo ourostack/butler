@@ -76,7 +76,7 @@ import { consumeRoutineActionGrant, readRoutineActionReceipts, readStewardPolicy
 import { execFileSync } from "node:child_process"
 import { pendingSyncPath, postTurnPush } from "@harness/heart/sync"
 import { prepareSanctuaryPackageManagedBundle } from "../../../heart/daemon/sanctuary-package-management"
-import { describeButlerRestarts, noteButlerStart } from "../../../heart/daemon/butler-restarts"
+import { describeButlerRestarts, noteButlerStart, noteEditedFiles } from "../../../heart/daemon/butler-restarts"
 import {
   SANCTUARY_BUNDLE_PATH_FILES,
   SANCTUARY_BUNDLE_ROLLBACK_FILE,

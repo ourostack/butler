@@ -114,6 +114,18 @@ describe("what the Butler can read about his restarts", () => {
     expect(said()).toContain("  - the same once before that: 2026-12-31T10:04:30.000Z")
   })
 
+  it.each([[3, 1], [1, 3]])("keeps a restart after %i failed checks apart from one after %i for the same reason", (first, second) => {
+    failTimes(first)
+    start(T + 3 * CHECK)
+    noteHealthCheck(null, T + 4 * CHECK)
+    failTimes(second, "health state stale", T + 3_600_000)
+    start(T + 3_600_000 + 3 * CHECK)
+    const lines = said().split("\n")
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain(`2026-12-31T07:04:30.000Z, on 1.0.0; failed health checks recorded right before it: ${second} (`)
+    expect(lines[1]).toContain(`2026-12-31T06:04:30.000Z, on 1.0.0; failed health checks recorded right before it: ${first} (`)
+  })
+
   it("still tells what came first when every start since refuses over the same file", () => {
     start(T - CHECK)
     start(T, "1.0.1")
