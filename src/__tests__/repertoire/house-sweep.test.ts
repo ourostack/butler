@@ -63,7 +63,8 @@ function fakeFetch(routes: { sonarr?: Routes; radarr?: Routes; fail?: "sonarr" |
     const service = url.startsWith("http://sonarr") ? "sonarr" : "radarr"
     if (routes.fail === service) return { ok: false, status: routes.status ?? 500, json: async () => ({}) }
     const table = (routes[service] ?? {}) as Routes
-    const key = url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
+    if (url.includes("/manualimport") && table.inside === "unreadable") return { ok: false, status: 500, json: async () => ({}) }
+    const key = url.includes("/manualimport") ? "inside" : url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
     return { ok: true, status: 200, json: async () => table[key] ?? { records: [] } }
   }) as unknown as typeof fetch
 }
@@ -170,6 +171,44 @@ describe("runHouseSweep queue findings", () => {
       ["imports:sonarr:3", "owner", undefined, `Lantern Road is downloaded but could not be added to the library (${release}): Sample`],
     ])
     expect(report.house.under_way).toEqual(["Lantern Road, 100% downloaded"])
+  })
+  // ourostack/butler#447: he asked his owner whether to add a fake of an episode that was weeks from airing.
+  describe("a finished download Sonarr calls a sample", () => {
+    const row = (id: number) => ({ id, downloadId: "UNAIRED", seriesId: 5, episodeId: 50 + id, series: { title: "Lantern Road" }, title: "Lantern.Road.S02E01.1080p", size: 1000, sizeleft: 0, status: "completed",
+      trackedDownloadState: "importPending", trackedDownloadStatus: "warning", statusMessages: [{ title: "readme.mkv", messages: ["Sample"] }] })
+    const episode = (id: number, airDateUtc?: string) => ({ id: 50 + id, seasonNumber: 2, episodeNumber: id, hasFile: false, airDateUtc })
+    const video = (reason: string) => ({ path: "/downloads/x.mkv", downloadId: "UNAIRED", rejections: [{ reason, type: "permanent" }] })
+    const found = async (rows: object[], episodes: object[], inside: unknown) => sweep({}, { sonarr: { queue: { records: rows }, episodes, inside } })
+
+    it.each<[string, object[], object[], unknown]>([
+      ["it holds only a sample", [row(1)], [episode(1, iso(25 * DAY))], [video("Sample")]],
+      ["it is a pack and none of it has aired", [row(1), row(2)], [episode(1, iso(25 * DAY)), episode(2, iso(32 * DAY))], [video("Sample")]],
+      ["what is in it can't be read, because the tool looks again before it clears anything", [row(1)], [episode(1, iso(25 * DAY))], "unreadable"],
+    ])("is his to clear, and never a question for the owner, when the episode hasn't aired and %s", async (_why, rows, episodes, inside) => {
+      const report = await found(rows, episodes, inside)
+      expect(report.findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "fix", summary: "a download of Lantern Road that hasn't aired yet holds only a sample, so it's a fake (Lantern.Road.S02E01.1080p)",
+        fix: { tool: "media_queue", args: { kind: "series", service_id: 5 }, note: expect.stringContaining("Never add it by hand") } })])
+      expect(report.findings[0]).not.toHaveProperty("why")
+      expect(report.digest_due).toBe(false)
+    })
+
+    it.each<[string, object[], object[], unknown]>([
+      ["a full-length video is beside the sample", [row(1)], [episode(1, iso(25 * DAY))], [video("Sample"), video("Release was matched to series by ID")]],
+      ["the episode has aired", [row(1)], [episode(1, iso(-DAY))], [video("Sample")]],
+      ["Sonarr has no air date", [row(1)], [episode(1)], [video("Sample")]],
+      ["part of the pack has aired", [row(1), row(2)], [episode(1, iso(-DAY)), episode(2, iso(6 * DAY))], [video("Sample")]],
+      ["Sonarr lists no video in it", [row(1)], [episode(1, iso(25 * DAY))], []],
+    ])("is still the owner's choice when %s", async (_why, rows, episodes, inside) => {
+      expect((await found(rows, episodes, inside)).findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "owner" })])
+    })
+
+    it("starts no search for an unaired episode whose fake was cleared, and still does for one that has aired", async () => {
+      const failed = (id: number, airDateUtc: string) => ({ id, seriesId: id, eventType: "downloadFailed", date: iso(-2 * HOUR), sourceTitle: `R${id}`, series: { title: `Show ${id}` }, episode: { seasonNumber: 1, episodeNumber: 1, airDateUtc } })
+      const report = await sweep({}, { sonarr: { history: { records: [failed(1, iso(25 * DAY)), failed(2, iso(-3 * DAY))] } } })
+      const text = JSON.stringify(report.findings)
+      expect(text).toContain("Show 2")
+      expect(text).not.toContain("Show 1")
+    })
   })
   it("gives a refused season pack one line, which names the episodes with no other copy", async () => {
     // Sonarr 4.0.20 sends one row for each episode of a pack, in no fixed order.

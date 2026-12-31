@@ -257,7 +257,7 @@ const UNMATCHED_NAMED = 3
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
-interface OnShelf { has: boolean; code: string }
+interface OnShelf { has: boolean; code: string; airs: number }
 const episodeCode = (episode: Dict): string => `S${String(num(episode.seasonNumber)).padStart(2, "0")}E${String(num(episode.episodeNumber)).padStart(2, "0")}`
 
 /**
@@ -268,7 +268,28 @@ async function copiesOnShelf(service: "sonarr" | "radarr", creds: ArrCredentials
   const ids = new Set(queued.filter((item) => (num(item.sizeleft) ?? 0) === 0).map((item) => num(service === "sonarr" ? item.seriesId : item.movieId)).filter((id) => id !== null))
   const read = await Promise.allSettled([...ids].map((id) => arrGet(service, creds, service === "sonarr" ? `/episode?seriesId=${id}` : `/movie/${id}`, fetchImpl)))
   const found = read.flatMap((answer) => (answer.status === "rejected" ? [] : service === "sonarr" ? records(answer.value) : [dict(answer.value)]))
-  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), { has: one.hasFile === true, code: episodeCode(one) }]))
+  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), { has: one.hasFile === true, code: episodeCode(one), airs: Date.parse(text(one.airDateUtc)) }]))
+}
+
+const isSample = (reason: unknown): boolean => lower(typeof reason === "string" ? reason : dict(reason).reason).trim() === "sample"
+
+/**
+ * The finished downloads that are fake copies of episodes still to air. Real episodes do come out early, so the date alone is never
+ * enough: Sonarr must also have refused every video in the download as a sample. media-mcp.mjs applies the same rule before it clears
+ * one. When what is in a download can't be read it counts here too, because the tool looks again and keeps what it can't prove.
+ */
+async function unairedSamples(creds: ArrCredentials, queued: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, fetchImpl: typeof fetch): Promise<Set<string>> {
+  const downloads = new Map<string, Dict[]>()
+  for (const row of queued) if (text(row.downloadId)) downloads.set(text(row.downloadId), [...(downloads.get(text(row.downloadId)) ?? []), row])
+  const suspects = [...downloads].filter(([, rows]) => rows.some((row) => list(row.statusMessages).map(dict).some((entry) => list(entry.messages).some(isSample)))
+    && rows.every((row) => (num(row.size) ?? 0) > 0 && num(row.sizeleft) === 0 && (onShelf.get(num(row.episodeId))?.airs ?? 0) > nowMs))
+  const read = await Promise.allSettled(suspects.map(([id]) => arrGet("sonarr", creds, `/manualimport?downloadId=${encodeURIComponent(id)}&filterExistingFiles=false`, fetchImpl)))
+  return new Set(suspects.filter((_, i) => {
+    const answer = read[i]!
+    if (answer.status === "rejected") return true
+    const files = records(answer.value)
+    return files.length > 0 && files.every((file) => list(file.rejections).some(isSample))
+  }).map(([id]) => lower(id)))
 }
 
 /** The episodes a refused download's line names before it only counts them. */
@@ -287,7 +308,7 @@ function shelfOf(rows: Dict[], service: "sonarr" | "radarr", onShelf: ReadonlyMa
   return { words: `, and no other copy is there of ${missing.slice(0, EPISODES_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`, missing: `:${missing.join()}` }
 }
 
-function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, progress: Dict, nextProgress: Dict, ledger: Record<string, LedgerEntry>): ArrSummary {
+function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, fakes: ReadonlySet<string>, nowMs: number, progress: Dict, nextProgress: Dict, ledger: Record<string, LedgerEntry>): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
@@ -335,6 +356,10 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       const id = `imports:${service}:${firstId}`
       if (subjectId === null) {
         unmatched.push({ id, refs, release, problem })
+        continue
+      }
+      if (fakes.has(download)) {
+        findings.push({ id, area: "imports", severity: "info", next: "fix", refs, summary: `a download of ${called} that hasn't aired yet holds only a sample, so it's a fake (${release})`, fingerprint: fingerprintOf(id, "unaired-sample"), fix: { tool: "media_queue", args: { kind: "series", service_id: subjectId }, note: "clears and blocklists the fake and starts no search; the episode stays wanted. Never add it by hand, and ask nobody about it" } })
         continue
       }
       const shelf = shelfOf(rows, service, onShelf)
@@ -396,6 +421,8 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
     if (subjectId !== null && inFlight.has(subjectId)) continue
     if (testDownloads.has(lower(event.downloadId)) || dict(event.episode).seasonNumber === EXTRAS_SEASON) continue
+    // Before an episode airs there is no real copy to look for, and a fake he cleared is recorded here as a failure.
+    if (Date.parse(text(dict(event.episode).airDateUtc)) > nowMs) continue
     // Another grab came after this one's own, so it was replaced: a stalled download is failed just after its replacement
     // is grabbed, so the failure's own time would not show that. While the replacement sat in the queue the failure was
     // only hidden, and it came back as news once the queue emptied. How the later grab went is what counts, and it has its
@@ -835,7 +862,9 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const tests = testDownloadIds(grabsPayload)
       const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)) && (subjectOf(service, item) !== null || leftBehind(item)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress, toldBefore)
+      const onShelf = await copiesOnShelf(service, creds, queuePayload, fetchImpl)
+      const fakes = sonarr ? await unairedSamples(creds, queuePayload, onShelf, nowMs, fetchImpl) : new Set<string>()
+      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, onShelf, fakes, nowMs, progress, nextProgress, toldBefore)
       queue[service] = summary.queue
       findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
       moving.push(...summary.moving)

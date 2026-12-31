@@ -2998,7 +2998,14 @@ export function computeDownloadState(queueRecs, nowMs, previousFor = () => undef
 }
 
 /** A finished download that won't import, and the step that can settle it. It counts even when the shelf is full: it may be the better copy. */
-function diagnoseBlocked(blocked, kind, serviceId) {
+function diagnoseBlocked(all, kind, serviceId) {
+  const blocked = all.filter((b) => !b.fake)
+  if (!blocked.length) {
+    return {
+      stuck_stage: "import", stuck_reason: "fake_release", likely_fix: "media_queue", human_action_required: false, detail: all, next: { tool: "media_queue", arguments: { kind, service_id: serviceId } },
+      summary: `${all.map((b) => `The finished download "${b.title}" is a fake: ${b.fake}.`).join(" ")} media_queue, with the arguments in next, clears and blocklists it. Nobody has to decide anything, it is never added by hand, and the episode stays wanted.`,
+    }
+  }
   const reasons = [...new Set(blocked.flatMap((b) => b.reasons))].slice(0, 3)
   const first = blocked[0]
   const next = kind === "series" && first.download_id ? { tool: "media_manual_import", arguments: { mode: "preview", service_id: serviceId, download_id: first.download_id } } : null
@@ -3161,8 +3168,8 @@ async function fixTitle(a, before, startedAt) {
              human_action_reason: "The acquisition chain itself is down (see before.chain.problems); a search finds nothing until the indexers are back." }
   }
   // Nothing this tool does imports a finished download, so it hands on the call that can.
-  if (action === "media_manual_import" || (a.action === undefined && before.diagnosis?.stuck_reason === "import_blocked")) {
-    return { action: null, result: "import_blocked", before, after: null, ...(before.diagnosis.next ? { next: before.diagnosis.next } : {}), message: `Nothing was changed. ${before.diagnosis.summary}`,
+  if (action === "media_manual_import" || (a.action === undefined && ["import_blocked", "fake_release"].includes(before.diagnosis?.stuck_reason))) {
+    return { action: null, result: before.diagnosis?.stuck_reason === "fake_release" ? "fake_release" : "import_blocked", before, after: null, ...(before.diagnosis.next ? { next: before.diagnosis.next } : {}), message: `Nothing was changed. ${before.diagnosis.summary}`,
              human_action_required: false, human_action_reason: null }
   }
   if (action === "report_only") return { action, result: "reported", before, after: null, human_action_required: false, human_action_reason: null }
@@ -4114,9 +4121,38 @@ export function fakeReleaseReason(r) {
 }
 const serviceName = (r) => (r.seriesId !== undefined ? "Sonarr" : "Radarr")
 
-/** Clears and blocklists the fake releases among rows, so the app looks for a real copy; returns what it cleared. */
-export async function clearFakeReleases(kind, rows) {
+const refusedAsSample = (files) => files.length > 0 && files.every((f) => rejectionTexts(f).some((reason) => reason.trim().toLowerCase() === "sample"))
+const saysSample = (r) => (r.statusMessages ?? []).some((m) => (m?.messages ?? []).some((line) => String(line).trim().toLowerCase() === "sample"))
+
+/**
+ * Why a finished download is a fake copy of episodes still to air, or null. `rows` are all of its queue rows. Real episodes do come
+ * out early, so the date alone is never enough: Sonarr must also have refused every video in it as a sample. house-sweep.ts applies
+ * the same rule. An answer that can't be read proves nothing.
+ */
+async function unairedSampleReason(rows, files) {
+  const { seriesId, downloadId } = rows[0] ?? {}
+  if (!downloadId || !rows.every((r) => r.seriesId === seriesId && r.episodeId && (r.size ?? 0) > 0 && (r.sizeleft ?? 0) === 0) || !rows.some(saysSample)) return null
+  try {
+    const episodes = await sonarr("/episode", { query: { seriesId } })
+    const own = rows.map((r) => (Array.isArray(episodes) ? episodes : []).find((e) => e.id === r.episodeId))
+    if (!own.every((e) => Date.parse(e?.airDateUtc) > Date.now())) return null
+    const inside = files ?? await previewRows(seriesId, downloadId).then(({ rows: named, others }) => [...named, ...others])
+    if (!refusedAsSample(inside)) return null
+    const first = own.map((e) => e.airDateUtc.slice(0, 10)).sort()[0]
+    return `Sonarr finds only a sample in it, and ${own.length > 1 ? `none of its episodes has aired (the first airs ${first})` : `${sxe(own[0])} hasn't aired (it airs ${first})`}`
+  } catch { return null }
+}
+
+/** Clears and blocklists the fake releases among rows, so the app looks for a real copy; returns what it cleared. One of an episode still to air has no real copy to look for. */
+export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
   const fakes = rows.map((r) => ({ r, reason: fakeReleaseReason(r) })).filter((f) => f.reason)
+  if (kind === "series" && !unread) { // a pack's other episodes may be in the part that couldn't be read
+    for (const own of Map.groupBy(rows.filter((r) => r.downloadId), (r) => r.downloadId).values()) {
+      if (own.some((r) => fakes.some((f) => f.r === r))) continue
+      const reason = await unairedSampleReason(own)
+      if (reason) fakes.push({ r: own[0], reason, unaired: true })
+    }
+  }
   if (!fakes.length) return { kept: rows, cleared: [], failed: [] }
   const cleared = []
   const failed = []
@@ -4124,13 +4160,13 @@ export async function clearFakeReleases(kind, rows) {
   const stuck = new Set()
   const keyOf = (r) => r.downloadId ?? `row-${r.id}`
   // Rows of one season pack share a download: removing one removes it, so each download is removed once.
-  for (const { r, reason } of fakes) {
+  for (const { r, reason, unaired } of fakes) {
     const key = keyOf(r)
     if (seen.has(key)) continue
     seen.add(key)
     try {
-      await arrFor(kind)(`/queue/${r.id}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: false } })
-      cleared.push({ title: r.title ?? null, reason })
+      await arrFor(kind)(`/queue/${r.id}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: Boolean(unaired) } })
+      cleared.push({ title: r.title ?? null, reason, ...(unaired ? { not_aired: true } : {}) })
       noteTurnedDown({ kind, caller: "fake release check" }, "media_queue", [r])
     } catch (error) {
       stuck.add(key)
@@ -4242,9 +4278,11 @@ function finishedSummary(finished) {
 
 // The finished downloads Sonarr or Radarr won't import, one for each download, with the copy on the shelf beside each.
 async function blockedImports(kind, rows, nowMs) {
-  return finishedByDownload(await finishedDownloads(kind, rows)).filter(({ entry }) => entry.import_blocked).map(({ row: r, entry }) => (
+  const blocked = finishedByDownload(await finishedDownloads(kind, rows)).filter(({ entry }) => entry.import_blocked)
+  const fakes = await Promise.all(blocked.map((b) => (kind === "series" ? unairedSampleReason(b.rows) : null)))
+  return blocked.map(({ row: r, entry }, i) => (
     { queue_id: r.id ?? null, download_id: r.downloadId ?? null, title: r.title ?? null, added_at: r.added ?? null,
-      hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...entry }))
+      hours_since_added: r.added ? Math.round((nowMs - Date.parse(r.added)) / 3_600_000) : null, ...entry, ...(fakes[i] ? { fake: fakes[i] } : {}) }))
 }
 
 // The Sonarr/Radarr download queue (torrent and usenet alike). Its only write is the standing fake-release rule above.
@@ -4278,7 +4316,7 @@ export async function mediaQueue(a) {
       unread = page === QUEUE_MAX_PAGES
     }
   }
-  const fakes = await clearFakeReleases(a.kind, rows)
+  const fakes = await clearFakeReleases(a.kind, rows, { unread })
   rows = fakes.kept
   total = Math.max((total ?? 0) - fakes.cleared.length, rows.length)
   const now = Date.now()
@@ -4298,7 +4336,7 @@ export async function mediaQueue(a) {
   return {
     kind: a.kind, ...(item ? { service_id: item.id, title: item.title } : {}),
     count: total, shown: shown.length, ...(total > shown.length ? { truncated: true } : {}), queue: shown,
-    ...(fakes.cleared.length ? { cleared_fakes: fakes.cleared, cleared_note: "These were fake releases (a program or archive, not a video). Each is removed from the download client and blocklisted, and Sonarr/Radarr will look for a real copy. Tell the person in one line which title and why; no decision is needed." } : {}),
+    ...(fakes.cleared.length ? { cleared_fakes: fakes.cleared, cleared_note: `These were fake releases. Each is removed from the download client and blocklisted${fakes.cleared.some((f) => !f.not_aired) ? `, and Sonarr/Radarr will look for a real copy${fakes.cleared.some((f) => f.not_aired) ? " of any without not_aired" : ""}` : ""}.${fakes.cleared.some((f) => f.not_aired) ? " One with not_aired is of an episode still to air: it stays wanted, no search was started, and none is needed." : ""} Tell the person in one line which title and why; no decision is needed.` } : {}),
     ...(fakes.failed.length ? { fakes_not_cleared: fakes.failed } : {}),
     summary: !total ? "Nothing for this is in the Sonarr/Radarr queue."
       : `${total} queue row${total === 1 ? "" : "s"}${total > shown.length ? ` (showing ${shown.length})` : ""}; ${shown.filter((r) => r.stalled).length} stalled${shown.some((r) => r.stall?.state === "suspected") ? `, ${shown.filter((r) => r.stall?.state === "suspected").length} suspected (no ETA, to be confirmed by a check 30 minutes later)` : ""}.${finishedSummary(downloads.map((d) => d.entry))}${unread ? " The rest of the queue could not be read, so a download may hold more than is named here; don't clear one as a leftover on this answer." : ""}`,
@@ -5265,6 +5303,8 @@ export async function mediaManualImport(a) {
     return { result: "no_files_in_download", series_id: seriesId, download_id: a.download_id,
              message: "Sonarr has no files for this download: it isn't in Sonarr's queue any more, or it hasn't finished. media_queue shows what is there." }
   }
+  const fake = refusedAsSample(rows) ? await itemQueue("series", seriesId).then((queued) => unairedSampleReason(queued.filter((r) => String(r.downloadId ?? "").toUpperCase() === String(a.download_id).toUpperCase()), [...rows, ...others])).catch(() => null) : null
+  if (fake) return { result: "fake_release", series_id: seriesId, download_id: a.download_id, files: previewReport(rows), message: `Nothing was imported: this is a fake. ${fake}. media_queue for this show clears and blocklists it; don't offer to add it.` }
   if (a.mode !== "import") return { mode: "preview", series_id: seriesId, download_id: a.download_id, files: previewReport(rows) }
   if (!Array.isArray(a.files) || !a.files.length || a.files.some((f) => !f || typeof f.path !== "string")) return { result: "files_required" }
   const paths = a.files.map((f) => f.path)
@@ -7690,7 +7730,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_queue",
-    description: "View of the Sonarr/Radarr download queue, torrent and usenet alike: for each row the title, status, trackedDownloadState, percent, timeleft, size left, download client and whether it is stalled. A finished download that isn't on the shelf yet also has `finished`: which episode or film it is, Sonarr/Radarr's reason, whether another copy is already on the shelf to watch now, and how the two copies compare. When the row is one episode of a bigger download, `whole_download` names the episodes in it that aren't on the shelf: clearing one row clears them all. Use this to see whether a series or movie download is progressing (this is the tool for torrent downloads; sanctuary_get_download_queue only sees the usenet/SABnzbd queue). Give service_id, tmdb_id or title for one item, or omit them for the whole queue of that kind. It grabs nothing. Its one write is the household's standing rule: a download that is a program rather than a video (.exe, .scr, .bat, .msi, .cmd, .com, .vbs, .ps1, .lnk, .zip, or flagged by Sonarr/Radarr as an executable) is a fake release, so it is removed, blocklisted and listed in cleared_fakes; that needs no one's decision. Seeders and peers are not reported by Sonarr/Radarr; use media_indexer_search for a release's seeders. A download still in the queue has not landed, so a watch on it is a resolve_await 'no' until media_fill_missing reports goal_met.",
+    description: "View of the Sonarr/Radarr download queue, torrent and usenet alike: for each row the title, status, trackedDownloadState, percent, timeleft, size left, download client and whether it is stalled. A finished download that isn't on the shelf yet also has `finished`: which episode or film it is, Sonarr/Radarr's reason, whether another copy is already on the shelf to watch now, and how the two copies compare. When the row is one episode of a bigger download, `whole_download` names the episodes in it that aren't on the shelf: clearing one row clears them all. Use this to see whether a series or movie download is progressing (this is the tool for torrent downloads; sanctuary_get_download_queue only sees the usenet/SABnzbd queue). Give service_id, tmdb_id or title for one item, or omit them for the whole queue of that kind. It grabs nothing. Its one write is the household's standing rule: a download that is a program rather than a video (.exe, .scr, .bat, .msi, .cmd, .com, .vbs, .ps1, .lnk, .zip, or flagged by Sonarr/Radarr as an executable), or a finished download of an episode still to air in which Sonarr finds only a sample, is a fake release, so it is removed, blocklisted and listed in cleared_fakes; that needs no one's decision. Seeders and peers are not reported by Sonarr/Radarr; use media_indexer_search for a release's seeders. A download still in the queue has not landed, so a watch on it is a resolve_await 'no' until media_fill_missing reports goal_met.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
       service_id: { type: "number", description: "Sonarr series id or Radarr movie id." },
