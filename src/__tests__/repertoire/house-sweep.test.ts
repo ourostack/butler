@@ -211,13 +211,16 @@ describe("runHouseSweep queue findings", () => {
 
       it.each([
         ["in cinemas", { ...movie, inCinemas: iso(-DAY) }, [video], [sample]],
+        ["released today", { ...movie, inCinemas: iso(0) }, [video], [sample]],
         ["released digitally", { ...movie, digitalRelease: iso(-DAY) }, [video], [sample]],
         ["released on disc", { ...movie, physicalRelease: iso(-DAY) }, [video], [sample]],
         ["missing a release date", { ...movie, physicalRelease: undefined }, [video], [sample]],
         ["a malformed release date", { ...movie, inCinemas: "not a date" }, [video], [sample]],
+        ["an impossible release date", { ...movie, inCinemas: "2026-02-31" }, [video], [sample]],
         ["an unreadable film", "unreadable", [video], [sample]],
         ["a full-length video", movie, [video, { path: "/downloads/x/film.mkv", rejections: [] }], [sample]],
         ["a packed film", movie, [video], [sample, { path: "/downloads/x/film.zip", size: 10 }]],
+        ["a split archive", movie, [video], [sample, { path: "/downloads/x/film.r00", size: 10 }]],
       ])("leaves %s to the owner", async (_why, film, inside, files) => {
         expect((await found(film, inside, files)).findings).toEqual([expect.objectContaining({ id: "imports:radarr:1", next: "owner" })])
       })

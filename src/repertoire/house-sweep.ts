@@ -288,7 +288,7 @@ type Sample = "fake" | "unproven" | "undated" | "unread"
 const downloadOf = (row: Dict): string => lower(row.downloadId) || `row:${num(row.id)}`
 const isSample = (reason: unknown): boolean => lower(typeof reason === "string" ? reason : dict(reason).reason).trim() === "sample"
 
-/** BESIDE_A_SAMPLE in media-mcp.mjs: the files a sample may have beside it. Any other could be the episode itself, packed, unless all of those together are too small for one. */
+/** BESIDE_A_SAMPLE in media-mcp.mjs: the files a sample may have beside it. Any other could be the episode or film, packed. */
 const BESIDE_A_SAMPLE = /\.(srt|ass|ssa|sub|idx|sup|vtt|smi|nfo|txt|jpe?g|png|gif|bmp|webp|url|html?|sfv|md5|nzb|srr)$/iu
 const BESIDE_MAX_BYTES = 50 * 1024 * 1024
 const EPISODE_MIN_BYTES = 5 * 1024 * 1024
@@ -329,8 +329,8 @@ async function holdsMore(service: "sonarr" | "radarr", creds: ArrCredentials, ou
 }
 
 /**
- * The finished downloads that Sonarr refused as a sample and that aren't known to have aired, each with whether it is proven a fake.
- * Real episodes do come out early, so it is one only when every video in it is a sample and nothing else in it could be the episode.
+ * The finished downloads refused as a sample that aren't known to have aired or been released, each with whether it is proven a fake.
+ * Real copies do come out early, so it is one only when every video is a sample and nothing else could be the episode or film.
  * media-mcp.mjs applies the same rule before it clears one.
  */
 async function unairedSamples(service: "sonarr" | "radarr", creds: ArrCredentials, queued: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, fetchImpl: typeof fetch): Promise<Map<string, Sample>> {

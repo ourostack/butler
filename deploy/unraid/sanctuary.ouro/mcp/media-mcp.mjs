@@ -4282,7 +4282,7 @@ async function unairedSample(rows, files, kind = "series") {
 
 /**
  * Clears and blocklists the fake releases among rows and returns what it cleared. The app then looks for a real copy, except of an
- * episode that isn't known to have aired: there is none yet, so a search would only find another fake.
+ * episode that isn't known to have aired or a film not yet released: a search would only find another fake.
  */
 export async function clearFakeReleases(kind, rows, { unread = false } = {}) {
   const sampleDownloads = new Set(kind === "movie" ? rows.filter(saysSample).map((r) => r.downloadId ?? `row-${r.id}`) : [])

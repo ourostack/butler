@@ -349,16 +349,25 @@ describe("media MCP — search_now and blocklist_stalled", () => {
 
     it.each([
       ["in cinemas", { ...film, inCinemas: date(-1) }, [video], [sample]],
+      ["released today", { ...film, inCinemas: date(0) }, [video], [sample]],
       ["released digitally", { ...film, digitalRelease: date(-1) }, [video], [sample]],
       ["released on disc", { ...film, physicalRelease: date(-1) }, [video], [sample]],
       ["missing a release date", { ...film, physicalRelease: undefined }, [video], [sample]],
       ["an invalid release date", { ...film, inCinemas: "bad" }, [video], [sample]],
+      ["an impossible release date", { ...film, inCinemas: "2026-02-31" }, [video], [sample]],
       ["unreadable dates", "unreadable", [video], [sample]],
       ["a full-length video", film, [video, { path: "/downloads/x/film.mkv", rejections: [] }], [sample]],
       ["a packed film", film, [video], [sample, { path: "/downloads/x/film.zip", name: "film.zip", size: 10 }]],
+      ["a split archive", film, [video], [sample, { path: "/downloads/x/film.r00", name: "film.r00", size: 10 }]],
     ])("keeps a download with %s", async (_why, movie, inside, files) => {
       setup(movie, inside, files)
       expect((await mod.clearFakeReleases("movie", [row])).kept).toEqual([row])
+      expect(deletes()).toHaveLength(0)
+    })
+
+    it("keeps the sample when the rest of the queue could not be read", async () => {
+      setup()
+      expect((await mod.clearFakeReleases("movie", [row], { unread: true })).kept).toEqual([row])
       expect(deletes()).toHaveLength(0)
     })
   })
