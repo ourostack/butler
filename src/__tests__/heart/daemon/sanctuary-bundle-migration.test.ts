@@ -259,24 +259,28 @@ describe("Sanctuary package-managed bundle migration", () => {
     const packageRoot = makePackageRoot(), agentRoot = makeRoot("butler-live"), home = makeRoot("home")
     fs.mkdirSync(path.join(home, ".ouro-cli"))
     vi.stubEnv("HOME", home)
-    const at = Date.parse("2026-12-31T06:03:00.000Z"), version = "0.1.0-alpha.1211"
-    const inspect = () => inspectSanctuaryPackageManagedBundle({ packageRoot, agentRoot, runtimePackageVersion: version })
+    const at = Date.parse("2026-12-31T06:03:00.000Z"), version = "0.1.0-alpha.743"
+    const edited = () => onlyEditedSinceStart(inspect(packageRoot, agentRoot))
     ensureSanctuaryPackageManagedBundle({ packageRoot, agentRoot, runtimePackageVersion: version })
-    expect(inspect()).toMatchObject({ ok: true, data: { ready: true } })
-    expect(onlyEditedSinceStart(inspect())).toBe(false)
+    expect(inspect(packageRoot, agentRoot)).toMatchObject({ ok: true, data: { ready: true } })
+    expect(edited()).toBe(false)
     noteButlerStart({ version, differs: managedFilesThatDiffer({ packageRoot, agentRoot }), at })
     fs.appendFileSync(path.join(agentRoot, "mcp/media-mcp.mjs"), "// an edit of his own\n")
     fs.chmodSync(path.join(agentRoot, "tool-profiles.json"), 0o644)
-    expect(onlyEditedSinceStart(inspect())).toBe(true)
+    expect(edited()).toBe(true)
     noteEditedFiles(managedFilesThatDiffer({ packageRoot, agentRoot }), at + 30_000)
     noteButlerStart({ version, differs: managedFilesThatDiffer({ packageRoot, agentRoot }), at: at + 60_000 })
     ensureSanctuaryPackageManagedBundle({ packageRoot, agentRoot, runtimePackageVersion: version })
-    expect(describeButlerRestarts(managedFilesThatDiffer({ packageRoot, agentRoot })).slice(0, 2)).toEqual([
+    expect(describeButlerRestarts(managedFilesThatDiffer({ packageRoot, agentRoot }), edited())).toEqual([
       `- last start: 2026-12-31T06:04:00.000Z, on ${version}; nothing recorded here says why`,
-      "  - release files that had been edited before it, now the release's own copy again: tool-profiles.json (given other permissions), mcp/media-mcp.mjs (changed)",
+      "  - release files that had been edited before it, to be replaced by the release's copy then: tool-profiles.json (given other permissions), mcp/media-mcp.mjs (changed)",
     ])
     fs.rmSync(path.join(agentRoot, "habits/sanctuary-health.md"))
-    expect(onlyEditedSinceStart(inspect())).toBe(false)
+    expect(edited()).toBe(false)
+    ensureSanctuaryPackageManagedBundle({ packageRoot, agentRoot, runtimePackageVersion: version })
+    const meta = path.join(agentRoot, "bundle-meta.json")
+    fs.writeFileSync(meta, fs.readFileSync(meta, "utf8").replace(version, "0.1.0-alpha.700"))
+    expect(edited()).toBe(false)
     vi.unstubAllEnvs()
   })
 

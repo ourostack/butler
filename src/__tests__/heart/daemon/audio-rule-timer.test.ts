@@ -7,7 +7,8 @@ const prepared = vi.hoisted(() => vi.fn())
 vi.mock("../../../heart/daemon/sanctuary-package-management", async (original) => ({ ...await original<object>(), prepareSanctuaryPackageManagedBundle: prepared }))
 
 import { keepAudioRuleCurrent, lookAtAudioRule } from "../../../heart/daemon/audio-rule-timer"
-import { describeButlerRestarts, noteButlerStart } from "../../../heart/daemon/butler-restarts"
+import { noteButlerStart } from "../../../heart/daemon/butler-restarts"
+import { readButlerOperationalVisibility } from "../../../repertoire/butler-status"
 import { product } from "../../../products/butler"
 
 const MINUTE = 60_000
@@ -59,10 +60,17 @@ describe("the audio rule's timer", () => {
     startup.preflight()
     expect(vi.getTimerCount()).toBe(0)
     noteButlerStart({ version: (JSON.parse(fs.readFileSync("package.json", "utf8")) as { version: string }).version, differs: [], at: Date.now() - MINUTE })
+    // A start that breaks off after it has put his files back still keeps which ones he had edited.
+    prepared.mockImplementationOnce(() => { fs.rmSync(path.join(agentRoot, "mcp", "media-mcp.mjs")); throw new Error("no space left") })
+    expect(() => startup.prepareManagedBundle()).toThrow("no space left")
+    expect(vi.getTimerCount()).toBe(0)
+    const status = readButlerOperationalVisibility(agentRoot, "butler").restarts!.join("\n")
+    expect(status).toContain("to be replaced by the release's copy then: ")
+    expect(status).toContain("mcp/media-mcp.mjs (changed)")
+    expect(status).toContain("mcp/media-mcp.mjs (missing)")
+    expect(status).toContain("the health check fails over this")
     startup.prepareManagedBundle()
-    expect(prepared).toHaveBeenCalledOnce()
-    // It keeps which of his files it is about to put back.
-    expect(describeButlerRestarts([]).join("\n")).toContain("mcp/media-mcp.mjs (changed)")
+    expect(prepared).toHaveBeenCalledTimes(2)
     expect(vi.getTimerCount()).toBe(1)
     // It is his own media tools that look, in the folder he lives in.
     await vi.advanceTimersByTimeAsync(MINUTE)
