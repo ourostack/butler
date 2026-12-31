@@ -54,6 +54,7 @@ const FOLDERS: Record<string, (folder: string) => void> = {
   "a link": (folder) => { fs.renameSync(at(folder), path.join(home, `real-${folder}`)); fs.symlinkSync(path.join(home, `real-${folder}`), at(folder)) },
   "a file": (folder) => { fs.rmSync(at(folder), { recursive: true }); fs.writeFileSync(at(folder), "") },
   "closed (0300)": (folder) => fs.chmodSync(at(folder), 0o300),
+  "closed for writing": (folder) => fs.chmodSync(at(folder), 0o500),
   gone: (folder) => fs.rmSync(at(folder), { recursive: true }),
 }
 const hold = (): void => { migrateSanctuaryPackageManagedBundle({ packageRoot: RELEASE, agentRoot, retainRollback: true, rollbackImageId: `sha256:${"1".repeat(64)}`, targetImageId: `sha256:${"9".repeat(64)}` }) }
@@ -64,8 +65,9 @@ const passes = (): boolean => {
 
 const names = (list: string | undefined): string[] => [...(list ?? "").matchAll(/([^\s,]+) \(/gu)].map((match) => match[1]!)
 const toMend = (note: string): string[] => names(/keeping what they hold: (.*?\))\./u.exec(note)?.[1])
-const toChmod = (note: string): string[] => names(/(?:^| )chmod 600: (.*?\))\./u.exec(note)?.[1])
-const toReplace = (note: string): string[] => names(/chmod it 600: (.*?\))\./u.exec(note)?.[1])
+const toChmod = (note: string): string[] => names(/(?:^| )chmod 600: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
+const toAside = (note: string): string[] => names(/Move aside: (.*?\))\./u.exec(note)?.[1])
+const toReplace = (note: string): string[] => names(/chmod it 600: (.*?\))(?:, and \d+ more)?\./u.exec(note)?.[1])
 let moved = 0
 /** Does what the note says and nothing else, or all of it but one step. */
 const follow = (note: string, except?: string): void => {
@@ -81,6 +83,7 @@ const follow = (note: string, except?: string): void => {
     fs.chmodSync(folder, 0o700)
   }
   for (const file of toChmod(note)) if (file !== except) fs.chmodSync(at(file), 0o600)
+  for (const file of toAside(note)) aside(at(file))
   for (const file of toReplace(note)) {
     if (file === except) continue
     if (there(at(file))) aside(at(file))
@@ -159,9 +162,10 @@ describe("what the Butler is told when he edits one of his release's files (#480
         const why = `${what}, note ${round + 1}: ${note}`
         expect(round, why).toBeLessThan(5)
         expect(note.length, why).toBeLessThanOrEqual(1_000)
+        if (note.includes("report_failure")) expect(note, why).toMatch(/That page is public: leave out names, titles and anything else about this house\.$/u)
         expect(note.includes("Your health check fails now"), why).toBe(!passes())
         expect(note, why).not.toContain("sanctuary_get_install_state")
-        expect([...toMend(note), ...toChmod(note), ...toReplace(note)].length > 0, why).toBe(!passes())
+        expect([...toMend(note), ...toChmod(note), ...toAside(note), ...toReplace(note)].length > 0, why).toBe(!passes())
         if (passes()) break
         const said = note
         note = told(() => follow(said))
@@ -180,7 +184,7 @@ describe("what the Butler is told when he edits one of his release's files (#480
       check(() => put(TOOL, state), state)
     })
 
-    it.each(Object.keys(FOLDERS).filter((state) => state !== "as it was"))("and when a folder of release files is %s", (state) => {
+    it.each(Object.keys(FOLDERS).filter((state) => state !== "as it was" && state !== "closed for writing"))("and when a folder of release files is %s", (state) => {
       expect(check(() => FOLDERS[state]!("mcp"), state)).toContain("First make these real folders with chmod 700, keeping what they hold: mcp (")
     })
 
@@ -218,6 +222,33 @@ describe("what the Butler is told when he edits one of his release's files (#480
       expect(told(() => fs.chmodSync(at("product"), 0o600))).toBeUndefined()
       expect(passes()).toBe(true)
       expect(toMend(told(() => put(TOOL, "missing"))!)).toEqual([])
+    })
+
+    it("in as many notes as it takes when everything is wrong at once", () => {
+      fs.mkdirSync(at("product"))
+      if (held) hold()
+      const all = (state: string) => (): void => {
+        for (const file of SANCTUARY_PACKAGE_MANAGED_FILES) put(file, state)
+        for (const file of [META, "product", ...(held ? [SANCTUARY_BUNDLE_ROLLBACK_FILE] : [])]) fs.chmodSync(at(file), 0)
+        for (const folder of ["mcp", "habits", "awaiting", ""]) fs.chmodSync(at(folder), 0o500)
+      }
+      const note = check(all("a folder"), "everything", true)
+      expect(note).toContain("If more is wrong, the result of the call that does this says so.")
+    })
+
+    it.each(["a link", "a file"])("and when mcp is %s in a home he can't write in", (state) => {
+      expect(toMend(check(() => { FOLDERS[state]!("mcp"); fs.chmodSync(agentRoot, 0o500) }, state))).toEqual([agentRoot, "mcp"])
+    })
+
+    it.each(["alone", "with a file missing"])("and when product/PRODUCT.md is a link or a folder, %s", (which) => {
+      for (const make of [() => fs.symlinkSync("nowhere", at("product/PRODUCT.md")), () => fs.mkdirSync(at("product/PRODUCT.md"))]) {
+        clear(); newHome()
+        fs.mkdirSync(at("product"))
+        if (held) hold()
+        const change = (): void => { make(); if (which !== "alone") put(TOOL, "missing") }
+        if (!held && which === "alone") { expect(told(change)).toBeUndefined(); expect(passes()).toBe(true); continue }
+        expect(toAside(check(change, which, true))).toEqual(held ? ["product/PRODUCT.md"] : [])
+      }
     })
 
     it("and when product is a file", () => {
@@ -312,13 +343,24 @@ describe("what the Butler is told when he edits one of his release's files (#480
     expect(passes()).toBe(true)
   })
 
+  it("says that something else is wrong when the update's record is damaged", () => {
+    hold()
+    fs.writeFileSync(at(SANCTUARY_BUNDLE_ROLLBACK_FILE), "{")
+    expect(told(() => put(TOOL, "missing"))).toContain("Something else fails it too: see sanctuary_get_install_state.")
+  })
+
+  it("says nothing of an edited file when only a folder's permissions changed and the check passes", () => {
+    edit(TOOL, "\n// mine")
+    for (const [folder, mode] of [["mcp", 0o755], ["mcp", 0o500], ["", 0o750]] as const) expect(told(() => fs.chmodSync(at(folder), mode)), folder).toBeUndefined()
+  })
+
   it("points at the update when that is in the way too", () => {
     hold()
     fs.renameSync(at(SANCTUARY_BUNDLE_ROLLBACK_FILE), at(`${SANCTUARY_BUNDLE_ROLLBACK_FILE}.committing`))
     const note = told(() => put(TOOL, "missing"))!
-    expect(note).toContain("An unfinished update is in the way too: see sanctuary_get_install_state.")
+    expect(note).toContain("Something else fails it too: see sanctuary_get_install_state.")
     expect(note.length).toBeLessThanOrEqual(1_000)
-    expect(told(() => restore(TOOL))).toContain("The release's files aren't why: see sanctuary_get_install_state.")
+    expect(told(() => restore(TOOL))).toContain("Something else fails it: see sanctuary_get_install_state.")
   })
 
   it("keeps the edit for an update that comes before the next health check", () => {
