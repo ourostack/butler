@@ -206,6 +206,25 @@ describe("Unraid typed read tools", () => {
     await expect(tools.getContainerLogs({ container: "Calibre-web", tailLines: 1 })).resolves.toMatchObject({ ok: false, error: { code: "not_found" } })
   })
 
+  it.each([
+    ["stderr-only", [{ stream: "stderr", message: "failure" }], ""],
+    ["mixed-stream", [{ stream: "stdout", message: "started" }, { stream: "stderr", message: "failure" }], "started"],
+  ])("warns that %s container logs may be incomplete", async (container, emitted, expectedText) => {
+    const read = vi.fn()
+      .mockResolvedValueOnce({ docker: { containers: [{ id: "Docker:fixture", names: [container], state: "RUNNING", status: "Up 1 hour", autoStart: true }] } })
+      .mockResolvedValueOnce({ docker: { logs: { containerId: "Docker:fixture", lines: emitted.filter((line) => line.stream === "stdout") } } })
+    const result = await createUnraidReadTools({ read } as any).getContainerLogs({ container, tailLines: 10 })
+    expect(result).toMatchObject({
+      ok: true,
+      data: { text: expectedText, truncated: false, degraded: true, warning: expect.stringMatching(/stderr/u) },
+    })
+    if (result.ok) {
+      expect(result.data.warning).toEqual(expect.stringMatching(/empty.*does not mean/iu))
+      expect(result.data.warning).toEqual(expect.stringMatching(/Unraid.*Docker.*logs/iu))
+      expect(result.data.warning).toEqual(expect.stringContaining("state/daemon/logs"))
+    }
+  })
+
   it("maps storage, disks, notifications, and system through fixed documents", async () => {
     const serverPrefixedId = LIVE_SERVER_ID
     const sourceIdentityDigest = createHash("sha256").update(serverPrefixedId).digest("hex")
