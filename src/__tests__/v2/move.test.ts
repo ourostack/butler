@@ -254,8 +254,18 @@ describe("the move to v2", () => {
       expect(json("agent.json").sync).toEqual({ enabled: false, branch: "main" })
       await backToV1(where, depsFor(bundle))
       expect(json("agent.json").sync).toEqual({ enabled: true, branch: "main" })
+    })
+
+    it("is pushed from the next start once its owner gives it a place, and stays off when he says so", async () => {
       await toV2(where, depsFor(bundle))
+      git("init", "-q", "-b", "main")
       git("remote", "add", "origin", "git@github.invalid:made-up/butler.git")
+      put(bundle, "agent.json", { ...json("agent.json"), sync: { enabled: true, branch: "main" } })
+      expect((await toV2(where, depsFor(bundle))).state).toBe("v2")
+      expect(json("agent.json").sync.enabled).toBe(true)
+      expect(git("config", "core.sshCommand")).toBe("sudo -n -u ouro-sync /usr/local/libexec/ouro-sync-ssh")
+      put(bundle, "agent.json", { ...json("agent.json"), sync: { enabled: false, branch: "main" } })
+      await toV2(where, depsFor(bundle))
       await backToV1(where, depsFor(bundle))
       expect(json("agent.json").sync.enabled).toBe(false)
     })

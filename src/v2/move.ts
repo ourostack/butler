@@ -190,7 +190,10 @@ function movedNote(at: string, waits: Wait[], often: string[], notCarried: NotCa
   ].filter(Boolean).join("\n\n") + "\n"
 }
 
-/** Moves the home to v2, or finishes doing so. On one that is there already it only tries again for an A2A key that waited. */
+/**
+ * Moves the home to v2, or finishes doing so. On one that is there already it only tries again for an A2A key that waited, and lets v2
+ * push his folder, since his owner can have given it a place on GitHub since.
+ */
 export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord> {
   const places = placesOf(where)
   const save = (record: MoveRecord): MoveRecord => { writeJson(places.record, record); return record }
@@ -198,6 +201,7 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   if (recordOf(places).state === "to-v1") await backToV1(where, deps)
   let record = recordOf(places)
   if (record.state === "v2") {
+    setUpSync(places, deps)
     if (!record.a2aKeyWaits) return record
     const { a2aKeyWaits: _waited, ...rest } = record
     const a2aKeyWaits = await setUpA2A(places, where.agent, deps)

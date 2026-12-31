@@ -110,7 +110,7 @@ export async function startButler(deps: StartDeps): Promise<Started> {
     await engineAnswers()
     const { url } = await until(() => JSON.parse(fs.readFileSync(bridgeFile, "utf8")) as { url: string }, deps)
     const offset = path.join(bundle, "state", "senses", "telegram", "offset")
-    fs.mkdirSync(path.dirname(offset), { recursive: true })
+    fs.mkdirSync(path.dirname(offset), { recursive: true, mode: 0o700 })
     return ["sense-telegram", ...senseArguments(bundle, "telegram"), "--bot-token-file", path.join(kept, "telegram.token"), "--offset-file", offset, "--api-root", url]
   }, deps)
   const a2a = keepRunning("his line to other agents", async () => { await engineAnswers(); return a2aCommand(agent, bundle) }, deps)
@@ -151,7 +151,8 @@ if (require.main === module) {
     output: ([file, ...args]) => new Promise((resolve) => { execFile(file, args, { env, maxBuffer: 64 * 1024 * 1024 }, (_error, stdout) => resolve(stdout)) }),
     sleep: (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds) }),
     now: Date.now,
-    say: (line) => { process.stderr.write(`${line}\n`) },
+    // An install or update that fails says his last error, and finds it by this word (`#residentError` in sanctuary-authority-root-lifecycle.ts).
+    say: (line) => { process.stderr.write(`Error: ${line}\n`) },
   }).then(async ({ ended, stop }) => {
     process.once("SIGTERM", stop)
     process.once("SIGINT", stop)
