@@ -2345,17 +2345,22 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         ["it was requested and approved", [request(4, [2])], [true, false], []],
         ["Sonarr can't see the file that is here", [], [false, false], []],
         ["Sonarr hasn't begun to read the show", [], [true, false], []],
+        ["Sonarr fails once after it was given the show", [], [true, false], []],
       ] as const)("looks for what is missing of a season that only Jellyfin has: %s", async (what, requests, files, looks) => {
         sonarrThatAdds([...looks])
         onlyJellyfin([1], ["2024-01-01", "2024-01-01", "2999-01-01"])
         Object.assign(info, { seasons: states([2, 5]), requests })
         const listed = of(2, [...files]).map((e) => ({ ...e, monitored: false }))
         episodes = what.includes("begun") ? [] : listed
+        let read = false
         const base = (globalThis as any).fetch
         vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
           const answer = await base(url, init)
-          if (url.startsWith("http://sonarr/api/v3/episode?")) episodes = listed
-          return answer
+          if (!url.startsWith("http://sonarr/api/v3/episode?")) return answer
+          const first = !read
+          read = true
+          episodes = listed
+          return first && what.includes("fails") ? { ok: false, status: 503, text: async () => "busy" } : answer
         })
         expect(await season(2)).toMatchObject({ approval_state: "sent_to_sonarr", shelf_state: "partly_available", seasons_requested: [2], note: "Season 2 is turned on in Sonarr. 1 of its 2 aired episodes is on the shelf, and 1 is being searched for now." })
         const given = toSonarr().filter(([url]) => url === "/series")
@@ -2366,11 +2371,21 @@ describe("media MCP — search_now and blocklist_stalled", () => {
         expect(posts()).toEqual([])
       })
 
+      it("asks Jellyseerr for what is missing of a season that only Jellyfin has, when Jellyseerr doesn't know the season is here", async () => {
+        sonarrThatAdds([])
+        onlyJellyfin([1], ["2024-01-01", "2024-01-01"])
+        Object.assign(info, { seasons: states(), requests: [] })
+        episodes = of(2, [true, false]).map((e) => ({ ...e, monitored: false }))
+        expect(await season(2)).toMatchObject({ approval_state: "approved", shelf_state: "partly_available", seasons_requested: [2], note: expect.stringContaining("1 of its 2 aired episodes is on the shelf, and the indexer hunt for the other 1 runs next") })
+        expect(on()).toEqual([2])
+        expect(posts()).toHaveLength(1)
+      })
+
       it("leaves a season alone that only Jellyfin has when it is all here as far as it has aired", async () => {
         series.pop()
         onlyJellyfin([1, 2], ["2024-01-01", "2024-01-01", "2999-01-01"])
         info.seasons = states([2, 5])
-        expect(await season(2)).toMatchObject({ approval_state: "already_available", shelf_state: "available", season_asked: "Season 2 of Tin Compass (2021): 2 of 2 aired episodes are on the shelf, by Jellyseerr's list.", note: `Season 2 is already here as far as it has aired. ${none}` })
+        expect(await season(2)).toMatchObject({ approval_state: "already_available", shelf_state: "available", season_asked: "Season 2 of Tin Compass: 2 of 2 aired episodes are on the shelf, by Jellyseerr's list.", note: `Season 2 is already here as far as it has aired. ${none}` })
         expect(sent).toEqual([])
       })
 
