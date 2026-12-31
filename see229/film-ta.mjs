@@ -60,6 +60,15 @@ await step("it is turned down again, and he fetches it from the indexers' search
   note(`unasked: ${cut(await g(), 900)}`); await settle(lamp.id, "a while later", 8)
   note(`asked: ${cut(await g({ turned_down_words: "yes, that very one" }), 900)}`); await settle(lamp.id, "a while later")
 })
+await step("the asked-for copy is turned down once more, and somebody asks for it again from the indexers' search", async () => {
+  await reject(lamp.id, "no, off again"); await ask("media_indexer_search", { query: "Plain Lamp" })
+  note(`asked again: ${cut(await ask("media_release_grab", { kind: "movie", guid: guid(B), indexer_id: 1, movie_id: lamp.id, turned_down_words: "yes, that one again" }), 900)}`); await settle(lamp.id, "a while later")
+})
+await step("it is turned down, its blocklist entries are taken off, and he fetches it unasked", async () => {
+  await reject(lamp.id, "no, off"); const l = await ask("media_blocklist", { kind: "movie", service_id: lamp.id }); note(`listed: ${cut(l.entries?.map((e) => [e.title, e.indexer]), 700)}`)
+  await ask("media_blocklist", { kind: "movie", service_id: lamp.id, remove_ids: l.entries.map((e) => e.blocklist_id) }); await ask("media_indexer_search", { query: "Plain Lamp" })
+  note(`unasked: ${cut(await ask("media_release_grab", { kind: "movie", guid: guid(B), indexer_id: 1, movie_id: lamp.id }), 900)}`); await settle(lamp.id, "a while later")
+})
 await step("another film: the turned-down torrent and a different copy are both listed", async () => {
   const P = "Tin.Compass.2024.1080p.WEB-DL", a = `${P}.AAC2.0.H.264-FERN`, b = `${P}.DDP5.1.H.264-MOSS`, d = `${P}.x264-REED`, size = make(a, 172, 500)
   offer(["2040", a, size]); if (!await look(tin.id, "the first copy")) throw new Error("the first copy never reached the shelf")
