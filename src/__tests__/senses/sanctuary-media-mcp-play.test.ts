@@ -2032,7 +2032,7 @@ describe("media MCP: playing what is on the shelf", () => {
         [["Dennys", 2011], ["Denny's (2011) (UK)", 2011], ["Denny's (2011)", "Denny's (2011 series)", "Denny's (2011 film)"]],
         [["Dennys", 2010], ["Denny's (IN)", 2011], ["Denny's"]],
         [["Dennys (Extended)", 2010], ["Denny's", 2011], ["Denny's"]],
-        [["Dennys", 2011], ["Denny's 2011", 2011], ["Denny's (2011)"]],
+        [["Dennys", 2011], ["Denny's 2011", 2011], ["Denny's (2011)", "Denny's (2011 series)", "Denny's (2011 film)"]],
         [["Dennys Vol 1", 2010], ["Denny's Volume 1", 2011], ["Denny's Vol 1"]],
         [["Dennys Night Owl", 2010], ["Denny's Nightowl", 2011], ["Denny's Night Owl"]],
       ] as [[string, number], [string, number], string[]][])("beside %j, goes on with %j for %j", async (other, meant, said) => {
@@ -2082,6 +2082,17 @@ describe("media MCP: playing what is on the shelf", () => {
           shelve(kind, [["Dennys", year], [name, 2011]])
           for (const title of said) await asks(kind, title, [11, 12])
         }
+      })
+
+      it("says how to ask for the Denny's that isn't here", async () => {
+        for (const kind of ["series", "movie"] as const) {
+          shelve(kind, [["Dennys", 2011], ["Denny's (Part 2)", 2011]])
+          alsoFound = [outside(kind, 4990, "Denny's")]
+          const [search] = await calls(kind, "Denny's")
+          expect(search).toMatchObject({ result: "ambiguous", message: expect.stringContaining("media_request") })
+          expect(search.candidates).toHaveLength(3)
+        }
+        expect(changed).toEqual([])
       })
 
       it.each([

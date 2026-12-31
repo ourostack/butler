@@ -4325,7 +4325,7 @@ function otherSpellings(said, kind, library) {
   if (!spelling(said).includes("'")) return none
   const { readings } = yearReadings(said, kind)
   // "Denny's (2011)" is Denny's from 2011, and a title called Denny's 2011 only when that is from 2011 too.
-  const names = readings.length && ONLY_WHEN.test(saidPlainly(said)) ? [...readings, ...readings.map(({ year }) => ({ title: said, year }))] : [{ title: said }, ...readings]
+  const names = readings.length && ONLY_WHEN.test(saidPlainly(said)) ? [...readings, ...readings.map(({ year }) => ({ title: withoutLabel(said)?.title ?? said, year }))] : [{ title: said }, ...readings]
   const calls = (c, title, as, any) => spelledAs(title, c.title, as, any) || (any && c.year && shelvedNames(c.title, true).some((name) => as(name) === as(`${title} ${c.year}`)))
   const from = (c, year) => !year || c.year === year || shelvedNames(c.title, true).some((name) => shelvedYear(name)?.year === year)
   const fits = (as, any) => library.filter((c) => names.some(({ title, year }) => calls(c, title, as, any) && from(c, year)))
@@ -4487,7 +4487,7 @@ async function resolveLibraryItem(a, { checkCatalog = false, titleArg = "title",
     if (unsure.length) {
       const here = unsure.map(({ overview, ...c }) => ({ ...c, match: "spacing" })), { others } = await otherwiseNamed(a, names, undefined, everything, checkCatalog)
       return { result: "ambiguous", candidates: [...here, ...others.filter((c) => !here.some((x) => x.service_id === c.service_id))].slice(0, 10),
-        message: `${checkCatalog ? "Nothing was started. " : ""}More than one title here has those words. Ask which they mean, then call again with its service_id and no ${titleArg}.` }
+        message: `${checkCatalog ? "Nothing was started. " : ""}More than one title has those words. Ask which they mean${others.some((c) => c.not_in_library) ? `; if it is in the library, call again with its service_id and no ${titleArg}, or use media_request if it is not.` : `, then call again with its service_id and no ${titleArg}.`}` }
     }
     const without = await withoutMore(a, everything, { checkCatalog, titleArg })
     if (without) return without
