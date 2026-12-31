@@ -4152,14 +4152,18 @@ async function requestKnown(a, notes, unread) {
   const refusedTheirs = () => !a.tmdb_id && Boolean(a.title) && [...said.failed.keys()].some((p) => said.titles.get(p)?.mediaInfo && readingsOf(a.title).some((x) => mayBeNamed(x.title, said.titles.get(p))))
   const noted = notes.some((n) => n !== unread && aboutRequests(n))
   // The title can be another than the number's, or the number no title's of that kind, and then what is known about the number says nothing about it.
-  const paths = numbersOf(a), itself = a.title && a.tmdb_id ? paths.map((p) => [p, said.numbers.get(p)]).filter(([, x]) => x?.title || x?.name) : []
-  const noOnes = Boolean(a.title && a.tmdb_id) && !said.silent && paths.every((p) => said.failed.get(p)?.code === "jellyseerr_http_500" && !said.titles.has(p))
-  if (noOnes || (itself.length && itself.every(([p, x]) => ![x.title ?? x.name, x.originalTitle ?? x.originalName].some((n) => n && !namesOther(a.title, n, p.startsWith("/tv/") ? "series" : "movie", releasedIn(x)))))) {
-    const theirs = { title: a.title, kind: a.kind }
-    await searchBarest(a.title)
-    const found = await requestsNamed(theirs) ?? (unread && !noOnes ? await requestKnown(theirs, notes, unread) : null)
-    if (found?.state === "requested" || (unread && !noOnes)) return { ...found, note: noOnes ? noTitleUnder(a, found?.named)
-      : `The number ${a.tmdb_id} is for ${itself.map(([p, x]) => `the ${p.startsWith("/tv/") ? "show" : "film"} "${x.title ?? x.name}"`).join(" and ")}, and the title given with it was "${a.title}".` }
+  // An episode is looked for by its show's number alone, with the words kept beside it.
+  const given = a.title ?? a.names_episode, paths = numbersOf(a), itself = given && a.tmdb_id ? paths.map((p) => [p, said.numbers.get(p)]).filter(([, x]) => x?.title || x?.name) : []
+  const noOnes = Boolean(given && a.tmdb_id) && !said.silent && paths.every((p) => said.failed.get(p)?.code === "jellyseerr_http_500" && !said.titles.has(p))
+  // An episode with a number that is only a film's is asked about elsewhere.
+  const another = itself.length > 0 && (a.title || itself.some(([p]) => p.startsWith("/tv/")))
+    && itself.every(([p, x]) => ![x.title ?? x.name, x.originalTitle ?? x.originalName].some((n) => n && !namesOther(given, n, p.startsWith("/tv/") ? "series" : "movie", releasedIn(x))))
+  if (noOnes || another) await searchBarest(given)
+  if (noOnes || (another && !itself.some(([p, x]) => isItInOtherWords(a.kind, given, p, x)))) {
+    const theirs = { title: given, kind: a.kind }
+    const found = await requestsNamed(theirs) ?? (noOnes ? null : await requestKnown(theirs, notes, unread))
+    if (found?.state === "requested" || found?.state === "unknown" || (unread && !noOnes)) return { ...found, note: noOnes ? noTitleUnder(a, found?.named)
+      : `The number ${a.tmdb_id} is for ${itself.map(([p, x]) => `the ${p.startsWith("/tv/") ? "show" : "film"} "${x.title ?? x.name}"`).join(" and ")}, and the title given with it was "${given}".` }
   }
   if (!a.tmdb_id) {
     const lookedAgain = a.title ? await searchBarest(a.title) : false
@@ -4171,12 +4175,21 @@ async function requestKnown(a, notes, unread) {
   if (!noted && !(unread && said.silent && !numbersOf(a).some((p) => said.numbers.has(p)))) return { state: "unrequested", settled: Boolean(unread) }
   const listed = paths.filter((p) => said.titles.has(p))
   // Its search gives a title without any record of its own when nobody has requested it.
-  if (a.title && listed.length && !said.unsearched.has(a.title) && listed.every((p) => !said.titles.get(p).mediaInfo)) return { state: "unrequested", settled: true }
+  if (given && listed.length && !said.unsearched.has(given) && listed.every((p) => !said.titles.get(p).mediaInfo)) return { state: "unrequested", settled: true }
   const refused = !said.silent && !listed.length && paths.every((p) => said.failed.has(p))
   if (!refused) return { state: "unknown" }
-  const found = a.title ? await requestsNamed({ title: a.title }) : null
+  const found = given ? await requestsNamed({ title: given }) : null
   if (!found) return { state: "unknown", refused }
   return { ...found, note: noTitleUnder(a, found.named) }
+}
+/** "play Harbour Lights" is that film's own name with words around it, unless Jellyseerr has another title by a fuller part
+ *  of the words: "play The Wren" isn't Wren when there is a The Wren. */
+function isItInOtherWords(kind, asked, path, itself) {
+  const isShow = path.startsWith("/tv/"), year = releasedIn(itself), readings = readingsOf(asked)
+  const names = [itself.title, itself.name, itself.originalTitle, itself.originalName].filter(Boolean).flatMap((n) => [n, n.replace(/\s*\((?:19|20)\d\d\)\s*$/u, "")])
+  const at = readings.findIndex((x) => (isShow || !x.episode) && (!x.year || !year || yearFits({ kind: isShow ? "series" : "movie", year }, x.year)) && names.some((n) => sameName(x.title, n)))
+  const others = [...seerrSaid.getStore().titles].filter(([p, r]) => p !== path && (!kind || kind === "any" || kind === kindOfResult(r)))
+  return at >= 0 && !readings.slice(0, at + 1).some((x) => !isTitled(itself, x.title) && others.some(([, r]) => isTitled(r, x.title)))
 }
 function noTitleUnder({ kind, tmdb_id }, named = []) {
   const names = named.slice(0, 3).map((t) => `"${t.title}" as the ${t.kind === "series" ? "show" : "film"} with tmdb_id ${t.tmdb_id}`).join(", and ")
