@@ -2293,6 +2293,12 @@ const sameTitleReading = (t, name) => {
   return a && b && otherTitleLetters(t) === otherTitleLetters(name) && (a === b || a.replace(/\s+/gu, "") === b.replace(/\s+/gu, ""))
 }
 const namedTitle = (asked, name) => titleReadings(asked).some((t) => sameTitleReading(t, name))
+// Whether one Jellyseerr found may be the title asked for, however either is written: "my Quay 2" may be "Quay II (2024)".
+const mayBeNamed = (asked, r) => {
+  const said = [asked, ...allShorter(asked).map((x) => x.title), ...datedNames(asked).map((x) => x.title)]
+  return [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean).some((n) => said.some((t) => bareTitle(n) === bareTitle(t) || unspaced(bareTitle(n)) === unspaced(t) || namedTitle(t, n)
+    || titleReadings(t).some((x) => nameFit(x, n) !== null || nameFit(x, bareTitle(n)) !== null)))
+}
 const titleSearches = keptFor("titleSearches")
 const withTitleSearches = (work) => titleSearches.getStore() ? work() : titleSearches.run(new Map(), work)
 
@@ -2517,8 +2523,8 @@ async function resolveTarget(a, titled, matches, library, passed = []) {
       const unrelated = spelledAs(pick).length && !spelledAs(pick).some((n) => words.some((w) => normalizeTitle(n).split(" ").includes(w)))
       const aside = unsure || guessed || (unrelated && !fits(pick)) || (!listed && nearer.length) || await shared(spelledAs(pick), { kind, year: releasedIn(pick) }, (c) => same(pick, c))
       if (aside && passed.length >= 3) continue
-      // One set aside is another title, so its failed lookup doesn't end the look for theirs. noticeSilence still hears of it.
-      const found = await findExistingRequest(pick.id, kind, false, SHORTER_SEARCH_MS).catch((e) => { if (!aside) throw e })
+      // A failed lookup of another title doesn't end the look for theirs. One that may be theirs does, or another's request would answer for it.
+      const found = await findExistingRequest(pick.id, kind, false, SHORTER_SEARCH_MS).catch((e) => { if (!aside || mayBeNamed(a.title, pick)) throw e })
       if (aside) {
         // Sonarr can have it without a TMDB number, and then the two are offered as one.
         const { overview, ...tracked } = (found?.hasRequest && (await close()).find((c) => c.service_id && !c.tmdb_id && same(pick, c))) || {}
@@ -2746,9 +2752,7 @@ async function requestStatus(a, { language = true, readOnce = once(() => readLib
   const onlyOthersFailed = () => {
     const { listed, failed, unread } = outages.getStore()
     if (a.tmdb_id || !a.title || failed.has("search") || failed.has("request")) return false
-    const readings = [a.title, ...allShorter(a.title).map((x) => x.title), ...datedNames(a.title).map((x) => x.title)]
-    const called = (r) => [r.title, r.name, r.originalTitle, r.originalName].filter(Boolean).some((n) => readings.some((t) => bareTitle(n) === bareTitle(t) || unspaced(bareTitle(n)) === unspaced(t) || namedTitle(t, n) || nameFit(t, n) !== null))
-    return [...unread].every((path) => (a.kind && !path.startsWith(numberPath({ kind: a.kind, tmdb_id: "" }))) || (listed.has(path) && (!listed.get(path).mediaInfo || !called(listed.get(path)))))
+    return [...unread].every((path) => (a.kind && !path.startsWith(numberPath({ kind: a.kind, tmdb_id: "" }))) || (listed.has(path) && (!listed.get(path).mediaInfo || !mayBeNamed(a.title, listed.get(path)))))
   }
   const answeredByName = async () => {
     const { first, listed } = outages.getStore()

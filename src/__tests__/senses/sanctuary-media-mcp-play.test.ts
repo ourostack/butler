@@ -4595,6 +4595,19 @@ describe("media MCP: playing what is on the shelf", () => {
         for (refusal of [500, 503, "hang"] as const) for (const title of ["Paper Lantern 2", "Paper Lantern 2 S01E02"]) await unsure(title, `${title} ${refusal}`)
       })
 
+      it.each([["my Paper Lantern 2", "Paper Lantern II"], ["Paper Lantern 2 movie", "Paper Lantern II"], ["Paper Lantern 2", "Paper Lantern II (2024)"]])("%s may be %s, so another film doesn't answer for it", async (title, name) => {
+        more = { "/movie/3001": { title: "Paper Lantern 2" }, "/movie/3002": { title: name, ...requested(9, 3002) } }
+        refuses = (path) => path === "/movie/3002"
+        for (films of [[], [film(1, "Paper Lantern 2", false)]]) for (refusal of [500, 503]) await unsure(title, `${title} ${refusal} ${films.length}`)
+      })
+
+      it("a similar title's request doesn't answer for the one named when that one's lookup failed", async () => {
+        shows = [show(1, "Paper Lantern 2 Tales", 2)]
+        more = { "/tv/1001": { name: "Paper Lantern 2 Tales", ...requested(9, 1001) }, "/tv/1002": { name: "Quiet Plank" }, "/tv/2024": { name: "Paper Lantern II", ...requested(10, 2024) } }
+        refuses = (path) => path === "/tv/2024"
+        for (refusal of [500, 503]) for (const answer of [await mod.mediaRequestStatus({ title: "Paper Lantern 2" }), await play({ title: "Paper Lantern 2" })]) expect(JSON.stringify(answer), String(refusal)).toMatch(silence)
+      })
+
       it("says so too when Jellyfin can't be read, or the title given is only close", async () => {
         shelve("arr")
         const close = JSON.stringify(await mod.mediaRequestStatus({ title: "Paper Lantrn" }))
