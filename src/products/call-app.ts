@@ -41,10 +41,10 @@ const PRIORITIES = ["-100", "-2", "-1", "0", "1", "2"]
 const PRIORITY = "For a category or a feed, priority is -100 for default, -2 paused, -1 low, 0 normal, 1 high or 2 force."
 const SECRET = /password$|pwd$|api_?key$|nzb_?key$|user_?key$|token$|secret$|^apprise_(?!.*enable)/iu
 
-/** Without these he took the biggest number for the highest priority. SABnzbd's status page has a server's as serverpriority. */
+/** Shown a bare number, he took the biggest for the highest priority. SABnzbd's status page has a server's as serverpriority. */
 const ORDER_PRIORITY = {
-  servers: "0 is the highest server priority and 99 the lowest; lower numbers are used first, and higher numbers are used later.",
-  indexers: "1 is the highest indexer priority and 50 the lowest; lower numbers have higher priority. This breaks ties between otherwise equal releases, not which enabled indexers are searched.",
+  servers: "0 is the highest and 99 the lowest: the server with the lowest number is used first.",
+  indexers: "1 is the highest and 50 the lowest. It decides only between equally good releases; every enabled indexer is searched.",
 }
 
 /** A copy that says beside each entry's priority what the number stands for. */
@@ -183,6 +183,8 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   // Only the question is taken from the path: SABnzbd answers /api/ with a redirect that drops it. It reads no JSON, so a body's fields join the question.
   const asked = new URLSearchParams(path.replace(/^[^?]*\?|^\/(?:api\b\/?)?/u, ""))
   for (const [field, value] of Object.entries(parsed(body) ?? {})) asked.set(field, String(value))
+  // He may send back an entry as he was shown it, and SABnzbd has no such field.
+  asked.delete("priority_meaning")
   const create = asked.get("create") === "1"
   asked.delete("create")
   const mode = String(asked.get("mode")), names = new Set(asked.getAll("keyword"))
@@ -192,9 +194,9 @@ async function sabnzbd(send: Send, base: string, key: string, path: string, body
   if ((mode === "config" && asked.get("name") === "set_apikey") || (mode === "set_config" && asked.getAll("section").includes("misc") && asked.getAll("keyword").includes("api_key"))) return no("Nothing was changed. That is the key you reach SABnzbd with, so a new one would lock you out. They can change it on SABnzbd's own page, and then the saved one here has to be changed too.")
   if (!section || !["get_config", "set_config", "del_config"].includes(mode)) {
     const answer = await ask(asked)
-    // All the settings at once hold the categories and feeds too. It comes first, because only the start of a long answer is shown.
+    // All the settings at once hold the categories, feeds and servers. The note comes first, because only the start of a long answer is shown.
     const { config, status } = (answer.body ?? {}) as Record<string, Entry | undefined>
-    if (config && mode === "get_config") return { ...answer, text: json({ note: PRIORITY, ...(withoutSecrets(answer.body) as Entry), config: withServers(config) }) }
+    if (config && mode === "get_config") return { ...answer, text: json({ note: `${PRIORITY} For a news server, priority ${ORDER_PRIORITY.servers}`, ...(withoutSecrets(answer.body) as Entry), config: withServers(config) }) }
     return status?.servers ? { ...answer, text: json({ ...(withoutSecrets(answer.body) as Entry), status: withServers(status) }) } : answer
   }
 
@@ -349,7 +351,7 @@ export async function callApp(credentialsPath: string, app: string, path: string
       headers: { Accept: "application/json", [app === "jellyfin" ? "X-Emby-Token" : "X-Api-Key"]: apiKey, ...(body && { "Content-Type": "application/json" }) },
       ...(body && { body }),
     }))
-    return answer.ok && answer.body && ["sonarr", "radarr"].includes(app) && /^\/api\/v3\/indexer(?:\/(?:\d+|bulk))?\/?(?:\?.*)?$/iu.test(within)
+    return answer.ok && answer.body && ["sonarr", "radarr"].includes(app) && /^[^?]*\/api\/v\d+\/indexer(?:\/(?:\d+|bulk|schema))?\/?(?:\?.*)?$/iu.test(within)
       ? { ...answer, text: json(withOrder(answer.body, "indexers")) }
       : answer
   } catch (error) {
