@@ -797,10 +797,17 @@ describe("butler-ship live baseline (2026-10-25: live 911 failed its own gate)",
       const h = await harness({ ssh: engine }, { noBaseline })
       await expect(h.run()).rejects.toThrow(/can't judge the v2 engine.*nobody was written to.*--no-gate/u)
       expect(h.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run") || c.includes("butler-upgrade.mjs upgrade"))).toBe(false)
-      const ungated = await harness({ ssh: engine }, { noGate: true })
+      const ungated = await harness({ ssh: engine }, { noGate: true, noBaseline })
       expect((await ungated.run()).exitCode).toBe(0)
       expect(ungated.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run"))).toBe(false)
     }
+  })
+
+  it("checks the engine too when it only finishes an upgrade that died before its template was pinned", async () => {
+    const V2 = '["tini","--","node","/opt/ouro/dist/v2/start.js"]', IMAGE = `ghcr.io/ourostack/ouroboros-butler:${V}`
+    const h = await harness({ ssh: (cmd) => (cmd.includes("docker image inspect") ? ok(`${V2}\n${V2}\n`) : cmd.includes("@@LIVE") ? state(`@@LIVE:${IMAGE} running/healthy`, `@@PINNED:${LIVE}`) : (undefined as unknown as Res)) })
+    await expect(h.run()).rejects.toThrow(/can't judge the v2 engine/u)
+    expect(h.calls.some((c) => c.includes("butler-upgrade.mjs upgrade"))).toBe(false)
   })
 
   it("reports a missing baseline in the result built without one", async () => {

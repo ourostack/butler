@@ -225,10 +225,13 @@ everything_else() {
   hears "he starts a stopped app in the chat, with no question, under a standing permission" 'Start 1: .*observedRestart.*true'
   doctor_is_green
 }
+# have_release <version>: its image is on this machine. An update deletes the releases before the last one, the made ones too.
+have_release() {
+  if ! made_here "$1"; then docker pull -q "$REPO:$1"; elif ! docker image inspect "$REPO:$1" >/dev/null 2>&1; then made_release "$BUILT" "$1"; fi
+}
 # to_release <version>: moves him with the installer, once he has a model that answers on that release.
 to_release() {
-  # An update deletes the releases before the last one.
-  if ! made_here "$1"; then docker pull -q "$REPO:$1"; elif ! docker image inspect "$REPO:$1" >/dev/null 2>&1; then made_release "$BUILT" "$1"; fi
+  have_release "$1"
   "$HERE/model.sh" "$REPO:$1"
   run /tmp/ouro-butler-install.sh --update --version "$1"
 }
@@ -317,7 +320,7 @@ else
   test "$WAY" != update || OPTIONS+=(--update)
   test -z "$BUILT" || OPTIONS+=(--version "$BEFORE")
   if test "$WAY" = update; then
-    test -n "$BUILT" || docker pull -q "$REPO:$BEFORE"
+    have_release "$BEFORE"
     "$HERE/model.sh" "$REPO:$BEFORE"
   fi
   run /tmp/ouro-butler-install.sh "${OPTIONS[@]}"
