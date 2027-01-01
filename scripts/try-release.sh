@@ -240,8 +240,8 @@ if test "$WAY" != install; then
   echo "== a home on $FROM"
   # The release before the newest may be a broken one, and that says nothing about the newest.
   test "$HOW" != if-it-installs && test "$WAY" != auto-update || OLD_ONE=yes
-  # A server that ever had an app has this folder, and the releases before 0.2.0-alpha.114 don't make it.
-  test "$HOW" != if-it-installs || install -d -m 0700 /boot/config/plugins/dockerMan/templates-user
+  # A server that ever had an app has this folder and this file, and the releases before 0.2.0-alpha.114 don't make them.
+  test "$HOW" != if-it-installs || { install -d -m 0700 /boot/config/plugins/dockerMan/templates-user; touch /var/lib/docker/unraid-autostart; chmod 0644 /var/lib/docker/unraid-autostart; }
   download "$T/old.sh" "$RELEASES/download/v$FROM/install.sh" "$FROM"
   run "$T/old.sh" --version "$FROM"
   test "$(running)" = "$FROM" || fail "he runs $(running), not $FROM"
