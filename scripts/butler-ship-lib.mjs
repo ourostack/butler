@@ -383,6 +383,16 @@ export async function ship(opts, deps, timing = {}) {
     must(await deps.ssh(host, `${env}setsid nohup ${REMOTE_NODE} ${upgradeScript} ${args} > ${log} 2>&1 < /dev/null & echo started`), "starting the upgrade")
     return follow({ version, host, deps, t, log, baseline })
   }
+  /**
+   * The gate and its baseline hold made-up conversations with the live Butler and read what v1 leaves behind. On the v2 engine that
+   * judges nothing, and a person or agent could still get a message from one, so neither starts when he or the release runs on v2.
+   */
+  const assertGateCanJudge = async () => {
+    const image = imageReference(version)
+    const inspect = "--format '{{json .Config.Entrypoint}}'"
+    const entrypoints = must(await deps.ssh(host, `{ docker image inspect ${inspect} ${image} 2>/dev/null || { docker pull -q ${image} >/dev/null && docker image inspect ${inspect} ${image}; }; } && docker inspect ${inspect} ouro-butler`), "reading which engine the release and the live Butler run on")
+    if (entrypoints.includes("/dist/v2/")) throw new ShipError(`the replay gate can't judge the v2 engine, and ${version} or the live Butler runs on it; nothing was changed and nobody was written to. Ship it with --no-gate once GitHub has marked it as tried (tried.json on the release)`)
+  }
   const upgrade = (baseline) => {
     say("7. start the detached upgrade")
     return detach(`upgrade ${version}${noGate ? " --no-gate" : ""}${plant ? ` --plant ${plant}` : ""}`, baseline)
@@ -431,6 +441,7 @@ export async function ship(opts, deps, timing = {}) {
       } else if (found.state === "unpinned") result = await upgrade({ skipped: "already live" })
     } else if (found.state !== "absent") ready = false
     else if (!baseline) {
+      await assertGateCanJudge()
       // A case can only show the candidate is worse if it passes on the live version, so the release's own gate runs there
       // first and the upgrade's gate judges against its results.
       say("6. baseline: run the release's gate against the live version")
@@ -440,7 +451,10 @@ export async function ship(opts, deps, timing = {}) {
       if (baseline === REFUSED) deps.log("  another gate started first")
       else if (baseline.skipped) deps.log(`  WARN no live baseline (${baseline.skipped}); every gate failure will block the release`)
       else deps.log(`  ok   live baseline: ${baseline.cases.filter((c) => c.status === "fail").length} of ${baseline.cases.length} cases fail on the live version too`)
-    } else result = await upgrade(baseline)
+    } else {
+      if (noBaseline) await assertGateCanJudge()
+      result = await upgrade(baseline)
+    }
     // The new version kept failing a case that live has run only once, so live runs it as often before that counts against the release.
     const inDoubt = repeated || !baseline?.cases ? [] : liveRunsWanted(result?.result)
     if (inDoubt.length > 0) {

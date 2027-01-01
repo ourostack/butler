@@ -790,6 +790,19 @@ describe("butler-ship live baseline (2026-10-25: live 911 failed its own gate)",
     expect(dry.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run"))).toBe(false)
   })
 
+  it("holds no made-up conversation when the release or the live Butler runs on the v2 engine", async () => {
+    const V1 = '["node","/opt/ouro/dist/heart/daemon/daemon-entry.js"]', V2 = '["tini","--","node","/opt/ouro/dist/v2/start.js"]'
+    for (const [release, live] of [[V2, V1], [V1, V2]]) for (const noBaseline of [false, true]) {
+      const engine = (cmd: string) => (cmd.includes("docker image inspect") ? ok(`${release}\n${live}\n`) : (undefined as unknown as Res))
+      const h = await harness({ ssh: engine }, { noBaseline })
+      await expect(h.run()).rejects.toThrow(/can't judge the v2 engine.*nobody was written to.*--no-gate/u)
+      expect(h.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run") || c.includes("butler-upgrade.mjs upgrade"))).toBe(false)
+      const ungated = await harness({ ssh: engine }, { noGate: true })
+      expect((await ungated.run()).exitCode).toBe(0)
+      expect(ungated.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run"))).toBe(false)
+    }
+  })
+
   it("reports a missing baseline in the result built without one", async () => {
     const { buildResult } = await lib()
     expect(buildResult({ version: "v", terminal: "failed", log: "/l", logText: "", verifyText: "", verifyCode: 1 }).result.baseline).toEqual({ skipped: "not run" })

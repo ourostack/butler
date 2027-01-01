@@ -57,7 +57,7 @@ jobs:
           - update 0.2.0-alpha.90001
           - auto-update 0.2.0-alpha.287
           - auto-update 0.2.0-alpha.287 broken
-          - update 0.2.0-alpha.85 if-it-installs
+          - update 0.2.0-alpha.85
           - auto-update 0.2.0-alpha.90001
           - auto-update 0.2.0-alpha.90001 broken
     steps:

@@ -240,10 +240,18 @@ if test "$WAY" != install; then
   echo "== a home on $FROM"
   # The release before the newest may be a broken one, and that says nothing about the newest.
   test "$HOW" != if-it-installs && test "$WAY" != auto-update || OLD_ONE=yes
-  # A server that ever had an app has this folder and this file, and the releases before 0.2.0-alpha.114 don't make them.
-  test "$HOW" != if-it-installs || { install -d -m 0700 /boot/config/plugins/dockerMan/templates-user; touch /var/lib/docker/unraid-autostart; chmod 0644 /var/lib/docker/unraid-autostart; }
-  download "$T/old.sh" "$RELEASES/download/v$FROM/install.sh" "$FROM"
-  run "$T/old.sh" --version "$FROM"
+  # A release from before 0.2.0-alpha.114 can't be installed on a new server. One that runs it got there by an update, so he does too.
+  FIRST=$FROM
+  test "${FROM##*.}" -ge 114 || FIRST=0.2.0-alpha.114
+  download "$T/old.sh" "$RELEASES/download/v$FIRST/install.sh" "$FIRST"
+  run "$T/old.sh" --version "$FIRST"
+  if test "$FIRST" != "$FROM"; then
+    echo "== from $FIRST to $FROM, with the server's own upgrade script"
+    docker pull -q "$REPO:$FROM"
+    "$HERE/model.sh" "$REPO:$FROM"
+    mkdir -p "$T/upgrade" && cp /mnt/user/appdata/ouro-authority/package/deploy/unraid/*.{mjs,cjs} "$T/upgrade/"
+    /usr/local/bin/node "$T/upgrade/sanctuary-butler-upgrade.mjs" upgrade "$FROM" --no-gate || fail "he could not be moved from $FIRST to $FROM"
+  fi
   test "$(running)" = "$FROM" || fail "he runs $(running), not $FROM"
   answers "on $FROM"
   OLD_ONE=
