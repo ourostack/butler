@@ -218,11 +218,11 @@ describe("a restart", () => {
 })
 
 describe("a yes", () => {
-  it("never comes from another agent's chat, a job handed off there, or a turn the engine says nothing of", async () => {
-    for (const turn of [PEER, { ...PEER, session: "scheduled:handoff-2" }, null]) {
+  it("only counts for work that began in the owner's own chat", async () => {
+    for (const turn of [PEER, { ...PEER, session: "scheduled:handoff-2" }, { ...PEER, session: "scheduled:timer", chat: "scheduled:timer" }, HABIT, null]) {
       const { isError, text } = await use("unraid_restart_container_with_approval", { container: "shelf" }, { turn })
       expect(isError).toBe(true)
-      expect(text).toContain("can't come from another agent's chat")
+      expect(text).toContain("only counts for work that began in their own Telegram chat")
       expect(unraid.restarted).toEqual([])
     }
   })

@@ -56,7 +56,7 @@ describe("the tools server's protocol", () => {
       { args: {}, key: null, turn: { session: "telegram:43", chat: "telegram:43", owner: false, ownersWork: false } },
       { args: {}, key: null, turn: { session: "a2a:did:key:z", chat: "a2a:did:key:z", owner: false, ownersWork: false } },
       { args: {}, key: null, turn: null },
-      { args: {}, key: null, turn: { session: "scheduled:handoff-1", chat: "scheduled:handoff-1", owner: false, ownersWork: true } },
+      { args: {}, key: null, turn: { session: "scheduled:handoff-1", chat: "scheduled:handoff-1", owner: false, ownersWork: false } },
       { args: {}, key: null, turn: { session: "scheduled:handoff-2", chat: "telegram:42", owner: false, ownersWork: true } },
       { args: {}, key: null, turn: { session: "scheduled:handoff-3", chat: "a2a:did:key:z", owner: false, ownersWork: false } },
     ])
