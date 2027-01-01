@@ -333,7 +333,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
         continue
       }
       const shelf = shelfOf(rows, service, onShelf)
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`), why: shelf.words.endsWith("already there") ? "Adding it was refused because of the copy that is there, or a fault in this one. Which to keep is your choice." : service === "sonarr" && text(item.downloadId) ? "Sonarr refused it. I can try to add it by hand anyway, or leave it out: that is your choice." : `${service === "sonarr" ? "Sonarr" : "Radarr"} refused it, and I can't add it by hand. Whether to add it there yourself or drop it is your choice.` })
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`), why: shelf.words.endsWith("already there") ? "Adding it was refused because of the copy that is there, or a fault in this one. Which to keep is your choice." : service === "sonarr" && text(item.downloadId) ? "It was refused. I can try to add it by hand anyway, or leave it out: that is your choice." : "It was refused, and I can't add it by hand. Whether to add it yourself or drop it is your choice." })
       continue
     }
     const id = `downloads:${service}:${firstId}`
