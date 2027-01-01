@@ -251,6 +251,40 @@ everything_else() {
   hears "he starts a stopped app in the chat, with no question, under a standing permission" '(^|[^a-z])Start 1: .*observedRestart[^a-z]*true'
   doctor_is_green
 }
+# He comes to know another agent, as an owner with an agent of his own has it. It asked him to watch for one thing, and he watches for
+# another by himself; what nobody asked for goes to that agent too. The move makes a habit of each.
+knows_an_agent() {
+  replies agent | docker exec -i ouro-butler node -e '
+    process.umask(0o077)
+    const fs = require("node:fs"), id = require("node:crypto").randomUUID(), now = new Date().toISOString(), home = "/home/ouro/AgentBundles/butler.ouro"
+    const { did } = JSON.parse(fs.readFileSync(0, "utf8")), at = "http://127.0.0.1:8788", cardUrl = `${at}/.well-known/agent-card.json`
+    const write = (file, text) => fs.writeFileSync(`${home}/${file}`, text), settings = JSON.parse(fs.readFileSync(`${home}/agent.json`, "utf8"))
+    write(`friends/${id}.json`, JSON.stringify({ id, name: "Helper", role: "family", trustLevel: "family", admissionState: "active", initiativePolicy: "proactive", capabilityProfileId: "sanctuary-agent-peer",
+      connections: [], externalIds: [{ provider: "a2a-agent", externalId: did, linkedAt: now }], tenantMemberships: [], toolPreferences: {}, notes: {}, totalTokens: 0, createdAt: now, updatedAt: now, schemaVersion: 1,
+      kind: "agent", agentMeta: { bundleName: "helper", familiarity: 0, sharedMissions: [], outcomes: [], a2a: { agentId: did, did, endpointUrl: `${at}/a2a`, cardUrl } } }))
+    settings.senses = { ...settings.senses, a2a: { enabled: true }, telegram: { ...settings.senses.telegram, ownerNoticesTo: { did, cardUrl, name: "Helper" } } }
+    write("agent.json", JSON.stringify(settings, null, 2))
+    fs.mkdirSync(`${home}/awaiting`, { recursive: true })
+    const wait = (name, condition, more) => write(`awaiting/${name}.md`, ["---", `condition: ${condition}`, "cadence: 5m", "mode: full", "max_age: 30d", "status: pending", `created_at: ${now}`, ...more, "---", "", "Look at it, and nothing else.", ""].join("\n"))
+    wait("garden-gate", "the garden gate is shut", [])
+    wait("bins-out", "the bins are out", ["alert: a2a", `filed_from: ${id}/a2a/helper`, `filed_for_friend_id: ${id}`])' || fail "he could not be given another agent to know"
+  docker restart -t 20 ouro-butler > /dev/null
+  for _ in $(seq 90); do ! docker exec ouro-butler test -s /home/ouro/AgentBundles/butler.ouro/a2a/public-identity.json 2>/dev/null || return 0; sleep 2; done
+  fail "he has no key to write to other agents with"
+}
+# What he wrote to that agent, each message once, signed with the key other agents know him by.
+tells_the_agent() {
+  local heard
+  heard() { replies agent | docker exec -i ouro-butler node -e "$(cat "$HERE/heard.cjs")"; }
+  count() { node -p 'JSON.parse(process.argv[1]).filter(({ text }) => text?.includes(process.argv[2])).length' "$heard" "$1"; }
+  for _ in $(seq 60); do heard=$(heard); test "$(count "the garden gate is shut")" = 0 || test "$(count "the bins are out")" = 0 || break; sleep 10; done
+  sleep 45
+  heard=$(heard)
+  test "$(count "the garden gate is shut")" = 1 && test "$(count "the bins are out")" = 1 || fail "the other agent didn't hear once of each thing he waited for: $heard"
+  docker exec ouro-butler cat /home/ouro/AgentBundles/butler.ouro/a2a/public-identity.json | node -e '
+    const { did } = JSON.parse(fs.readFileSync(0, "utf8")), heard = JSON.parse(process.argv[1]); process.exit(did && heard.every(({ from }) => from === did) ? 0 : 1)' "$heard" || fail "he wrote to the other agent as somebody else: $heard"
+  echo "ok: in turns of his own, he tells another agent of what it asked him to watch and of what he watched by himself, once each" | tee -a "$OUT/shown.txt"
+}
 # have_release <version>: its image is on this machine. An update deletes the releases before the last one, the made ones too.
 have_release() {
   if ! made_here "$1"; then docker pull -q "$REPO:$1"; elif ! docker image inspect "$REPO:$1" >/dev/null 2>&1; then made_release "$BUILT" "$1"; fi
@@ -382,6 +416,8 @@ if test "$WAY" = update; then
     # kept <when> <file> <words>...: he still has each of these
     kept() { local when=$1 file=$2 words; shift 2; for words in "$@"; do grep -qF -- "$words" "$file" || fail "$when, \"$words\" is gone from $file"; done; echo "ok: $when, he has kept: $*" | tee -a "$OUT/shown.txt"; }
     kept "back on $FROM" "$HOME_FOLDER/desk/_record/notes/blue-pot.md" "blue pot"
+    KNOWS=
+    if ! on_v2; then knows_an_agent; KNOWS=yes; answers "on $FROM, with another agent he knows"; fi
     echo "== and forward to $BEFORE again"
     BACK=$ASKED
     to_release "$BEFORE"
@@ -390,6 +426,7 @@ if test "$WAY" = update; then
     kept "on $BEFORE again" "$HOME_FOLDER/desk/_record/notes/blue-pot.md" "blue pot"
     # What was said before he first moved, on the new engine, and while he was back, all in the one chat he goes on in.
     kept "in the chat on $BEFORE again" "$(ls "$HOME_FOLDER"/state/sessions/telegram_4242*.history.json)" "I am here 1." "I see photo number 1" "I am here $BACK."
+    test -z "$KNOWS" || tells_the_agent
   fi
 fi
 # The release this tried. It is marked once every way has passed on the same one.

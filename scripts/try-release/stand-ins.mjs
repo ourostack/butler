@@ -2,11 +2,13 @@
 // Telegram is https on 443, as api.telegram.org; the model and Unraid's API are on 8787; the try itself talks to 8788:
 // POST /say sends his owner's message, POST /photo and /voice a file from this machine with it, POST /tap says yes on
 // the newest card, and POST /stop stops the lamp, an app of the server. GET / lists what he sent, GET /cards the messages with buttons,
-// GET /turns how often his model was asked anything, and GET /restarts how often an app was restarted. GET /releases/... is GitHub's release page, from the files in
+// GET /turns how often his model was asked anything, and GET /restarts how often an app was restarted. POST /a2a takes what he writes
+// to the other agent he knows, and GET /agent shows it (agent.mjs). GET /releases/... is GitHub's release page, from the files in
 // /srv/try/releases, for a release that isn't marked as tried yet or was never released.
 import fs from "node:fs"
 import http from "node:http"
 import https from "node:https"
+import { agent, take } from "./agent.mjs"
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const read = async (req) => { let text = ""; for await (const chunk of req) text += chunk; return text }
@@ -74,11 +76,13 @@ function answer(body) {
 }
 
 // What he is woken with on the v2 engine: news of a job he handed off, news of the house, or the job itself. Else it is his owner.
-const JOB_NEWS = /(?:a job you handed off has news \([^\n]*\)\.|A job you handed off (is over|asks something|has gone quiet)\.)\n([^]*?)\n\nThe job: /
+const JOB_NEWS = /(?:a job you handed off has news \([^\n]*\)\.|A job you handed off (is over|asks something|has gone quiet|waits for a yes)\.(?: This was so at [^\n]*)?)\n([^]*?)\n\nThe job: /
 const HOUSE_NEWS = /Something changed in the house\.[^]*?\n- ([^\n]+)[^]*\(telegram:(\d+)\)/, JOB = "This job was handed to you from a conversation"
+// A look at something he waits for, which the move made a habit of: what it is, whom he tells and how he ends it.
+const WAIT = /You are waiting for this: ([^\n]+)[^]*?It has happened: tell [^\n]*?\(sense `(\w+)`, conversation `([^`]+)`\)[^\n]*?`tune_habit` \(id `([^`]+)`/
 const ASKS = /Are you there (\d+)|photo number (\d+)|Restart the lamp (\d+)|Start the lamp (\d+)|Run uptime (\d+)|Write down (\d+)|Unwatch the episode (\d+)|(\[This (?:approved|denied|answer|didn't)[^\]]*\])|machine transcript; may mishear words\): *(.+)/g
 // What another session of his gives the turn that runs in the chat to say there, and what he hears when that turn left it out.
-const GIVEN = /\[from your session [^\]]*\]\n([^]*)/, LEFT_OUT = /gave the turn running in (\w+) chat `(\d+)` this to say there:\n\n((?:>.*(?:\n|$))+)/
+const GIVEN = /\[(?:from|brought here by) your session [^\]]*\]\n([^]*)/, LEFT_OUT = /gave the turn running in (\w+) chat `(\d+)` this to say there:\n\n((?:>.*(?:\n|$))+)/
 let restarts = 0
 
 /**
@@ -90,7 +94,7 @@ function answerOnV2(body) {
   // What the engine tells him beside a message can quote an earlier one, and is no message itself.
   const CONTEXT = /<turn_context[^]*?<\/turn_context>|\[harness: now\][^]*/g, said = ({ content }) => words(content).replace(CONTEXT, "").trim()
   const messages = body.messages ?? [], text = (its) => ({ type: "text", text: its })
-  const at = messages.findLastIndex((m) => m.role === "user" && [JOB_NEWS, HOUSE_NEWS, LEFT_OUT, ASKS].some((each) => said(m).search(each) >= 0))
+  const at = messages.findLastIndex((m) => m.role === "user" && [JOB_NEWS, HOUSE_NEWS, LEFT_OUT, WAIT, ASKS].some((each) => said(m).search(each) >= 0))
   // Everything a tool must have that isn't said here is some words of his own.
   const use = (ending, input) => {
     const tool = (body.tools ?? []).find(({ name }) => name.endsWith(ending))
@@ -106,13 +110,17 @@ function answerOnV2(body) {
   if (result !== undefined) {
     // A job that waits for a yes has put its question in the chat already.
     if (results.length || news === "has gone quiet" || result.includes("it waits for approval")) return rest()
-    return use("send_message", { ...JSON.parse(/exactly these arguments, plus `text`: (\{.*\})/.exec(asked)[1]), text: result })
+    // In the chat that asked, his own words are the answer.
+    const address = /exactly these arguments, plus `text`: (\{.*\})/.exec(asked)?.[1]
+    return address ? use("send_message", { ...JSON.parse(address), text: result }) : text(result)
   }
   const [, sense, conversation, left] = LEFT_OUT.exec(asked) ?? []
   if (left) return results.length ? rest() : use("send_message", { sense, conversation_id: conversation, text: left.replace(/^> ?/gm, "").trim() })
   // It can come with the message he answers, or while he is still at it.
   const given = messages.slice(at).map((m) => GIVEN.exec(said(m))?.[1]).filter(Boolean).at(-1)
   if (given) return text(given)
+  const [, waited, where, whom, habit] = WAIT.exec(asked) ?? []
+  if (waited) return [use("send_message", { sense: where, conversation_id: whom, text: `It has happened: ${waited}.` }), use("tune_habit", { id: habit, status: "cancelled" })][results.length] ?? rest()
   const [, finding, chat] = HOUSE_NEWS.exec(asked) ?? []
   if (finding) {
     return results.length ? rest() : use("send_message", { sense: "telegram", conversation_id: chat, text: `The house: ${finding}` })
@@ -167,7 +175,8 @@ async function theTry(req, res) {
   if (req.url.startsWith("/releases/")) {
     try { return res.end(fs.readFileSync(`/srv/try${new URL(req.url, "http://here").pathname}`)) } catch { return json(res, {}, 404) }
   }
-  if (req.method !== "POST") return json(res, { "/cards": cards, "/turns": turn, "/restarts": restarts, "/sonarr": sonarr }[req.url] ?? replies)
+  if (req.method !== "POST") return json(res, { "/cards": cards, "/turns": turn, "/restarts": restarts, "/agent": agent, "/sonarr": sonarr }[req.url] ?? replies)
+  if (req.url === "/a2a") return json(res, take(parse(await read(req))))
   const text = await read(req), chat = { id: owner.id, type: "private", first_name: owner.first_name }
   const said = { message_id: ++message, from: owner, chat, date: Math.floor(Date.now() / 1000) }
   if (req.url === "/tap") {
