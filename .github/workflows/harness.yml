@@ -86,3 +86,42 @@ jobs:
           else number=$(gh pr create --head "$PIN/update" --title "$title" --body "$body" | grep -o '[0-9]*$'); fi
           gh workflow run tests.yml --ref "$PIN/update"
           gh pr merge "$number" --auto --squash --subject "$title (#$number)" --body ""
+
+  # A version he can't move to leaves a pull request that is red for as long as nobody looks at it, and one the job can't open leaves nothing
+  # at all. So one issue here says so, and it closes itself once he moves again.
+  say:
+    needs: bump
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUMPED: ${{ needs.bump.result }}
+      TITLE: The Butler can't move to a newer Ouroboros
+    steps:
+      - run: |
+          stuck=
+          for pin in harness engine; do
+            # Two hours are enough for its tests and for a second try of a test that failed by chance.
+            pull=$(gh pr list --head "$pin/update" --json url,title,createdAt --jq '.[0] | select(. and (.createdAt | fromdate) < now - 7200) | "\(.title): \(.url)"')
+            test -n "$pull" || continue
+            failed=$(gh run list --workflow tests.yml --branch "$pin/update" --status completed --limit 1 --json conclusion,url --jq '.[] | select(.conclusion == "failure") | .url')
+            test -z "$failed" || stuck+="- $pull has been open for over two hours, and its tests failed: $failed"$'\n'
+          done
+          # Once can be GitHub or the network.
+          if test "$BUMPED" = failure; then
+            before=$(gh run list --workflow harness.yml --branch main --status completed --limit 1 --json conclusion,url --jq '.[] | select(.conclusion == "failure") | .url')
+            test -z "$before" || stuck+="- The job that looks for newer versions failed twice in a row: $before and $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"$'\n'
+          fi
+          open=$(gh issue list --state open --limit 200 --json number,title --jq '.[] | select(.title == env.TITLE) | .number' | head -1)
+          if test -n "$stuck"; then
+            printf '%s\n' "$stuck" | tee -a "$GITHUB_STEP_SUMMARY"
+            test -n "$open" || gh issue create --title "$TITLE" --label priority --body "$stuck"$'\n'"Until this is fixed he stays on the version he has, with its faults. A fix can go on the pull request's own branch: the hourly job leaves a branch alone that holds somebody's commits. This closes itself once he moves again."
+          elif test -n "$open" && test "$BUMPED" = success; then
+            gh issue close "$open" --comment "He moves to newer versions again: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
