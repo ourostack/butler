@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest"
-import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 
@@ -44,16 +43,6 @@ describe("the Butler image carries git and ssh for bundle sync", () => {
       expect(rest).toEqual([])
       expect(fingerprint(key!)).toBe(GITHUB_FINGERPRINTS[type!])
     }
-  })
-})
-
-describe("the sense his image builds until a release has it", () => {
-  it("goes whole when harness.yml takes it out, and leaves the release's own", () => {
-    const script = /sed -i '([^']+)' deploy\/unraid\/Dockerfile/u.exec(readFileSync(".github/workflows/harness.yml", "utf8"))![1]!
-    const without = execFileSync("sed", [script, "deploy/unraid/Dockerfile"], { encoding: "utf8" })
-    expect(without).not.toMatch(/#6012|\bAS telegram\b|--from=telegram|^FROM rust/mu)
-    expect(without).toMatch(/ouro-v2 sense-telegram sense-a2a\n+FROM node:/u)
-    expect(without).toContain("COPY --from=engine /engine/bin/ /usr/local/bin/\n")
   })
 })
 

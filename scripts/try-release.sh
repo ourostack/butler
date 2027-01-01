@@ -176,7 +176,6 @@ doctor_is_green() {
     const { lines } = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).data, red = lines.filter(({ ok }) => !ok)
     const known = {
       copies: "he lives on one server, and the engine wants every agent on two",
-      build: "until a release has #6012, his Telegram is built from another commit than the engine",
     }
     for (const { area, says, fix } of red) console.log(`${known[area] ? "expected" : "NOT EXPECTED"} red: ${area}: ${says}${known[area] ? ` (${known[area]})` : ` FIX: ${fix}`}`)
     process.exit(red.some(({ area }) => !known[area]) ? 1 : 0)' "$OUT/doctor.json" | tee -a "$OUT/shown.txt" || fail "the engine says something is wrong with him"

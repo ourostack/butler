@@ -73,11 +73,6 @@ jobs:
           git switch -c "$PIN/update"
           if [ "$PIN" = engine ]; then
             npm pkg set "ouroEngine=$version"
-            # His image builds one of the senses itself until a release has this pull request. It goes from the image here, then this can go too.
-            merged=$(gh pr view 6012 --repo ourostack/ouroboros --json mergeCommit --jq '.mergeCommit.oid // empty')
-            if [ -n "$merged" ] && gh api "repos/ourostack/ouroboros/compare/$merged...$version" --jq .status | grep -qxE 'ahead|identical'; then
-              sed -i '/^# Until #6012/,/^# End of #6012/d' deploy/unraid/Dockerfile
-            fi
             title="Carry the Ouroboros engine $version" body="Moves the v2 engine in the Butler's image to the newest release. It merges on its own when his tests pass."
           else
             npm install --package-lock-only --save-exact --no-audit --no-fund "@ouro.bot/cli@$version"
