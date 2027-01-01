@@ -25,6 +25,7 @@ import { readFailureReport, listFailureReports } from "@harness/heart/failure-re
 import { rememberSweep } from "../../repertoire/house-sweep"
 import { createHouse } from "../../v2/house"
 import type { McpCall, McpTurn } from "../../v2/mcp-stdio"
+import { FRONT_TOOLS } from "../../v2/move"
 import { createHouseTools, startToolsServer } from "../../v2/tools-server"
 import { useButlerProduct } from "../test-helpers/butler-product"
 import { machineConfig, makeBundle, OWNER_CHAT, startFakeUnraid, writeOwner, type FakeUnraid } from "../test-helpers/v2-house"
@@ -78,6 +79,16 @@ describe("his tools on v2", () => {
     const callApp = listed.find(({ name }) => name === "call_app")!
     expect(callApp.description).toContain("sonarr at http://127.0.0.1:9")
     expect(JSON.stringify(callApp.inputSchema)).not.toContain('"sonarr"')
+  })
+
+  it("stay in view on v2, and his media tools with them", async () => {
+    const server = spawn(process.execPath, [path.resolve("deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")], { stdio: ["pipe", "pipe", "ignore"] })
+    onTestFinished(() => { server.kill() })
+    server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`)
+    const { value } = await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next()
+    const media = (JSON.parse(value as string) as { result: { tools: { name: string }[] } }).result.tools
+    const his = [...tools.list().map(({ name }) => `mcp__butler__${name}`), ...media.map(({ name }) => `mcp__media__${name}`)]
+    expect(FRONT_TOOLS.filter((name) => name.startsWith("mcp__")).sort()).toEqual(his.sort())
   })
 
   it("read the house, with every saved key hidden and nothing said that is only so on v1", async () => {

@@ -71,6 +71,21 @@ function mustRun(deps: MoveDeps, command: string, args: string[]): string {
   return stdout
 }
 
+const MEDIA_TOOLS = ["audio_rule", "blocklist", "blocklist_stalled", "chain_health", "diagnose_and_fix", "episodes", "fill_missing", "indexer_search", "manual_import", "monitor", "play_or_resolve", "quality_profile", "queue", "release_grab", "release_profile", "release_search", "request", "request_status", "search", "search_now", "watch_history"]
+const OWN_TOOLS = [
+  "call_app", "failure_reports", "house_digest_send", "house_sweep", "report_failure", "sanctuary_get_download_queue", "sanctuary_get_install_state", "sanctuary_get_media_optimization", "sanctuary_host_execute",
+  "sanctuary_resume_download_queue", "sanctuary_search_media_catalog", "steward_policy_manage", "unraid_check_services", "unraid_get_container_logs", "unraid_get_disks", "unraid_get_notifications", "unraid_get_storage",
+  "unraid_get_system", "unraid_list_containers", "unraid_restart_container", "unraid_restart_container_with_approval",
+]
+/**
+ * The tools he sees without looking for them. v2 starts each turn with a few of its own (FRONT in the engine's toolset/discovery.rs) and
+ * hides the rest behind a search; the house and its films are what he is asked about, so those stay in view as they are on v1.
+ */
+export const FRONT_TOOLS = [
+  "send_message", "shell", "read_file", "look_up", "web_search", "peek_session", "hand_off", "load_skill", "schedule_task", "track_promise", "friend_note_write",
+  ...OWN_TOOLS.map((name) => `mcp__butler__${name}`), ...MEDIA_TOOLS.map((name) => `mcp__media__media_${name}`),
+]
+
 /** His settings as v2 needs them. v2 reads v1's names for the two models, so those stay. */
 export function settingsForV2(config: Json): Json {
   const next = structuredClone(config)
@@ -84,6 +99,7 @@ export function settingsForV2(config: Json): Json {
   // A new release brings his engine with it, and nothing in his container may be replaced.
   next.autoUpdate = false
   next.desk ??= false
+  next.frontTools ??= FRONT_TOOLS
   return next
 }
 
@@ -111,7 +127,7 @@ export function settingsForV1(config: Json, before: Json | null): Json {
   const a2a = objectOf(objectOf(next.senses).a2a)
   delete a2a.listen
   delete a2a.publicUrl
-  for (const key of ["autoUpdate", "desk"]) if (before && !(key in before)) delete next[key]
+  for (const key of ["autoUpdate", "desk", "frontTools"]) if (before && !(key in before)) delete next[key]
   return next
 }
 

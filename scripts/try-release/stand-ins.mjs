@@ -99,11 +99,14 @@ function answerOnV2(body) {
   const use = (ending, input) => {
     const tool = (body.tools ?? []).find(({ name }) => name.endsWith(ending))
     if (!tool) return text(`There is no ${ending} among my tools: ${(body.tools ?? []).map(({ name }) => name).join(" ")}`)
+    // The engine gives only the name of most tools, and a model can call one only after a search has brought it.
+    if (tool.defer_loading && !JSON.stringify(messages).includes(`"tool_name":"${tool.name}"`)) return { type: "tool_use", name: "find_tools", input: { names: [tool.name] } }
     return { type: "tool_use", name: tool.name, input: { ...Object.fromEntries((tool.input_schema?.required ?? []).map((name) => [name, "as they asked"])), ...input } }
   }
   const rest = () => use("rest", { reason: "nothing to do" })
   if (at < 0) return rest()
-  const asked = said(messages[at]), results = messages.slice(at + 1).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((block) => block.type === "tool_result")
+  const searches = new Set(messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter(({ type, name }) => type === "tool_use" && name === "find_tools").map(({ id }) => id))
+  const asked = said(messages[at]), results = messages.slice(at + 1).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((block) => block.type === "tool_result" && !searches.has(block.tool_use_id))
   const done = results.map((block) => (typeof block.content === "string" ? block.content : words(block.content))).join("\n")
 
   const [, news, result] = JOB_NEWS.exec(asked) ?? []

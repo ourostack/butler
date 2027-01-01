@@ -7,7 +7,7 @@ import { openDatabase } from "@ouro.bot/cli/heart/sqlite"
 import { FileFriendStore } from "@ouro.bot/cli/extension/friends"
 import { isV2Bundle } from "@harness/heart/daemon/v2-bundle"
 import { inspectSanctuaryPackageManagedBundle } from "../../heart/daemon/sanctuary-bundle-migration"
-import { backToV1, moveStatus, settingsForV1, settingsForV2, toV2, type MoveDeps } from "../../v2/move"
+import { backToV1, FRONT_TOOLS, moveStatus, settingsForV1, settingsForV2, toV2, type MoveDeps } from "../../v2/move"
 import { historyFor, saidOnV2, sessionFileStem, together } from "../../v2/move-chat"
 import { readOwnJson } from "../../v2/move-home"
 import { a2aAddress, didOfSeed, keepA2AKey, talksToAgents } from "../../v2/move-people"
@@ -50,6 +50,7 @@ describe("the move to v2", () => {
       mcpServers: { media: { command: "node" }, butler: { command: "node", args: ["/opt/ouro/dist/v2/tools-server.js"], requireApproval: true } },
     })
     expect(json("bundle-meta.json").engine).toBe("rust-v2")
+    expect(settings.frontTools).toEqual(FRONT_TOOLS)
   })
 
   it("lets v2 know everyone by the Telegram id it sends, and leaves the release tests' people alone", async () => {
@@ -584,6 +585,8 @@ describe("the parts", () => {
     expect(settingsForV1({ mcpServers: { butler: {} }, desk: false }, null)).toEqual({ desk: false })
     expect(settingsForV1({ desk: false, autoUpdate: false }, { desk: false })).toEqual({ desk: false })
     expect(settingsForV2({ senses: { a2a: true } }).senses).toMatchObject({ a2a: { enabled: true, listen: expect.any(String) } })
+    expect(settingsForV1({ desk: false, frontTools: ["shell"] }, { desk: false })).toEqual({ desk: false })
+    expect(settingsForV2({ frontTools: ["shell"] }).frontTools).toEqual(["shell"])
   })
 
   it("reads what was said on v2 only from after the move, and each thing once", () => {
