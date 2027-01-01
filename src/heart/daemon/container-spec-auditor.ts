@@ -90,9 +90,12 @@ const EXPECTED_ICONS = new Set([
 const EXACT_IMAGE = /^sha256:[a-f0-9]{64}$/u
 const VERSION_REFERENCE = /^ghcr\.io\/ourostack\/(?:ouroboros-)?butler:[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/u
 // The image names the Butler `butler` from M2 on; images from before the rename name it `sanctuary`. Either runs its one bundle.
-const packageDaemonArgs = (name: ButlerAgentName) => ["/opt/ouro/dist/heart/daemon/daemon-entry.js", "--package-managed-agent", name]
-const LEGACY_DAEMON_ARGS = ["/opt/ouro/dist/heart/daemon/daemon-entry.js"] as const
-const LEGACY_ENTRYPOINT = ["node", ...LEGACY_DAEMON_ARGS] as const
+// It runs him on the v2 engine, under a first process that clears away orphans. The releases before that ran v1's daemon themselves.
+const packageEntrypoints = (name: ButlerAgentName): [path: string, ...args: string[]][] => [
+  ["tini", "--", "node", "/opt/ouro/dist/v2/start.js", "--package-managed-agent", name],
+  ["node", "/opt/ouro/dist/heart/daemon/daemon-entry.js", "--package-managed-agent", name],
+]
+const LEGACY_ENTRYPOINT = ["node", "/opt/ouro/dist/heart/daemon/daemon-entry.js"] as const
 
 export interface SanctuaryContainerAuditOptions {
   expectedImage: string
@@ -157,13 +160,13 @@ export function auditSanctuaryContainerSpec(
     if (mountContract !== "canonical-pre-gateway" && mountContract !== "canonical-gateway" && mountContract !== "legacy-alpha742") violations.push("unsupported mount contract")
     if (mountContract === "legacy-alpha742" && options.expectedImage !== LEGACY_ALPHA742_IMAGE) violations.push("legacy mount exception requires the pinned alpha.742 image ID")
     // The Butler name the container runs, from its own arguments: its bundle, psyche and trust must be mounted under that name.
-    const name = BUTLER_AGENT_NAMES.find((candidate) => JSON.stringify(root.Args) === JSON.stringify(packageDaemonArgs(candidate))) ?? "sanctuary"
-    const packageArgs = packageDaemonArgs(name)
+    const entrypoints = BUTLER_AGENT_NAMES.flatMap((candidate) => packageEntrypoints(candidate).map((entrypoint) => ({ candidate, entrypoint })))
+    const { candidate: name, entrypoint: packageEntrypoint } = entrypoints.find(({ entrypoint: [, ...args] }) => JSON.stringify(root.Args) === JSON.stringify(args)) ?? { candidate: "sanctuary" as const, entrypoint: packageEntrypoints("sanctuary")[0]! }
     const acceptedMounts = mountContract === "legacy-alpha742" ? [LEGACY_ALPHA742_MOUNTS] : mountContract === "canonical-pre-gateway" ? [preGatewayMounts(name)] : gatewayMounts(options.syncEnabled === true, name)
-    const expectedArgs = mountContract !== "legacy-alpha742" ? packageArgs : LEGACY_DAEMON_ARGS
-    const expectedEntrypoint = mountContract !== "legacy-alpha742" ? ["node", ...packageArgs] : LEGACY_ENTRYPOINT
+    const expectedEntrypoint = mountContract !== "legacy-alpha742" ? packageEntrypoint : LEGACY_ENTRYPOINT
+    const [expectedPath, ...expectedArgs] = expectedEntrypoint
     if (root.Image !== options.expectedImage) violations.push("image does not match the reviewed exact local Docker image ID")
-    if (root.Path !== "node") violations.push("effective container path must be node")
+    if (root.Path !== expectedPath) violations.push(`effective container path must be ${expectedPath}`)
     if (JSON.stringify(root.Args) !== JSON.stringify(expectedArgs)) violations.push("effective container arguments must be the reviewed direct daemon entry")
     if (config.User !== "10001:10001") violations.push("container user must be 10001:10001")
     if (JSON.stringify(config.Entrypoint) !== JSON.stringify(expectedEntrypoint)) violations.push("entrypoint must be the reviewed direct daemon entry")

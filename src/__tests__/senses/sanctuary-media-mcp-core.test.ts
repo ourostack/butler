@@ -3411,6 +3411,14 @@ describe("media MCP — read-only annotations", () => {
     const readOnly = mod.TOOLS.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name).sort()
     expect(readOnly).toEqual(["media_chain_health", "media_episodes", "media_indexer_search", "media_release_search", "media_request_status", "media_search", "media_watch_history"])
   })
+
+  it("marks the quick ones that delete nothing for the v2 engine's chats, and says so in no other way", async () => {
+    const mod: any = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
+    const inChat = mod.TOOLS.filter((t: any) => t.annotations?.destructiveHint === false)
+    expect(inChat.map((t: any) => t.name).sort()).toEqual(["media_monitor", "media_play_or_resolve", "media_request", "media_search_now"])
+    // v1 takes a tool without readOnlyHint by its name, so these must not say more than they did.
+    expect(inChat.map((t: any) => [t.annotations.openWorldHint, t.annotations.readOnlyHint])).toEqual([[false, undefined], [false, undefined], [false, undefined], [false, false]])
+  })
 })
 
 describe("media MCP — release numbering tools", () => {

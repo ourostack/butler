@@ -25,15 +25,17 @@ import { readFailureReport, listFailureReports } from "@harness/heart/failure-re
 import { rememberSweep } from "../../repertoire/house-sweep"
 import { createHouse } from "../../v2/house"
 import type { McpCall, McpTurn } from "../../v2/mcp-stdio"
+import { FRONT_TOOLS } from "../../v2/move"
 import { createHouseTools, startToolsServer } from "../../v2/tools-server"
 import { useButlerProduct } from "../test-helpers/butler-product"
 import { machineConfig, makeBundle, OWNER_CHAT, startFakeUnraid, writeOwner, type FakeUnraid } from "../test-helpers/v2-house"
 
 useButlerProduct()
 
-const OWNER: McpTurn = { session: OWNER_CHAT, owner: true }
-const HABIT: McpTurn = { session: "habit:house-care", owner: false }
-const PEER: McpTurn = { session: "a2a:did:key:z6Mk", owner: false }
+const OWNER: McpTurn = { session: OWNER_CHAT, chat: OWNER_CHAT, owner: true, ownersWork: true }
+const HABIT: McpTurn = { session: "habit:house-care", chat: "habit:house-care", owner: false, ownersWork: false }
+const PEER: McpTurn = { session: "a2a:did:key:z6Mk", chat: "a2a:did:key:z6Mk", owner: false, ownersWork: false }
+const OWNERS_JOB: McpTurn = { session: "scheduled:handoff-1", chat: OWNER_CHAT, owner: false, ownersWork: true }
 
 let root: string
 let unraid: FakeUnraid
@@ -68,12 +70,25 @@ describe("his tools on v2", () => {
     expect(asks.sort()).toEqual(["sanctuary_resume_download_queue", "unraid_restart_container_with_approval"])
     expect(listed.filter(({ name }) => /^(?:unraid|sanctuary)_(?:get|list|check|search)/u.test(name)).every(({ annotations }) => annotations.readOnlyHint)).toBe(true)
     expect(listed.flatMap(({ name, _meta }) => (_meta?.["ouro.bot/needs-family"] ? [[name, _meta["ouro.bot/needs-family"]]] : []))).toEqual([["steward_policy_manage", ["key"]], ["sanctuary_host_execute", true]])
+    // What the engine leaves him in a chat beside what reads (`only_records` in ouro-mcp). Host commands, sweeps and call_app are for a job.
+    const inChat = listed.filter(({ annotations: { readOnlyHint, destructiveHint, openWorldHint } }) => !readOnlyHint && destructiveHint === false && !openWorldHint).map(({ name }) => name)
+    expect(inChat.sort()).toEqual(["failure_reports", "house_digest_send", "report_failure", "steward_policy_manage", "unraid_restart_container"])
     // Without this the engine never says that the owner asked, and his own request counts as the Butler's idea.
     expect(listed.filter(({ _meta }) => _meta?.["ouro.bot/wants-turn"] !== true)).toEqual([])
     // An app connected after the engine listed the tools can still be called.
     const callApp = listed.find(({ name }) => name === "call_app")!
     expect(callApp.description).toContain("sonarr at http://127.0.0.1:9")
     expect(JSON.stringify(callApp.inputSchema)).not.toContain('"sonarr"')
+  })
+
+  it("stay in view on v2, and his media tools with them", async () => {
+    const server = spawn(process.execPath, [path.resolve("deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")], { stdio: ["pipe", "pipe", "ignore"] })
+    onTestFinished(() => { server.kill() })
+    server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`)
+    const { value } = await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next()
+    const media = (JSON.parse(value as string) as { result: { tools: { name: string }[] } }).result.tools
+    const his = [...tools.list().map(({ name }) => `mcp__butler__${name}`), ...media.map(({ name }) => `mcp__media__${name}`)]
+    expect(FRONT_TOOLS.filter((name) => name.startsWith("mcp__")).sort()).toEqual(his.sort())
   })
 
   it("read the house, with every saved key hidden and nothing said that is only so on v1", async () => {
@@ -160,11 +175,11 @@ describe("a restart", () => {
   const approved = (container: string, over: Partial<McpCall> = {}) => use("unraid_restart_container_with_approval", { container }, over)
 
   it("without a standing permission does nothing and names the tool that asks, which restarts once for one request", async () => {
-    expect((await restart("shelf")).text).toContain("in their chat, call unraid_restart_container_with_approval, which asks them.")
+    expect((await restart("shelf")).text).toContain("unraid_restart_container_with_approval, in a job handed off from their chat, asks them.")
     expect(unraid.restarted).toEqual([])
-    const first = await approved("shelf", { key: "one", turn: null })
+    const first = await approved("shelf", { key: "one", turn: OWNERS_JOB })
     expect(JSON.parse(first.text)).toMatchObject({ ok: true, data: { beforeState: "exited", afterState: "running", observedRestart: true } })
-    expect(await approved("shelf", { key: "one", turn: null })).toEqual(first)
+    expect(await approved("shelf", { key: "one", turn: OWNERS_JOB })).toEqual(first)
     expect(unraid.restarted).toEqual(["shelf"])
   })
 
@@ -210,6 +225,17 @@ describe("a restart", () => {
     fs.rmSync(receipts)
     expect(JSON.parse((await approved("shelf")).text)).toMatchObject({ ok: true })
     expect(JSON.parse((await approved("shelf")).text)).toMatchObject({ ok: true })
+  })
+})
+
+describe("a yes", () => {
+  it("only counts for work that began in the owner's own chat", async () => {
+    for (const turn of [PEER, { ...PEER, session: "scheduled:handoff-2" }, { ...PEER, session: "scheduled:timer", chat: "scheduled:timer" }, HABIT, null]) {
+      const { isError, text } = await use("unraid_restart_container_with_approval", { container: "shelf" }, { turn })
+      expect(isError).toBe(true)
+      expect(text).toContain("only counts for work that began in their own Telegram chat")
+      expect(unraid.restarted).toEqual([])
+    }
   })
 })
 

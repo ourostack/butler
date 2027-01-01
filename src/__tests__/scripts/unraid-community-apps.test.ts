@@ -76,16 +76,14 @@ describe("Media Server Butler Community Apps release", () => {
     expect(template).not.toMatch(/<Icon\s*\/>/u)
   })
 
-  it("activates package parity in every published Sanctuary daemon and healthcheck without changing PostArgs", () => {
+  it("starts him on the v2 engine under the name the host reads, without changing PostArgs", () => {
     const dockerfile = fs.readFileSync("deploy/unraid/Dockerfile", "utf8")
     const template = fs.readFileSync("deploy/unraid/sanctuary.xml", "utf8")
     const entrypoint = dockerfile.match(/^ENTRYPOINT (.+)$/mu)?.[1]
     const healthcheck = dockerfile.match(/^HEALTHCHECK (.+)$/mu)?.[1]
 
-    expect(entrypoint).toBe('["node","/opt/ouro/dist/heart/daemon/daemon-entry.js","--package-managed-agent","butler"]')
-    expect(healthcheck).toContain('CMD ["node","/opt/ouro/dist/heart/daemon/container-healthcheck.js","--agent","butler","--package-managed-agent","butler"]')
-    expect(entrypoint?.match(/--package-managed-agent/gu)).toHaveLength(1)
-    expect(healthcheck?.match(/--package-managed-agent/gu)).toHaveLength(1)
+    expect(entrypoint).toBe('["tini","--","node","/opt/ouro/dist/v2/start.js","--package-managed-agent","butler"]')
+    expect(healthcheck).toContain('CMD ["node","/opt/ouro/dist/v2/health-check.js"]')
     expect(template.match(/<PostArgs\s*\/>/gu)).toHaveLength(1)
     expect(template).not.toMatch(/<PostArgs>[^<]+<\/PostArgs>/u)
   })

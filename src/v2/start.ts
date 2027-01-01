@@ -34,6 +34,8 @@ export interface Started {
 const ENGINE_STOPS_WITHIN_MS = 6_000
 const REST_STOPS_WITHIN_MS = 2_000
 const LONGEST_PROBE_PAUSE_MS = 60_000
+/** One short question gets its answer or an error within seconds. After two minutes it hangs, and nothing would ask again. */
+const PROBE_HANGS_MS = 120_000
 
 const program = (name: string): string => path.join(__dirname, name)
 
@@ -61,15 +63,18 @@ function a2aCommand(agent: string, bundle: string): Command | null {
 }
 const senseArguments = (bundle: string, sense: string): string[] => ["--sense-socket", path.join(bundle, "state", "sense.sock"), "--token-file", path.join(bundle, "state", "sense-tokens", `${sense}.token`)]
 
-/** Asks his model one line until it answers, and notes that it did: the engine itself only finds out when somebody writes. */
+/** Asks his model one line until it answers, once for each container, and notes that it did: the engine itself only finds out when somebody writes. */
 async function proveModel(bundle: string, deps: StartDeps, stopped: () => boolean): Promise<void> {
+  if (fs.existsSync(deps.modelAnsweredFile)) return
   for (let pause = 5_000; !stopped(); pause = Math.min(pause * 2, LONGEST_PROBE_PAUSE_MS)) {
     const report = await deps.output(["ouro-v2", "doctor", "--probe", "--json", "--bundle", bundle])
+    let why = "the engine gave no report."
     try {
-      const lanes = JSON.parse(report).data.probe.lanes as { lane: string; answered_ms: number | null }[]
-      if (lanes.some(({ lane, answered_ms }) => lane === "outward" && answered_ms !== null)) return fs.writeFileSync(deps.modelAnsweredFile, new Date(deps.now()).toISOString())
-    } catch { /* no report, so no answer yet */ }
-    deps.say(`his model hasn't answered a test question yet. Asking again in ${pause / 1_000} s; \`ouro-v2 doctor --probe\` says why`)
+      const { probe, lines } = JSON.parse(report).data as { probe: { lanes: { lane: string; answered_ms: number | null }[] }; lines: { ok: boolean; says: string }[] }
+      if (probe.lanes.some(({ lane, answered_ms }) => lane === "outward" && answered_ms !== null)) return fs.writeFileSync(deps.modelAnsweredFile, new Date(deps.now()).toISOString())
+      why = lines.filter(({ ok, says }) => !ok && /model|credential|vault/iu.test(says)).map(({ says }) => says).join(" ")
+    } catch { /* said below */ }
+    deps.say(`his model hasn't answered a test question yet: ${why} Asking again in ${pause / 1_000} s`)
     await deps.sleep(pause)
   }
 }
@@ -85,10 +90,13 @@ export async function startButler(deps: StartDeps): Promise<Started> {
 
   const bundle = path.join(bundlesRoot, `${agent}.ouro`)
   keepMachineId(deps.home)
-  fs.rmSync(deps.modelAnsweredFile, { force: true })
   try { installReleaseFiles(agent, bundlesRoot, deps) } catch (error) { deps.say((error as Error).message); return refuse(1) }
   const moved = await deps.run(["node", program("move-main.js"), "to-v2"]).ended
-  if (moved.code !== 0) { deps.say(`his files couldn't be moved to the new engine (${moved.how}), so he isn't started`); return refuse(1) }
+  if (moved.code !== 0) {
+    // One that failed has said why, and that has to stay the last error in his log. One that was killed couldn't.
+    if (moved.code !== 1) deps.say(`his files couldn't be moved to the new engine (${moved.how}), so he isn't started`)
+    return refuse(1)
+  }
 
   // It names a process of an earlier container, and here another one may have that number.
   fs.rmSync(path.join(bundle, "state", "daemon.json"), { force: true })
@@ -108,7 +116,7 @@ export async function startButler(deps: StartDeps): Promise<Started> {
     await engineAnswers()
     const { url } = await until(() => JSON.parse(fs.readFileSync(bridgeFile, "utf8")) as { url: string }, deps)
     const offset = path.join(bundle, "state", "senses", "telegram", "offset")
-    fs.mkdirSync(path.dirname(offset), { recursive: true })
+    fs.mkdirSync(path.dirname(offset), { recursive: true, mode: 0o700 })
     return ["sense-telegram", ...senseArguments(bundle, "telegram"), "--bot-token-file", path.join(kept, "telegram.token"), "--offset-file", offset, "--api-root", url]
   }, deps)
   const a2a = keepRunning("his line to other agents", async () => { await engineAnswers(); return a2aCommand(agent, bundle) }, deps)
@@ -130,7 +138,7 @@ export async function startButler(deps: StartDeps): Promise<Started> {
   const stop = (): Promise<void> => (stopping ??= stopAll())
   const ended = engine.ended.then(async ({ code, how }) => {
     const asked = stopping !== null
-    if (!asked) deps.say(`the engine ended (${how}), so his container ends and the server starts it again`)
+    if (!asked) deps.say(`the engine ended (${how}), so his container ends and the server starts it again. What the engine said is above this in his log`)
     await stop()
     return asked ? 0 : code || 1
   })
@@ -146,10 +154,11 @@ if (require.main === module) {
     home: os.homedir(), argv: process.argv, ask: askDaemon, modelAnsweredFile: MODEL_ANSWERED_FILE,
     run: (command) => runCommand(command, env),
     // doctor exits with an error when it finds anything at all, so only what it prints counts.
-    output: ([file, ...args]) => new Promise((resolve) => { execFile(file, args, { env, maxBuffer: 64 * 1024 * 1024 }, (_error, stdout) => resolve(stdout)) }),
+    output: ([file, ...args]) => new Promise((resolve) => { execFile(file, args, { env, maxBuffer: 64 * 1024 * 1024, timeout: PROBE_HANGS_MS, killSignal: "SIGKILL" }, (_error, stdout) => resolve(stdout)) }),
     sleep: (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds) }),
     now: Date.now,
-    say: (line) => { process.stderr.write(`${line}\n`) },
+    // An install or update that fails says his last error, and finds it by this word (`#residentError` in sanctuary-authority-root-lifecycle.ts).
+    say: (line) => { process.stderr.write(`Error: ${line}\n`) },
   }).then(async ({ ended, stop }) => {
     process.once("SIGTERM", stop)
     process.once("SIGINT", stop)

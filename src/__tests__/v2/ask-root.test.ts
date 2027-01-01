@@ -11,7 +11,7 @@ const file = () => path.join(os.homedir(), ".ouro-cli", "v2", "bridge.json")
 const command = { kind: "executable", executable: "/usr/bin/uptime", arguments: [] }
 const call = (over: Partial<McpCall> = {}): McpCall => ({
   name: "sanctuary_host_execute", args: { targetHost: "house", targetResource: "how long it has been up", command, timeoutMs: 5000 },
-  key: "k1", turn: { session: "telegram:42", owner: true }, signal: new AbortController().signal, progress: vi.fn(), ...over,
+  key: "k1", turn: { session: "telegram:42", owner: true, ownersWork: true }, signal: new AbortController().signal, progress: vi.fn(), ...over,
 })
 
 describe("a command on the server", () => {
@@ -40,8 +40,10 @@ describe("a command on the server", () => {
     expect(asked[1]!.body).toMatchObject({ verification: { path: "/etc/motd", expectedStateDigest: verification.expectedStateDigest }, key: expect.stringMatching(/^[0-9a-f-]{36}$/u) as string })
   })
 
-  it("is refused in a turn that isn't the owner's own chat", async () => {
-    await expect(runHostCommand(call({ turn: { session: "a2a:peer", owner: false } }))).rejects.toThrow(/Nothing ran.*\(code: root-host-denied\)/u)
+  it("is asked from a job the owner's chat handed off, and refused in a turn that is neither", async () => {
+    await expect(runHostCommand(call({ turn: { session: "scheduled:handoff-1", owner: false, ownersWork: true } }))).resolves.toBe('{"state":"completed"}')
+    asked = []
+    await expect(runHostCommand(call({ turn: { session: "a2a:peer", owner: false, ownersWork: false } }))).rejects.toThrow(/Nothing ran.*\(code: root-host-denied\)/u)
     expect(asked).toEqual([])
   })
 

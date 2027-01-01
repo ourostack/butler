@@ -43,7 +43,7 @@ export async function runMove(argv: string[], write: (text: string) => void, wri
     write(`${JSON.stringify(await work({ home, agent }, deps), null, 2)}\n`)
     return 0
   } catch (error) {
-    writeError(`${(error as Error).message}\nNothing is lost. Run the same command again to go on from here.\n`)
+    writeError(`Error: his files couldn't be moved: ${(error as Error).message}\nNothing is lost. Run the same command again to go on from here.\n`)
     return 1
   }
 }

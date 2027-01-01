@@ -7,7 +7,7 @@ import { openDatabase } from "@ouro.bot/cli/heart/sqlite"
 import { FileFriendStore } from "@ouro.bot/cli/extension/friends"
 import { isV2Bundle } from "@harness/heart/daemon/v2-bundle"
 import { inspectSanctuaryPackageManagedBundle } from "../../heart/daemon/sanctuary-bundle-migration"
-import { backToV1, moveStatus, settingsForV1, settingsForV2, toV2, type MoveDeps } from "../../v2/move"
+import { backToV1, FRONT_TOOLS, moveStatus, settingsForV1, settingsForV2, toV2, type MoveDeps } from "../../v2/move"
 import { historyFor, saidOnV2, sessionFileStem, together } from "../../v2/move-chat"
 import { readOwnJson } from "../../v2/move-home"
 import { a2aAddress, didOfSeed, keepA2AKey, talksToAgents } from "../../v2/move-people"
@@ -50,6 +50,7 @@ describe("the move to v2", () => {
       mcpServers: { media: { command: "node" }, butler: { command: "node", args: ["/opt/ouro/dist/v2/tools-server.js"], requireApproval: true } },
     })
     expect(json("bundle-meta.json").engine).toBe("rust-v2")
+    expect(settings.frontTools).toEqual(FRONT_TOOLS)
   })
 
   it("lets v2 know everyone by the Telegram id it sends, and leaves the release tests' people alone", async () => {
@@ -244,8 +245,10 @@ describe("the move to v2", () => {
     it("is pushed by v2 with the program that alone can read the key, without his state or chats", async () => {
       git("init", "-q", "-b", "main")
       git("add", "-f", "state/awaits/address-watch.json")
+      git("remote", "add", "origin", "git@github.invalid:made-up/butler.git")
       put(bundle, ".gitignore", "tmp/")
       await toV2(where, depsFor(bundle))
+      expect(json("agent.json").sync.enabled).toBe(true)
       expect(read(".gitignore")).toBe("tmp/\nstate/\n")
       expect(git("ls-files", "state")).toBe("")
       expect(has("state/awaits/address-watch.json")).toBe(true)
@@ -254,6 +257,37 @@ describe("the move to v2", () => {
       expect(git("status", "--porcelain", "--untracked-files=all")).not.toMatch(/telegram-history|state\//u)
       await backToV1(where, depsFor(bundle))
       expect(git("config", "core.sshCommand") + git("config", "ssh.variant")).toBe("")
+    })
+
+    it("isn't tried for, again and again, while there is nowhere to push it to", async () => {
+      git("init", "-q", "-b", "main")
+      await toV2(where, depsFor(bundle))
+      expect(json("agent.json").sync).toEqual({ enabled: false, branch: "main" })
+      await backToV1(where, depsFor(bundle))
+      expect(json("agent.json").sync).toEqual({ enabled: true, branch: "main" })
+    })
+
+    it("keeps going up when git can't say for a moment where to", async () => {
+      git("init", "-q", "-b", "main")
+      git("remote", "add", "origin", "git@github.invalid:made-up/butler.git")
+      await toV2(where, depsFor(bundle))
+      const deps = depsFor(bundle)
+      await toV2(where, { ...deps, run: (file, args) => (args.at(-1) === "remote" ? { status: null, stdout: "", stderr: "no more processes" } : deps.run(file, args)) })
+      expect(json("agent.json").sync.enabled).toBe(true)
+    })
+
+    it("is pushed from the next start once its owner gives it a place, and stays off when he says so", async () => {
+      await toV2(where, depsFor(bundle))
+      git("init", "-q", "-b", "main")
+      git("remote", "add", "origin", "git@github.invalid:made-up/butler.git")
+      put(bundle, "agent.json", { ...json("agent.json"), sync: { enabled: true, branch: "main" } })
+      expect((await toV2(where, depsFor(bundle))).state).toBe("v2")
+      expect(json("agent.json").sync.enabled).toBe(true)
+      expect(git("config", "core.sshCommand")).toBe("sudo -n -u ouro-sync /usr/local/libexec/ouro-sync-ssh")
+      put(bundle, "agent.json", { ...json("agent.json"), sync: { enabled: false, branch: "main" } })
+      await toV2(where, depsFor(bundle))
+      await backToV1(where, depsFor(bundle))
+      expect(json("agent.json").sync.enabled).toBe(false)
     })
 
     it("keeps the ssh setting of somebody whose key isn't mounted, and rules that are enough", async () => {
@@ -551,6 +585,8 @@ describe("the parts", () => {
     expect(settingsForV1({ mcpServers: { butler: {} }, desk: false }, null)).toEqual({ desk: false })
     expect(settingsForV1({ desk: false, autoUpdate: false }, { desk: false })).toEqual({ desk: false })
     expect(settingsForV2({ senses: { a2a: true } }).senses).toMatchObject({ a2a: { enabled: true, listen: expect.any(String) } })
+    expect(settingsForV1({ desk: false, frontTools: ["shell"] }, { desk: false })).toEqual({ desk: false })
+    expect(settingsForV2({ frontTools: ["shell"] }).frontTools).toEqual(["shell"])
   })
 
   it("reads what was said on v2 only from after the move, and each thing once", () => {

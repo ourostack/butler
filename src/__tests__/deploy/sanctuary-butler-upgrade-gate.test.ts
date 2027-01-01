@@ -245,6 +245,14 @@ describe("upgrade script contract", () => {
     expect(hint).toContain("ignored")
   })
 
+  it("refuses to gate a release on the v2 engine, before anything is paused, since the gate reads what v1 leaves behind", () => {
+    expect(upgrade.gateEngineProblem('["tini","--","node","/opt/ouro/dist/v2/start.js","--package-managed-agent","butler"]')).toContain("ship it with --no-gate")
+    expect(upgrade.gateEngineProblem('["node","/opt/ouro/dist/heart/daemon/daemon-entry.js","--package-managed-agent","butler"]')).toBeNull()
+    const body = source.slice(at("function upgrade(version, rehearse"))
+    expect(body.indexOf("gateEngineProblem(docker(")).toBeGreaterThan(0)
+    expect(body.indexOf("gateEngineProblem(docker(")).toBeLessThan(body.indexOf("pauseSupervision()"))
+  })
+
   it("runs the live package's gate and passes --plant through", () => {
     expect(source).toContain("const GATE_SCRIPT = `${ROOT}/package/deploy/unraid/sanctuary-replay-gate.mjs`")
     expect(source).toContain('[GATE_SCRIPT, "run", ...(plant ? ["--plant", plant] : [])]')

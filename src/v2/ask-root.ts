@@ -32,7 +32,8 @@ function post(address: string, body: string, signal: AbortSignal): Promise<{ sta
 
 /** Asks the root service to run one command. It asks the owner itself, on its own card, and answers once the command is over or refused. */
 export async function runHostCommand({ args, key, turn, signal, progress }: McpCall): Promise<string> {
-  if (turn && !turn.owner) throw new Error(withCode("Nothing ran: a command on the server needs the owner asking for it in their own Telegram chat, and this turn isn't that.", "root-host-denied"))
+  // Which job this is doesn't matter much: root takes no command without a message from the owner in the last five minutes and a tap on its own card.
+  if (turn && !turn.ownersWork) throw new Error(withCode("Nothing ran: a command on the server needs the owner asking for it in their own Telegram chat, and this turn isn't that chat or a job handed off from it.", "root-host-denied"))
   const { url, token } = bridge()
   const { command, targetResource, timeoutMs, verification } = args as { command: object; targetResource: string; timeoutMs: number; verification?: { expectedStateDigest: string } }
   // As on v1, a command that is checked afterwards names the file to check as its target.

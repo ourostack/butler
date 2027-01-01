@@ -85,7 +85,7 @@ describe("media MCP: season and episode monitoring", () => {
 
   it("is registered as a write tool", () => {
     const tool = mod.TOOLS.find((t: any) => t.name === "media_monitor")
-    expect(tool.annotations).toEqual({ readOnlyHint: false })
+    expect(tool.annotations).toEqual({ readOnlyHint: false, destructiveHint: false, openWorldHint: false })
     expect(tool.inputSchema.required).toEqual(["service_id", "monitored"])
   })
 })

@@ -9535,6 +9535,11 @@ function outOfTime(call, ms) {
     : new ServiceError(`${app.service}_slow`, `${app.service} took ${seconds(app.ms)} to answer, and the call ran out of time.`)
 }
 
+// What someone asks for in a chat and hears back about at once, with nothing deleted. On the v2 engine a chat has only the tools
+// that read and the ones marked like this; the rest are in the job he hands off from it, so one that deletes, replaces or takes
+// minutes stays without. v1 reads no hint but readOnlyHint.
+const IN_CHAT = { destructiveHint: false, openWorldHint: false }
+
 const TOOL_LIST = [
   {
     name: "media_search",
@@ -9556,6 +9561,7 @@ const TOOL_LIST = [
   {
     name: "media_request",
     _meta: { [TIMEOUT_META_KEY]: 600_000 },
+    annotations: IN_CHAT, // a film or series; a book can take minutes, but it is the same tool
     description: "Get a film, series or book. For a book, pass kind 'book', title and author: it finds a good copy, adds it to the household's book library in this one call, which can take minutes, and `changed` says what it did. A book that is there already is left alone. It isn't sent to anybody's reader. For a film or series, this requests it so it gets downloaded. Give tmdb_id when known (from media_search), otherwise title plus optional year. Reason 'which_title' means nothing was requested, because the title or year isn't the id's, nothing found surely has that name and year, or more than one thing does: ask which they mean, from `candidates` when it's there. Idempotent: if it was already requested you get approval_state 'already_requested' and duplicate_of instead of a second request. With season_number it is about that season: one nobody has asked for is requested even when others were, and season_asked says how much of it is on the shelf. Aired episodes missing from it that nothing is getting are searched for, even when it was already requested, and `note` says how many are here and how many are being looked for. Returns the downstream sonarr_id/radarr_id so media_request_status needs no re-resolution. Someone asking is the request, with no trip to Jellyseerr or another screen.",
     inputSchema: { type: "object", properties: {
       tmdb_id: { type: "number" },
@@ -9602,6 +9608,7 @@ const TOOL_LIST = [
   {
     name: "media_play_or_resolve",
     _meta: { [TIMEOUT_META_KEY]: 240_000 }, // a slow app gets its time
+    annotations: IN_CHAT,
     description: "Resolve something on the shelf to a playable link plus what is actually on disk (episode counts, size, path) and starts_in, the audio and subtitle Jellyfin starts it with. When starts_in.tell_them is there, say it before they press play; when starts_in.not_known is there, say you couldn't check, and when starts_in.not_certain is there, say that. It finds anything Sonarr, Radarr or Jellyfin has, requested or not. If it is not playable you get the same diagnosis block explaining why. reason not_on_shelf means the libraries answered and it isn't there; unknown_library_unreadable means one didn't answer, so say you couldn't check. diagnosis.stuck_reason requests_unavailable means Jellyseerr didn't answer: say you can't tell whether it's already requested, and request it only once Jellyseerr answers. When a title is given with an episode or season, episode_asked says whether that one is on the shelf; the rest is about the whole show, and reason episode_not_on_shelf means the show is here without it. reason which_title lists candidates: ask which, then call again with that one's id. also_called is another name of that same title: say both.",
     inputSchema: { type: "object", properties: {
       request_id: { type: "string" }, tmdb_id: { type: "number" }, title: { type: "string" },
@@ -9622,6 +9629,7 @@ const TOOL_LIST = [
   {
     name: "media_search_now",
     _meta: { [TIMEOUT_META_KEY]: 200_000 },
+    annotations: IN_CHAT,
     description: "Asks Sonarr or Radarr to search again for a series or movie already in the library (by service_id, tmdb_id or title) and returns what it started and the item's queue. A film not out on digital yet is not searched for (result not_out_yet, with its dates): it stays wanted and Radarr grabs it when it is out. While a size limit is set, a film's copies are looked at first, which can take a minute or more: when all that would do are too big the result is only_over_size_limit. For a series, media_fill_missing says that.",
     inputSchema: { type: "object", properties: {
       kind: { type: "string", enum: ["series", "movie"] },
@@ -9665,7 +9673,7 @@ const TOOL_LIST = [
   },
   {
     name: "media_monitor",
-    annotations: { readOnlyHint: false },
+    annotations: { readOnlyHint: false, ...IN_CHAT },
     description: "Turn Sonarr monitoring on or off for whole seasons (season_numbers) or single episodes (episode_ids, from media_episodes). Monitored is what Sonarr searches for on its own. search: true also searches what was just monitored.",
     inputSchema: { type: "object", properties: {
       service_id: { type: "number", description: "Sonarr series id." },

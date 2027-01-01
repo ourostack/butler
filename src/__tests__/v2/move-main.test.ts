@@ -43,7 +43,8 @@ it("says what to do when it can't", async () => {
 })
 
 it("reaches for the real programs when it isn't given others", async () => {
-  makeHome(home)
+  const bundle = makeHome(home)
+  for (const args of [["init", "-q"], ["remote", "add", "origin", "git@github.invalid:made-up/butler.git"]]) runProgram("git", ["-C", bundle, ...args])
   refresh.mockResolvedValue({ ok: true, config: {} })
   vi.stubEnv("PATH", `${path.dirname(process.execPath)}:/usr/bin:/bin`)
   failed = ""

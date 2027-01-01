@@ -15,8 +15,12 @@ export interface McpTool {
 /** The turn a call comes from, as the engine says. */
 export interface McpTurn {
   session: string
+  /** The chat it is for: this one, or for a job or a timer the one that made it, where the engine asks its questions. */
+  chat: string
   /** Whether it is the owner asking in his own Telegram chat: the only family there is on Telegram. */
   owner: boolean
+  /** Whether the work began there: he asks now, or asked for the job or the timer this is. */
+  ownersWork: boolean
 }
 
 export interface McpCall {
@@ -41,8 +45,11 @@ type Dict = Record<string, unknown>
 const dict = (value: unknown): Dict => (value !== null && typeof value === "object" ? value as Dict : {})
 
 function turnOf(meta: Dict): McpTurn | null {
-  const { session_id: session, trust } = dict(meta["bot.ouroboros/turn"])
-  return typeof session === "string" ? { session, owner: session.startsWith("telegram:") && trust === "family" } : null
+  const { session_id: session, trust, made_in: madeIn } = dict(meta["bot.ouroboros/turn"])
+  if (typeof session !== "string") return null
+  const chat = typeof madeIn === "string" ? madeIn : session
+  const from = (place: string, sense: string) => trust === "family" && place.startsWith(`${sense}:`)
+  return { session, chat, owner: from(session, "telegram"), ownersWork: from(chat, "telegram") }
 }
 
 /** Answers requests from `input` until it ends. What is still running then is told to stop. */

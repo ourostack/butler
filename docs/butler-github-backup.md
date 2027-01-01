@@ -2,10 +2,10 @@
 
 Your Butler keeps everything it is in its bundle: its psyche (who it is and what it has learned), its friends, its habits and its notes. Bundle sync keeps that bundle in a private GitHub repository. After you turn it on:
 
-- every change the Butler makes is committed and pushed to GitHub after each turn, so GitHub always holds a backup;
-- you can edit the psyche from any computer, push, and the Butler picks up your edit before its next turn.
+- every quarter of an hour, what the Butler changed is committed and pushed to GitHub, so GitHub always holds a backup;
+- you can edit the psyche from any computer, push, and the Butler has your edit within a quarter of an hour.
 
-Without a remote, sync still commits each change locally inside the bundle, so you have history but no off-machine backup.
+Without a repository on GitHub there is nowhere to push to, so sync stays off until you set one up.
 
 You can also ask your Butler to edit its psyche in your own private chat when your relationship has family trust. On Teams, the conversation must be explicitly identified as personal; group chats, channels and conversations of unknown type cannot authorize an identity edit.
 
@@ -17,7 +17,7 @@ Sync commits the bundle except for what its exclude list leaves out. The Butler 
 - runtime state (`state/`, `inbox/`) and caches;
 - the files each release installs, which the release replaces anyway.
 
-You review that list yourself before sync is turned on (step 5 below), and the Butler makes no first push to an empty repository until you say yes. The repository should be private.
+You review that list yourself before sync is turned on (step 5 below), and sync makes no first push to an empty repository: that one is yours to start. The repository should be private.
 
 ## Set it up
 
@@ -64,14 +64,14 @@ You need a GitHub account, and shell access to the server that runs the Butler.
    "sync": { "enabled": true, "branch": "main" }
    ```
 
-7. **Restart the container.** Sync now commits each turn's changes, but it holds the first push to the empty repository and tells you once: "My bundle's GitHub repo is empty. Before I push to it for the first time, please look over what would go up and tell me yes."
-8. **Say yes to the first push.** Ask the Butler to push its bundle. It shows you its review of what would go up (the folders that hold private details, and whether the repository is private) and asks you to confirm; when you say yes, it pushes. Then check that sync works:
+7. **Restart the container.** Within a minute or two sync commits what you looked at in step 5, and holds the first push to the empty repository.
+8. **Make the first push** once you are happy with what goes up:
 
    ```sh
-   docker exec -u 10001 ouro-butler node /opt/ouro/dist/heart/daemon/ouro-entry.js sync --agent butler
+   docker exec -u 10001 ouro-butler git -C /home/ouro/AgentBundles/butler.ouro push origin main
    ```
 
-   It prints `synced butler: up to date with origin/main`, and the repository on GitHub has the bundle. From now on, each turn's changes follow on their own. Until you say yes, this command fails with "origin is empty, so the first push waits for the owner's yes".
+   The repository on GitHub now has the bundle. From now on, changes follow on their own.
 
 ## Edit the Butler from your computer
 
@@ -83,16 +83,9 @@ git commit -am "teach it something"
 git push
 ```
 
-Before each turn the Butler pulls from GitHub, so your edit is live on its next message. Use your own account's ssh key for this clone, not the deploy key.
+Every quarter of an hour the Butler pulls from GitHub, so your edit is live soon after. Use your own account's ssh key for this clone, not the deploy key.
 
-When you and the Butler change the same thing:
-
-- **In `psyche/`**, your version wins. The Butler merges and keeps your edit.
-- **Anywhere else**, the Butler stops the merge, keeps its own commits, and tells you which files clash. If the same clash comes back, it pushes its side to the branch `sync-conflict/<name>`. Merge that branch into `main` yourself, and sync resumes.
-
-## Pausing sync
-
-Sync pauses while `state/sync-paused` exists in the bundle. The file holds JSON with `startedAt` and `expiresAt`, and sync removes it on its own once `expiresAt` passes, so a forgotten pause cannot stop backups for good. A pause lasts at most 24 hours. Remove the file to resume at once.
+When you and the Butler change the same lines, no file changes and nothing is lost: both versions stay in their own commits, and the Butler hears which files clash and settles it.
 
 ## Turning it off
 

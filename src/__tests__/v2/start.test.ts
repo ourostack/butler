@@ -113,17 +113,24 @@ describe("starting the Butler on the v2 engine", () => {
   })
 
   it("notes that his model answered, once it has", async () => {
-    const silent = JSON.stringify({ data: { probe: { lanes: [{ lane: "inner", answered_ms: 5 }, { lane: "outward", answered_ms: null }] } } })
+    const silent = JSON.stringify({ data: { lines: [{ ok: true, says: "his vault opens" }, { ok: false, says: "the model is away." }, { ok: false, says: "no backup" }], probe: { lanes: [{ lane: "inner", answered_ms: 5 }, { lane: "outward", answered_ms: null }] } } })
     const { deps, asked, said, pauses, start } = parts(["not a report", silent, silent, silent, silent, silent, ANSWERED])
-    fs.writeFileSync(deps.modelAnsweredFile, "from an earlier start")
     const { stop } = await start()
     expect(fs.existsSync(deps.modelAnsweredFile)).toBe(false)
     await vi.waitFor(() => { expect(fs.existsSync(deps.modelAnsweredFile)).toBe(true) })
     expect(asked).toHaveLength(7)
     expect(asked[0]).toEqual(["ouro-v2", "doctor", "--probe", "--json", "--bundle", bundle])
     expect(said.filter((line) => line.startsWith("his model hasn't answered"))).toHaveLength(6)
+    expect(said).toContain("his model hasn't answered a test question yet: the engine gave no report. Asking again in 5 s")
+    expect(said).toContain("his model hasn't answered a test question yet: the model is away. Asking again in 10 s")
     expect(pauses.filter((pause) => pause >= 5_000)).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000])
     stop()
+
+    // Once is enough for a container, so a restart while his model is away doesn't ask again.
+    const again = parts([ANSWERED])
+    const second = await again.start()
+    expect(again.asked).toEqual([])
+    second.stop()
   })
 
   it("stops the engine first, then the rest, and ends well", async () => {
@@ -145,7 +152,7 @@ describe("starting the Butler on the v2 engine", () => {
     const { ended } = await start()
     ;(await started("ouro-v2")).end("it broke", code)
     expect(await ended).toBe(expected)
-    expect(said).toContain("the engine ended (it broke), so his container ends and the server starts it again")
+    expect(said).toContain("the engine ended (it broke), so his container ends and the server starts it again. What the engine said is above this in his log")
   })
 
   it("doesn't start him when his files can't be moved or installed, or aren't there", async () => {
@@ -155,7 +162,13 @@ describe("starting the Butler on the v2 engine", () => {
     const { ended, stop } = await starting
     stop()
     expect(await ended).toBe(1)
-    expect(failed.said).toEqual(["his files couldn't be moved to the new engine (exit code 1), so he isn't started"])
+    // The move has said why itself.
+    expect(failed.said).toEqual([])
+    const killed = parts()
+    const cut = startButler(killed.deps)
+    ;(await killed.started("move-main.js")).end("killed by SIGKILL", null)
+    expect(await (await cut).ended).toBe(1)
+    expect(killed.said).toEqual(["his files couldn't be moved to the new engine (killed by SIGKILL), so he isn't started"])
 
     const refused = async (says: string, argv = ARGV) => {
       const { deps, said, runs } = parts()

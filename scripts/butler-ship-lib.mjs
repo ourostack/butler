@@ -383,7 +383,27 @@ export async function ship(opts, deps, timing = {}) {
     must(await deps.ssh(host, `${env}setsid nohup ${REMOTE_NODE} ${upgradeScript} ${args} > ${log} 2>&1 < /dev/null & echo started`), "starting the upgrade")
     return follow({ version, host, deps, t, log, baseline })
   }
-  const upgrade = (baseline) => {
+  /**
+   * The gate and its baseline hold made-up conversations with the live Butler and read what v1 leaves behind. On the v2 engine that
+   * judges nothing, and a person or agent could still get a message from one, so neither starts when he or the release runs on v2.
+   */
+  const assertGateCanJudge = async () => {
+    const image = imageReference(version)
+    const inspect = "--format '{{json .Config.Entrypoint}}'"
+    const entrypoints = must(await deps.ssh(host, `{ docker image inspect ${inspect} ${image} 2>/dev/null || { docker pull -q ${image} >/dev/null && docker image inspect ${inspect} ${image}; }; } && docker inspect ${inspect} ouro-butler`), "reading which engine the release and the live Butler run on")
+    if (entrypoints.includes("/dist/v2/")) throw new ShipError(`the replay gate can't judge the v2 engine, and ${version} or the live Butler runs on it; nothing was changed and nobody was written to. Ship it with --no-gate once GitHub has marked it as tried (tried.json on the release)`)
+  }
+  /** Nothing on the host judges a release on the v2 engine, so it has to be one that GitHub tried whole, as a server that updates itself asks too. */
+  const assertTried = async () => {
+    const image = imageReference(version)
+    const entrypoint = must(await deps.ssh(host, `{ docker image inspect --format '{{json .Config.Entrypoint}}' ${image} 2>/dev/null || { docker pull -q ${image} >/dev/null && docker image inspect --format '{{json .Config.Entrypoint}}' ${image}; }; }`), "reading which engine the release runs on")
+    if (!entrypoint.includes("/dist/v2/")) return
+    const assets = must(await deps.gh(["api", `repos/${repo}/releases/tags/v${version}`, "--jq", ".assets[].name"]), "reading what the release carries")
+    if (!assets.split("\n").includes("tried.json")) throw new ShipError(`${version} runs on the v2 engine and GitHub has not marked it as tried (no tried.json on the release), so nothing was changed. Its try is the workflow "try-release"`)
+    deps.log(`  ok   ${version} is marked as tried`)
+  }
+  const upgrade = async (baseline) => {
+    await (noGate ? assertTried() : assertGateCanJudge())
     say("7. start the detached upgrade")
     return detach(`upgrade ${version}${noGate ? " --no-gate" : ""}${plant ? ` --plant ${plant}` : ""}`, baseline)
   }
@@ -431,6 +451,7 @@ export async function ship(opts, deps, timing = {}) {
       } else if (found.state === "unpinned") result = await upgrade({ skipped: "already live" })
     } else if (found.state !== "absent") ready = false
     else if (!baseline) {
+      await assertGateCanJudge()
       // A case can only show the candidate is worse if it passes on the live version, so the release's own gate runs there
       // first and the upgrade's gate judges against its results.
       say("6. baseline: run the release's gate against the live version")
@@ -445,6 +466,7 @@ export async function ship(opts, deps, timing = {}) {
     const inDoubt = repeated || !baseline?.cases ? [] : liveRunsWanted(result?.result)
     if (inDoubt.length > 0) {
       repeated = true
+      await assertGateCanJudge()
       say(`the new version failed ${inDoubt.join(", ")} at least ${WORSE_BY} times in ${RUNS_TO_JUDGE}: run ${inDoubt.length === 1 ? "it" : "them"} as often on the live version`)
       const started = await deps.ssh(host, `setsid nohup timeout -s KILL ${LIVE_REPEATS_SECONDS} ${REMOTE_NODE} ${gateScript} run --cases ${inDoubt.join(",")} --times ${RUNS_TO_JUDGE - 1} >> ${baseline.log} 2>&1 < /dev/null & echo started`)
       // The log already holds the first run, so what says the repeats have started is a line after it.

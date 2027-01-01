@@ -790,6 +790,32 @@ describe("butler-ship live baseline (2026-10-25: live 911 failed its own gate)",
     expect(dry.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run"))).toBe(false)
   })
 
+  it("holds no made-up conversation when the release or the live Butler runs on the v2 engine", async () => {
+    const V1 = '["node","/opt/ouro/dist/heart/daemon/daemon-entry.js"]', V2 = '["tini","--","node","/opt/ouro/dist/v2/start.js"]'
+    for (const [release, live] of [[V2, V1], [V1, V2]]) for (const noBaseline of [false, true]) {
+      const engine = (cmd: string) => (cmd.includes("docker image inspect") ? ok(`${release}\n${live}\n`) : (undefined as unknown as Res))
+      const h = await harness({ ssh: engine }, { noBaseline })
+      await expect(h.run()).rejects.toThrow(/can't judge the v2 engine.*nobody was written to.*--no-gate/u)
+      expect(h.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run") || c.includes("butler-upgrade.mjs upgrade"))).toBe(false)
+      const carries = (names: string) => (args: string[]) => (args[1]!.includes("releases/tags/") ? ok(names) : (undefined as unknown as Res))
+      if (release === V2) {
+        const untried = await harness({ ssh: engine, gh: carries("install.sh\nreleases.json\n") }, { noGate: true, noBaseline })
+        await expect(untried.run()).rejects.toThrow(/has not marked it as tried/u)
+        expect(untried.calls.some((c) => c.includes("butler-upgrade.mjs upgrade"))).toBe(false)
+      }
+      const ungated = await harness({ ssh: engine, gh: carries("install.sh\ntried.json\n") }, { noGate: true, noBaseline })
+      expect((await ungated.run()).exitCode).toBe(0)
+      expect(ungated.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run"))).toBe(false)
+    }
+  })
+
+  it("checks the engine too when it only finishes an upgrade that died before its template was pinned", async () => {
+    const V2 = '["tini","--","node","/opt/ouro/dist/v2/start.js"]', IMAGE = `ghcr.io/ourostack/ouroboros-butler:${V}`
+    const h = await harness({ ssh: (cmd) => (cmd.includes("docker image inspect") ? ok(`${V2}\n${V2}\n`) : cmd.includes("@@LIVE") ? state(`@@LIVE:${IMAGE} running/healthy`, `@@PINNED:${LIVE}`) : (undefined as unknown as Res)) })
+    await expect(h.run()).rejects.toThrow(/can't judge the v2 engine/u)
+    expect(h.calls.some((c) => c.includes("butler-upgrade.mjs upgrade"))).toBe(false)
+  })
+
   it("reports a missing baseline in the result built without one", async () => {
     const { buildResult } = await lib()
     expect(buildResult({ version: "v", terminal: "failed", log: "/l", logText: "", verifyText: "", verifyCode: 1 }).result.baseline).toEqual({ skipped: "not run" })

@@ -1,5 +1,5 @@
-# Keeps two pull requests open: one moves him to the newest harness (@ouro.bot/cli, the v1 he runs on), the other to the newest
-# v2 engine his image carries (ouroEngine). His own tests decide whether each merges.
+# Keeps two pull requests open: one moves him to the newest harness (@ouro.bot/cli, the library his root service and tools use), the
+# other to the newest v2 engine, which runs him (ouroEngine). His own tests decide whether each merges.
 #
 # It needs three repository settings: "Allow GitHub Actions to create and approve pull requests", auto-merge, and a ruleset
 # that requires the check `tests` on main. Without that rule auto-merge would not wait for the tests, so the job checks it.

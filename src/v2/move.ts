@@ -71,6 +71,21 @@ function mustRun(deps: MoveDeps, command: string, args: string[]): string {
   return stdout
 }
 
+const MEDIA_TOOLS = ["audio_rule", "blocklist", "blocklist_stalled", "chain_health", "diagnose_and_fix", "episodes", "fill_missing", "indexer_search", "manual_import", "monitor", "play_or_resolve", "quality_profile", "queue", "release_grab", "release_profile", "release_search", "request", "request_status", "search", "search_now", "watch_history"]
+const OWN_TOOLS = [
+  "call_app", "failure_reports", "house_digest_send", "house_sweep", "report_failure", "sanctuary_get_download_queue", "sanctuary_get_install_state", "sanctuary_get_media_optimization", "sanctuary_host_execute",
+  "sanctuary_resume_download_queue", "sanctuary_search_media_catalog", "steward_policy_manage", "unraid_check_services", "unraid_get_container_logs", "unraid_get_disks", "unraid_get_notifications", "unraid_get_storage",
+  "unraid_get_system", "unraid_list_containers", "unraid_restart_container", "unraid_restart_container_with_approval",
+]
+/**
+ * The tools he sees without looking for them. v2 starts each turn with a few of its own (FRONT in the engine's toolset/discovery.rs) and
+ * hides the rest behind a search; the house and its films are what he is asked about, so those stay in view as they are on v1.
+ */
+export const FRONT_TOOLS = [
+  "send_message", "shell", "read_file", "look_up", "web_search", "peek_session", "hand_off", "load_skill", "schedule_task", "track_promise", "friend_note_write",
+  ...OWN_TOOLS.map((name) => `mcp__butler__${name}`), ...MEDIA_TOOLS.map((name) => `mcp__media__media_${name}`),
+]
+
 /** His settings as v2 needs them. v2 reads v1's names for the two models, so those stay. */
 export function settingsForV2(config: Json): Json {
   const next = structuredClone(config)
@@ -84,8 +99,18 @@ export function settingsForV2(config: Json): Json {
   // A new release brings his engine with it, and nothing in his container may be replaced.
   next.autoUpdate = false
   next.desk ??= false
+  next.frontTools ??= FRONT_TOOLS
   return next
 }
+
+/** Whether his folder has the place `sync` would push it to. A new home has none until its owner gives it one. */
+function hasRemote({ bundle }: MovePlaces, deps: MoveDeps, { sync }: Json): boolean {
+  if (!fs.existsSync(path.join(bundle, ".git"))) return false
+  const { status, stdout } = deps.run("git", ["-C", bundle, "remote"])
+  // When git fails nobody knows, and a backup that works must not be switched off for that.
+  return status !== 0 || stdout.split("\n").includes(textOf(objectOf(sync).remote) || "origin")
+}
+const withSync = (config: Json, enabled: boolean): Json => ({ ...config, sync: { ...objectOf(config.sync), enabled } })
 
 /** The same settings for v1, with what was changed on v2 kept. `before` is null once the way back got past the backup. */
 export function settingsForV1(config: Json, before: Json | null): Json {
@@ -102,7 +127,7 @@ export function settingsForV1(config: Json, before: Json | null): Json {
   const a2a = objectOf(objectOf(next.senses).a2a)
   delete a2a.listen
   delete a2a.publicUrl
-  for (const key of ["autoUpdate", "desk"]) if (before && !(key in before)) delete next[key]
+  for (const key of ["autoUpdate", "desk", "frontTools"]) if (before && !(key in before)) delete next[key]
   return next
 }
 
@@ -127,6 +152,9 @@ function putBackupAside(places: MovePlaces, when: string): void {
  */
 function setUpSync(places: MovePlaces, deps: MoveDeps): NotCarried[] {
   const git = (...args: string[]) => mustRun(deps, "git", ["-C", places.bundle, ...args])
+  const settings = readOwnJson(places.agentJson)
+  // v1 leaves a folder with nowhere to push to alone. v2 would try every three minutes, and say each time that it can't.
+  if (objectOf(settings.sync).enabled === true && !hasRemote(places, deps, settings)) writeJson(places.agentJson, withSync(settings, false))
   try {
     writeSanctuaryGitExclude(places.bundle)
     if (!fs.existsSync(path.join(places.bundle, ".git"))) return []
@@ -185,7 +213,10 @@ function movedNote(at: string, waits: Wait[], often: string[], left: NotCarried[
   ].filter(Boolean).join("\n\n") + "\n"
 }
 
-/** Moves the home to v2, or finishes doing so. On one that is there already it only tries again for an A2A key that waited. */
+/**
+ * Moves the home to v2, or finishes doing so. On one that is there already it only tries again for an A2A key that waited, and lets v2
+ * push his folder, since his owner can have given it a place on GitHub since.
+ */
 export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord> {
   const places = placesOf(where)
   const save = (record: MoveRecord): MoveRecord => { writeJson(places.record, record); return record }
@@ -193,6 +224,7 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   if (recordOf(places).state === "to-v1") await backToV1(where, deps)
   let record = recordOf(places)
   if (record.state === "v2") {
+    setUpSync(places, deps)
     if (!record.a2aKeyWaits) return record
     const { a2aKeyWaits: _waited, ...rest } = record
     const a2aKeyWaits = await setUpA2A(places, where.agent, deps)
@@ -341,12 +373,15 @@ function restoreMeta(places: MovePlaces): void {
 }
 
 /** His settings as v2 left them, or as they were before when those can't be read, so a torn file can't keep him on neither engine. */
-function restoreSettings(places: MovePlaces): void {
+function restoreSettings(places: MovePlaces, deps: MoveDeps): void {
   const saved = path.join(places.before, "agent.json")
   const before = fs.existsSync(saved) ? readJson(saved) : null
   const now = readJson(places.agentJson)
   if (Object.keys(now).length === 0 && !before) throw new Error(`${places.agentJson} can't be read, and there is no backup of it. Correct it, then run this again.`)
-  writeJson(places.agentJson, settingsForV1(Object.keys(now).length > 0 ? now : before!, before))
+  const settings = settingsForV1(Object.keys(now).length > 0 ? now : before!, before)
+  // The move switched this off because there was nowhere to push to. Where there is somewhere, off is what somebody chose.
+  const switchedOff = objectOf(before?.sync).enabled === true && objectOf(settings.sync).enabled === false && !hasRemote(places, deps, settings)
+  writeJson(places.agentJson, switchedOff ? withSync(settings, true) : settings)
 }
 
 /** Moves v2's store and chats out of the bundle, where v1 would refuse to start beside the store. They are copied, because the two folders are separate mounts. */
@@ -379,7 +414,7 @@ export async function backToV1(where: MoveHome, deps: MoveDeps): Promise<MoveRec
   step("waits", restoreHealthHabit(places))
   const { people } = readPeople(places.bundle)
   step("people", withdraw(people))
-  step("settings", restoreSettings(places))
+  step("settings", restoreSettings(places, deps))
   step("arc", restoreArc(places, now.toISOString()))
   step("sync", undoSync(places, deps))
   fs.rmSync(places.chatNotes, { recursive: true, force: true })
