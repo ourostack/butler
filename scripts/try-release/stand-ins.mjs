@@ -77,6 +77,8 @@ function answer(body) {
 const JOB_NEWS = /(?:a job you handed off has news \([^\n]*\)\.|A job you handed off (is over|asks something|has gone quiet)\.)\n([^]*?)\n\nThe job: /
 const HOUSE_NEWS = /Something changed in the house\.[^]*?\n- ([^\n]+)[^]*\(telegram:(\d+)\)/, JOB = "This job was handed to you from a conversation"
 const ASKS = /Are you there (\d+)|photo number (\d+)|Restart the lamp (\d+)|Start the lamp (\d+)|Run uptime (\d+)|Write down (\d+)|Unwatch the episode (\d+)|(\[This (?:approved|denied|answer|didn't)[^\]]*\])|machine transcript; may mishear words\): *(.+)/g
+// What another session of his gives the turn that runs in the chat to say there, and what he hears when that turn left it out.
+const GIVEN = /\[from your session [^\]]*\]\n([^]*)/, LEFT_OUT = /gave the turn running in (\w+) chat `(\d+)` this to say there:\n\n((?:>.*(?:\n|$))+)/
 let houseTurns = 0
 
 /**
@@ -88,7 +90,7 @@ function answerOnV2(body) {
   // What the engine tells him beside a message can quote an earlier one, and is no message itself.
   const CONTEXT = /<turn_context[^]*?<\/turn_context>|\[harness: now\][^]*/g, said = ({ content }) => words(content).replace(CONTEXT, "").trim()
   const messages = body.messages ?? [], text = (its) => ({ type: "text", text: its })
-  const at = messages.findLastIndex((m) => m.role === "user" && [JOB_NEWS, HOUSE_NEWS, ASKS].some((each) => said(m).search(each) >= 0))
+  const at = messages.findLastIndex((m) => m.role === "user" && [JOB_NEWS, HOUSE_NEWS, LEFT_OUT, ASKS].some((each) => said(m).search(each) >= 0))
   // Everything a tool must have that isn't said here is some words of his own.
   const use = (ending, input) => {
     const tool = (body.tools ?? []).find(({ name }) => name.endsWith(ending))
@@ -106,6 +108,11 @@ function answerOnV2(body) {
     if (results.length || news === "has gone quiet" || result.includes("it waits for approval")) return rest()
     return use("send_message", { ...JSON.parse(/exactly these arguments, plus `text`: (\{.*\})/.exec(asked)[1]), text: result })
   }
+  const [, sense, conversation, words_] = LEFT_OUT.exec(asked) ?? []
+  if (words_) return results.length ? rest() : use("send_message", { sense, conversation_id: conversation, text: words_.replace(/^> ?/gm, "").trim() })
+  // It can come with the message he answers, or while he is still at it.
+  const given = messages.slice(at).map((m) => GIVEN.exec(said(m))?.[1]).filter(Boolean).at(-1)
+  if (given) return text(given)
   const [, finding, chat] = HOUSE_NEWS.exec(asked) ?? []
   if (finding) {
     houseTurns += 1
