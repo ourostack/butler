@@ -47,12 +47,14 @@ jobs:
         run: |
           pinned() { git show "$1:package.json" | node -p 'const his = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.env.PIN === "engine" ? his.ouroEngine : his.dependencies["@ouro.bot/cli"]'; }
           if [ "$PIN" = engine ]; then
-            # The highest version whose Linux archives and checksums are all up: a release gets them one after another.
-            version=$(gh api "repos/ourostack/ouroboros/releases?per_page=100" --jq '
-              [.[] | select((.draft or .prerelease | not) and (.tag_name | test("^v2-[0-9]+[.][0-9]+[.][0-9]+$")))
-                | . as $release | select(["ouro-v2-\(.tag_name)-x86_64-unknown-linux-gnu.tar.gz", "ouro-v2-\(.tag_name)-aarch64-unknown-linux-gnu.tar.gz", "SHA256SUMS.txt"] - [$release.assets[].name] == [])
-                | .tag_name] | max_by(ltrimstr("v2-") | split(".") | map(tonumber)) // empty')
-            if [ -z "$version" ]; then echo "::error::none of the last 100 releases of ourostack/ouroboros has a v2 engine for Linux"; exit 1; fi
+            # The highest version whose Linux archives and checksums are all up: a release gets them one after another. It goes by the tags,
+            # because GitHub's list of releases isn't in order, and an hour's other releases can fill its first page.
+            version=
+            for tag in $(git ls-remote --refs --tags https://github.com/ourostack/ouroboros.git 'v2-*' | grep -oE 'v2-[0-9]+[.][0-9]+[.][0-9]+$' | sort -rV | head -30); do
+              if gh api "repos/ourostack/ouroboros/releases/tags/$tag" 2>/dev/null | jq -e --arg tag "$tag" '(.draft or .prerelease | not)
+                  and ["ouro-v2-\($tag)-x86_64-unknown-linux-gnu.tar.gz", "ouro-v2-\($tag)-aarch64-unknown-linux-gnu.tar.gz", "SHA256SUMS.txt"] - [.assets[].name] == []' > /dev/null; then version=$tag; break; fi
+            done
+            if [ -z "$version" ]; then echo "::error::none of the last 30 v2 versions of ourostack/ouroboros has an engine for Linux"; exit 1; fi
           else
             version=$(npm view @ouro.bot/cli dist-tags.latest)
           fi
