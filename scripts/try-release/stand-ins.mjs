@@ -108,8 +108,8 @@ function answerOnV2(body) {
     if (results.length || news === "has gone quiet" || result.includes("it waits for approval")) return rest()
     return use("send_message", { ...JSON.parse(/exactly these arguments, plus `text`: (\{.*\})/.exec(asked)[1]), text: result })
   }
-  const [, sense, conversation, words_] = LEFT_OUT.exec(asked) ?? []
-  if (words_) return results.length ? rest() : use("send_message", { sense, conversation_id: conversation, text: words_.replace(/^> ?/gm, "").trim() })
+  const [, sense, conversation, left] = LEFT_OUT.exec(asked) ?? []
+  if (left) return results.length ? rest() : use("send_message", { sense, conversation_id: conversation, text: left.replace(/^> ?/gm, "").trim() })
   // It can come with the message he answers, or while he is still at it.
   const given = messages.slice(at).map((m) => GIVEN.exec(said(m))?.[1]).filter(Boolean).at(-1)
   if (given) return text(given)
