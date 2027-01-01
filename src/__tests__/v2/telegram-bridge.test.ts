@@ -303,8 +303,9 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     await expect(bridge.call("editMessageText", { chat_id: 42, message_id: 1, text: "changed" })).resolves.toMatchObject({ ok: true })
     await f.server.close()
     cleanUp.splice(1, 1)
-    await expect(send()).resolves.toMatchObject({ status: 429, parameters: { retry_after: 2 } })
-    await expect(bridge.call("getUpdates", { offset: 0, timeout: 0.1 })).resolves.toMatchObject({ status: 400, description: expect.stringContaining("isn't running") })
+    // Until the bridge has noticed that root is gone, a message may have arrived.
+    await vi.waitFor(async () => { await expect(send()).resolves.toMatchObject({ status: 429, parameters: { retry_after: 2 } }) })
+    await vi.waitFor(async () => { await expect(bridge.call("getUpdates", { offset: 0, timeout: 0.1 })).resolves.toMatchObject({ status: 400, description: expect.stringContaining("isn't running") }) })
   })
 
   it("says what each kind of failure means, and shapes bodies to what root takes", async () => {

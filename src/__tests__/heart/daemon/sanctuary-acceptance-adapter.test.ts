@@ -955,11 +955,11 @@ describe("Sanctuary acceptance adapter semantic proofs", () => {
   })
 
   it("fails closed for nonzero and timed-out default adapter subprocesses", async () => {
-    const failed = createSanctuaryAcceptanceAdapterDependencies(3, { adapterTimeoutMs: 200 })
+    const failed = createSanctuaryAcceptanceAdapterDependencies(3, { adapterTimeoutMs: 60_000 })
     await expect(failed.execFile("/usr/bin/false", [])).rejects.toThrow("acceptance adapter subprocess failed")
 
     const timedOut = createSanctuaryAcceptanceAdapterDependencies(3, { adapterTimeoutMs: 1 })
-    await expect(timedOut.execFile("/bin/sleep", ["1"])).rejects.toThrow("acceptance adapter subprocess timed out")
+    await expect(timedOut.execFile("/bin/sleep", ["30"])).rejects.toThrow("acceptance adapter subprocess timed out")
   })
 
   it("packages every Unit 16 harness operation with a fixed operator-only authority", () => {

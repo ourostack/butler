@@ -16,6 +16,9 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
   let mod: any
   const servers: Server[] = []
   let writes: string[] = []
+  let arrivals: Array<(app: string, method: string) => void> = []
+  /** Resolves once the app has been asked. */
+  const asked = (app: string, method = "GET") => new Promise<void>((done) => { arrivals.push((a, m) => { if (a === app && m === method) done() }) })
   let trouble: (app: string, method: string, path: string, res: ServerResponse) => boolean = () => false
 
   beforeAll(async () => {
@@ -24,6 +27,7 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
       const server = createServer((request, res) => {
         const path = new URL(request.url!, "http://x").pathname
         if (request.method !== "GET") writes.push(`${request.method} ${app} ${path}`)
+        for (const arrived of arrivals) arrived(app, request.method!)
         res.setHeader("connection", "close") // no socket is left over for the next test
         if (trouble(app, request.method!, path, res)) return
         res.setHeader("content-type", "application/json")
@@ -40,18 +44,22 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
     // @ts-expect-error - untyped hand-written module deployed verbatim
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
   })
-  beforeEach(() => { writes = [] })
-  afterEach(() => { trouble = () => false; for (const server of servers) server.closeAllConnections() })
+  // The apps are real servers, but the call's time is the test's: it only runs out when a test says so, however slow the machine.
+  beforeEach(() => { writes = []; arrivals = []; vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] }) })
+  afterEach(() => { vi.useRealTimers(); trouble = () => false; for (const server of servers) server.closeAllConnections() })
   afterAll(() => { delete process.env.SANCTUARY_MEDIA_CREDENTIALS; for (const server of servers) server.close() })
 
-  /** Everything the call answered, by the time it had answered once. */
-  const call = async (fn: (args: any) => Promise<unknown>, args: unknown, ms = 400) => {
+  /** Everything the call answered, by the time it had answered once. Its time runs out after `until`, or never. */
+  const call = async (fn: (args: any) => Promise<unknown>, args: unknown, until?: Promise<unknown>, ms = 400) => {
     const replies: any[] = []
     let ended: Promise<void> = Promise.resolve()
-    await new Promise<void>((done) => { ended = mod.answerCall(fn, args, ms, (result: any) => { replies.push(JSON.parse(result.content[0].text)); done() }) })
+    const answered = new Promise<void>((done) => { ended = mod.answerCall(fn, args, ms, (result: any) => { replies.push(JSON.parse(result.content[0].text)); done() }) })
+    if (until) { await until; await vi.advanceTimersByTimeAsync(ms) }
+    await answered
     return { payload: replies[0], replies, ended }
   }
-  const silent = (app: string, method = "GET", start = "") => { trouble = (a, m, _path, res) => { if (a !== app || m !== method) return false; if (start) res.write(start); return true } }
+  /** Resolves once that app has been asked. */
+  const silent = (app: string, method = "GET", start = "") => { const hangs = asked(app, method); trouble = (a, m, _path, res) => { if (a !== app || m !== method) return false; if (start) res.write(start); return true }; return hangs }
   const cutOff = (app: string, method = "GET", text = '{"records": [{"title": "Sla') => { trouble = (a, m, _path, res) => { if (a !== app || m !== method) return false; res.end(text); return true } }
 
   it("answers before the Butler stops waiting, whatever a tool's own time is", () => {
@@ -61,8 +69,7 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
 
   it.each([["says nothing", ""], ["starts a reply and never ends it", '{"records": [']])("names an app that %s", async (_what, start) => {
     for (const [app, kind] of [["sonarr", "series"], ["radarr", "movie"]]) {
-      silent(app!, "GET", start)
-      const { payload } = await call(mod.mediaQueue, { kind })
+      const { payload } = await call(mod.mediaQueue, { kind }, silent(app!, "GET", start))
       expect(payload).toMatchObject({ error: `${app}_unreachable`, retryable: true })
       expect(payload.message).toMatch(new RegExp(`^${app} did not respond: it was asked`, "u"))
     }
@@ -77,8 +84,7 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
 
   const monitor = { service_id: 1, season_numbers: [1], monitored: true }
   it("a change whose answer never comes, or comes in half, isn't offered again", async () => {
-    silent("sonarr", "PUT")
-    const hung = (await call(mod.mediaMonitor, monitor)).payload
+    const hung = (await call(mod.mediaMonitor, monitor, silent("sonarr", "PUT"))).payload
     expect(hung).toMatchObject({ error: "sonarr_unreachable", retryable: false })
     expect(hung.message).toContain("A change may have been made already")
     cutOff("sonarr", "PUT")
@@ -110,7 +116,7 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
   it("starts no change once it has said that nothing was changed, and answers once", async () => {
     let late: ServerResponse | undefined
     trouble = (_app, method, _path, res) => { if (method !== "GET" || late) return false; late = res; return true }
-    const { payload, replies, ended } = await call(mod.mediaMonitor, monitor)
+    const { payload, replies, ended } = await call(mod.mediaMonitor, monitor, asked("sonarr"))
     expect(payload).toMatchObject({ error: "sonarr_unreachable", retryable: true })
     late!.end(JSON.stringify(series))
     await ended
@@ -119,8 +125,8 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
   })
 
   const slowThen = (ms: number, next: (args: any) => Promise<unknown>) => {
-    trouble = (app, _method, _path, res) => { if (app !== "sonarr") return true; setTimeout(() => res.end("[]"), ms); return true }
-    return call(async () => { await mod.mediaEpisodes({ service_id: 1 }); return next({ kind: "movie" }) }, {}, 600)
+    trouble = (app, _method, _path, res) => { if (app === "sonarr") void vi.advanceTimersByTimeAsync(ms).then(() => res.end("[]")); return true }
+    return call(async () => { await mod.mediaEpisodes({ service_id: 1 }); return next({ kind: "movie" }) }, {}, asked("radarr"), 600)
   }
   it("names an app it still waits for, but not one it only just asked", async () => {
     expect((await slowThen(250, mod.mediaQueue)).payload.error).toBe("radarr_unreachable")
@@ -128,7 +134,9 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
   })
 
   it("blames no app when none was slow", async () => {
-    expect((await call(async () => { await mod.mediaEpisodes({ service_id: 1 }); return new Promise((done) => { setTimeout(done, 900) }) }, {})).payload).toMatchObject({ error: "took_too_long", retryable: false })
+    let idle = (): void => undefined
+    const answered = new Promise<void>((done) => { idle = done })
+    expect((await call(async () => { await mod.mediaEpisodes({ service_id: 1 }); idle(); return new Promise(() => undefined) }, {}, answered)).payload).toMatchObject({ error: "took_too_long", retryable: false })
   })
 
   it("an empty reply isn't an empty queue", async () => {
@@ -144,7 +152,7 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
       res.end(JSON.stringify(path.endsWith("/flow/types") ? { results: [] } : path.endsWith("/settings/libraries") ? { libraries } : path.endsWith("/library/read") ? { plugins: { enabled_plugins: [] } } : { results: [], recordsTotal: 0, success: method === "POST" }))
       return true
     }
-    const { payload } = await call(mod.mediaAudioRule, { action: "read" }, 3000)
+    const { payload } = await call(mod.mediaAudioRule, { action: "read" })
     expect(payload).toMatchObject({ error: "sonarr_unreachable", retryable: true })
   })
 })
