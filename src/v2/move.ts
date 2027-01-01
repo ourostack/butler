@@ -6,7 +6,7 @@ import { writeSanctuaryGitExclude } from "../heart/daemon/sanctuary-bundle-migra
 import { historyFor, saidOnV1, saidOnV2, together, writeChatNotes, writeHistory, type Said } from "./move-chat"
 import { filesIn, isObject, listOf, objectOf, oneLine, placesOf, readJson, readOwnJson, textOf, writeJson, writeText, type Json, type MoveHome, type MovePlaces } from "./move-home"
 import { a2aAddress, introduceTo, keepA2AKey, listPeers, readPeople, talksToAgents, withdraw, type NotCarried } from "./move-people"
-import { carryWaits, noteRuns, restoreHealthHabit, returnWaits, setReminders, waitsEnded, withHealthHabitCancelled, writeTask, type Reminder, type Wait } from "./move-waits"
+import { carryWaits, keepRoundsOff, noteRuns, restoreHealthHabit, returnWaits, setReminders, waitsEnded, withHealthHabitCancelled, writeTask, type Reminder, type Wait } from "./move-waits"
 
 // Moves an existing Butler's home to the v2 engine and back. Nothing else may be running on that home: both are called while
 // his container is stopped, or first thing in a new one. Each may be run again, also after one that was cut off anywhere: the
@@ -225,6 +225,7 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   let record = recordOf(places)
   if (record.state === "v2") {
     setUpSync(places, deps)
+    keepRoundsOff(places)
     if (!record.a2aKeyWaits) return record
     const { a2aKeyWaits: _waited, ...rest } = record
     const a2aKeyWaits = await setUpA2A(places, where.agent, deps)
@@ -260,6 +261,7 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   const left = [...unread, ...peers.notCarried, ...notCarried]
   // Only when something needs him: it costs one turn.
   if (left.length > 0 || often.length > 0) writeTask(places, AFTER_THE_MOVE, "You moved to a new engine", "You run on a new engine now. Read `desk/_record/notes/moved-to-the-new-engine.md`: it says what came with you, what didn't, and what looks too often. Settle what you can by yourself. Tell your owner only what needs them, in one short message, or `rest`.", now, now)
+  keepRoundsOff(places)
   step("waits", null)
   left.push(...step("sync", setUpSync(places, deps)))
   const quarantined = step("arc", importArc(places, deps))
