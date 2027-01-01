@@ -185,6 +185,24 @@ describe("the move to v2", () => {
     expect(read("habits/sanctuary-health.md")).toBe(packaged)
   })
 
+  it("leaves the rounds v2 would run by itself off, so the move adds nothing to what his owner pays", async () => {
+    put(bundle, "habits/ax-review.md", "---\ncadence: weekly\n---\nMine.\n")
+    await toV2(where, depsFor(bundle))
+    expect(read("habits/heartbeat.md")).toMatch(/^---\ntitle: Heartbeat\ncadence: 30m\nstatus: paused\n/u)
+    expect(read("habits/ax-review.md")).toContain("Mine.")
+    // His owner turned it on, and a later start leaves that.
+    put(bundle, "habits/heartbeat.md", read("habits/heartbeat.md").replace("status: paused", "status: active"))
+    await toV2(where, depsFor(bundle))
+    expect(read("habits/heartbeat.md")).toContain("status: active")
+    // A home that moved before this has it put in at its next start.
+    fs.rmSync(path.join(bundle, "habits/heartbeat.md"))
+    await toV2(where, depsFor(bundle))
+    expect(read("habits/heartbeat.md")).toContain("status: paused")
+    await backToV1(where, depsFor(bundle))
+    expect(fs.existsSync(path.join(bundle, "habits/heartbeat.md"))).toBe(false)
+    expect(read("habits/ax-review.md")).toContain("Mine.")
+  })
+
   it("puts his A2A key where v2 finds it with no keychain, closed to others, and never says it", async () => {
     const moved = await toV2(where, depsFor(bundle))
     const folder = path.join(home, ".ouro-cli/a2a/identities/butler.identity")

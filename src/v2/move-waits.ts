@@ -160,6 +160,21 @@ export function restoreHealthHabit(places: MovePlaces): void {
   if (fs.existsSync(saved)) writeText(path.join(places.bundle, HEALTH_FILE), fs.readFileSync(saved, "utf8"))
 }
 
+const PAUSED_BY_THE_MOVE = "paused_by_the_move"
+const ASKS_FIRST = "This is off because every round is a model turn, which your owner may pay for, and you had none of these before. Start it only when your owner asks for it and knows what it costs."
+/** What v2 runs for an agent by itself unless the folder has a habit of that name (`sync_habit_store` in the engine's ouro-daemon/src/lib.rs). */
+const ROUNDS: [id: string, title: string, cadence: string, body: string][] = [
+  ["heartbeat", "Heartbeat", "30m", "Your regular round. Look at what changed, and at the promises coming due. Take the next step on what is yours to do now, and write down what should outlast this turn. Message a person only if they would want to hear it now. If nothing changed, rest."],
+  ["ax-review", "AX review", "weekly", "Run `ouro-v2 ax usage --days 30 --json`. Find the tool you trip over most, and report what would fix it with `report_failure`. If nothing stands out, rest."],
+]
+/** Leaves v2's own rounds off until his owner wants them, so a move to v2 adds nothing to what they pay. One he has already, on or off, stays as it is. */
+export function keepRoundsOff(places: MovePlaces): void {
+  for (const [id, title, cadence, body] of ROUNDS) {
+    const file = path.join(places.bundle, "habits", `${id}.md`)
+    if (!fs.existsSync(file)) writeText(file, `${header({ title, cadence, status: "paused", [PAUSED_BY_THE_MOVE]: "true" })}${ASKS_FIRST}\n\n${body}\n`)
+  }
+}
+
 const movedFrom = (habit: string): string | undefined => new RegExp(`^${MOVED_FROM}: awaiting/(.+)\\.md$`, "mu").exec(habit)?.[1]
 
 /** Which of the waits he brought along are over on v2: the habit was ended or deleted, or the task has run. The house care never is. */
@@ -185,7 +200,10 @@ export function noteRuns(places: MovePlaces, ran: Record<string, string>): void 
 
 /** Takes the habits the move made away again. A wait that ended on v2 is filed as done, so v1 doesn't tell anybody a second time. */
 export function returnWaits(places: MovePlaces, ended: string[], now: Date): void {
-  for (const file of filesIn(path.join(places.bundle, "habits"), ".md")) if (movedFrom(fs.readFileSync(file, "utf8"))) fs.rmSync(file)
+  for (const file of filesIn(path.join(places.bundle, "habits"), ".md")) {
+    const text = fs.readFileSync(file, "utf8")
+    if (movedFrom(text) || new RegExp(`^${PAUSED_BY_THE_MOVE}: `, "mu").test(text)) fs.rmSync(file)
+  }
   for (const name of ended) {
     const source = path.join(places.bundle, "awaiting", `${name}.md`)
     if (!fs.existsSync(source)) continue
