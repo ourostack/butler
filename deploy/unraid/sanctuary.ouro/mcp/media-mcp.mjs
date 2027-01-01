@@ -2490,6 +2490,7 @@ async function chainHealth(kind) {
   }
   if (apps) out.apps = apps.map((x) => ({ name: x.name, sync: x.syncLevel }))
   if (out.indexers.total === 0) down("Prowlarr has zero indexers configured. Nothing can ever be found or downloaded until indexers are added.")
+  else if (out.indexers.enabled === 0) down("Prowlarr has indexers, but all are switched off. Searches will find nothing until one is switched on.")
   else if (out.indexers.ok?.length === 0) down("Every enabled indexer is currently failing. Searches will return nothing.")
   if (out.apps?.length === 0) down("Prowlarr is not syncing to Sonarr/Radarr, so they have no working indexers.")
   const about = { "/indexer": "which indexers there are and whether they work", "/indexerstatus": "which indexers are failing", "/health": "for its own warnings", "/applications": "whether it's connected to Sonarr and Radarr" }

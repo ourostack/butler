@@ -144,6 +144,33 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
   const searches = () => asked.filter((x) => x.startsWith("POST "))
   const OUTAGE = /Nothing can download|not syncing|zero indexers|currently failing|DOWN/u
 
+  it.each([false, true])("reports switched-off indexers even when the status page is unread: %s", async (statusUnread) => {
+    pages = { "prowlarr /indexer": [{ id: 1, name: "One", enable: false }, { id: 2, name: "Two", enable: false }] }
+    breaks = (host, at) => statusUnread && host === "prowlarr" && at === "/indexerstatus"
+    const message = "Prowlarr has indexers, but all are switched off. Searches will find nothing until one is switched on."
+    const { answer } = await timed(() => mod.mediaChainHealth())
+    expect(answer).toMatchObject({
+      healthy: false,
+      indexers: { total: 2, enabled: 0, failing: statusUnread ? null : [], ok: statusUnread ? null : [] },
+      problems: [{ service: "prowlarr", message }],
+      summary: expect.stringContaining(message),
+    })
+    if (statusUnread) expect(answer.not_known).toEqual([expect.stringContaining("which indexers are failing")])
+    expect((await timed(() => mod.mediaRequestStatus({ title: "Slate Harbor" }))).answer.diagnosis)
+      .toMatchObject({ stuck_reason: "acquisition_chain_down", summary: expect.stringContaining(message) })
+    expect((await timed(() => fix())).answer.result).toBe("rejected_fix_unsafe")
+    expect(searches()).toEqual([])
+  })
+
+  it.each([
+    ["some fail", [{ id: 1, name: "One", enable: true }, { id: 2, name: "Two", enable: true }], [{ indexerId: 1 }], true, "1 of 2 enabled indexers responding, failing: One"],
+    ["all enabled fail", [{ id: 1, name: "One", enable: true }, { id: 2, name: "Two", enable: false }], [{ indexerId: 1 }], false, "Every enabled indexer is currently failing. Searches will return nothing."],
+    ["none configured", [], [], false, "Prowlarr has zero indexers configured. Nothing can ever be found or downloaded until indexers are added."],
+  ])("keeps the distinct answer when %s", async (_case, indexers, status, healthy, message) => {
+    pages = { "prowlarr /indexer": indexers, "prowlarr /indexerstatus": status }
+    expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy, summary: expect.stringContaining(message) })
+  })
+
   describe.each(["jellyseerr", "sonarr", "radarr", "prowlarr", "jellyfin"])("%s takes 3.5 seconds over everything", (app) => {
     it.each(TOOLS)("%s answers as if it were fast", async (_name, ask) => {
       onJellyfin = [{ Id: "j7", Type: "Movie", Name: "Red Barn", ProductionYear: 2019, ProviderIds: { Tmdb: "3007" } }]
