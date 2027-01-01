@@ -393,7 +393,8 @@ export async function ship(opts, deps, timing = {}) {
     const entrypoints = must(await deps.ssh(host, `{ docker image inspect ${inspect} ${image} 2>/dev/null || { docker pull -q ${image} >/dev/null && docker image inspect ${inspect} ${image}; }; } && docker inspect ${inspect} ouro-butler`), "reading which engine the release and the live Butler run on")
     if (entrypoints.includes("/dist/v2/")) throw new ShipError(`the replay gate can't judge the v2 engine, and ${version} or the live Butler runs on it; nothing was changed and nobody was written to. Ship it with --no-gate once GitHub has marked it as tried (tried.json on the release)`)
   }
-  const upgrade = (baseline) => {
+  const upgrade = async (baseline) => {
+    if (!noGate) await assertGateCanJudge()
     say("7. start the detached upgrade")
     return detach(`upgrade ${version}${noGate ? " --no-gate" : ""}${plant ? ` --plant ${plant}` : ""}`, baseline)
   }
@@ -451,14 +452,12 @@ export async function ship(opts, deps, timing = {}) {
       if (baseline === REFUSED) deps.log("  another gate started first")
       else if (baseline.skipped) deps.log(`  WARN no live baseline (${baseline.skipped}); every gate failure will block the release`)
       else deps.log(`  ok   live baseline: ${baseline.cases.filter((c) => c.status === "fail").length} of ${baseline.cases.length} cases fail on the live version too`)
-    } else {
-      if (noBaseline) await assertGateCanJudge()
-      result = await upgrade(baseline)
-    }
+    } else result = await upgrade(baseline)
     // The new version kept failing a case that live has run only once, so live runs it as often before that counts against the release.
     const inDoubt = repeated || !baseline?.cases ? [] : liveRunsWanted(result?.result)
     if (inDoubt.length > 0) {
       repeated = true
+      await assertGateCanJudge()
       say(`the new version failed ${inDoubt.join(", ")} at least ${WORSE_BY} times in ${RUNS_TO_JUDGE}: run ${inDoubt.length === 1 ? "it" : "them"} as often on the live version`)
       const started = await deps.ssh(host, `setsid nohup timeout -s KILL ${LIVE_REPEATS_SECONDS} ${REMOTE_NODE} ${gateScript} run --cases ${inDoubt.join(",")} --times ${RUNS_TO_JUDGE - 1} >> ${baseline.log} 2>&1 < /dev/null & echo started`)
       // The log already holds the first run, so what says the repeats have started is a line after it.
