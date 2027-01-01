@@ -153,11 +153,52 @@ jobs:
       - if: matrix.arch == 'amd64'
         run: scripts/smoke-install.sh butler:test
 
+  # What he runs on is tried before it merges the way try-release.yml tries a release: an owner's home is moved to the image built from it and
+  # back, and his owner writes to him. Any other change skips this. Without it, a new engine that fails the try is noticed only once it is
+  # released, and then no owner gets that release or a later one.
+  try:
+    name: try what he runs on
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with: { fetch-depth: 0 }
+      - id: pins
+        run: |
+          pins() { git show "$1:package.json" | jq -c '[.ouroEngine, .dependencies["@ouro.bot/cli"]]'; }
+          before=$(pins "$(git merge-base HEAD origin/main)") now=$(pins HEAD)
+          if test "$before" = "$now"; then echo "moved=false"; else echo "moved=true"; fi | tee -a "$GITHUB_OUTPUT"
+      - if: steps.pins.outputs.moved == 'true'
+        uses: actions/setup-node@v6
+        with: { node-version: 22, cache: npm }
+      - if: steps.pins.outputs.moved == 'true'
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/stamp-version.mjs 0.2.0-alpha.90000
+          npm run build
+      - if: steps.pins.outputs.moved == 'true'
+        uses: docker/setup-buildx-action@v3
+      - if: steps.pins.outputs.moved == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/unraid/Dockerfile
+          load: true
+          tags: butler:test
+          cache-from: type=gha,scope=butler-amd64
+      - if: steps.pins.outputs.moved == 'true'
+        run: sudo env "PATH=$PATH" BUILT=butler:test "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 45m scripts/try-release.sh update 0.2.0-alpha.90001
+      - if: failure()
+        run: sudo sh -c 'tail -n 60 /srv/try/out/*.log' | cut -c1-600
+      - if: always() && steps.pins.outputs.moved == 'true'
+        uses: actions/upload-artifact@v4
+        with: { name: try, path: /srv/try/out, retention-days: 7, if-no-files-found: ignore }
+
   # The one check main requires, so a job can be added or split without changing the repository's settings.
   tests:
     if: always()
-    needs: [build, shard, coverage, moved-home, image]
+    needs: [build, shard, coverage, moved-home, image, try]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.build.result }}/${{ needs.shard.result }}/${{ needs.coverage.result }}/${{ needs.moved-home.result }}/${{ needs.image.result }}" = success/success/success/success/success
+      - run: test "${{ needs.build.result }}/${{ needs.shard.result }}/${{ needs.coverage.result }}/${{ needs.moved-home.result }}/${{ needs.image.result }}/${{ needs.try.result }}" = success/success/success/success/success/success
