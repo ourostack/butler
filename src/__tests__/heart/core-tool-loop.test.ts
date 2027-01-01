@@ -398,7 +398,7 @@ describe("runAgent tool loop guard", () => {
     }))
   })
 
-  describe("settle's check-back", { timeout: 30_000 }, () => {
+  describe("settle's check-back", () => {
     const settleCall = (args: Record<string, unknown>, id = "call_check_back") => makeStream([makeChunk(undefined, [{
       index: 0, id, function: { name: "settle", arguments: JSON.stringify(args) },
     }])])

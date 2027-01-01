@@ -75,7 +75,7 @@ describe("the audio rule's timer", () => {
     // It is his own media tools that look, in the folder he lives in.
     await vi.advanceTimersByTimeAsync(MINUTE)
     vi.useRealTimers()
-    await vi.waitFor(() => { expect(fs.existsSync(looked)).toBe(true) }, { timeout: 20_000 })
+    await vi.waitFor(() => { expect(fs.existsSync(looked)).toBe(true) })
   })
 
   it("runs the program behind his media tools, with its settings", async () => {

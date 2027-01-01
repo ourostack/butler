@@ -94,7 +94,7 @@ describe("runTelegramTurn", () => {
     const firstRequest = JSON.stringify(seen[0]!.messages)
     expect(firstRequest).toContain("Of course. What should I check?")
     expect(firstRequest).toContain("Say hi from the shell, please.")
-  }, 60_000)
+  })
 
   it("returns only the scored fields, and leaves the system prompt the turn wrote alone", async () => {
     const seen: ProviderTurnRequest[] = []
@@ -105,7 +105,7 @@ describe("runTelegramTurn", () => {
     expect(Object.keys(result)).toEqual(["timeline", "finalReply", "outcome", "steps"])
     expect(result).toEqual({ timeline: [{ kind: "call", name: "settle", args: JSON.stringify({ answer: "hi", intent: "complete" }), result: expect.any(String) }, { kind: "reply", text: "hi" }], finalReply: "hi", outcome: "settled", steps: 1 })
     expect(String(seen[0]!.messages[0]!.content)).toBe([seen[0]!.systemPrompt!.stable, seen[0]!.systemPrompt!.volatile].filter(Boolean).join("\n\n"))
-  }, 60_000)
+  })
 
   it("reports a provider error as an errored turn after one call, never retrying or rebuilding the provider", async () => {
     const runtime = scriptedRuntime([], [])
@@ -118,7 +118,7 @@ describe("runTelegramTurn", () => {
     expect(result.steps).toBe(1)
     expect(result.timeline.filter((entry) => entry.kind === "call")).toEqual([])
     expect(result.finalReply).toMatch(/\w/)
-  }, 60_000)
+  })
 
   it("holds a settle to the production answer checks: a cast named from memory is sent back", async () => {
     const seen: ProviderTurnRequest[] = []
@@ -132,7 +132,7 @@ describe("runTelegramTurn", () => {
     expect(result.steps).toBe(2)
     expect(result.timeline.filter((entry) => entry.kind === "reply")).toEqual([{ kind: "reply", text: "I haven't looked yet." }])
     expect(result.finalReply).toBe("I haven't looked yet.")
-  }, 60_000)
+  })
 
   it("reads the whole reply back as the person sees it, across Telegram's message splits and HTML", async () => {
     const long = `${"The tide came in. ".repeat(300)}**Done** & <ok>`
@@ -142,14 +142,14 @@ describe("runTelegramTurn", () => {
     })
     expect(result.timeline.filter((entry) => entry.kind === "reply").length).toBeGreaterThan(1)
     expect(result.finalReply.replace(/\s+/g, " ")).toBe(long.replace("**Done**", "Done").replace(/\s+/g, " ").trim())
-  }, 60_000)
+  })
 
   it("surfaces the turn's own failure, such as a shelf question needing a media tool the sandbox does not offer", async () => {
     await expect(runTelegramTurn({
       agentRoot, prefix: [], userText: "Is the almanac on the shelf?",
       providerRuntime: scriptedRuntime([{ name: "settle", arguments: { answer: "Yes.", intent: "complete" } }], []),
     })).rejects.toThrow("required tool is not advertised for this channel: media_search")
-  }, 60_000)
+  })
 
   it("fails a second run on the same bundle rather than reading back a stale turn", async () => {
     const run = () => runTelegramTurn({
@@ -159,7 +159,7 @@ describe("runTelegramTurn", () => {
     await run()
     // The sense has already recorded an outcome for this bundle's message, so it does not run it again.
     await expect(run()).rejects.toThrow("the sense did not run the turn")
-  }, 60_000)
+  })
 
 
   it("runs the same turn with the provider on the far side of the proxy, taking one budget unit per model call", async () => {
@@ -180,7 +180,7 @@ describe("runTelegramTurn", () => {
     expect(result.timeline[0]).toMatchObject({ kind: "call", name: "shell" })
     expect(units).toBe(2)
     expect(lines.some((line) => line.includes('"type":"appendToolOutput"'))).toBe(true)
-  }, 60_000)
+  })
 
   it("refuses a bundle that is not where the agent's own turn would look for it", async () => {
     await expect(runTelegramTurn({

@@ -296,7 +296,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       }
       pages = { "prowlarr /indexerstatus": null }; breaks = () => false
       expect((await timed(() => mod.mediaChainHealth())).answer).toMatchObject({ healthy: null, indexers: { failing: null, ok: null } })
-    }, 60_000)
+    })
 
     it.each([
       ["no indexers", { "prowlarr /indexer": [] }, "zero indexers"],
@@ -385,7 +385,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     vi.stubGlobal("fetch", slowList)
     takes = (host) => (host === "radarr" ? 5000 : 0)
     for (const [, ask] of TOOLS) expect((await timed(() => ask("Red Barn"))).text).toMatch(/French/u)
-  }, 60_000)
+  })
 
   it.each([["series", "Slate Harbor", "sonarr", "/history/series"], ["movie", "Tin Orchard", "radarr", "/history/movie"]])("never says a %s was never grabbed when its history wasn't read", async (kind, title, app, path) => {
     pages = { "radarr /movie": [{ ...film, title: "Tin Orchard", hasFile: false }], "radarr /movie/7": { ...film, title: "Tin Orchard", hasFile: false } }
@@ -516,7 +516,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     hangs = only(app)
     takes = () => 1500
     for (const [name, ask] of TOOLS) for (const title of ["Slate Harbor", "Copper Lane"]) { const { took } = await timed(() => ask(title)); expect(took, title).toBeLessThan(33_000) }
-  }, 60_000)
+  })
 
   it.each([["sonarr", "Sonarr"], ["radarr", "Radarr"], ["prowlarr", "Prowlarr"]])("the chain isn't called healthy while %s's own health page is silent", async (app, name) => {
     hangs = (host, at) => host === app && at === "/health"
@@ -716,7 +716,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
         expect(said, JSON.stringify([ask, theirs, said])).toMatchObject({ reason: "which_title", candidates: [{ tmdb_id: 6, match: "request" }] })
         expect(JSON.stringify(said)).not.toMatch(NOT_SAID)
       }
-    }, 60_000)
+    })
 
     it.each([["Open Season", "Open", "Open Season 2"], ["Hunting Season", "Hunting", "Hunting Season 3"]])("the film %s isn't one to request for a season of %s", async (film, show, asks) => {
       shows = []; const plain = globalThis.fetch, series = { id: 5, mediaType: "tv", title: show, asked: true }
@@ -775,7 +775,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
         const said = await play({ title, tmdb_id: 5, kind: "movie" })
         expect(said, `${title}: ${JSON.stringify(said)}`).toMatchObject({ reason: "which_title", candidates: [{ tmdb_id: 6 }] })
       }
-    }, 60_000)
+    })
 
     it("an episode given with another show's number is looked up by its show, as the show's name alone is", async () => {
       shows = []; const plain = globalThis.fetch
@@ -839,7 +839,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
         expect((await play(ask)).next, String(kind)).toBe(null)
         hangs = () => false
       }
-    }, 60_000)
+    })
 
     it.each([
       [{ title: "Misty S01E02", kind: "movie" }, { id: 5, mediaType: "movie", title: "Misty", asked: true }],
@@ -877,7 +877,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
         expect((await timed(() => mod.mediaPlayOrResolve(ask))).answer, JSON.stringify(ask)).toMatchObject({ playable: true, title: "Le Vent" })
         expect((await timed(() => mod.mediaRequestStatus(ask))).text, JSON.stringify(ask)).toContain("Le Vent")
       }
-    }, 60_000)
+    })
 
     it("isn't said to be missing when Jellyseerr never answers", async () => {
       hangs = (host) => host === "jellyseerr"; takes = () => 1500
@@ -888,7 +888,7 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
         expect(text).toContain("it may be here under another one")
         expect(text).not.toMatch(TELLS_TO_REQUEST)
       }
-    }, 60_000)
+    })
   })
 
   it.each([true, false])("waits once when a film's number comes with an episode (its file is here: %s)", async (here) => {
@@ -900,5 +900,5 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
       expect(text).not.toMatch(TELLS_TO_REQUEST)
       expect(text).toContain("Jellyseerr couldn't be asked")
     }
-  }, 60_000)
+  })
 })

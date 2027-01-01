@@ -341,7 +341,7 @@ describe("the server", () => {
     makeBundle(os.homedir(), { vault: { email: "butler@example.invalid", serverUrl: "https://vault.example.invalid" } })
     const locked = await talk()("tools/call", { name: "unraid_list_containers", arguments: {} })
     expect(locked).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/couldn't be read from your vault[\s\S]*Call it again in a minute[\s\S]*vault/u) as string }] })
-  }, 60_000)
+  })
 })
 
 function once(output: PassThrough): Promise<string[]> {

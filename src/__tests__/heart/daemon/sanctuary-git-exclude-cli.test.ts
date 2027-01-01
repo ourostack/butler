@@ -49,5 +49,5 @@ describe("the cutover's exclude list", () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }
-  }, 60_000)
+  })
 })

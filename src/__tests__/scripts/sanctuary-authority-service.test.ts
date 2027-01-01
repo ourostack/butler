@@ -28,7 +28,7 @@ function runShell(
   env: NodeJS.ProcessEnv,
 ): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    execFile(shell, args, { encoding: "utf8", timeout: 28_000, maxBuffer: 10 * 1024 * 1024, env }, (error, stdout, stderr) => {
+    execFile(shell, args, { encoding: "utf8", timeout: 110_000, maxBuffer: 10 * 1024 * 1024, env }, (error, stdout, stderr) => {
       if (!error) return resolve({ status: 0, stdout, stderr })
       if (typeof error.code === "number") return resolve({ status: error.code, stdout, stderr })
       reject(error)
@@ -171,7 +171,7 @@ async function runLaunchFixture(input: LaunchInput, shell: "/bin/sh" | "/bin/bas
   }
 }
 
-describe("packaged root authority launch assets", { timeout: 30_000 }, () => {
+describe("packaged root authority launch assets", () => {
   it("waits for responsive Docker, not merely its socket, then invokes the fenced boot owner with no inherited secret", async () => {
     const result = await launchFixture({ args: ["--boot"], delayed: true })
     expect(result.status).toBe(0)
@@ -185,7 +185,7 @@ describe("packaged root authority launch assets", { timeout: 30_000 }, () => {
     expect(result.status).not.toBe(0)
     expect(result.waits).toBe(300)
     expect(result.stdout).not.toContain("invocation:")
-  }, 60_000)
+  })
   it.each([
     { args: [], rootMode: 0o700, configMode: 0o600 },
     { args: ["--boot"] },

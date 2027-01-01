@@ -877,7 +877,7 @@ describe("butler-ship CLI", () => {
     expect(typeof g.code).toBe("number")
     const n = d.npm(["--version"])
     expect(typeof n.code).toBe("number")
-  }, 30_000)
+  })
 })
 
 describe("butler-ship after the bundle sync cutover", () => {

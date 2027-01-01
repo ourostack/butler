@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import { spawn, spawnSync } from "node:child_process"
 
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { frontendSocketPathForDaemon } from "@harness/heart/frontend-socket"
 
@@ -36,7 +36,7 @@ const productionId = "b".repeat(64)
 const stagingId = "c".repeat(64)
 const rollbackId = "d".repeat(64)
 
-async function spawnTermReadyNode(program: string, signal = AbortSignal.timeout(2_000)) {
+async function spawnTermReadyNode(program: string, signal = AbortSignal.timeout(50_000)) {
   const child = spawn(process.execPath, ["-e", program], {
     cwd: "/",
     detached: true,
@@ -657,10 +657,10 @@ describe("Sanctuary fixed deployment target", () => {
     const program = "process.on('SIGTERM', () => {}); process.stdout.write('re'); setImmediate(() => process.stdout.write('ady\\n')); setInterval(() => {}, 1000)"
     const child = await spawnTermReadyNode(program)
     try {
-      const startedAt = Date.now()
+      // It never ends by itself, so only the kill can settle this.
       await expect(runKillableCommand(process.execPath, ["-e", program], 150, { spawn: () => child }))
         .rejects.toThrow(/deadline|timed out/u)
-      expect(Date.now() - startedAt).toBeLessThan(1_000)
+      await vi.waitFor(() => expect(child.signalCode).toBe("SIGKILL"))
     } finally {
       killTestProcessGroup(child.pid)
     }

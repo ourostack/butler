@@ -32,12 +32,13 @@ async function house() {
   const sent: Array<{ method: string; body: any }> = []
   const updates: TelegramUpdate[] = []
   const refusals: Error[] = []
+  const telegram = { quietMs: 150 }
   let arrived = (): void => undefined
   const api = {
     async request(method: string, body: any) {
       if (method === "getUpdates") {
         const waiting = () => updates.filter((update) => update.update_id >= body.offset)
-        if (waiting().length === 0) await new Promise<void>((resolve) => { arrived = resolve; setTimeout(resolve, 150) })
+        if (waiting().length === 0) await new Promise<void>((resolve) => { arrived = resolve; setTimeout(resolve, telegram.quietMs) })
         return waiting()
       }
       sent.push({ method, body })
@@ -105,7 +106,7 @@ async function house() {
       return result as TelegramUpdate[]
     } }
   }
-  return { lost, gateway, api, sent, refusals, execute, server, connect, files, bridge, sense, push: (...more: TelegramUpdate[]) => { updates.push(...more); arrived() } }
+  return { lost, telegram, gateway, api, sent, refusals, execute, server, connect, files, bridge, sense, push: (...more: TelegramUpdate[]) => { updates.push(...more); arrived() } }
 }
 
 describe("the bridge between the v2 Telegram sense and the root service", () => {
@@ -133,10 +134,12 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
   it("gives an update until the sense asks for a higher number, and across a restart neither loses nor repeats one", async () => {
     const f = await house()
     const sense = f.sense()
+    f.telegram.quietMs = 40_000
     const first = await f.bridge()
     const started = Date.now()
     await expect(sense.poll(first, 0.02)).resolves.toEqual([])
-    expect(Date.now() - started).toBeLessThan(140)
+    expect(Date.now() - started, "the bridge waited for Telegram's own poll to end").toBeLessThan(20_000)
+    f.telegram.quietMs = 150
     f.push(words(7), words(8))
     await vi.waitFor(async () => expect((await first.call("getUpdates")).result).toEqual([words(7)]))
     await expect(first.call("getUpdates", { offset: 7, timeout: 1 })).resolves.toMatchObject({ result: [words(7)] })
