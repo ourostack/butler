@@ -3789,7 +3789,7 @@ async function fixTitle(a, before, startedAt, patiently) {
              human_action_required: false, human_action_reason: null }
   }
   if (action === "report_only") return { action, result: "reported", before, after: null, human_action_required: false, human_action_reason: null }
-  if (before.not_out_yet || (before.request.kind === "series" && before.nothing_monitored && a.action !== "enable_monitoring")) {
+  if (before.not_out_yet || (before.request.kind === "series" && before.nothing_monitored && action !== "replace_stalled" && a.action !== "enable_monitoring")) {
     return { action: null, result: before.not_out_yet ? "not_out_yet" : "not_monitored", ...(before.not_out_yet ? { not_out_yet: before.not_out_yet } : {}),
              before, after: null, message: `Nothing was changed. ${before.diagnosis.summary}`, human_action_required: false, human_action_reason: null }
   }
