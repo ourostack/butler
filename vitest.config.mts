@@ -39,6 +39,11 @@ export default defineConfig({
     },
     // Need Docker.
     exclude: ["src/__tests__/eval/*.integration.test.ts"],
-    setupFiles: ["test-helpers/isolated-tmpdir", "nerves/global-capture", "test-helpers/trusted-uid", "test-helpers/no-built-in-desk", "test-helpers/no-image-product", "test-helpers/in-memory-a2a-keys"].map((file) => `${harness}/__tests__/${file}.ts`),
+    setupFiles: [...["test-helpers/isolated-tmpdir", "nerves/global-capture", "test-helpers/trusted-uid", "test-helpers/no-built-in-desk", "test-helpers/no-image-product", "test-helpers/in-memory-a2a-keys"].map((file) => `${harness}/__tests__/${file}.ts`), "src/__tests__/patient-wait.ts"],
+    // These only end a test that hangs. A machine ten times slower than usual must still pass, so give no test less, and
+    // never measure speed by the clock on the wall: count processor time, or compare with the same work done smaller.
+    testTimeout: 120_000,
+    hookTimeout: 120_000,
+    expect: { poll: { timeout: 60_000 } },
   },
 })

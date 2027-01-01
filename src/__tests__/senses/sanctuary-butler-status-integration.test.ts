@@ -161,5 +161,5 @@ describe("Sanctuary Telegram stored-status integration", () => {
     } finally {
       await app.stop()
     }
-  }, 20_000)
+  })
 })

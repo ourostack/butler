@@ -330,7 +330,7 @@ describe("Telegram text-terminal delivery causality", () => {
     } finally {
       await app.stop()
     }
-  }, 20_000)
+  })
 
   it("reuses the canonical terminal event when the first final send fails before acceptance", async () => {
     const nerves = vi.spyOn(nervesRuntime, "emitNervesEvent")
@@ -387,7 +387,7 @@ describe("Telegram text-terminal delivery causality", () => {
     } finally {
       await app.stop()
     }
-  }, 20_000)
+  })
 
   it("retries only a failed final after a successful mid-turn speak and binds both accepted effects", async () => {
     const nerves = vi.spyOn(nervesRuntime, "emitNervesEvent")
@@ -446,7 +446,7 @@ describe("Telegram text-terminal delivery causality", () => {
     } finally {
       await app.stop()
     }
-  }, 20_000)
+  })
 
   it("does not replay a failed mid-turn speak after the final answer succeeds", async () => {
     const nerves = vi.spyOn(nervesRuntime, "emitNervesEvent")
@@ -496,5 +496,5 @@ describe("Telegram text-terminal delivery causality", () => {
     } finally {
       await app.stop()
     }
-  }, 20_000)
+  })
 })

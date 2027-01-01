@@ -71,7 +71,7 @@ describe("Sanctuary cross-process health lease", () => {
     try {
       fs.mkdirSync(leasePath, { mode: 0o700 })
       setTimeout(() => fs.writeFileSync(path.join(leasePath, "owner.json"), `${JSON.stringify({ schemaVersion: 1, pid: 2_147_483_647, nonce: "a".repeat(64) })}\n`, { mode: 0o600 }), 1)
-      await expect(withSanctuaryHealthStateLease(statePath, async () => "recovered", { timeoutMs: 100 }))
+      await expect(withSanctuaryHealthStateLease(statePath, async () => "recovered", { timeoutMs: 60_000 }))
         .resolves.toBe("recovered")
       expect(fs.existsSync(leasePath)).toBe(false)
     } finally {
@@ -151,7 +151,7 @@ describe("Sanctuary cross-process health lease", () => {
     try {
       fs.mkdirSync(leasePath, { mode: 0o700 })
       fs.writeFileSync(path.join(leasePath, "owner.json"), `${JSON.stringify({ schemaVersion: 1, pid: 2_147_483_647, nonce: "a".repeat(64) })}\n`, { mode: 0o600 })
-      await expect(withSanctuaryHealthStateLease(statePath, async () => "recovered", { timeoutMs: 100 }))
+      await expect(withSanctuaryHealthStateLease(statePath, async () => "recovered", { timeoutMs: 60_000 }))
         .resolves.toBe("recovered")
       expect(fs.existsSync(leasePath)).toBe(false)
 

@@ -410,7 +410,7 @@ ${part}`], { encoding: "utf8" })
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
-  }, 60_000)
+  })
 
   it("creates Unraid keys with the Butler's read-only set, plus Docker update for the write key", () => {
     expect(source).toContain('READ_PERMISSIONS="ARRAY:READ_ANY,DASHBOARD:READ_ANY,DISK:READ_ANY,DOCKER:READ_ANY,INFO:READ_ANY,LOGS:READ_ANY,NOTIFICATIONS:READ_ANY,SHARE:READ_ANY,VARS:READ_ANY"')

@@ -454,7 +454,7 @@ describe("Sanctuary root Telegram authority gateway state", () => {
         })).toThrow(/limit/u)
       }
     }
-  }, 30_000)
+  })
 
   it("refuses invalid configuration, clocks, nonces, stale updates, and settlement shapes", () => {
     const f = fixture()

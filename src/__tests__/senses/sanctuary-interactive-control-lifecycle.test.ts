@@ -45,7 +45,7 @@ function identity(socketPath: string) {
 
 function staleSocket(socketPath: string): void {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true })
-  const child = spawnSync(process.execPath, ["-e", "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))", socketPath], { encoding: "utf8", timeout: 5_000 })
+  const child = spawnSync(process.execPath, ["-e", "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))", socketPath], { encoding: "utf8", timeout: 60_000 })
   expect(child.error).toBeUndefined()
   expect(child.status).toBe(0)
   expect(fs.lstatSync(socketPath).isSocket()).toBe(true)

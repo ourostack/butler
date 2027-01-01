@@ -434,7 +434,7 @@ describe("A-006 real Sanctuary stewardship composition", () => {
     expect(mocks.create).toHaveBeenCalledTimes(completedModelCalls)
     expect(f.state.mutations).toBe(0)
     expect(f.sent).toEqual([])
-  }, 30_000)
+  })
 
   it("gives a valid outage's private turn real action and verification references for its disposition", async () => {
     const f = await fixture("expected_on")
@@ -475,7 +475,7 @@ describe("A-006 real Sanctuary stewardship composition", () => {
       executionState: "handled", shouldWake: false,
       disposition: { classification: "resolved", decision: "act", actionRefs: [receipt.id], verificationRefs: [receipt.id] },
     })
-  }, 30_000)
+  })
 
   it("does not let an on-demand health event act or ask for approval", async () => {
     const f = await fixture("on_demand")
@@ -505,7 +505,7 @@ describe("A-006 real Sanctuary stewardship composition", () => {
     await f.runHealth()
     expect(f.dispatch).toHaveBeenCalledTimes(1)
     expect(f.sent).toEqual([])
-  }, 30_000)
+  })
 
   it("quietly closes a stopped observation that recovered before its private turn", async () => {
     const f = await fixture("expected_on")
@@ -532,7 +532,7 @@ describe("A-006 real Sanctuary stewardship composition", () => {
     expect(f.sent).toEqual([])
     expect(f.receipts()).toEqual([])
     expect(f.event()).toMatchObject({ executionState: "handled", disposition: { classification: "resolved", decision: "silent" } })
-  }, 30_000)
+  })
 
   it("keeps a missing grant non-approvable and sends one useful owner question through the real effect path", async () => {
     // Owner messages are held 23:00-08:00 Los Angeles time (proactive pacing); pin midday there so this test passes at any hour and on any machine.
@@ -570,7 +570,7 @@ describe("A-006 real Sanctuary stewardship composition", () => {
     await f.runHealth()
     expect(f.dispatch).toHaveBeenCalledTimes(1)
     expect(f.sent).toHaveLength(1)
-  }, 30_000)
+  })
 
   // Spec R12: restarts left the friend rung (household profile v7), so a friend's restart is refused even under the owner's
   // on-demand standing grant. `allowed` stays as a parameter so a later profile that grants it again is one row away.
@@ -605,7 +605,7 @@ describe("A-006 real Sanctuary stewardship composition", () => {
     } else {
       expect(f.receipts()).toEqual([])
     }
-  }, 30_000)
+  })
 
   it("diagnoses the third outage in the same turn, adopts one Care, and reports once after two real recoveries", async () => {
     // Owner messages are held 23:00-08:00 Los Angeles time (proactive pacing); pin midday there so this test passes at any hour and on any machine.
@@ -721,5 +721,5 @@ describe("A-006 real Sanctuary stewardship composition", () => {
     expect(f.receipts()).toHaveLength(2)
     expect(f.cares()).toHaveLength(1)
     expect(f.sent).toHaveLength(1)
-  }, 90_000)
+  })
 })

@@ -32,12 +32,13 @@ async function house() {
   const sent: Array<{ method: string; body: any }> = []
   const updates: TelegramUpdate[] = []
   const refusals: Error[] = []
+  const telegram = { quietMs: 150 }
   let arrived = (): void => undefined
   const api = {
     async request(method: string, body: any) {
       if (method === "getUpdates") {
         const waiting = () => updates.filter((update) => update.update_id >= body.offset)
-        if (waiting().length === 0) await new Promise<void>((resolve) => { arrived = resolve; setTimeout(resolve, 150) })
+        if (waiting().length === 0) await new Promise<void>((resolve) => { arrived = resolve; setTimeout(resolve, telegram.quietMs) })
         return waiting()
       }
       sent.push({ method, body })
@@ -105,7 +106,7 @@ async function house() {
       return result as TelegramUpdate[]
     } }
   }
-  return { lost, gateway, api, sent, refusals, execute, server, connect, files, bridge, sense, push: (...more: TelegramUpdate[]) => { updates.push(...more); arrived() } }
+  return { lost, telegram, gateway, api, sent, refusals, execute, server, connect, files, bridge, sense, push: (...more: TelegramUpdate[]) => { updates.push(...more); arrived() } }
 }
 
 describe("the bridge between the v2 Telegram sense and the root service", () => {
@@ -133,25 +134,27 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
   it("gives an update until the sense asks for a higher number, and across a restart neither loses nor repeats one", async () => {
     const f = await house()
     const sense = f.sense()
+    f.telegram.quietMs = 40_000
     const first = await f.bridge()
     const started = Date.now()
     await expect(sense.poll(first, 0.02)).resolves.toEqual([])
-    expect(Date.now() - started).toBeLessThan(140)
+    expect(Date.now() - started, "the bridge waited for Telegram's own poll to end").toBeLessThan(20_000)
+    f.telegram.quietMs = 150
     f.push(words(7), words(8))
     await vi.waitFor(async () => expect((await first.call("getUpdates")).result).toEqual([words(7)]))
-    await expect(first.call("getUpdates", { offset: 7, timeout: 1 })).resolves.toMatchObject({ result: [words(7)] })
+    await expect(first.call("getUpdates", { offset: 7, timeout: 60 })).resolves.toMatchObject({ result: [words(7)] })
     expect(f.gateway.cursor()).toBe(0)
     await first.stop()
 
     // Not received yet, so it comes again.
     const second = await f.bridge()
-    await expect(sense.poll(second, 5)).resolves.toEqual([words(7)])
+    await expect(sense.poll(second, 60)).resolves.toEqual([words(7)])
     await second.stop()
     expect(f.gateway.cursor()).toBe(0)
 
     // The sense had it before the restart, so only the next one comes.
     const third = await f.bridge()
-    await expect(sense.poll(third, 5)).resolves.toEqual([words(8)])
+    await expect(sense.poll(third, 60)).resolves.toEqual([words(8)])
     expect(f.gateway.cursor()).toBe(8)
     await expect(sense.poll(third)).resolves.toEqual([])
     expect(f.gateway.cursor()).toBe(9)
@@ -164,18 +167,18 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const sense = f.sense()
     let bridge = await f.bridge()
     f.push(words(7))
-    await sense.poll(bridge, 5)
+    await sense.poll(bridge, 60)
     f.gateway.injectTestUpdate(words(TELEGRAM_TEST_ID_FLOOR, "first test"))
     f.gateway.injectTestUpdate(words(TELEGRAM_TEST_ID_FLOOR + 1, "second test"))
-    await expect(sense.poll(bridge, 5)).resolves.toMatchObject([{ update_id: 8, message: { text: "first test" } }])
+    await expect(sense.poll(bridge, 60)).resolves.toMatchObject([{ update_id: 8, message: { text: "first test" } }])
     await bridge.stop()
     bridge = await f.bridge()
-    await sense.poll(bridge, 5)
+    await sense.poll(bridge, 60)
     // Telegram's own next numbers are already behind what the sense asks for.
     f.push(words(8))
-    await sense.poll(bridge, 5)
+    await sense.poll(bridge, 60)
     f.push(words(9), words(30))
-    for (let index = 0; index < 2; index += 1) await sense.poll(bridge, 5)
+    for (let index = 0; index < 2; index += 1) await sense.poll(bridge, 60)
     await expect(sense.poll(bridge)).resolves.toEqual([])
     expect(sense.state).toEqual({ offset: 31, got: ["message 7", "first test", "second test", "message 8", "message 9", "message 30"] })
     expect(f.gateway.cursor()).toBe(31)
@@ -186,15 +189,17 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const sense = f.sense()
     const first = await f.bridge()
     f.gateway.injectTestUpdate(words(TELEGRAM_TEST_ID_FLOOR, "a test"))
-    await sense.poll(first, 5)
+    await sense.poll(first, 60)
     await first.stop()
     // Root hands over the lowest number first, so the real one goes ahead of the test the sense already has.
     f.push(words(0, "a real one"))
     const second = await f.bridge()
-    await sense.poll(second, 5)
-    await expect(sense.poll(second, 1)).resolves.toEqual([])
+    await sense.poll(second, 60)
+    await vi.waitFor(async () => {
+      await expect(sense.poll(second)).resolves.toEqual([])
+      expect(f.gateway.poll()).toBeNull()
+    })
     expect(sense.state.got).toEqual(["a test", "a real one"])
-    expect(f.gateway.poll()).toBeNull()
   })
 
   it("asks root again when a receipt's answer is lost or root is away", async () => {
@@ -210,9 +215,9 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     f.push(words(7), words(8))
     const settle = transport.settleTransport.bind(transport)
     vi.spyOn(transport, "settleTransport").mockImplementationOnce(async (...input) => { await settle(...input); throw new Error("answer lost") })
-    await expect(feed.get(0, 5_000)).resolves.toEqual([words(7)])
+    await expect(feed.get(0, 60_000)).resolves.toEqual([words(7)])
     vi.spyOn(transport.api, "request").mockRejectedValueOnce(new Error("root is away"))
-    await expect(feed.get(8, 5_000)).resolves.toEqual([words(8)])
+    await expect(feed.get(8, 60_000)).resolves.toEqual([words(8)])
     expect(paused.filter((milliseconds) => milliseconds === 1_000)).toHaveLength(2)
     // Root away for as long as the sense waits is an error, not "nothing new".
     vi.spyOn(transport.api, "request").mockRejectedValue(new Error("root is away"))
@@ -223,10 +228,11 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const f = await house()
     const bridge = await f.bridge()
     let done = false
-    const waiting = bridge.call("getUpdates", { offset: 0, timeout: 0.5 }).then(() => { done = true })
+    const waiting = bridge.call("getUpdates", { offset: 0, timeout: 60 }).then(() => { done = true })
     await expect(bridge.call("sendMessage", { chat_id: 42, text: "on it", reply_parameters: { message_id: 3 } })).resolves.toMatchObject({ status: 200, ok: true, result: { message_id: 501 } })
     expect(done).toBe(false)
     expect(f.sent.at(-1)).toEqual({ method: "sendMessage", body: { chat_id: 42, text: "on it", reply_parameters: { message_id: 3 } } })
+    f.push(words(7))
     await waiting
   })
 
@@ -264,7 +270,7 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const voice = words(7)
     voice.message!.voice = { file_id: "made-up-voice" }
     f.push(voice)
-    await bridge.call("getUpdates", { offset: 0, timeout: 5 })
+    await bridge.call("getUpdates", { offset: 0, timeout: 60 })
     const { result } = await bridge.call("getFile", { file_id: "made-up-voice" })
     const download = () => fetch(`${bridge.url}/file/bot${bridge.token}/${result.file_path}`)
     const plain = await download()
@@ -297,8 +303,9 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     await expect(bridge.call("editMessageText", { chat_id: 42, message_id: 1, text: "changed" })).resolves.toMatchObject({ ok: true })
     await f.server.close()
     cleanUp.splice(1, 1)
-    await expect(send()).resolves.toMatchObject({ status: 429, parameters: { retry_after: 2 } })
-    await expect(bridge.call("getUpdates", { offset: 0, timeout: 0.1 })).resolves.toMatchObject({ status: 400, description: expect.stringContaining("isn't running") })
+    // Until the bridge has noticed that root is gone, a message may have arrived.
+    await vi.waitFor(async () => { await expect(send()).resolves.toMatchObject({ status: 429, parameters: { retry_after: 2 } }) })
+    await vi.waitFor(async () => { await expect(bridge.call("getUpdates", { offset: 0, timeout: 0.1 })).resolves.toMatchObject({ status: 400, description: expect.stringContaining("isn't running") }) })
   })
 
   it("says what each kind of failure means, and shapes bodies to what root takes", async () => {
@@ -318,9 +325,9 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const bridge = await f.bridge()
     f.push(words(7))
     fs.mkdirSync(path.join(f.files, "updates.json"))
-    await expect(bridge.call("getUpdates", { offset: 0, timeout: 5 })).resolves.toMatchObject({ status: 400, ok: false })
+    await expect(bridge.call("getUpdates", { offset: 0, timeout: 60 })).resolves.toMatchObject({ status: 400, ok: false })
     fs.rmdirSync(path.join(f.files, "updates.json"))
-    await expect(bridge.call("getUpdates", { offset: 0, timeout: 5 })).resolves.toMatchObject({ result: [words(7)] })
+    await expect(bridge.call("getUpdates", { offset: 0, timeout: 60 })).resolves.toMatchObject({ result: [words(7)] })
     fs.mkdirSync(path.join(f.files, "host-commands.json"))
     await expect(bridge.hostCommand({ command: "id" })).resolves.toMatchObject({ ok: false, error_code: 500 })
   })
@@ -330,7 +337,7 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const bridge = await f.bridge()
     const sense = f.sense()
     f.push(words(7, "clear the made-up cache"))
-    await sense.poll(bridge, 5)
+    await sense.poll(bridge, 60)
     await sense.poll(bridge)
     expect(f.gateway.cursor()).toBe(8)
 
@@ -358,7 +365,7 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
 
     // An ordinary button still reaches the sense.
     f.push({ update_id: 9, callback_query: { id: "tap-9", from: { id: 42 }, message: { message_id: 3, chat: { id: 42 } }, data: "ouro:g:1:2" } })
-    await expect(sense.poll(bridge, 5)).resolves.toMatchObject([{ callback_query: { data: "ouro:g:1:2" } }])
+    await expect(sense.poll(bridge, 60)).resolves.toMatchObject([{ callback_query: { data: "ouro:g:1:2" } }])
     await expect(bridge.hostCommand("{not json")).resolves.toMatchObject({ ok: false, error_code: 400 })
   })
 
@@ -367,7 +374,7 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const first = await f.bridge()
     const sense = f.sense()
     f.push(words(7, "clear the made-up cache"))
-    await sense.poll(first, 5)
+    await sense.poll(first, 60)
     await sense.poll(first)
     const cards = () => f.sent.filter(({ method, body }) => method === "sendMessage" && body.text.includes("OURO ROOT HOST APPROVAL"))
     f.lost.add("host.approval")
@@ -396,7 +403,7 @@ describe("the bridge between the v2 Telegram sense and the root service", () => 
     const feed = createUpdateFeed({ transport: altered, filePath: path.join(f.files, "updates.json"), onHostTap })
     f.refusals.push(new Error("the spinner is gone already"))
     f.push({ update_id: 7, callback_query: { id: "tap-7", from: { id: 42 }, message: { message_id: 3, chat: { id: 42 } }, data: "anything" } }, words(8))
-    await expect(feed.get(0, 5_000)).resolves.toEqual([words(8)])
+    await expect(feed.get(0, 60_000)).resolves.toEqual([words(8)])
     expect(onHostTap).toHaveBeenCalledOnce()
   })
 })

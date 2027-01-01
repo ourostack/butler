@@ -290,7 +290,7 @@ describe("media MCP: the owner's audio rule", () => {
       rmSync(credentials)
       expect(await look()).toBe("no-credentials")
     } finally { server.close() }
-  }, 60_000)
+  })
 
   it("never turns on a rule that is off, in one library or in all of them", async () => {
     expect(await mod.updateAudioRule()).toBe("off")
@@ -434,7 +434,7 @@ describe("media MCP: the owner's audio rule", () => {
     writeFileSync(stateFile("audio-rule.lock"), "another")
     expect(await fix()).toMatchObject({ files: [], not_queued: expect.arrayContaining([{ file: "Film One/Film One.mkv", says: expect.stringContaining("being changed right now") }]) })
     expect(unmanic.queued).toEqual([])
-  }, 20_000)
+  })
 
   it("gives a library's order back to the household once its step has moved", async () => {
     await set()

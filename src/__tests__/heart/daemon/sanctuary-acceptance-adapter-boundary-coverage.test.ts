@@ -567,7 +567,7 @@ describe("Sanctuary production boundary adapter coverage", () => {
     const server = createServer((socket) => { peer = socket; socket.end("x".repeat(256 * 1024 + 1)) })
     await new Promise<void>((resolve) => server.listen(socketPath, resolve))
     try {
-      const deps = createSanctuaryAcceptanceAdapterDependencies(3, { hostBrokerSocket: socketPath, adapterTimeoutMs: 100 })
+      const deps = createSanctuaryAcceptanceAdapterDependencies(3, { hostBrokerSocket: socketPath, adapterTimeoutMs: 60_000 })
       await expect(deps.hostRequest!({ operation: "test" })).rejects.toThrow("host acceptance operation failed")
     } finally {
       peer?.destroy()

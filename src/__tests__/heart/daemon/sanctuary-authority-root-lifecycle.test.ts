@@ -70,7 +70,7 @@ const oldToken = "123:oldTokenabcdefghijklmnopqrstuvwxyz"
 const installSteps = ["freeze-resident", "stage-authority", "verify-token-rotation", "transfer-cursor", "remove-resident-token", "start-gateway", "configure-resident", "start-resident", "verify-install"]
 const rollbackSteps = ["freeze-resident", "retire-registrations", "reconcile-executions", "stop-gateway", "end-epoch", "restore-token-cursor", "restore-resident", "verify-rollback"]
 // These cases replay whole transactions on a real temp filesystem and share a CPU with other test files.
-// A bare "timed out in 5000ms" names no phase, so at 4.5s (inside vitest's unchanged 5s limit) this writes the
+// A bare "timed out" names no phase, so at 4.5s (well inside vitest's own limit) this writes the
 // phase marks and the worst event-loop stall seen so far to stderr, then keeps awaiting the body: the test still
 // owns its work, and its budget is unchanged. It records bounded observations only: it cannot attribute a cause
 // and cannot fire if the event loop is blocked synchronously. The completion report below records only elapsed time and that no watchdog line was written: it does not show the loop was blocked (the sampler can miss a final blocked interval), and a body that never completes emits nothing.
@@ -298,7 +298,7 @@ async function installedStoppedGatewayFixture() {
 afterEach(() => { fsControl.realFsync = false; fsControl.fsyncCalls = 0; for (const db of memoryDbs.values()) db.close(); memoryDbs.clear(); butlerImages.clear(); iconImages.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks() })
 // Each test gets a unique mkdtempSync prefix; defer recursive tree removal to afterAll so slow
 // recursive rmSync calls on busy CI disks cannot consume any individual test's 5s budget.
-afterAll(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) }, 30_000)
+afterAll(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 describe("fixed root installation effects", () => {
   it("flushes private writes, unlinks, and turn leases with real OS fsyncSync", async () => {
     fsControl.realFsync = true

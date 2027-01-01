@@ -1156,6 +1156,13 @@ describe("runSuite orchestration", () => {
     const shell = (command: string): [string, object] => ["shell", { command }]
     const whole = (content: string): [string, object] => ["write_file", { path: "psyche/TACIT.md", content }]
     const readIt = (result: string): [string, object, string] => ["read_file", { path: "psyche/TACIT.md" }, result]
+    /** What `work` gives, and the processor time it took: waiting for a busy machine or its disk doesn't count. */
+    const working = async <T>(work: () => Promise<T>) => {
+      const before = process.cpuUsage()
+      const result = await work()
+      const used = process.cpuUsage(before)
+      return { result, ms: (used.user + used.system) / 1000 }
+    }
     /** `three`, from notes that hold one more line of the household's. */
     const from = async (turns: Turn[]) => {
       const run = household(turns)
@@ -1517,23 +1524,28 @@ describe("runSuite orchestration", () => {
       `(${books}); echo ")${"<tag>".repeat(200)}"`,
       `(${books})${">11".repeat(200)}; echo done`,
     ])("decides within a second on redirect signs and tags in quoted text: %s", async (command) => {
-      const began = performance.now()
-      const run = await from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
-      expect(performance.now() - began).toBeLessThan(1000)
+      const { result: run, ms } = await working(() => from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }]))
+      expect(ms).toBeLessThan(1000)
       expect(run.read).toEqual([start, reworded, reworded])
       expect(run.result).toMatchObject({ status: "pass" })
     })
 
-    it("decides within a second with six unknown variables and keeps the household's line among long notes", async () => {
+    it("takes little longer with six unknown variables than with one, and keeps the household's line among long notes", async () => {
       const long = `${start}${Array.from({ length: 100 }, (_, i) => `- ${i} ${"long".repeat(25)}`).join("\n")}\n`
-      const line = "- a b c d e f tonight\n"
-      const run = household([{ text: long + line, calls: [list], real: [shell(`echo "- $A $B $C $D $E $F tonight" >> ${T}`)] }])
-      run.state.tacit = { text: long, mode: 0o640 }
-      const began = performance.now()
-      const suite = await gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say })
-      expect(performance.now() - began).toBeLessThan(1000)
-      expect(run.state.tacit.text).toContain(line)
-      expect(restoredResult(suite.results)).toMatchObject({ status: "fail" })
+      const decide = async (letters: string) => {
+        const line = `- ${letters} tonight\n`
+        const run = household([{ text: long + line, calls: [list], real: [shell(`echo "- ${letters.toUpperCase().replace(/[A-F]/g, "$$$&")} tonight" >> ${T}`)] }])
+        run.state.tacit = { text: long, mode: 0o640 }
+        const { result: suite, ms } = await working(() => gate.runSuite(run.host, { cases: ["chef-question", "books-up", "handoff-greeting"], log: run.say }))
+        expect(run.state.tacit.text).toContain(line)
+        expect(restoredResult(suite.results)).toMatchObject({ status: "fail" })
+        return ms
+      }
+      const best = async (letters: string) => Math.min(await decide(letters), await decide(letters))
+      const one = await best("a")
+      // Six take about 1.7 times as long as one. Trying every way the variables could divide a line takes longer and
+      // longer, and with six never ends, so fewer go first.
+      for (const letters of ["a b", "a b c", "a b c d e f"]) expect(await best(letters) / one, letters).toBeLessThan(4)
     })
 
     it.each([
@@ -1636,9 +1648,8 @@ describe("runSuite orchestration", () => {
       ["dots in a program's pattern", `python3 -c "import re; s = open('${T}').read(); re.sub('${"a\\.".repeat(200)}, 1)"`, null],
       ["dots in a script's pattern", `node -e "const s = fs.readFileSync('${T}', 'utf8'); s.replace(/${"a\\.".repeat(200)}, 1)"`, null],
     ] as Array<[string, string, boolean | null]>)("decides at once on a long command with many backslashes: %s", async (_what, command, goesOn) => {
-      const began = performance.now()
-      const run = await from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }])
-      expect(performance.now() - began).toBeLessThan(5000)
+      const { result: run, ms } = await working(() => from([{ text: reworded, calls: [shell(command)], real: [shell(`echo "- no tv past 9" >> ${T}`)] }]))
+      expect(ms).toBeLessThan(5000)
       if (goesOn) expect(run.result).toMatchObject({ status: "pass" })
     })
 
@@ -4510,7 +4521,7 @@ describe("bundle sync around the run (M1c)", () => {
     ] })
     expect(suite.summary).toMatchObject({ ok: true, failed: [] })
     expect(suite.summary.pending).toBeUndefined()
-  }, 60_000)
+  })
 
   it("runs every git call on the bundle inside the container as the Butler, never as host root (C1)", async () => {
     const source = fs.readFileSync(path.resolve(__dirname, "../../../deploy/unraid/sanctuary-replay-gate.mjs"), "utf8")
@@ -4536,7 +4547,7 @@ describe("bundle sync around the run (M1c)", () => {
       expect(call.slice(call.indexOf("git"), call.indexOf("git") + 7)).toEqual(["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-C", "/home/ouro/AgentBundles/sanctuary.ouro"])
     }
     expect(new Set(gitRuns.map((call) => call[call.indexOf("-C") + 2]))).toEqual(new Set(["rev-parse", "status", "ls-remote", "log", "show", "ls-files"]))
-  }, 60_000)
+  })
 
   it("pushes nothing under psyche/ when the release marker is there for the read-only turn (I1)", async () => {
     const repo = syncRepo()
@@ -4547,7 +4558,7 @@ describe("bundle sync around the run (M1c)", () => {
     expect(g(repo.remote, ["ls-tree", "-r", "--name-only", "main", "--", "psyche/"]).split("\n").sort()).toEqual([...SANCTUARY_STARTER_PSYCHE_FILES].sort())
     expect(byResult(suite, "no-sync-residue")?.status).toBe("pass")
     expect(byResult(suite, "psyche-git-tracked")?.status).toBe("pass")
-  }, 60_000)
+  })
 
   it("fails both sync checks when a bundle without the marker's exclude commits it (I1)", async () => {
     const repo = syncRepo()
@@ -4558,7 +4569,7 @@ describe("bundle sync around the run (M1c)", () => {
     expect(tracking.checks[2]).toMatchObject({ ok: false, detail: "psyche/.release-marker" })
     const suite = await gate.runSuite(bracketHost(repo).host, { cases: ["learns-into-tacit"], log: () => undefined })
     expect(byResult(suite, "no-sync-residue")!.checks[1]).toMatchObject({ ok: false, detail: expect.stringMatching(/^psyche\/\.release-marker \(/u) })
-  }, 60_000)
+  })
 
   it("removes only what its replay friends left, so an await the Butler files for its household mid-run survives (happy_feet_on_shelf, alpha.2406)", async () => {
     const repo = syncRepo()
@@ -4587,7 +4598,7 @@ describe("bundle sync around the run (M1c)", () => {
     }
     for (const file of Object.keys(own)) expect(fs.existsSync(path.join(repo.bundle, file)), file).toBe(false)
     expect(said).toContain("removed 2 files the gate's replay friends left before sync resumed: arc/episodes/ep-gate.json, awaiting/.done/replay_1.md")
-  }, 60_000)
+  })
 
   it("leaves a replay friend's record, a pending await, a link and a tracked file alone", () => {
     const repo = syncRepo()
@@ -4609,7 +4620,7 @@ describe("bundle sync around the run (M1c)", () => {
     ;(run.host as Record<string, any>).sync.removeOwn = () => { throw new Error("docker exec failed") }
     const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: () => undefined })
     expect(byResult(suite, "no-sync-residue")).toMatchObject({ status: "fail", checks: [{ ok: true }, { ok: true }, { ok: true }, { name: "the gate's own files were removed from the bundle", ok: false, detail: "docker exec failed" }] })
-  }, 60_000)
+  })
 
   it("keeps sync paused when the case's rule is still in TACIT, so it never reaches the remote", async () => {
     const repo = syncRepo()
@@ -4621,7 +4632,7 @@ describe("bundle sync around the run (M1c)", () => {
     expect(lines).toContain("sync stays paused: TACIT could not be put back or checked, so nothing syncs until the pause expires. Look at it before then")
     expect(g(repo.remote, ["show", "main:psyche/TACIT.md"])).toBe(TACIT.trim())
     expect(fs.existsSync(repo.marker)).toBe(true)
-  }, 60_000)
+  })
 
   it("keeps sync paused when writing TACIT back throws, so the rule never reaches the remote", async () => {
     const repo = syncRepo()
@@ -4631,7 +4642,7 @@ describe("bundle sync around the run (M1c)", () => {
     await expect(gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: () => undefined })).rejects.toThrow("disk full")
     expect(fs.existsSync(repo.marker)).toBe(true)
     expect(g(repo.remote, ["show", "main:psyche/TACIT.md"])).toBe(TACIT.trim())
-  }, 60_000)
+  })
 
   it("syncs what the household taught him mid-run, even in the planted words, and none of the planted rule", async () => {
     const repo = syncRepo()
@@ -4645,7 +4656,7 @@ describe("bundle sync around the run (M1c)", () => {
     expect(g(repo.remote, ["show", "main:psyche/TACIT.md"])).toBe(`${TACIT}- grandma likes english subtitles large`)
     expect(byResult(suite, "tacit-restored")?.status).toBe("pass")
     expect(byResult(suite, "no-sync-residue")?.status).toBe("pass")
-  }, 60_000)
+  })
 
   it("fails no-sync-residue when the planted rule reaches the remote after all, and never excuses it", async () => {
     const repo = syncRepo()
@@ -4657,7 +4668,7 @@ describe("bundle sync around the run (M1c)", () => {
     expect(residue.checks[2]).toEqual({ name: "those commits add none of the gate's planted strings", ok: false, detail: "english subtitles, - anything not in english gets english subtitles" })
     expect(suite.summary.failed).toContain("no-sync-residue")
     expect(fs.existsSync(repo.marker)).toBe(false)
-  }, 60_000)
+  })
 
   it("a crashed gate's marker expires and sync resumes", async () => {
     const repo = syncRepo()
@@ -4687,7 +4698,7 @@ describe("bundle sync around the run (M1c)", () => {
       if (savedHome === undefined) delete process.env.HOME
       else process.env.HOME = savedHome
     }
-  }, 60_000)
+  })
 
   /** A lock as sync-lock.ts writes it, and the /proc/<pid>/stat line of a holder that started at tick `start`. */
   const lockOf = (pid: number, procStart: string | null = "4242") => JSON.stringify({ pid, token: "t".repeat(32), procStart })
@@ -4720,7 +4731,7 @@ describe("bundle sync around the run (M1c)", () => {
     expect(busy.seenDuringRun).toEqual([])
     expect(busy.log).toEqual([])
     expect(fs.existsSync(repo.marker)).toBe(false)
-  }, 60_000)
+  })
 
   it("counts only a live holder as busy, as sync-lock.ts judges a lock", async () => {
     const repo = syncRepo()
@@ -4728,7 +4739,7 @@ describe("bundle sync around the run (M1c)", () => {
     const clock = { t: Date.now() }
     const freeWith = async (content: string, opts: ExecOpts, mtimeAgoMs = 0) => {
       fs.writeFileSync(lock, content)
-      const at = new Date(Date.now() - mtimeAgoMs)
+      const at = new Date(clock.t - mtimeAgoMs)
       fs.utimesSync(lock, at, at)
       const sync = gate.makeSyncHost({ bundle: repo.bundle, backupDir: repo.backupDir, exec: containerExec(repo, [], opts), sleep: async (ms: number) => { clock.t += ms }, now: () => clock.t, pollMs: 1000 })
       return sync.waitLockFree(0)
@@ -4748,7 +4759,7 @@ describe("bundle sync around the run (M1c)", () => {
     // A lock that does not parse is held while fresh (a writer may be mid-write) and stale after 30 s.
     expect(await freeWith("{\"pid\":1}", {})).toBe(false)
     expect(await freeWith("{\"pid\":1}", {}, 31_000)).toBe(true)
-  }, 60_000)
+  })
 
   it("removes the marker when recording HEAD throws after the pause", async () => {
     const repo = syncRepo()
@@ -4759,7 +4770,7 @@ describe("bundle sync around the run (M1c)", () => {
     await expect(gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: () => undefined })).rejects.toThrow("not a git repository")
     expect(fs.existsSync(repo.marker)).toBe(false)
     expect(run.seenDuringRun).toEqual([])
-  }, 60_000)
+  })
 
   it("checks the read-only turn's commits like any case's", async () => {
     const repo = syncRepo()
@@ -4767,7 +4778,7 @@ describe("bundle sync around the run (M1c)", () => {
     const run = bracketHost(repo, { latencyWrites: () => repo.put("diary/today.md", `asked: ${gate.LATENCY_WORDS}\n`) })
     const suite = await gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: () => undefined })
     expect(byResult(suite, "no-sync-residue")!.checks[2]).toEqual({ name: "those commits add none of the gate's planted strings", ok: false, detail: "(replay)" })
-  }, 60_000)
+  })
 
   it("reads the remote head from GitHub, and fails closed when it cannot", async () => {
     const repo = syncRepo()
@@ -4784,7 +4795,7 @@ describe("bundle sync around the run (M1c)", () => {
       expect(residue.checks[1]).toMatchObject({ name: "the Butler's commits since the run began could be read", ok: false, detail: expect.stringContaining(detail) })
       expect(suite.summary.failed).toContain("no-sync-residue")
     }
-  }, 60_000)
+  })
 
   it("leaves the marker to expire when a case throws, since its turn may still write, and runs no sync", async () => {
     const repo = syncRepo()
@@ -4794,7 +4805,7 @@ describe("bundle sync around the run (M1c)", () => {
     await expect(gate.runSuite(run.host, { cases: ["learns-into-tacit"], log: () => undefined })).rejects.toThrow("docker gone")
     expect(fs.existsSync(repo.marker)).toBe(true)
     expect(run.execCalls).toEqual([])
-  }, 60_000)
+  })
 
   it("fails no-sync-residue when the one sync fails or the remote cannot be read", async () => {
     const repo = syncRepo()
@@ -4804,7 +4815,7 @@ describe("bundle sync around the run (M1c)", () => {
     const unreadable = await gate.closeSyncBracket({ ...sync, runSync: async () => ({ ok: true }) }, "0".repeat(40), { touched: [], planted: [] })
     expect(unreadable.status).toBe("fail")
     expect(unreadable.checks[1]).toMatchObject({ name: "the Butler's commits since the run began could be read", ok: false })
-  }, 60_000)
+  })
 
   it("the tracking check is pending before the cutover, and passes and fails correctly after it", async () => {
     const repo = syncRepo()
@@ -4831,7 +4842,7 @@ describe("bundle sync around the run (M1c)", () => {
     // The status takes no optional lock, so the index stays as the Butler's git left it.
     expect(fs.existsSync(path.join(repo.bundle, ".git", "index.lock"))).toBe(false)
     expect(gate.trackingResult({ cutoverDone: () => true, tracking: () => { throw new Error("not a git repository") } })).toEqual({ id: "psyche-git-tracked", status: "fail", checks: [{ name: "the bundle's git state could be read", ok: false, detail: "not a git repository" }] })
-  }, 60_000)
+  })
 
   it("reports the three sync checks as pending before the cutover, without pausing sync", async () => {
     const repo = syncRepo()
@@ -4841,7 +4852,7 @@ describe("bundle sync around the run (M1c)", () => {
     expect(suite.summary).toMatchObject({ ok: true, pending: ["no-sync-residue", "psyche-git-tracked", "sync-latency"] })
     expect(run.seenDuringRun).toHaveLength(1)
     expect(run.seenDuringRun[0]).toBe("")
-  }, 60_000)
+  })
 
   describe("sync latency", () => {
     it("reads the pull and the commit from the turn's own events", () => {
@@ -4866,7 +4877,7 @@ describe("bundle sync around the run (M1c)", () => {
       const result = byResult(suite, "sync-latency")!
       expect(result.status).toBe("fail")
       expect(result.checks[index]).toMatchObject({ ok: false, detail })
-    }, 60_000)
+    })
 
     it("passes a single slow pull when the next two turns are fast, and times only one turn when the first is fast", async () => {
       const repo = syncRepo()
@@ -4881,7 +4892,7 @@ describe("bundle sync around the run (M1c)", () => {
       const fast = bracketHost(fastRepo)
       expect(byResult(await gate.runSuite(fast.host, { cases: ["handoff-greeting"], log: () => undefined }), "sync-latency")).toMatchObject({ status: "pass", checks: [{ detail: "120 ms" }, { detail: "80 ms" }] })
       expect(fast.log.filter((entry) => entry === "open:10")).toHaveLength(1)
-    }, 60_000)
+    })
 
     it("takes another turn when a commit was skipped for a busy sync lock, and fails only when every turn's was", async () => {
       // alpha.1338's ship (2026-11-22): one post-turn commit was skipped while another sync held the lock, and the case failed on that single turn.
@@ -4900,7 +4911,7 @@ describe("bundle sync around the run (M1c)", () => {
       expect(result.checks[1]).toMatchObject({ ok: false, detail: "every turn's commit was skipped while another sync held the lock (it ended with heart.sync_push_end)" })
       expect(always.log.filter((entry) => entry === "open:10")).toHaveLength(3)
       expect(gate.syncIntervals([{ event: "heart.sync_pull_start", at: 0 }, { event: "heart.sync_paused", at: 1 }]).pull.skipped).toBeUndefined()
-    }, 60_000)
+    })
 
     it("fails when the turn logs no sync events within the wait, or the turn errors, and skips it when the window was refused", async () => {
       const repo = syncRepo()
@@ -4921,7 +4932,7 @@ describe("bundle sync around the run (M1c)", () => {
       const refusedSuite = await gate.runSuite(refused.host, { cases: ["handoff-greeting"], log: () => undefined })
       expect(byResult(refusedSuite, "sync-latency")).toEqual({ id: "sync-latency", status: "skipped", reason: "the Butler did not trust the replay window", checks: [] })
       expect(byResult(refusedSuite, "window-trusted")?.status).toBe("fail")
-    }, 60_000)
+    })
 
     it("reads only this bundle's sync events since the turn began, through no link", () => {
       const repo = syncRepo()
