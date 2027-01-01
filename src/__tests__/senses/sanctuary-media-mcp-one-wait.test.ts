@@ -142,6 +142,66 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
 
   const fix = (more = {}) => mod.mediaDiagnoseAndFix({ title: "Slate Harbor", kind: "series", action: "rescan", ...more })
   const searches = () => asked.filter((x) => x.startsWith("POST "))
+  describe("wanted episodes that have not aired (#419)", () => {
+    const episode = { id: 101, seasonNumber: 1, episodeNumber: 1, monitored: true, hasFile: false, airDateUtc: "2099-02-20T20:00:00Z" }
+
+    it.each([undefined, "rescan"])("reports the first air date and changes nothing for action %s", async (action) => {
+      pages["sonarr /episode"] = [episode]
+      const status = await mod.mediaRequestStatus({ title: "Slate Harbor", kind: "series" }, { language: false })
+      expect(status.diagnosis).toMatchObject({ stuck_reason: "not_out_yet", likely_fix: null, human_action_required: false })
+      expect(status.diagnosis.summary).toContain("it starts on 2099-02-20")
+      expect(status.diagnosis.summary).not.toContain("fresh search")
+      const { answer } = await timed(() => fix({ action }))
+      expect(answer).toMatchObject({ result: "not_out_yet", not_out_yet: { air_date: "2099-02-20" } })
+      expect(searches()).toEqual([])
+    })
+
+    it("says when Sonarr does not know the premiere date", async () => {
+      pages["sonarr /series/1"] = { ...show, status: "upcoming" }
+      pages["sonarr /episode"] = [{ ...episode, airDateUtc: undefined }]
+      const { answer } = await timed(() => fix({ action: undefined }))
+      expect(answer).toMatchObject({ result: "not_out_yet", not_out_yet: { air_date: null } })
+      expect(answer.message).toContain("Sonarr has no air date")
+      expect(searches()).toEqual([])
+    })
+
+    it("still searches for an aired missing episode beside future episodes and extras", async () => {
+      pages["sonarr /episode"] = [
+        episode,
+        { ...episode, id: 102, episodeNumber: 2, airDateUtc: "2000-01-01T20:00:00Z" },
+        { ...episode, id: 1, seasonNumber: 0, airDateUtc: "2099-01-01T20:00:00Z" },
+      ]
+      const { answer } = await timed(() => fix())
+      expect(answer.result).not.toBe("not_out_yet")
+      expect(searches()).toContain("POST sonarr /command")
+    })
+
+    it.each([["show", "2000-01-01T20:00:00Z"], ["show", "2099-02-20T20:00:00Z"], ["episodes", "2000-01-01T20:00:00Z"]])("does not offer or start a fresh search when the %s is not monitored (airing %s)", async (off, airDateUtc) => {
+      pages["sonarr /series/1"] = { ...show, monitored: off !== "show" }
+      pages["sonarr /episode"] = [{ ...episode, monitored: off !== "episodes", airDateUtc }]
+      const { answer } = await timed(() => fix({ action: undefined }))
+      expect(answer).toMatchObject({ result: "not_monitored", before: { diagnosis: { stuck_reason: "not_monitored" } } })
+      expect(answer.message).toContain("Nothing is wanted in Sonarr")
+      expect(answer.message).not.toContain("fresh search")
+      expect(searches()).toEqual([])
+    })
+
+    it("does not search when Sonarr cannot read the episode dates", async () => {
+      breaks = (host, at) => host === "sonarr" && at === "/episode"
+      const { answer } = await timed(() => fix())
+      expect(answer).toMatchObject({ result: "library_unreadable" })
+      expect(answer.message).toContain("Sonarr couldn't say")
+      expect(searches()).toEqual([])
+    })
+
+    it("explicitly enables monitoring without searching for future episodes", async () => {
+      pages["sonarr /series/1"] = { ...show, monitored: false }
+      pages["sonarr /episode"] = [episode]
+      const { answer } = await timed(() => fix({ action: "enable_monitoring" }))
+      expect(answer).toMatchObject({ result: "not_out_yet", not_out_yet: { air_date: "2099-02-20" } })
+      expect(searches()).toEqual([])
+    })
+  })
   const OUTAGE = /Nothing can download|not syncing|zero indexers|currently failing|DOWN/u
 
   it.each([false, true])("reports switched-off indexers even when the status page is unread: %s", async (statusUnread) => {
@@ -260,6 +320,9 @@ describe("media MCP: one answer waits for each service once (#450)", () => {
     const { answer } = await timed(() => fix({ title: undefined, request_id: "jellyseerr:11" }).catch((e: Error) => ({ result: e.message })))
     if (indexers === "none") {
       expect(answer.result).toBe("rejected_fix_unsafe")
+      expect(searches()).toEqual([])
+    } else if (page !== "answers") {
+      expect(answer.result).toBe("library_unreadable")
       expect(searches()).toEqual([])
     } else expect(searches()).toEqual(["POST sonarr /command"])
   })

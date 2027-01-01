@@ -95,7 +95,14 @@ describe("media MCP: an app that hangs or breaks off is named", () => {
   })
 
   it("a question that fails after a change was made isn't a reason to make the change again", async () => {
-    trouble = (_app, method, path, res) => { if (method !== "POST" || path !== "/api/v3/command") return false; res.statusCode = 503; res.end("{}"); return true }
+    trouble = (_app, method, path, res) => {
+      if (method === "GET" && path === "/api/v3/episode") {
+        res.end(JSON.stringify([{ id: 9, seriesId: 1, seasonNumber: 1, episodeNumber: 1, monitored: true, airDateUtc: "2000-01-01T00:00:00Z" }]))
+        return true
+      }
+      if (method !== "POST" || path !== "/api/v3/command") return false
+      res.statusCode = 503; res.end("{}"); return true
+    }
     const { payload } = await call(async (a) => { await mod.mediaMonitor(a); return mod.mediaSearchNow({ kind: "series", service_id: 1 }) }, { ...monitor, search: false })
     expect(payload).toMatchObject({ error: "sonarr_http_503", retryable: false, message: expect.stringContaining("A change may have been made already") })
   })

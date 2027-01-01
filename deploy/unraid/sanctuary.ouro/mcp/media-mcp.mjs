@@ -3395,7 +3395,11 @@ async function statusOf(request, { language = true, byTitle = null } = {}) {
       })
     }
     if (kind === "series" && entity) {
-      ;[queueRecs, history] = await Promise.all([itemQueue(kind, svcId), sonarr("/history/series", { query: { seriesId: svcId } }).catch(noHistory)])
+      let episodes
+      ;[queueRecs, history, episodes] = await Promise.all([itemQueue(kind, svcId), sonarr("/history/series", { query: { seriesId: svcId } }).catch(noHistory), seriesEpisodes(svcId).catch((e) => { result.episode_dates_unread = e.message; return [] })])
+      const regular = episodes.filter((e) => e.seasonNumber > 0)
+      result.not_out_yet = seriesNotOutYet(entity, regular)
+      result.nothing_monitored = seriesNotMonitored(entity, regular)
       result.request.title = entity.title
       const extras = entity.seasons?.find((s) => s.seasonNumber === 0)?.statistics
       result.file = { on_shelf: (entity.statistics?.episodeFileCount ?? 0) > 0,
@@ -3618,6 +3622,10 @@ function diagnoseRest({ result, chain, entity, kind }) {
   const onShelf = kind === "series" ? (file.episodes_on_disk ?? 0) > 0 : Boolean(file.on_shelf)
   const complete = kind === "series" ? onShelf && (file.episodes_on_disk ?? 0) >= (file.episodes_total ?? Infinity) : onShelf
 
+  if (result.not_out_yet) {
+    return { stuck_stage: null, stuck_reason: "not_out_yet", likely_fix: null, human_action_required: false,
+             summary: result.not_out_yet.message }
+  }
   if (complete) {
     return { stuck_stage: null, stuck_reason: null, likely_fix: null, human_action_required: false,
              summary: "On the shelf and complete. Nothing is stuck." }
@@ -3666,6 +3674,10 @@ function diagnoseRest({ result, chain, entity, kind }) {
     return { stuck_stage: "download", stuck_reason: "download_client_error", likely_fix: "retry_or_replace_release",
              human_action_required: false, detail: result.download.errors,
              summary: `The download client reported: ${result.download.errors.join("; ")}` }
+  }
+  if (kind === "series" && result.nothing_monitored) {
+    return { stuck_stage: "request", stuck_reason: "not_monitored", likely_fix: "enable_monitoring", human_action_required: false,
+             summary: "Nothing is wanted in Sonarr: the show or all its regular episodes are not monitored. No search was started; choose what should stay wanted first." }
   }
   if (chain.healthy === false) {
     return { stuck_stage: "indexers", stuck_reason: "acquisition_chain_down",
@@ -3762,6 +3774,10 @@ async function fixTitle(a, before, startedAt, patiently) {
   }
   const action = a.action ?? (before.diagnosis?.likely_fix ?? "rescan")
 
+  if (action !== "report_only" && before.request.kind === "series" && before.episode_dates_unread && before.diagnosis?.stuck_reason !== "acquisition_chain_down") {
+    return { action, result: "library_unreadable", before, after: null, human_action_required: false, human_action_reason: null,
+             message: `Nothing was changed. Sonarr couldn't say whether the wanted episodes have aired (${before.episode_dates_unread}). Try again when Sonarr answers.` }
+  }
   if ((before.diagnosis?.stuck_reason === "acquisition_chain_down" || (before.chain_error && before.chain?.healthy === false)) && action !== "report_only") {
     return { action, dry_run: Boolean(a.dry_run), result: "rejected_fix_unsafe", before, after: null,
              human_action_required: true,
@@ -3773,6 +3789,10 @@ async function fixTitle(a, before, startedAt, patiently) {
              human_action_required: false, human_action_reason: null }
   }
   if (action === "report_only") return { action, result: "reported", before, after: null, human_action_required: false, human_action_reason: null }
+  if (before.not_out_yet || (before.request.kind === "series" && before.nothing_monitored && action !== "replace_stalled" && a.action !== "enable_monitoring")) {
+    return { action: null, result: before.not_out_yet ? "not_out_yet" : "not_monitored", ...(before.not_out_yet ? { not_out_yet: before.not_out_yet } : {}),
+             before, after: null, message: `Nothing was changed. ${before.diagnosis.summary}`, human_action_required: false, human_action_reason: null }
+  }
   // Only Jellyfin could say whether it's here already, and there is nothing in Sonarr or Radarr to act on.
   if (before.diagnosis?.stuck_reason === "library_unreadable" && !(before.request.sonarr_id ?? before.request.radarr_id)) {
     return { action, result: "library_unreadable", before, after: null, next: null, message: `Nothing was changed. ${before.diagnosis.summary}`, human_action_required: false, human_action_reason: null }
@@ -3795,9 +3815,10 @@ async function fixTitle(a, before, startedAt, patiently) {
   }
 
   let silent = null
-  const early = await patiently(() => notOutYet(kind, svcId, (e) => { silent = e; return null }))
+  const early = await patiently(() => notOutYet(kind, svcId, (e) => { silent = e; return null }, { andMonitor: action === "enable_monitoring" }))
   if (silent) return { action, dry_run: false, result: "library_unreadable", before, after: null, next: null, human_action_required: false, human_action_reason: null,
-                       message: `Nothing was changed. Radarr couldn't say whether this film is out yet (${silent.message}), and a search before then only finds fakes and cinema recordings. Try again when Radarr answers.` }
+                       message: kind === "series" ? `Nothing was changed. Sonarr couldn't say whether the wanted episodes have aired (${silent.message}). Try again when Sonarr answers.`
+                         : `Nothing was changed. Radarr couldn't say whether this film is out yet (${silent.message}), and a search before then only finds fakes and cinema recordings. Try again when Radarr answers.` }
   const tooBig = action === "rescan" && kind === "movie" && !early ? await filmOverLimit(svcId) : null
   if (tooBig) return { action, dry_run: false, result: "only_over_size_limit", only_over_size_limit: tooBig, before: { diagnosis: before.diagnosis }, ...unread, human_action_required: false, human_action_reason: null }
   let commanded = null, sameTorrent = null
@@ -5344,11 +5365,34 @@ export async function mediaQueue(a) {
   }
 }
 
-// Radarr treats a search started over its API as a person's own and skips Minimum Availability for it. For a film still
-// only in cinemas every match is a fake or a cinema recording, so each search here asks first (2026-12-22: Harbour: Midnight).
-async function notOutYet(kind, serviceId, unreadable = () => null) { // unreadable: carry on as if it is out
+function seriesNotMonitored(series, regular) {
+  return series.monitored === false || (regular.length > 0 && regular.every((e) => e.monitored === false))
+}
+
+function seriesNotOutYet(series, regular, now = Date.now()) {
+  if (seriesNotMonitored(series, regular)) return null
+  const airDate = (e) => [e.airDateUtc, e.airDate].find((d) => typeof d === "string" && Number.isFinite(Date.parse(d)))
+  const airTime = (e) => Date.parse(airDate(e))
+  const missing = regular.filter((e) => e.monitored !== false && !e.hasFile)
+  if (missing.some((e) => airTime(e) <= now)) return null
+  const future = missing.length > 0 && missing.every((e) => airTime(e) > now)
+  const upcoming = series.status === "upcoming" && !regular.some((e) => e.hasFile || airTime(e) <= now)
+  if (!future && !upcoming) return null
+  const dates = missing.filter((e) => airTime(e) > now).map((e) => airDate(e).slice(0, 10)).sort()
+  const first = dates[0] ?? (upcoming && typeof series.firstAired === "string" ? series.firstAired.slice(0, 10) : null)
+  const started = regular.some((e) => e.hasFile || airTime(e) <= now)
+  return { air_date: first,
+           message: `${started ? "The missing wanted episodes haven't aired yet" : "The show hasn't aired yet"}${first ? `; ${started ? "the next airs" : "it starts"} on ${first}` : ", and Sonarr has no air date for it"}. No search is needed. It stays wanted, and Sonarr grabs the episodes when they air.` }
+}
+
+// Radarr skips Minimum Availability for API searches; Sonarr searches must wait for wanted episodes to air too.
+async function notOutYet(kind, serviceId, unreadable, { andMonitor = false } = {}) {
+  if (kind === "series") {
+    const read = await Promise.all([sonarr(`/series/${serviceId}`), seriesEpisodes(serviceId)]).catch(unreadable)
+    return read ? seriesNotOutYet(andMonitor ? { ...read[0], monitored: true } : read[0], read[1].filter((e) => e.seasonNumber > 0)) : null
+  }
   if (kind !== "movie") return null
-  const m = await radarr(`/movie/${serviceId}`).catch(unreadable)
+  const m = await radarr(`/movie/${serviceId}`).catch(unreadable ?? (() => null))
   if (m?.isAvailable !== false) return null
   const day = (d) => (typeof d === "string" ? d.slice(0, 10) : null)
   const digital = day(m.digitalRelease)
@@ -5428,7 +5472,14 @@ export async function mediaSearchNow(a) {
   const found = await resolveLibraryItem(a, { checkCatalog: true })
   if (!found.item) return { result: found.result, kind: a.kind, candidates: found.candidates, ...(found.message ? { message: found.message } : {}) }
   const { item } = found
-  const early = await notOutYet(a.kind, item.id)
+  let early
+  if (a.kind === "series") {
+    const [series, episodes] = await Promise.all([sonarr(`/series/${item.id}`), seriesEpisodes(item.id)])
+    const regular = episodes.filter((e) => e.seasonNumber > 0)
+    if (seriesNotMonitored(series, regular)) return { result: "not_monitored", kind: a.kind, service_id: item.id, title: item.title,
+      summary: "No search was started. Nothing is wanted in Sonarr: the show or all its regular episodes are not monitored. Monitoring is unchanged." }
+    early = seriesNotOutYet(series, regular)
+  } else early = await notOutYet(a.kind, item.id)
   const tooBig = a.kind === "movie" && !early ? await filmOverLimit(item.id) : null
   const sameTorrent = early || tooBig ? null : await refuseEarlierTurnedDown(a.kind)
   const command = early || tooBig ? null : await runSearch(a.kind, item.id)
@@ -5726,7 +5777,7 @@ export async function mediaReleaseSearch(a) {
   if (!kindOk(a)) return invalidKind()
   if (a.service_id === undefined || a.service_id === null) return { result: "service_id_required" }
   const serviceId = Number(a.service_id)
-  const early = await notOutYet(a.kind, serviceId)
+  const early = a.kind === "movie" ? await notOutYet(a.kind, serviceId) : null
   let raw = []
   if (a.kind === "movie") {
     raw = await radarr("/release", { query: { movieId: serviceId }, timeoutMs: SEARCH_TIMEOUT_MS })
@@ -6291,7 +6342,7 @@ async function rejectFile(a) {
       expected: all.filter((e) => e.episodeFileId === fileId).reduce((sum, e) => sum + (e.runtime || item.runtime || 0), 0) })
   }
   const history = await (kind === "movie" ? radarr("/history/movie", { query: { movieId: serviceId } }) : sonarr("/history/series", { query: { seriesId: serviceId } }))
-  const early = await notOutYet(kind, serviceId)
+  const early = kind === "movie" ? await notOutYet(kind, serviceId) : null
   const exempt = item.tags?.length ? (await arr("/tag")).some((t) => t.label === "runtime-ok" && item.tags.includes(t.id)) : false
   const plan = files.map(({ file, episodes, expected }) => {
     const grab = grabForFile(history, file)
