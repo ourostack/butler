@@ -156,6 +156,8 @@ async function modelAndUnraid(req, res) {
   }
   if (req.method !== "POST") return json(res, { data: ["claude-opus-5-5", "claude-sonnet-5-5"].map((id) => ({ type: "model", id, name: id, display_name: id, vendor: "Anthropic", model_picker_enabled: true, supported_endpoints: ["/v1/messages"], capabilities: { type: "chat", family: id, limits: { max_context_window_tokens: 200_000, max_output_tokens: 32_000, max_prompt_tokens: 160_000 }, supports: { tool_calls: true, streaming: true, vision: true } } })) })
   const names = new Set((body.tools ?? []).map((tool) => tool.name))
+  // No real model answers in milliseconds. One that does writes before his senses have connected after a start (ourostack/ouroboros#6145).
+  await sleep(1_500)
   const id = ++turn, said = names.has("send_message") && !names.has("settle") ? answerOnV2(body) : answer(body), block = said.type === "text" ? said : { ...said, id: `toolu_${id}` }
   console.log(new Date().toISOString(), "model", JSON.stringify(said).slice(0, 900), "after", lastTold(body).slice(-900), "with", names.size, "tools", said.text?.startsWith("There is no") ? [...names].join(" ") : "")
   const whole = { id: `msg_${id}`, type: "message", role: "assistant", model: body.model, content: [block], stop_reason: said.type === "text" ? "end_turn" : "tool_use", stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } }
