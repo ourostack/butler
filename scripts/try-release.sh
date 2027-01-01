@@ -195,7 +195,7 @@ anthropic_gets_the_key() {
   docker exec ouro-butler ouro-v2 doctor --probe --json --bundle /home/ouro/AgentBundles/butler.ouro > "$OUT/anthropic.json" || true
   cat "$T/agent.json" > "$home/agent.json"
   node -e '
-    const { lines } = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).data, refused = lines.find(({ ok, says }) => !ok && /anthropic\/.*(authentication_error|invalid x-api-key|401)/iu.test(says))
+    const { lines } = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).data, refused = lines.find(({ ok, says }) => !ok && /anthropic\/.*invalid x-api-key/iu.test(says))
     console.log(refused?.says ?? lines.filter(({ ok }) => !ok).map(({ says }) => says).join("\n"))
     process.exit(refused ? 0 : 1)' "$OUT/anthropic.json" || fail "Anthropic was not asked with the key the installer stored"
   echo "ok: Anthropic is asked with the key the installer stores, and says that it is made up" | tee -a "$OUT/shown.txt"
@@ -237,7 +237,8 @@ everything_else() {
   grep -q 'PUT /sonarr/api/v3/episode/monitor' <<< "$(replies sonarr)" || fail "Sonarr was told nothing"
 
   # With nothing new his model isn't asked. What the house runner has to tell him, it tells him within seconds.
-  until n=$(replies turns); sleep 15; test "$(replies turns)" = "$n"; do :; done
+  for _ in $(seq 20); do n=$(replies turns); sleep 15; test "$(replies turns)" != "$n" || break; done
+  test "$(replies turns)" = "$n" || fail "his model is asked something every few seconds, with nobody writing to him"
   house_check; sleep 20; house_check; sleep 20
   test "$(replies turns)" = "$n" || fail "his model was asked something while nothing changed in the house"
   echo "ok: the check of the house asks no model when nothing changed" | tee -a "$OUT/shown.txt"
@@ -355,7 +356,11 @@ else
   BEFORE=$NOW
   answers "after the $WAY"
 fi
-steady() { echo "$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' ouro-butler) $(telegram_process)"; }
+steady() {
+  local began process
+  began=$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' ouro-butler) && process=$(telegram_process) && test -n "$process" || fail "he or his Telegram isn't running" >&2
+  echo "$began $process"
+}
 STEADY=$(steady)
 sleep 60
 test "$(steady)" = "$STEADY" || fail "he or his Telegram started again within a minute, so it is crashing"
