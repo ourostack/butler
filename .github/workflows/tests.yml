@@ -153,13 +153,17 @@ jobs:
       - if: matrix.arch == 'amd64'
         run: scripts/smoke-install.sh butler:test
 
-  # What he runs on is tried before it merges the way try-release.yml tries a release: an owner's home is moved to the image built from it and
-  # back, and his owner writes to him. Any other change skips this. Without it, a new engine that fails the try is noticed only once it is
+  # What he runs on is tried before it merges the way try-release.yml tries a release: a home on the newest release is moved to the image built
+  # from it and back, and his owner writes to him. In case that release can't be installed, a home on the built image is moved too. Any other change skips this. Without it, a new engine that fails the try is noticed only once it is
   # released, and then no owner gets that release or a later one.
   try:
-    name: try what he runs on
+    name: try what he runs on (${{ matrix.from }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [newest release, built image]
     steps:
       - uses: actions/checkout@v6
         with: { fetch-depth: 0 }
@@ -187,12 +191,18 @@ jobs:
           tags: butler:test
           cache-from: type=gha,scope=butler-amd64
       - if: steps.pins.outputs.moved == 'true'
-        run: sudo env "PATH=$PATH" BUILT=butler:test "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 45m scripts/try-release.sh update 0.2.0-alpha.90001
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ matrix.from }}
+        run: |
+          way=(update 0.2.0-alpha.90001)
+          if test "$FROM" = "newest release"; then way=(update "$(gh release view --json tagName --jq '.tagName | ltrimstr("v")')" if-it-installs); fi
+          sudo env "PATH=$PATH" BUILT=butler:test "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" timeout -k 30 45m scripts/try-release.sh "${way[@]}"
       - if: failure()
         run: sudo sh -c 'tail -n 60 /srv/try/out/*.log' | cut -c1-600
       - if: always() && steps.pins.outputs.moved == 'true'
         uses: actions/upload-artifact@v4
-        with: { name: try, path: /srv/try/out, retention-days: 7, if-no-files-found: ignore }
+        with: { name: "try-${{ strategy.job-index }}", path: /srv/try/out, retention-days: 7, if-no-files-found: ignore }
 
   # The one check main requires, so a job can be added or split without changing the repository's settings.
   tests:
