@@ -174,6 +174,31 @@ describe("detached Sanctuary host supervisor", () => {
     expect(f.spawn).not.toHaveBeenCalled()
   })
 
+  it.each([1, 2])("has the result of a command that was over by look %i at its supervisor", async (over) => {
+    const f = fixture()
+    let looks = 0
+    const processAlive = () => {
+      looks += 1
+      if (looks < over) return true
+      fs.rmSync(path.join(f.options.stateRoot, permit.permitId, "supervisor.lock"), { force: true })
+      return false
+    }
+    await expect(new DetachedSanctuaryHostSupervisor({ ...f.options, processAlive }).execute(input)).resolves.toEqual(attempt)
+  })
+
+  it("has the result of a command that was over while the service that started it came back", async () => {
+    const f = fixture()
+    await new DetachedSanctuaryHostSupervisor(f.options).execute(input)
+    const permitRoot = path.join(f.options.stateRoot, permit.permitId)
+    const kept = Object.fromEntries(["ready.json", "terminal.json"].map((name) => [name, fs.readFileSync(path.join(permitRoot, name), "utf8")]))
+    for (const name of Object.keys(kept)) fs.unlinkSync(path.join(permitRoot, name))
+    const processAlive = () => {
+      for (const [name, bytes] of Object.entries(kept)) fs.writeFileSync(path.join(permitRoot, name), bytes, { mode: 0o600 })
+      return false
+    }
+    await expect(new DetachedSanctuaryHostSupervisor({ ...f.options, processAlive }).resume(input)).resolves.toEqual(attempt)
+  })
+
   it("pins package and host primitives, writes a private spec, and adopts the bound terminal record", async () => {
     const f = fixture()
     const supervisor = new DetachedSanctuaryHostSupervisor(f.options)
