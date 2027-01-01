@@ -297,6 +297,9 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       if (url.includes("/series/lookup")) return json(lookups.series)
       if (url.includes("/movie/lookup")) return json(lookups.movie)
       if (url.startsWith("http://jellyfin/Items")) return json({ Items: jellyfinItems })
+      if (url.includes("/api/v3/episode")) return json([])
+      const oneSeries = /\/api\/v3\/series\/(\d+)$/u.exec(url)
+      if (oneSeries) return json(series.find((s) => s.id === Number(oneSeries[1])))
       if (url.includes("/api/v3/series")) return json(series)
       const oneMovie = /\/api\/v3\/movie\/(\d+)$/u.exec(url)
       if (oneMovie) return json(movies.find((m) => m.id === Number(oneMovie[1])))
@@ -405,6 +408,32 @@ describe("media MCP — search_now and blocklist_stalled", () => {
     const out = await mod.mediaSearchNow({ kind: "series", service_id: 7 })
     expect(commands()[0]).toMatchObject({ method: "POST", url: "http://sonarr/api/v3/command", body: { name: "SeriesSearch", seriesId: 7 } })
     expect(out).toMatchObject({ kind: "series", service_id: 7, title: "Tidewater", command: { id: 99, name: "SeriesSearch", status: "queued" }, queue: [] })
+  })
+
+  it.each([
+    { airDateUtc: "2099-02-20T20:00:00Z" },
+    { airDateUtc: "", airDate: "2099-02-20" },
+    { airDateUtc: "2099-02-20T20:00:00Z", airDate: "" },
+  ])("does not start a search for unaired episodes with dates %j (#419)", async (dates) => {
+    const base = globalThis.fetch
+    vi.stubGlobal("fetch", async (url: string, init: any) => url.includes("/api/v3/episode")
+      ? json([{ id: 71, seasonNumber: 1, episodeNumber: 1, monitored: true, hasFile: false, ...dates }])
+      : base(url, init))
+    const out = await mod.mediaSearchNow({ kind: "series", service_id: 7 })
+    expect(out).toMatchObject({ result: "not_out_yet", air_date: "2099-02-20", queue: [] })
+    expect(out.summary).toContain("The show hasn't aired yet")
+    expect(out.summary).toContain("It stays wanted")
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
+  it.each(["show", "episodes"])("does not search when the %s is not monitored (#419)", async (off) => {
+    series[0].monitored = off !== "show"
+    const base = globalThis.fetch
+    vi.stubGlobal("fetch", async (url: string, init: any) => url.includes("/api/v3/episode")
+      ? json([{ id: 71, seasonNumber: 1, episodeNumber: 1, monitored: off !== "episodes", hasFile: false, airDateUtc: "2099-02-20T20:00:00Z" }])
+      : base(url, init))
+    expect(await mod.mediaSearchNow({ kind: "series", service_id: 7 })).toMatchObject({ result: "not_monitored" })
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
   it("resolves by case-insensitive title and by tmdb_id", async () => {
