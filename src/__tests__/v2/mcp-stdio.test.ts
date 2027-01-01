@@ -37,7 +37,7 @@ describe("the tools server's protocol", () => {
   it("passes on the call, its key and whose turn it is, and tells the engine it gets on", async () => {
     const calls: McpCall[] = []
     const { say, said, heard } = start(async (call) => { calls.push(call); call.progress("waiting"); return { text: "yes", isError: false } })
-    const turn = (session_id: unknown, trust: string) => ({ "bot.ouroboros/turn": { session_id, trust } })
+    const turn = (session_id: unknown, trust: string, made_in?: string) => ({ "bot.ouroboros/turn": { session_id, trust, made_in } })
     say({ id: 1, method: "tools/call", params: { name: "look", arguments: { at: "shelf" }, _meta: { progressToken: 7, "bot.ouroboros/idempotency-key": "k1", ...turn("telegram:42", "family") } } })
     await heard(2)
     expect(said).toEqual([
@@ -48,13 +48,17 @@ describe("the tools server's protocol", () => {
     say({ id: 3, method: "tools/call", params: { name: "look", _meta: turn("a2a:did:key:z", "family") } })
     say({ id: 4, method: "tools/call", params: { name: "look", _meta: turn(undefined, "family") } })
     say({ id: 5, method: "tools/call", params: { name: "look", _meta: turn("scheduled:handoff-1", "family") } })
-    await heard(6)
+    say({ id: 6, method: "tools/call", params: { name: "look", _meta: turn("scheduled:handoff-2", "family", "telegram:42") } })
+    say({ id: 7, method: "tools/call", params: { name: "look", _meta: turn("scheduled:handoff-3", "family", "a2a:did:key:z") } })
+    await heard(8)
     expect(calls.map(({ args, key, turn: from }) => ({ args, key, turn: from }))).toEqual([
-      { args: { at: "shelf" }, key: "k1", turn: { session: "telegram:42", owner: true, ownersWork: true } },
-      { args: {}, key: null, turn: { session: "telegram:43", owner: false, ownersWork: false } },
-      { args: {}, key: null, turn: { session: "a2a:did:key:z", owner: false, ownersWork: false } },
+      { args: { at: "shelf" }, key: "k1", turn: { session: "telegram:42", chat: "telegram:42", owner: true, ownersWork: true } },
+      { args: {}, key: null, turn: { session: "telegram:43", chat: "telegram:43", owner: false, ownersWork: false } },
+      { args: {}, key: null, turn: { session: "a2a:did:key:z", chat: "a2a:did:key:z", owner: false, ownersWork: false } },
       { args: {}, key: null, turn: null },
-      { args: {}, key: null, turn: { session: "scheduled:handoff-1", owner: false, ownersWork: true } },
+      { args: {}, key: null, turn: { session: "scheduled:handoff-1", chat: "scheduled:handoff-1", owner: false, ownersWork: true } },
+      { args: {}, key: null, turn: { session: "scheduled:handoff-2", chat: "telegram:42", owner: false, ownersWork: true } },
+      { args: {}, key: null, turn: { session: "scheduled:handoff-3", chat: "a2a:did:key:z", owner: false, ownersWork: false } },
     ])
   })
 

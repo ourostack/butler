@@ -2,8 +2,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { butlerPackageVersion } from "../../products/butler-package"
-import { modelAnsweredFile, runHealthCheck, whyNotHealthy } from "../../v2/health-check"
+import { runHealthCheck, whyNotHealthy } from "../../v2/health-check"
 import { fakeDaemon } from "./fake-daemon"
 
 let home: string, bundle: string
@@ -25,9 +24,9 @@ afterEach(async () => { await daemon.close(); vi.unstubAllEnvs(); fs.rmSync(home
 
 describe("his health check on the v2 engine", () => {
   it("passes when the engine, his model and Telegram all work", async () => {
-    expect(await whyNotHealthy(bundle, home)).toBeNull()
+    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBeNull()
     says(telegram({ health: { status: "running" } }))
-    expect(await whyNotHealthy(bundle, home)).toBeNull()
+    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBeNull()
     expect(daemon.asked[0]).toMatchObject({ method: "GET", url: "/v1/status" })
   })
 
@@ -35,31 +34,31 @@ describe("his health check on the v2 engine", () => {
     [{ ready: false }, "can't use his files"],
     [{ can_answer: false, cannot_answer: { reason: "sign_in" } }, "his model can't answer (sign_in)"],
     [{ can_answer: false }, "his model can't answer (undefined)"],
-    [{ can_answer: null }, "hasn't answered on this release yet"],
+    [{ can_answer: null }, "hasn't answered yet since he was installed"],
     [telegram({ connected: false }), "Telegram isn't connected"],
     [{ senses: null }, "Telegram isn't connected"],
     [telegram({ health: { status: "error", detail: "it refuses the token" } }), "Telegram doesn't work: it refuses the token"],
   ])("fails for %j", async (status, reason) => {
     says(status)
-    expect(await whyNotHealthy(bundle, home)).toContain(reason)
+    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toContain(reason)
   })
 
-  it("stays well when his model goes away after it has answered on this release, since a restart wouldn't bring it back", async () => {
-    fs.mkdirSync(path.dirname(modelAnsweredFile(home)), { recursive: true })
-    fs.writeFileSync(modelAnsweredFile(home), butlerPackageVersion())
+  it("stays well when his model goes away after it has answered once in this container, since a restart wouldn't bring it back", async () => {
+    fs.writeFileSync(path.join(home, "answered"), "")
     for (const can_answer of [null, false]) {
       says({ can_answer })
-      expect(await whyNotHealthy(bundle, home)).toBeNull()
+      expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBeNull()
     }
-    fs.writeFileSync(modelAnsweredFile(home), "0.0.1")
-    expect(await whyNotHealthy(bundle, home)).toContain("his model can't answer")
+    // A new install has a new container, whose files don't have it yet.
+    fs.rmSync(path.join(home, "answered"))
+    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toContain("his model can't answer")
   })
 
   it("fails when the engine errs or is away", async () => {
     reply = { status: 500, text: "{}" }
-    expect(await whyNotHealthy(bundle, home)).toBe("the engine answers with an error (HTTP 500)")
+    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBe("the engine answers with an error (HTTP 500)")
     reply = { text: "hangs up" }
-    expect(await whyNotHealthy(bundle, home)).toBe("the engine doesn't answer")
+    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBe("the engine doesn't answer")
   })
 
   it("keeps what it found, for whoever asks why he was restarted", async () => {

@@ -2,7 +2,6 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { modelAnswered, modelAnsweredFile } from "../../v2/health-check"
 import { startButler, type StartDeps, type Started } from "../../v2/start"
 import type { Command } from "../../v2/keep-running"
 import { fakeRunner } from "./fake-runner"
@@ -30,7 +29,7 @@ function parts(reports = [ANSWERED]) {
   const pauses: number[] = []
   const engine = { answers: true }
   const deps: StartDeps = {
-    ...fake.runner, home, argv: ARGV,
+    ...fake.runner, home, argv: ARGV, modelAnsweredFile: path.join(home, "answered"),
     // Real pauses, but short, so everything that waits lets the rest go on.
     sleep: (milliseconds) => { pauses.push(milliseconds); return new Promise((resolve) => setTimeout(resolve, Math.min(milliseconds / 1_000, 10))) },
     output: async (command) => { asked.push(command); return reports.length > 1 ? reports.shift()! : reports[0]! },
@@ -116,11 +115,9 @@ describe("starting the Butler on the v2 engine", () => {
   it("notes that his model answered, once it has", async () => {
     const silent = JSON.stringify({ data: { lines: [{ ok: true, says: "his vault opens" }, { ok: false, says: "the model is away." }, { ok: false, says: "no backup" }], probe: { lanes: [{ lane: "inner", answered_ms: 5 }, { lane: "outward", answered_ms: null }] } } })
     const { deps, asked, said, pauses, start } = parts(["not a report", silent, silent, silent, silent, silent, ANSWERED])
-    fs.mkdirSync(path.dirname(modelAnsweredFile(home)), { recursive: true })
-    fs.writeFileSync(modelAnsweredFile(home), "an earlier release")
     const { stop } = await start()
-    expect(modelAnswered(home)).toBe(false)
-    await vi.waitFor(() => { expect(modelAnswered(home)).toBe(true) })
+    expect(fs.existsSync(deps.modelAnsweredFile)).toBe(false)
+    await vi.waitFor(() => { expect(fs.existsSync(deps.modelAnsweredFile)).toBe(true) })
     expect(asked).toHaveLength(7)
     expect(asked[0]).toEqual(["ouro-v2", "doctor", "--probe", "--json", "--bundle", bundle])
     expect(said.filter((line) => line.startsWith("his model hasn't answered"))).toHaveLength(6)
@@ -129,7 +126,7 @@ describe("starting the Butler on the v2 engine", () => {
     expect(pauses.filter((pause) => pause >= 5_000)).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000])
     stop()
 
-    // Once is enough for a release.
+    // Once is enough for a container, so a restart while his model is away doesn't ask again.
     const again = parts([ANSWERED])
     const second = await again.start()
     expect(again.asked).toEqual([])

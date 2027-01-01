@@ -31,9 +31,10 @@ import { machineConfig, makeBundle, OWNER_CHAT, startFakeUnraid, writeOwner, typ
 
 useButlerProduct()
 
-const OWNER: McpTurn = { session: OWNER_CHAT, owner: true, ownersWork: true }
-const HABIT: McpTurn = { session: "habit:house-care", owner: false, ownersWork: false }
-const PEER: McpTurn = { session: "a2a:did:key:z6Mk", owner: false, ownersWork: false }
+const OWNER: McpTurn = { session: OWNER_CHAT, chat: OWNER_CHAT, owner: true, ownersWork: true }
+const HABIT: McpTurn = { session: "habit:house-care", chat: "habit:house-care", owner: false, ownersWork: false }
+const PEER: McpTurn = { session: "a2a:did:key:z6Mk", chat: "a2a:did:key:z6Mk", owner: false, ownersWork: false }
+const OWNERS_JOB: McpTurn = { session: "scheduled:handoff-1", chat: OWNER_CHAT, owner: false, ownersWork: true }
 
 let root: string
 let unraid: FakeUnraid
@@ -165,9 +166,9 @@ describe("a restart", () => {
   it("without a standing permission does nothing and names the tool that asks, which restarts once for one request", async () => {
     expect((await restart("shelf")).text).toContain("unraid_restart_container_with_approval, in a job handed off from their chat, asks them.")
     expect(unraid.restarted).toEqual([])
-    const first = await approved("shelf", { key: "one", turn: null })
+    const first = await approved("shelf", { key: "one", turn: OWNERS_JOB })
     expect(JSON.parse(first.text)).toMatchObject({ ok: true, data: { beforeState: "exited", afterState: "running", observedRestart: true } })
-    expect(await approved("shelf", { key: "one", turn: null })).toEqual(first)
+    expect(await approved("shelf", { key: "one", turn: OWNERS_JOB })).toEqual(first)
     expect(unraid.restarted).toEqual(["shelf"])
   })
 
@@ -217,10 +218,13 @@ describe("a restart", () => {
 })
 
 describe("a yes", () => {
-  it("never comes from another agent's chat", async () => {
-    const { isError, text } = await use("unraid_restart_container_with_approval", { container: "shelf" }, { turn: PEER })
-    expect(isError).toBe(true)
-    expect(text).toContain("can't come from another agent's chat")
+  it("never comes from another agent's chat, a job handed off there, or a turn the engine says nothing of", async () => {
+    for (const turn of [PEER, { ...PEER, session: "scheduled:handoff-2" }, null]) {
+      const { isError, text } = await use("unraid_restart_container_with_approval", { container: "shelf" }, { turn })
+      expect(isError).toBe(true)
+      expect(text).toContain("can't come from another agent's chat")
+      expect(unraid.restarted).toEqual([])
+    }
   })
 })
 
