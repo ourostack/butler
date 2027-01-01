@@ -1287,11 +1287,12 @@ export class SanctuaryAuthorityRootLifecycle {
     return execFileSync("/usr/bin/docker", args, { encoding: "utf8", input, maxBuffer: 1024 * 1024, timeout, stdio: ["pipe", "pipe", "pipe"] })
   }
   #containers(): Container[] {
-    const names = this.#docker(["ps", "-a", "--format", "{{json .}}"]).trim().split("\n").filter(Boolean).map((line) => String(JSON.parse(line).Names))
+    // Only the names: with `{{json .}}` Docker also adds up each container's files, and fails when one is deleted meanwhile.
+    const names = this.#docker(["ps", "-a", "--format", "{{.Names}}"]).trim().split("\n").filter(Boolean)
     return names.filter((name) => ["ouro-butler", "ouro-butler-rollback"].includes(name)).flatMap((name) => JSON.parse(this.#docker(["inspect", name])) as Container[])
   }
   #runningNames(): string[] {
-    return this.#docker(["ps", "--format", "{{json .}}"]).trim().split("\n").filter(Boolean).map((line) => String(JSON.parse(line).Names))
+    return this.#docker(["ps", "--format", "{{.Names}}"]).trim().split("\n").filter(Boolean)
   }
   #assertNoForeignPoller(): void {
     const names = this.#runningNames()

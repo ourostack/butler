@@ -199,7 +199,7 @@ function fixture(fromSnapshot?: { prefix: string; running: boolean; target: bool
     if (entrypointInspect(args)) return entrypointOf(args[4]!)
     if (labelsInspect(args)) return labelsOf(args[4]!)
     if (args[0] === "container") return JSON.stringify({ name: "/jellyfin", containerId: "1".repeat(64), imageId: digest("jellyfin"), state: "running", restartCount: 0 })
-    if (args[0] === "ps") return JSON.stringify({ Names: "ouro-butler" }) + "\n"
+    if (args[0] === "ps") return "ouro-butler\n"
     if (args[0] === "inspect") return JSON.stringify([{
       Name: "/ouro-butler", Image: digest(target ? "new-image" : "old-image"), State: { Running: running, Health: { Status: "healthy" } },
       Config: { User: "10001:10001", Env: [] },
@@ -615,7 +615,7 @@ describe("fixed root installation effects", () => {
     const f = await preparedFixture()
     const original = host.exec.getMockImplementation()!
     host.exec.mockImplementation((file, args, options) => {
-      if (args[0] === "ps") return `${original(file, args, options)}{"Names":"unrelated"}\n`
+      if (args[0] === "ps") return `${original(file, args, options)}unrelated\n`
       if (args[0] === "inspect" && args[1] === "unrelated") return JSON.stringify([{ Name: "/unrelated", Mounts: [{ Source: "/unrelated" }] }])
       return original(file, args, options)
     })
@@ -1358,18 +1358,18 @@ describe("fixed root installation effects", () => {
   })
   it("refuses an unrelated direct poller sharing the resident bundle without stopping it", async () => {
     const f = fixture()
-    host.exec.mockImplementation((_file, args) => args[0] === "ps" ? '{"Names":"rogue"}\n' : JSON.stringify([{ Name: "/rogue", State: { Running: true }, Mounts: [{ Source: bundle }] }]))
+    host.exec.mockImplementation((_file, args) => args[0] === "ps" ? 'rogue\n' : JSON.stringify([{ Name: "/rogue", State: { Running: true }, Mounts: [{ Source: bundle }] }]))
     await expect(f.lifecycle.effect("freeze-resident").apply()).rejects.toThrow(/poller/u)
     expect(host.exec.mock.calls.some((call) => call[1][0] === "stop")).toBe(false)
   })
   it("refuses a container that mounts the host bundle under the Butler's other name", async () => {
     const f = fixture()
-    host.exec.mockImplementation((_file, args) => args[0] === "ps" ? '{"Names":"rogue"}\n' : JSON.stringify([{ Name: "/rogue", State: { Running: true }, Mounts: [{ Source: "/mnt/user/appdata/ouro-butler/agent/butler.ouro" }] }]))
+    host.exec.mockImplementation((_file, args) => args[0] === "ps" ? 'rogue\n' : JSON.stringify([{ Name: "/rogue", State: { Running: true }, Mounts: [{ Source: "/mnt/user/appdata/ouro-butler/agent/butler.ouro" }] }]))
     await expect(f.lifecycle.effect("freeze-resident").apply()).rejects.toThrow(/poller/u)
   })
   it("skips a container that exits between the listing and its inspect, as the 1435 upgrade met", async () => {
     const f = fixture()
-    const listed = '{"Names":"ouro-eval-1daaed8f-household"}\n'
+    const listed = "ouro-eval-1daaed8f-household\n"
     let listings = 0
     host.exec.mockImplementation((_file, args) => {
       if (args[0] === "ps") return listings++ === 0 ? listed : ""
@@ -1383,7 +1383,7 @@ describe("fixed root installation effects", () => {
   it.each(["rollback:freeze-resident", "rollback:restore-token-cursor"])("skips a vanished container on the rollback's %s too, as the 1435 rollback met (#1761)", async (step) => {
     const f = fixture()
     host.exec.mockImplementation((_file, args) => {
-      if (args[0] === "ps") return args.includes("-a") ? "" : '{"Names":"objective_volhard"}\n'
+      if (args[0] === "ps") return args.includes("-a") ? "" : 'objective_volhard\n'
       if (args[0] === "inspect") throw new Error("Error: No such object: objective_volhard")
       return ""
     })
@@ -1397,7 +1397,7 @@ describe("fixed root installation effects", () => {
   it("still fails when a container that is still running can't be inspected", async () => {
     const f = fixture()
     host.exec.mockImplementation((_file, args) => {
-      if (args[0] === "ps") return '{"Names":"stuck"}\n'
+      if (args[0] === "ps") return 'stuck\n'
       if (args[0] === "inspect") throw new Error("Command failed: /usr/bin/docker inspect stuck")
       return ""
     })
@@ -1739,7 +1739,7 @@ describe("in-place authority upgrade", () => {
           resident.image = resident.reference === nextReference || resident.reference === ownReference ? digest("next-image") : digest("new-image")
           return "created\n"
         }
-        if (args[0] === "ps") return resident.exists ? `${JSON.stringify({ Names: "ouro-butler" })}\n` : ""
+        if (args[0] === "ps") return resident.exists ? "ouro-butler\n" : ""
         if (args[0] === "inspect") return JSON.stringify([{
           Name: "/ouro-butler", Image: resident.image, State: { Running: resident.running, Health: { Status: resident.healthy } }, RestartCount: resident.restarts,
           Config: { User: "10001:10001", Env: [], Image: resident.reference },
