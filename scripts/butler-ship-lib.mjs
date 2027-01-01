@@ -393,8 +393,17 @@ export async function ship(opts, deps, timing = {}) {
     const entrypoints = must(await deps.ssh(host, `{ docker image inspect ${inspect} ${image} 2>/dev/null || { docker pull -q ${image} >/dev/null && docker image inspect ${inspect} ${image}; }; } && docker inspect ${inspect} ouro-butler`), "reading which engine the release and the live Butler run on")
     if (entrypoints.includes("/dist/v2/")) throw new ShipError(`the replay gate can't judge the v2 engine, and ${version} or the live Butler runs on it; nothing was changed and nobody was written to. Ship it with --no-gate once GitHub has marked it as tried (tried.json on the release)`)
   }
+  /** Nothing on the host judges a release on the v2 engine, so it has to be one that GitHub tried whole, as a server that updates itself asks too. */
+  const assertTried = async () => {
+    const image = imageReference(version)
+    const entrypoint = must(await deps.ssh(host, `{ docker image inspect --format '{{json .Config.Entrypoint}}' ${image} 2>/dev/null || { docker pull -q ${image} >/dev/null && docker image inspect --format '{{json .Config.Entrypoint}}' ${image}; }; }`), "reading which engine the release runs on")
+    if (!entrypoint.includes("/dist/v2/")) return
+    const assets = must(await deps.gh(["api", `repos/${repo}/releases/tags/v${version}`, "--jq", ".assets[].name"]), "reading what the release carries")
+    if (!assets.split("\n").includes("tried.json")) throw new ShipError(`${version} runs on the v2 engine and GitHub has not marked it as tried (no tried.json on the release), so nothing was changed. Its try is the workflow "try-release"`)
+    deps.log(`  ok   ${version} is marked as tried`)
+  }
   const upgrade = async (baseline) => {
-    if (!noGate) await assertGateCanJudge()
+    await (noGate ? assertTried() : assertGateCanJudge())
     say("7. start the detached upgrade")
     return detach(`upgrade ${version}${noGate ? " --no-gate" : ""}${plant ? ` --plant ${plant}` : ""}`, baseline)
   }

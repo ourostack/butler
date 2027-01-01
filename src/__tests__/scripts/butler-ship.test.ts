@@ -797,7 +797,13 @@ describe("butler-ship live baseline (2026-10-25: live 911 failed its own gate)",
       const h = await harness({ ssh: engine }, { noBaseline })
       await expect(h.run()).rejects.toThrow(/can't judge the v2 engine.*nobody was written to.*--no-gate/u)
       expect(h.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run") || c.includes("butler-upgrade.mjs upgrade"))).toBe(false)
-      const ungated = await harness({ ssh: engine }, { noGate: true, noBaseline })
+      const carries = (names: string) => (args: string[]) => (args[1]!.includes("releases/tags/") ? ok(names) : (undefined as unknown as Res))
+      if (release === V2) {
+        const untried = await harness({ ssh: engine, gh: carries("install.sh\nreleases.json\n") }, { noGate: true, noBaseline })
+        await expect(untried.run()).rejects.toThrow(/has not marked it as tried/u)
+        expect(untried.calls.some((c) => c.includes("butler-upgrade.mjs upgrade"))).toBe(false)
+      }
+      const ungated = await harness({ ssh: engine, gh: carries("install.sh\ntried.json\n") }, { noGate: true, noBaseline })
       expect((await ungated.run()).exitCode).toBe(0)
       expect(ungated.calls.some((c) => c.includes("sanctuary-replay-gate.mjs run"))).toBe(false)
     }

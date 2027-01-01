@@ -143,12 +143,17 @@ taps() {
   replies cards | tail -c 3000
   fail "no card with \"$1\" came within three minutes"
 }
-# approves: a job's question comes into the chat as text, and the owner answers it in the words it asks for
-approves() {
-  local question
+# decides <approve|deny>: a job's question comes into the chat as text, nothing has happened yet, and the owner answers in the words it asks for
+decides() {
+  local question restarts
+  restarts=$(replies restarts)
   for _ in $(seq 90); do
     question=$(replies | grep -oE 'approve [0-9]+' | tail -1 || true)
-    if test -n "$question" && test "$question" != "${ANSWERED:-}"; then ANSWERED=$question; owner say "$question"; return 0; fi
+    if test -n "$question" && test "$question" != "${ANSWERED:-}"; then 
+      ANSWERED=$question; sleep 5
+      test "$(replies restarts)" = "$restarts" || fail "he restarted an app before his owner had answered"
+      owner say "$1 ${question#approve }"; return 0
+    fi
     sleep 2
   done
   replies | tail -c 3000
@@ -175,10 +180,25 @@ doctor_is_green() {
   node -e '
     const { lines } = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).data, red = lines.filter(({ ok }) => !ok)
     const known = {
-      copies: "he lives on one server, and the engine wants every agent on two",
+      copies_too_few: "he lives on one server, and the engine wants every agent on two",
     }
-    for (const { area, says, fix } of red) console.log(`${known[area] ? "expected" : "NOT EXPECTED"} red: ${area}: ${says}${known[area] ? ` (${known[area]})` : ` FIX: ${fix}`}`)
-    process.exit(red.some(({ area }) => !known[area]) ? 1 : 0)' "$OUT/doctor.json" | tee -a "$OUT/shown.txt" || fail "the engine says something is wrong with him"
+    for (const { problem, area, says, fix } of red) console.log(`${known[problem] ? "expected" : "NOT EXPECTED"} red: ${area}: ${says}${known[problem] ? ` (${known[problem]})` : ` FIX: ${fix}`}`)
+    process.exit(lines.length === 0 || red.some(({ problem }) => !known[problem]) ? 1 : 0)' "$OUT/doctor.json" | tee -a "$OUT/shown.txt" || fail "the engine says something is wrong with him"
+}
+# The installer sets him up with Anthropic, which the engine reaches only at its own address. Anthropic knows a made-up key and says so, which
+# takes the engine having read the key where the installer keeps it, and having asked there.
+anthropic_gets_the_key() {
+  local home=/mnt/user/appdata/ouro-butler/agent/sanctuary.ouro
+  printf sk-ant-made-up | /usr/local/bin/docker exec -i -e OURO_VAULT_UNLOCK_STORE=plaintext-file ouro-butler node /opt/ouro/dist/heart/daemon/ouro-entry.js auth --agent butler --provider anthropic --api-key-file /dev/stdin > /dev/null || fail "his Anthropic key could not be stored"
+  cp -p "$home/agent.json" "$T/agent.json"
+  sed -i 's/"provider": "github-copilot"/"provider": "anthropic"/' "$home/agent.json"
+  docker exec ouro-butler ouro-v2 doctor --probe --json --bundle /home/ouro/AgentBundles/butler.ouro > "$OUT/anthropic.json" || true
+  cat "$T/agent.json" > "$home/agent.json"
+  node -e '
+    const { lines } = JSON.parse(fs.readFileSync(process.argv[1], "utf8")).data, refused = lines.find(({ ok, says }) => !ok && /anthropic\/.*(authentication_error|invalid x-api-key|401)/iu.test(says))
+    console.log(refused?.says ?? lines.filter(({ ok }) => !ok).map(({ says }) => says).join("\n"))
+    process.exit(refused ? 0 : 1)' "$OUT/anthropic.json" || fail "Anthropic was not asked with the key the installer stored"
+  echo "ok: Anthropic is asked with the key the installer stores, and says that it is made up" | tee -a "$OUT/shown.txt"
 }
 # What the owner does with him besides writing. Only the v2 engine's own tools are tried; the releases before it have their own checks.
 everything_else() {
@@ -196,8 +216,14 @@ everything_else() {
   hears "he hears a voice note" "I heard: .*(garden|lantern)"
 
   owner say "Restart the lamp 1"
-  approves
-  hears "he restarts an app from a job, once his owner says yes in the chat" 'Restart 1: .*observedRestart.*true'
+  decides approve
+  hears "he restarts an app from a job, once his owner says yes in the chat" 'Restart 1: .*observedRestart[^a-z]*true'
+  n=$(replies restarts)
+  owner say "Restart the lamp 2"
+  decides deny
+  hears "he tells how it ended when his owner says no" "Restart 2: "
+  test "$(replies restarts)" = "$n" || fail "he restarted an app although his owner said no"
+  echo "ok: and nothing was restarted" | tee -a "$OUT/shown.txt"
   n=$(cards)
   owner say "Run uptime 1"
   taps uptime "$n"
@@ -211,9 +237,9 @@ everything_else() {
   grep -q 'PUT /sonarr/api/v3/episode/monitor' <<< "$(replies sonarr)" || fail "Sonarr was told nothing"
 
   # With nothing new his model isn't asked. What the house runner has to tell him, it tells him within seconds.
-  n=$(replies house)
+  until n=$(replies turns); sleep 15; test "$(replies turns)" = "$n"; do :; done
   house_check; sleep 20; house_check; sleep 20
-  test "$(replies house)" = "$n" || fail "his model was asked about a house in which nothing changed"
+  test "$(replies turns)" = "$n" || fail "his model was asked something while nothing changed in the house"
   echo "ok: the check of the house asks no model when nothing changed" | tee -a "$OUT/shown.txt"
   owner stop ""
   # A first install also waits for the quarter hour at which he looks by himself.
@@ -221,7 +247,7 @@ everything_else() {
   else house_check; hears "he tells of an app that stopped" "The house: .*lamp is exited"; fi
   standing_permission
   owner say "Start the lamp 1"
-  hears "he starts a stopped app in the chat, with no question, under a standing permission" 'Start 1: .*observedRestart.*true'
+  hears "he starts a stopped app in the chat, with no question, under a standing permission" '(^|[^a-z])Start 1: .*observedRestart[^a-z]*true'
   doctor_is_green
 }
 # have_release <version>: its image is on this machine. An update deletes the releases before the last one, the made ones too.
@@ -329,15 +355,17 @@ else
   BEFORE=$NOW
   answers "after the $WAY"
 fi
-PROCESS=$(telegram_process)
+steady() { echo "$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' ouro-butler) $(telegram_process)"; }
+STEADY=$(steady)
 sleep 60
-test "$(telegram_process)" = "$PROCESS" || fail "his Telegram started again within a minute, so it is crashing"
+test "$(steady)" = "$STEADY" || fail "he or his Telegram started again within a minute, so it is crashing"
 if on_v2; then
   echo "== connecting Sonarr, which restarts him"
   ANSWERS=("${MEDIA[@]}"); run /tmp/ouro-butler-install.sh --media; ANSWERS=("${INSTALL[@]}")
 else docker restart -t 20 ouro-butler >/dev/null; fi
 answers "after a restart"
 if on_v2; then everything_else; fi
+if on_v2 && test "$WAY" = install; then anthropic_gets_the_key; answers "after that"; fi
 if test "$WAY" = update; then
   echo "== and back to $FROM"
   WROTE=; ! on_v2 || WROTE=yes

@@ -24,9 +24,9 @@ afterEach(async () => { await daemon.close(); vi.unstubAllEnvs(); fs.rmSync(home
 
 describe("his health check on the v2 engine", () => {
   it("passes when the engine, his model and Telegram all work", async () => {
-    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBeNull()
+    expect(await whyNotHealthy(bundle, false, path.join(home, "answered"))).toBeNull()
     says(telegram({ health: { status: "running" } }))
-    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBeNull()
+    expect(await whyNotHealthy(bundle, false, path.join(home, "answered"))).toBeNull()
     expect(daemon.asked[0]).toMatchObject({ method: "GET", url: "/v1/status" })
   })
 
@@ -40,37 +40,52 @@ describe("his health check on the v2 engine", () => {
     [telegram({ health: { status: "error", detail: "it refuses the token" } }), "Telegram doesn't work: it refuses the token"],
   ])("fails for %j", async (status, reason) => {
     says(status)
-    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toContain(reason)
+    expect(await whyNotHealthy(bundle, false, path.join(home, "answered"))).toContain(reason)
   })
 
   it("stays well when his model goes away after it has answered once in this container, since a restart wouldn't bring it back", async () => {
     fs.writeFileSync(path.join(home, "answered"), "")
     for (const can_answer of [null, false]) {
       says({ can_answer })
-      expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBeNull()
+      expect(await whyNotHealthy(bundle, false, path.join(home, "answered"))).toBeNull()
     }
     // A new install has a new container, whose files don't have it yet.
     fs.rmSync(path.join(home, "answered"))
-    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toContain("his model can't answer")
+    expect(await whyNotHealthy(bundle, false, path.join(home, "answered"))).toContain("his model can't answer")
+  })
+
+  it("stays well when the internet goes away after he has been well, and not when his engine or Telegram's program does", async () => {
+    const check = () => runHealthCheck(() => {}, path.join(home, "been-well"))
+    const offline = { can_answer: false, ...telegram({ health: { status: "error", detail: "no route to host" } }) }
+    says(offline)
+    expect(await check()).toBe(1)
+    says({})
+    expect(await check()).toBe(0)
+    says(offline)
+    expect(await check()).toBe(0)
+    says(telegram({ connected: false }))
+    expect(await check()).toBe(1)
+    says({ ready: false })
+    expect(await check()).toBe(1)
   })
 
   it("fails when the engine errs or is away", async () => {
     reply = { status: 500, text: "{}" }
-    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBe("the engine answers with an error (HTTP 500)")
+    expect(await whyNotHealthy(bundle, false, path.join(home, "answered"))).toBe("the engine answers with an error (HTTP 500)")
     reply = { text: "hangs up" }
-    expect(await whyNotHealthy(bundle, path.join(home, "answered"))).toBe("the engine doesn't answer")
+    expect(await whyNotHealthy(bundle, false, path.join(home, "answered"))).toBe("the engine doesn't answer")
   })
 
   it("keeps what it found, for whoever asks why he was restarted", async () => {
     const said: string[] = []
     const second = path.join(home, "AgentBundles", "sanctuary.ouro")
     fs.mkdirSync(second)
-    expect(await runHealthCheck((text) => said.push(text))).toBe(1)
+    expect(await runHealthCheck((text) => said.push(text), path.join(home, "been-well"))).toBe(1)
     fs.rmdirSync(second)
     says({ ready: false })
-    expect(await runHealthCheck((text) => said.push(text))).toBe(1)
+    expect(await runHealthCheck((text) => said.push(text), path.join(home, "been-well"))).toBe(1)
     says({})
-    expect(await runHealthCheck((text) => said.push(text))).toBe(0)
+    expect(await runHealthCheck((text) => said.push(text), path.join(home, "been-well"))).toBe(0)
     expect(said).toHaveLength(2)
     expect(said[0]).toContain("there are two of him")
     expect(said[1]).toMatch(/can't use his files.*\n.*unhealthy/su)

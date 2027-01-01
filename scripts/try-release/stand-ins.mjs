@@ -2,7 +2,7 @@
 // Telegram is https on 443, as api.telegram.org; the model and Unraid's API are on 8787; the try itself talks to 8788:
 // POST /say sends his owner's message, POST /photo and /voice a file from this machine with it, POST /tap says yes on
 // the newest card, and POST /stop stops the lamp, an app of the server. GET / lists what he sent, GET /cards the messages with buttons,
-// and GET /house how often his model was asked about news from the house. GET /releases/... is GitHub's release page, from the files in
+// GET /turns how often his model was asked anything, and GET /restarts how often an app was restarted. GET /releases/... is GitHub's release page, from the files in
 // /srv/try/releases, for a release that isn't marked as tried yet or was never released.
 import fs from "node:fs"
 import http from "node:http"
@@ -79,7 +79,7 @@ const HOUSE_NEWS = /Something changed in the house\.[^]*?\n- ([^\n]+)[^]*\(teleg
 const ASKS = /Are you there (\d+)|photo number (\d+)|Restart the lamp (\d+)|Start the lamp (\d+)|Run uptime (\d+)|Write down (\d+)|Unwatch the episode (\d+)|(\[This (?:approved|denied|answer|didn't)[^\]]*\])|machine transcript; may mishear words\): *(.+)/g
 // What another session of his gives the turn that runs in the chat to say there, and what he hears when that turn left it out.
 const GIVEN = /\[from your session [^\]]*\]\n([^]*)/, LEFT_OUT = /gave the turn running in (\w+) chat `(\d+)` this to say there:\n\n((?:>.*(?:\n|$))+)/
-let houseTurns = 0
+let restarts = 0
 
 /**
  * On the v2 engine his words are the reply. In a chat he looks things up, records, and hands off what has to be done; the job does it
@@ -115,7 +115,6 @@ function answerOnV2(body) {
   if (given) return text(given)
   const [, finding, chat] = HOUSE_NEWS.exec(asked) ?? []
   if (finding) {
-    houseTurns += 1
     return results.length ? rest() : use("send_message", { sense: "telegram", conversation_id: chat, text: `The house: ${finding}` })
   }
   const [, there, photo, restart, start, uptime, note, unwatch, answered, heard] = [...asked.matchAll(ASKS)].at(-1), inJob = asked.includes(JOB)
@@ -140,7 +139,7 @@ let turn = 0
 async function modelAndUnraid(req, res) {
   const body = parse(await read(req))
   if (req.url.includes("graphql")) {
-    if (body.query?.includes("SanctuaryRestart")) { Object.assign(lamp, { state: "RUNNING", status: "Up 1 second" }); return json(res, { data: { docker: { restart: lamp } } }) }
+    if (body.query?.includes("SanctuaryRestart")) { restarts += 1; Object.assign(lamp, { state: "RUNNING", status: "Up 1 second" }); return json(res, { data: { docker: { restart: lamp } } }) }
     return json(res, { data: server() })
   }
   if (req.url.startsWith("/sonarr/")) {
@@ -168,7 +167,7 @@ async function theTry(req, res) {
   if (req.url.startsWith("/releases/")) {
     try { return res.end(fs.readFileSync(`/srv/try${new URL(req.url, "http://here").pathname}`)) } catch { return json(res, {}, 404) }
   }
-  if (req.method !== "POST") return json(res, { "/cards": cards, "/house": houseTurns, "/sonarr": sonarr }[req.url] ?? replies)
+  if (req.method !== "POST") return json(res, { "/cards": cards, "/turns": turn, "/restarts": restarts, "/sonarr": sonarr }[req.url] ?? replies)
   const text = await read(req), chat = { id: owner.id, type: "private", first_name: owner.first_name }
   const said = { message_id: ++message, from: owner, chat, date: Math.floor(Date.now() / 1000) }
   if (req.url === "/tap") {
