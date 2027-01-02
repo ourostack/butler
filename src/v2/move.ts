@@ -73,7 +73,7 @@ function mustRun(deps: MoveDeps, command: string, args: string[]): string {
   return stdout
 }
 
-const MEDIA_TOOLS = ["audio_rule", "blocklist", "blocklist_stalled", "chain_health", "diagnose_and_fix", "episodes", "fill_missing", "indexer_search", "manual_import", "monitor", "play_or_resolve", "quality_profile", "queue", "release_grab", "release_profile", "release_search", "request", "request_status", "search", "search_now", "watch_history"]
+const MEDIA_TOOLS = ["audio_rule", "blocklist", "blocklist_stalled", "chain_health", "diagnose_and_fix", "episode_numbering", "episodes", "fill_missing", "indexer_search", "manual_import", "monitor", "play_or_resolve", "quality_profile", "queue", "release_grab", "release_profile", "release_search", "request", "request_status", "search", "search_now", "watch_history"]
 const OWN_TOOLS = [
   "call_app", "failure_reports", "house_digest_send", "house_sweep", "report_failure", "sanctuary_get_download_queue", "sanctuary_get_install_state", "sanctuary_get_media_optimization", "sanctuary_host_execute",
   "sanctuary_resume_download_queue", "sanctuary_search_media_catalog", "steward_policy_manage", "unraid_check_services", "unraid_get_container_logs", "unraid_get_disks", "unraid_get_notifications", "unraid_get_storage",

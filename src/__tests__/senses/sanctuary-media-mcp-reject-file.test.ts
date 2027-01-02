@@ -340,6 +340,7 @@ describe("media MCP: media_blocklist reject_file", () => {
     const out = await mod.mediaBlocklist({ kind: "series", service_id: 191, action: "reject_file", episode_ids: [14472, 14473], owner_words: OWNER, research: true })
     expect(calls.filter((c) => c.url.endsWith("/command"))).toEqual([])
     expect(JSON.stringify(out.steps)).toContain("media_fill_missing looks for S02E01 by title")
+    expect(out.next_step).toContain("No new search was started")
   })
 
   it("reads a runtime given as minutes and seconds, and none when the app has none", () => {

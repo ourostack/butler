@@ -298,6 +298,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       if (url.includes("/movie/lookup")) return json(lookups.movie)
       if (url.startsWith("http://jellyfin/Items")) return json({ Items: jellyfinItems })
       if (url.includes("/api/v3/episode")) return json([])
+      if (url.includes("/api/v3/history/series")) return json([])
       const oneSeries = /\/api\/v3\/series\/(\d+)$/u.exec(url)
       if (oneSeries) return json(series.find((s) => s.id === Number(oneSeries[1])))
       if (url.includes("/api/v3/series")) return json(series)
@@ -3884,8 +3885,8 @@ describe("media MCP — media_fill_missing", () => {
     let files: any[], listing: string[]
     // `listing` is what lies in the season's folder, with the names of folders in front of what they hold.
     const listed = (path: string) => {
-      const inside = path.startsWith(folder) ? listing.filter((n) => n.startsWith(path.slice(folder.length))).map((n) => n.slice(path.length - folder.length)) : []
-      return { files: inside.filter((n) => !n.includes("/")).map((name) => ({ name })), directories: [...new Set(inside.filter((n) => n.includes("/")).map((n) => n.split("/")[0]))].map((name) => ({ name })) }
+      const inside = listing.map((n) => (n.startsWith("../") ? `/tv/Harbor Kids/${n.slice(3)}` : folder + n)).filter((n) => n.startsWith(path)).map((n) => n.slice(path.length))
+      return { files: inside.filter((n) => n && !n.includes("/")).map((name) => ({ name })), directories: [...new Set(inside.filter((n) => n.includes("/")).map((n) => n.split("/")[0]))].map((name) => ({ name })) }
     }
     const put = (id: number, name: string, numbers: number[]) => {
       files.push({ id, seriesId: 191, seasonNumber: 5, relativePath: `Season 05/${name}`, path: folder + name, quality: q, languages: langs, releaseGroup: "Joy", indexerFlags: 0 })
@@ -3913,7 +3914,7 @@ describe("media MCP — media_fill_missing", () => {
         if (url.startsWith("http://sonarr/api/v3/episodefile")) return json(files)
         // Without the slash at the end Sonarr lists the folder above.
         if (url.startsWith("http://sonarr/api/v3/filesystem")) return json(listed(new URL(url).searchParams.get("path")!))
-        const show = { id: 191, title: "Harbor Kids", year: 2016, seasons: [{ seasonNumber: 5, monitored: true }] }
+        const show = { id: 191, title: "Harbor Kids", path: "/tv/Harbor Kids", year: 2016, seasons: [{ seasonNumber: 5, monitored: true }] }
         if (url.startsWith("http://sonarr/api/v3/series")) return json(url.includes("/series/191") ? show : [show])
         if (url.endsWith("/command") && init.method === "POST" && JSON.parse(init.body).name === "ManualImport") {
           for (const [n, f] of JSON.parse(init.body).files.entries()) {
@@ -4009,9 +4010,10 @@ describe("media MCP — media_fill_missing", () => {
 
     it("counts subtitles Sonarr knows by their number, and those without one", async () => {
       listing.push("Harbor.Kids.S05E03.en.srt", "Subs/Harbor Kids 5x28.srt", "Subs/Harbor.Kids.S05E07/2_English.srt", "commentary.srt", "folder.jpg")
+      listing.push("../Subs/Harbor Kids Season 5 Episode 3.srt", "../Season 06/Harbor.Kids.S06E03.srt", "../Season 06/03.srt", "../Season 07/")
       const out = await renumber()
       expect(out.result).toBe("side_files_would_go")
-      expect([...out.side_files].sort()).toEqual(["Harbor.Kids.S05E03.en.srt", "Subs/Harbor Kids 5x28.srt", "commentary.srt"])
+      expect([...out.side_files].sort()).toEqual(["/tv/Harbor Kids/Subs/Harbor Kids Season 5 Episode 3.srt", "Harbor.Kids.S05E03.en.srt", "Subs/Harbor Kids 5x28.srt", "commentary.srt"])
       expect(posts()).toEqual([])
     })
 
@@ -4035,6 +4037,18 @@ describe("media MCP — media_fill_missing", () => {
       expect(out.on_shelf_under_other_number).toBeUndefined()
       expect(posts().map((c) => c.body.guid)).toEqual(["g-20"])
       expect((await mod.mediaEpisodeNumbering({ service_id: 191 })).wrong_number).toEqual([])
+    })
+
+    it.each([
+      ["a piece of a longer title beside one that stands out", "Early Tide and Fog and Shadows", [5001], [5004]],
+      ["the file's own title in another spelling, and a second one", "Black Sands and Fog", [5028, 5004], undefined],
+      ["a title with a number in words", "Two Kites and Something Else", [5010], undefined],
+    ])("tells what counts in a name read only in part: %s", (_, text, named, maybe) => {
+      episodes.push({ ...at(1), id: 5010, episodeNumber: 10, title: "Two Kites" })
+      const name = `Harbor Kids - S05E28 - ${text}.mkv`
+      const { rows } = mod.compareNumbering({ seriesTitle: "Harbor Kids", episodes: episodes.map((e) => ({ ...e, episodeFileId: e.id === 5028 ? 508 : 0 })), files: [{ id: 508, path: `/x/${name}`, relativePath: name }] })
+      expect(rows[0]).toMatchObject({ named, wrong: true, complete: false })
+      expect(rows[0].maybe).toEqual(maybe)
     })
 
     it("shows a name it can read only in part without calling it wrong", async () => {
