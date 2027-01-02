@@ -37,6 +37,15 @@ export const RELEASE_GRACE_DAYS = 3
 export const GRANT_WARNING_DAYS = 7
 export const REMIND_DAYS = 7
 export const STALL_FIX_DAYS = 7
+/** How long a stall stays his to settle before the owner hears that he couldn't: the daily sweep gets a second look at it first. */
+export const STALL_ASK_AFTER_HOURS = 36
+/** A search he started when he cleared a dead download gets this long to find another copy. */
+const CLEARED_ASK_AFTER_HOURS = 12
+/** This many copies of one film or episode cleared as dead, and another one stuck, means that replacing them doesn't work. */
+const KEEPS_FAILING = 2
+const CLEARED_DAYS = 30
+/** STALL_FLOOR_BYTES in media-mcp.mjs: a download that moved less than this hasn't moved. */
+const STALL_FLOOR_BYTES = 1024 * 1024
 export const STALE_MISSING_DAYS = 180
 export const LIST_CAP = 8
 /** Where Sonarr keeps a show's extras: interviews, shorts, behind the scenes. */
@@ -65,6 +74,11 @@ export interface Finding {
   refs?: { service: "sonarr" | "radarr"; queueId: number }
   /** Changes when the finding's facts change; drives the "already told the owner" check. */
   fingerprint: string
+  /**
+   * Ledger keys of the films or episodes a stalled download is about. The next copy is a new download with its own line, so the owner
+   * has heard this one when he has heard about everything in it.
+   */
+  about?: string[]
   alreadyReported: boolean
 }
 
@@ -145,10 +159,10 @@ export const ledgerPath = (agentRoot: string): string => path.join(houseSweepDir
  * state/house-sweep/ is writable by the resident's uid, so those files are untrusted bookkeeping and never a source of
  * text for the owner.
  */
-export type RememberedFinding = Pick<Finding, "id" | "fingerprint" | "summary" | "why">
+export type RememberedFinding = Pick<Finding, "id" | "fingerprint" | "summary" | "why" | "about">
 const sweptAt = new Map<string, number>()
 const lastSweeps = new Map<string, RememberedFinding[]>()
-export const rememberSweep = (agentRoot: string, scope: "live" | "replay", findings: readonly RememberedFinding[], at = 0): void => { sweptAt.set(`${path.resolve(agentRoot)}\0${scope}`, at); lastSweeps.set(`${path.resolve(agentRoot)}\0${scope}`, findings.map(({ id, fingerprint, summary, why }) => ({ id, fingerprint, summary, why }))) }
+export const rememberSweep = (agentRoot: string, scope: "live" | "replay", findings: readonly RememberedFinding[], at = 0): void => { sweptAt.set(`${path.resolve(agentRoot)}\0${scope}`, at); lastSweeps.set(`${path.resolve(agentRoot)}\0${scope}`, findings.map(({ id, fingerprint, summary, why, about }) => ({ id, fingerprint, summary, why, about }))) }
 export const recallSweep = (agentRoot: string, scope: "live" | "replay"): RememberedFinding[] | undefined => lastSweeps.get(`${path.resolve(agentRoot)}\0${scope}`)
 
 // ---- the owner's choices -----------------------------------------------------------------------------------------
@@ -172,9 +186,36 @@ export const choiceSinceSweep = (agentRoot: string, scope: "live" | "replay", no
   return at > 0 && readBlockedChoices(agentRoot).some((choice) => choice.at > at && choice.at <= nowMs)
 }
 
+/**
+ * What the media tools found out about stuck downloads (media-mcp.mjs, saveStalls): which ones they measured as dead with no other
+ * copy to take, and which dead ones they cleared. Untrusted like the choices above, so it holds ids only and every name is read back.
+ */
+interface ClearedDownload { at: number; service: "sonarr" | "radarr"; subjectId: number; queueId: number; episodeIds: number[] }
+/** `hopeless` has the bytes each dead download had left; one that moved since then is alive after all. */
+interface Stalls { hopeless: ReadonlyMap<string, number>; cleared: ClearedDownload[] }
+function readStalls(agentRoot: string, nowMs: number): Stalls {
+  const file = readJson(path.join(agentRoot, "state", "media", "stalls.json"))
+  return {
+    hopeless: new Map(Object.entries(dict(file.looks)).filter(([, look]) => dict(look).dead === true && dict(look).no_other_copy === true && num(dict(look).sizeleft) !== null).map(([key, look]) => [key, num(dict(look).sizeleft)!])),
+    cleared: list(file.cleared).map(dict).flatMap((entry): ClearedDownload[] => {
+      const at = num(entry.at) ?? 0
+      const [subjectId] = ids([entry.service_id])
+      const [queueId] = ids([entry.queue_id])
+      if (subjectId === undefined || queueId === undefined || at > nowMs || nowMs - at > CLEARED_DAYS * DAY_MS) return []
+      return [{ at, service: entry.kind === "movie" ? "radarr" : "sonarr", subjectId, queueId, episodeIds: ids(entry.episode_ids) }]
+    }).sort((a, b) => a.at - b.at),
+  }
+}
+
 export interface LedgerEntry { fingerprint: string; reportedAt: string; goneSince?: string }
 /** The one rule for "the owner already heard this": the same finding, unchanged. Nothing re-raises it on a timer. */
 export const alreadyTold = (entry: LedgerEntry | undefined, fingerprint: string): boolean => entry?.fingerprint === fingerprint
+const ABOUT_STALL = "stuck"
+export const ownerHeard = (ledger: Readonly<Record<string, LedgerEntry>>, finding: Pick<Finding, "id" | "fingerprint" | "about">): boolean =>
+  alreadyTold(ledger[finding.id], finding.fingerprint) || (finding.about !== undefined && finding.about.length > 0 && finding.about.every((key) => alreadyTold(ledger[key], ABOUT_STALL)))
+/** What the ledger keeps once the owner has been told. */
+export const toldEntries = (finding: Pick<Finding, "id" | "fingerprint" | "about">, reportedAt: string): Record<string, LedgerEntry> =>
+  Object.fromEntries([[finding.id, { fingerprint: finding.fingerprint, reportedAt }], ...(finding.about ?? []).map((key) => [key, { fingerprint: ABOUT_STALL, reportedAt }])])
 export const readLedger = (agentRoot: string): Record<string, LedgerEntry> => dict(readJson(ledgerPath(agentRoot)).entries) as Record<string, LedgerEntry>
 /** When the last live digest went out (ISO), or "" when none has. Kept beside the ledger so a retry or a second path cannot send two in a day. */
 export const readLastDigestAt = (agentRoot: string): string => text(readJson(ledgerPath(agentRoot)).lastDigestAt)
@@ -381,7 +422,7 @@ function watchable(rows: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>): 
 /** How long a sample that couldn't be read stays his to look at again before it is a question for the owner. */
 const SAMPLE_ASK_AFTER_HOURS = 12
 
-function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, samples: ReadonlyMap<string, Sample>, nowMs: number, progress: Dict, nextProgress: Dict, ledger: Record<string, LedgerEntry>): ArrSummary {
+function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, samples: ReadonlyMap<string, Sample>, nowMs: number, progress: Dict, nextProgress: Dict, ledger: Record<string, LedgerEntry>, stalls: Stalls): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
@@ -391,6 +432,9 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
   const testDownloads = testDownloadIds(grabsPayload)
   const toldDownloads = new Set<string>()
+  const clearedCopies = (subjectId: number | null, episodeId: number | null): ClearedDownload[] => stalls.cleared.filter((one) =>
+    one.service === service && one.subjectId === subjectId && (service === "radarr" || (episodeId !== null && one.episodeIds.includes(episodeId))))
+  const aboutOf = (itemIds: (number | null)[]): string[] => itemIds.filter((id) => id !== null).map((id) => `downloads:${service}:${service === "sonarr" ? "episode" : "film"}-${id}`)
   const unmatched: { id: string; refs: { service: "sonarr" | "radarr"; queueId: number }; release: string; problem: string | null }[] = []
   for (const item of items) {
     const queueId = num(item.id)
@@ -463,16 +507,27 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: refused, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`), why: shelf.words.endsWith("already there") ? "Adding it was refused because of the copy that is there, or a fault in this one. Which to keep is your choice." : service === "sonarr" && text(item.downloadId) ? "It was refused. I can try to add it by hand anyway, or leave it out: that is your choice." : "It was refused, and I can't add it by hand. Whether to add it yourself or drop it is your choice." })
       continue
     }
-    const id = `downloads:${service}:${firstId}`
     // Nobody waits for an extra, so one is cleared once it is given up on and says nothing before. Sonarr's new search is for
     // the whole show, so it would fetch other extras.
     if (extra && nowMs - Date.parse(since) <= STALL_FIX_DAYS * DAY_MS) continue
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
     const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId], ...(extra ? { research: false } : {}) }, note: `blocklists the dead release and ${extra ? "doesn't search again" : "searches again"}; never pass go_ahead${LOOK_AGAIN}` }
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
+    const wantedIds = service === "sonarr" ? rows.map((row) => num(row.episodeId)) : [subjectId]
+    const cleared = Math.max(...wantedIds.map((one) => clearedCopies(subjectId, one).length))
+    const id = `downloads:${service}:${firstId}`
+    const heldKey = `${service}:stall:${firstId}`
+    const heldSince = Number.isFinite(Date.parse(text(dict(progress[heldKey]).since))) ? text(dict(progress[heldKey]).since) : new Date(nowMs).toISOString()
+    nextProgress[heldKey] = { since: heldSince }
+    const heldHours = (nowMs - Date.parse(heldSince)) / HOUR_MS
+    // Until one of these is true it is still his to settle, and the owner has nothing to decide.
+    const deadAt = stalls.hopeless.get(`${service === "sonarr" ? "series" : "movie"}:${text(item.downloadId) || `row:${firstId}`}`.toUpperCase())
+    const why = cleared >= KEEPS_FAILING ? `I already cleared ${cleared} copies that stopped the same way, and this one stopped too. Whether I keep trying or leave it out is your choice.`
+      : deadAt !== undefined && deadAt - left < STALL_FLOOR_BYTES ? "I measured it and it has stopped, and I found no other copy I can take. Whether I keep waiting for it or throw it away is your choice."
+      : heldHours >= STALL_ASK_AFTER_HOURS ? `I've been looking at it for ${Math.round(heldHours / 24)} days and couldn't settle it myself. Whether I keep waiting for it or throw it away is your choice.`
+      : undefined
     findings.push({
-      id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
-      why: "I replace it myself only when it's surely dead and there's another copy to get. Throwing it away before that needs your go-ahead.",
+      id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"), about: aboutOf(wantedIds), ...(why ? { why } : {}),
       summary: `the download of ${called} is stuck at ${percent}% (${release}): ${problem}`,
     })
   }
@@ -485,6 +540,32 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     findings.push({ id, area: "imports", severity: "warn", next: "owner", refs: unmatched[0]!.refs, summary: `${unmatched.length} finished downloads can't be added to the library, because ${app} can't match them to a ${kind} it has: ${named} and ${unmatched.length - UNMATCHED_NAMED} more`, fingerprint: fingerprintOf(id, unmatched.map((one) => one.id).sort().join()), why: `${app} found no ${kind} of yours that they fit, and I don't guess. Only you know what they are and whether you want them.` })
   }
 
+  // Dead downloads he cleared, with nothing in their place since. What he cleared lately is still being looked for, so it isn't told at all.
+  const queuedEpisodes = new Set(items.map((item) => num(item.episodeId)))
+  const clearedWanted = new Set<number>()
+  for (const entry of stalls.cleared) {
+    if (entry.service !== service) continue
+    const open = records(missingPayload).filter((row) => row.monitored !== false && !clearedWanted.has(num(row.id)!) && (service === "radarr"
+      ? num(row.id) === entry.subjectId && row.isAvailable !== false && !inFlight.has(entry.subjectId)
+      : row.seriesId === entry.subjectId && entry.episodeIds.includes(num(row.id)!) && row.seasonNumber !== EXTRAS_SEASON && !queuedEpisodes.has(num(row.id)) && !chosenEpisodes.has(num(row.id)!)))
+    for (const row of open) clearedWanted.add(num(row.id)!)
+    const wanted = open.filter((row) => clearedCopies(entry.subjectId, num(row.id)).every((one) => nowMs - one.at >= CLEARED_ASK_AFTER_HOURS * HOUR_MS))
+    if (wanted.length === 0) continue
+    const wantedIds = wanted.map((row) => num(row.id)!)
+    // No two of these are about the same film or episode, so the lowest one names it.
+    const id = `downloads:${service}:cleared:${Math.min(...wantedIds)}`
+    const title = clip(text(service === "sonarr" ? dict(wanted[0]!.series).title : wanted[0]!.title) || "an unknown title", 80)
+    const called = service === "sonarr" ? `${title} ${episodeCode(wanted[0]!)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}` : title
+    findings.push({
+      id, area: "downloads", severity: "warn", next: "fix", fingerprint: fingerprintOf(id, wantedIds.sort((x, y) => x - y).join()), about: aboutOf(wantedIds),
+      summary: `the download of ${called} stopped for good, and no other copy has come since`,
+      why: "I cleared it once it was measured as dead, and searched again. Whether I keep looking or leave it out is your choice.",
+      fix: service === "sonarr"
+        ? { tool: "media_fill_missing", args: { service_id: entry.subjectId }, note: "looks for another release" }
+        : { tool: "media_search_now", args: { kind: "movie", service_id: entry.subjectId }, note: "looks for another release" },
+    })
+  }
+
   // Monitored but missing, and not already on its way. A missing extra is nothing to tell the owner, and media_fill_missing
   // doesn't look for extras either.
   const cutoff = nowMs - MISSING_GRACE_DAYS * DAY_MS
@@ -493,7 +574,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (service === "radarr" ? row.isAvailable === false : row.seasonNumber === EXTRAS_SEASON) continue
     const subjectId = service === "sonarr" ? num(row.seriesId) : num(row.id)
     const stamp = Date.parse(text(service === "sonarr" ? row.airDateUtc : row.added))
-    if (subjectId === null || inFlight.has(subjectId) || row.monitored === false || !Number.isFinite(stamp) || stamp > cutoff) continue
+    if (subjectId === null || inFlight.has(subjectId) || clearedWanted.has(num(row.id) ?? 0) || row.monitored === false || !Number.isFinite(stamp) || stamp > cutoff) continue
     const name = (service === "sonarr" ? text(dict(row.series).title) : text(row.title)) || "an unknown title"
     const seen = missingBySubject.get(subjectId)
     missingBySubject.set(subjectId, { name, count: (seen?.count ?? 0) + 1, oldest: Math.min(seen?.oldest ?? stamp, stamp) })
@@ -531,6 +612,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (itemId !== null && (lastGrab.get(itemId) ?? 0) > ownGrab) continue
     // The owner's choice for this episode says more than "a download failed", and that line's fix has already run.
     if (service === "sonarr" && itemId !== null && chosenEpisodes.has(itemId)) continue
+    if (itemId !== null && clearedWanted.has(itemId)) continue
     // A film is searched for once, and only while Radarr still wants it: a search would fetch another copy of one already here.
     if (service === "radarr" && subjectId !== null) {
       if (!wantedFilms.has(subjectId) || missingBySubject.has(subjectId) || filmsOffered.has(subjectId)) continue
@@ -975,6 +1057,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const progress = dict(readJson(progressPath(deps.agentRoot)).items)
   const nextProgress: Dict = {}
   const moving: string[] = []
+  const stalls = readStalls(deps.agentRoot, nowMs)
   for (const service of ["sonarr", "radarr"] as const) {
     const creds = credentials[service]
     if (!creds) { queue[service] = { unavailable: "no credentials" }; unavailable(service, "no credentials in the media credential file"); continue }
@@ -991,7 +1074,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
       const onShelf = await copiesOnShelf(service, creds, queuePayload, fetchImpl)
       const samples = await unairedSamples(service, creds, queuePayload, onShelf, nowMs, fetchImpl)
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, onShelf, samples, nowMs, progress, nextProgress, toldBefore)
+      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, onShelf, samples, nowMs, progress, nextProgress, toldBefore, stalls)
       queue[service] = summary.queue
       findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
       moving.push(...summary.moving)
@@ -1034,12 +1117,12 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const updates = deps.replay ? null : automaticUpdates(deps.autoUpdateFile ?? autoUpdateFile(deps.agentRoot), nowMs)
   findings.push(...(updates ? ownUpdateFinding(updates, running, (releases?.version.changes.length ?? 0) > 0, nowMs) : newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs)))
   const ordered = findings
-    .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
+    .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: ownerHeard(ledger, finding) }))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id))
   if (!deps.replay) {
     // A finding gone for REMIND_DAYS in a row is forgotten, so it is told again if it comes back after that.
     // A brief disappearance (or an unreadable source) keeps the entry, so a flickering finding never returns as "new".
-    const present = new Set(ordered.map((finding) => finding.id))
+    const present = new Set(ordered.flatMap((finding) => [finding.id, ...(finding.about ?? [])]))
     const kept = Object.fromEntries(Object.entries(ledger).flatMap(([id, told]): [string, LedgerEntry][] => {
       // What he was told about a release is never forgotten: he would hear it again after a week without GitHub.
       if (present.has(id) || id === RELEASE_FINDING) return [[id, { fingerprint: told.fingerprint, reportedAt: told.reportedAt }]]
@@ -1063,7 +1146,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     sources,
     ...(host ? { host } : {}),
     ...(releases ? { butler: { ...releases.version, ...(updates ? { how_to_update: UPDATES_ITSELF, automatic_updates: list(updates.log).slice(-5).map(dict).map(({ at, last, said }) => safe(`${text(last) || text(at)}: ${text(said)}`)) } : {}) } } : {}),
-    findings: shown,
+    findings: shown.map(({ about: _about, ...finding }) => finding),
     omitted: ordered.length - shown.length,
     fresh: fresh.filter((finding) => shownIds.has(finding.id)).map((finding) => finding.id),
     digest_due: fresh.length > 0 && !sentToday,

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { appendReplayNotice, isAnyReplayWindowOpen, isReplayIdentity, isReplayWindowOpen } from "@ouro.bot/cli/a2a/replay-harness"
 import { defaultNotifyOwner, type NotifyOwner } from "@ouro.bot/cli/heart/awaiting/a2a-await-delivery"
 import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
-import { alreadyTold, choiceSinceSweep, clip, ownerLine, readLastDigestAt, readLedger, recallSweep, runHouseSweep, safe, sameUtcDay, writeLedger, type HouseSweepDeps } from "./house-sweep"
+import { choiceSinceSweep, clip, ownerHeard, ownerLine, readLastDigestAt, readLedger, recallSweep, runHouseSweep, safe, sameUtcDay, toldEntries, writeLedger, type HouseSweepDeps } from "./house-sweep"
 import { SELF_FRIEND_ID } from "@ouro.bot/cli/repertoire/relationship-authorization"
 import type { ToolContext, ToolDefinition } from "@ouro.bot/cli/repertoire/tools-base"
 
@@ -150,7 +150,7 @@ export const houseDigestToolDefinition: ToolDefinition = {
     const ledger = readLedger(agentRoot)
     const priorStamp = readLastDigestAt(agentRoot)
     const stamp = new Date(now).toISOString()
-    const told = chosen.filter((finding) => alreadyTold(ledger[finding.id], finding.fingerprint))
+    const told = chosen.filter((finding) => ownerHeard(ledger, finding))
     if (told.length > 0) return JSON.stringify({ sent: false, error: `the owner was already told about ${told.map((finding) => finding.id).join(", ")} and nothing has changed since; leave ${told.length === 1 ? "it" : "them"} out`, code: "already-told" })
     // Only the daily house-care await's own tick is "scheduled" and takes the one-per-day slot; on-demand digests are limited by the per-finding dedupe above.
     // The package-managed await may run under the owner's own relationship authorization (the live runtime binds it that way), which does not downgrade it;
@@ -162,7 +162,7 @@ export const houseDigestToolDefinition: ToolDefinition = {
     const day = stamp.slice(0, 10)
     // Reserve before sending so a crash or a concurrent turn cannot send twice; a failed send rolls the reservation back.
     const reserved = { ...ledger }
-    for (const finding of shown) reserved[finding.id] = { fingerprint: finding.fingerprint, reportedAt: stamp }
+    for (const finding of shown) Object.assign(reserved, toldEntries(finding, stamp))
     writeLedger(agentRoot, reserved, kind === "scheduled" ? stamp : priorStamp)
     try {
       await (injected.notifyOwner ? injected.notifyOwner(agentName) : defaultNotifyOwner(agentName))({ noticeId: `house-sweep:${kind}:${day}:${digest}`, text: body })

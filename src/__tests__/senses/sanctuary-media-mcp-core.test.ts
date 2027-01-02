@@ -1073,6 +1073,17 @@ describe("media MCP — search_now and blocklist_stalled", () => {
     expect(calls.findIndex((c) => c.method === "DELETE")).toBeLessThan(calls.findIndex((c) => c.url.includes("/command")))
   })
 
+  it("records the dead downloads it cleared for the sweep, but not ones cleared for good", async () => {
+    const path = join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "stalls.json")
+    const pack = (id: number, episodeId: number) => stalledRow(id, { downloadId: "AB12", episodeId })
+    queues.sonarr = [pack(2, 502), pack(1, 501)]
+    await mod.mediaBlocklistStalled({ kind: "series", service_id: 7, queue_ids: [2], research: false })
+    expect(existsSync(path)).toBe(false)
+    await mod.mediaBlocklistStalled({ kind: "series", service_id: 7, queue_ids: [2] })
+    const { cleared } = JSON.parse(readFileSync(path, "utf8"))
+    expect(cleared).toEqual([{ at: expect.any(Number), kind: "series", service_id: 7, queue_id: 1, episode_ids: [502, 501] }])
+  })
+
   it("a dry run returns the plan and deletes, blocklists and searches nothing", async () => {
     queues.sonarr = [stalledRow(1), stalledRow(2, { added: hoursAgo(now, 1) }), stalledRow(4)]
     const out = await mod.mediaBlocklistStalled({ kind: "series", service_id: 7, dry_run: true })
@@ -6039,7 +6050,9 @@ describe("media MCP — media_fill_missing", () => {
     history = [14472, 14473, 14474, 14475, 14476].map((episodeId) => ({ episodeId, downloadId: "743E301E", date: "2026-10-03T02:10:43Z", sourceTitle: "The Kite Show [Season 2] (2020) [WEB DL 1080p]" }))
     releases["seasonNumber=2"] = releases["seasonNumber=2"].map((r) => (r.guid === "g-2020" ? { ...r, seeders: 0 } : r))
     episodes = episodes.map((e) => (e.seasonNumber === 2 ? { ...e, sceneSeasonNumber: 4, sceneEpisodeNumber: e.episodeNumber } : e))
+    const look = () => JSON.parse(readFileSync(join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "stalls.json"), "utf8")).looks["SERIES:743E301E"]
     const out = await mod.mediaFillMissing({ series: "The Kite Show" }, { nowMs: now })
+    const first = look()
     expect(posts()).toEqual([])
     expect(out.in_flight).toEqual([{ title: "The Kite Show [Season 2] (2020) [WEB-DL 1080p]", download_id: "743E301E", episodes: ["S02E01", "S02E02", "S02E03", "S02E04", "S02E05"], percent: 75.9, queue_id: 1,
       added: "2026-10-03T02:10:43Z", state: "stalled", stall: "no_peers", stall_confirmed: false, note: "No other usable release was found, so this download was kept in case peers return." }])
@@ -6053,6 +6066,14 @@ describe("media MCP — media_fill_missing", () => {
     const later = await mod.mediaFillMissing({ series: "The Kite Show" }, { nowMs: now + 31 * 60_000 })
     expect(later.in_flight[0].stall_confirmed).toBeUndefined()
     expect(posts()).toEqual([])
+    expect(first).toMatchObject({ dead: false, no_other_copy: true })
+    expect(look()).toMatchObject({ dead: true, no_other_copy: true })
+    // A day later the 30 minutes start again; what was measured stands until it moves.
+    await mod.mediaFillMissing({ series: "The Kite Show" }, { nowMs: now + 24 * 3_600_000 })
+    expect(look()).toMatchObject({ dead: true, no_other_copy: true })
+    queue = queue.map((r) => ({ ...r, sizeleft: 1426063360 - 50 * 1024 * 1024 }))
+    await mod.mediaFillMissing({ series: "The Kite Show" }, { nowMs: now + 48 * 3_600_000 })
+    expect(look()).toMatchObject({ dead: false })
   })
 
   it("replaces a stalled download with a seeded release that holds all its episodes", async () => {
@@ -6070,6 +6091,9 @@ describe("media MCP — media_fill_missing", () => {
     expect(posts()[0].body.guid).toBe("g-alt")
     expect(out.actions.map((a: any) => a.action)).toEqual(["grabbed", "blocklisted_stalled"])
     expect(out.in_flight.map((x: any) => x.state)).toEqual(["just_grabbed"])
+    const { looks, cleared } = JSON.parse(readFileSync(join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "stalls.json"), "utf8"))
+    expect(looks).toEqual({})
+    expect(cleared).toEqual([{ at: now + 31 * 60_000, kind: "series", service_id: 191, queue_id: 1, episode_ids: [14472, 14473, 14474, 14475, 14476, 14460] }])
   })
 
   it("keeps a slow partial older than 72 hours that still has an ETA, even with a seeded alternative", async () => {

@@ -113,6 +113,14 @@ describe("house_digest_send tool", () => {
     expect(sent[0].text).toBe(`Two things\n${line}`)
     expect(sent[0].noticeId).toContain("house-sweep:ondemand:")
   })
+  it("counts a stuck download as told once the owner heard about everything in it", async () => {
+    const stall = (id: string, ...about: string[]) => ({ id, fingerprint: id, summary: id, why, about })
+    writeReport("live", [stall("pack", "e1", "e2")])
+    expect((await digest({ finding_ids: ["pack"] })).sent).toBe(true)
+    writeReport("live", [stall("next", "e2"), stall("bigger", "e2", "e3")])
+    expect((await digest({ finding_ids: ["next"] })).code).toBe("already-told")
+    expect((await digest({ finding_ids: ["bigger"] })).sent).toBe(true)
+  })
   it("names every already-told finding", async () => {
     writeReport("live", [finding, { id: "b", fingerprint: "fpb", summary: "B", why }])
     fs.mkdirSync(path.join(root, "state", "house-sweep"), { recursive: true })
