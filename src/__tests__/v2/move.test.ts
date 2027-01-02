@@ -248,7 +248,22 @@ describe("the move to v2", () => {
     await billingOn({ humanFacing: api, agentFacing: api })
     const { senses } = json("agent.json")
     expect(await billingOn({ senses: { ...senses, a2a: { ...senses.a2a, modelBilling: "plan" } } })).toBe("plan")
-    expect(await billingOn({})).toBe("plan")
+    expect(await billingOn({ humanFacing: plan, agentFacing: plan })).toBe("plan")
+    expect(await billingOn({ humanFacing: api, agentFacing: api })).toBe("plan")
+    await backToV1(where, depsFor(bundle))
+    expect(json("agent.json").senses.a2a.modelBilling).toBe("plan")
+    expect(await billingOn({ humanFacing: plan, agentFacing: plan })).toBe("plan")
+    expect(await billingOn({ outward: api, inner: api })).toBe("plan")
+    const { modelBilling: _taken, ...a2a } = json("agent.json").senses.a2a
+    expect(await billingOn({ senses: { ...senses, a2a } })).toBe("by-use")
+  })
+
+  it("keeps a word his owner put there since his last start, on the way back to v1", async () => {
+    await billingOn({ humanFacing: api, agentFacing: api })
+    const { senses, ...rest } = json("agent.json")
+    fs.writeFileSync(path.join(bundle, "agent.json"), JSON.stringify({ ...rest, senses: { ...senses, a2a: { ...senses.a2a, modelBilling: "plan" } } }))
+    await backToV1(where, depsFor(bundle))
+    expect(json("agent.json").senses.a2a.modelBilling).toBe("plan")
   })
 
   it("says nothing of who pays when he doesn't talk to other agents", async () => {
