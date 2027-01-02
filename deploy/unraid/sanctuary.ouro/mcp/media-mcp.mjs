@@ -8380,8 +8380,8 @@ function besideOwnTitle({ words, ids, without }, assigned) {
   const others = ids.filter((id) => like(without([id])) > like(words))
   const left = without(others), rest = trimmed(left)
   if (!rest.words || !mine.some((t) => nearTitles(rest, t))) return null
-  const pieces = left.join(" ").split(" and ")
-  return { others, more: pieces.some((_, i) => like(pieces.filter((_, j) => j !== i).join(" ").split(" ")) > like(left)) }
+  const pieces = left.join(" ").split(" and ").map((piece) => piece.split(" "))
+  return { others, more: pieces.some((piece, i) => !mine.some((t) => nearTitles(trimmed(piece), t)) && like(pieces.filter((_, j) => j !== i).flat()) > like(left)) }
 }
 
 // Which titles of a name read only in part still count. A short one may be a piece of a longer title, and so may any title beside
@@ -8419,7 +8419,8 @@ export function compareNumbering({ seriesTitle, episodes, files, imports = [], s
     const says = [...(beside ? own : []), ...(beside?.others ?? read.ids).filter((id) => own.has(id) || !assigned.some((e) => !read.ids.includes(e.id) && nearTitles(titleParts(byId.get(id).title), titleParts(e.title))))]
     const others = says.filter((id) => !own.has(id)).map((id) => byId.get(id))
     const count = read.complete ? others.map((e) => e.id)
-      : (!beside ? countsInPart(read.words, assigned, others) : beside.more ? [] : others.map((e) => e.id)).filter((id) => !inLongerTitle(id, titlesOf(season)))
+      : beside ? (beside.more ? [] : others.map((e) => e.id))
+      : countsInPart(read.words, assigned, others).filter((id) => !inLongerTitle(id, titlesOf(season)))
     const named = says.filter((id) => own.has(id) || count.includes(id)), maybe = says.filter((id) => !named.includes(id))
     const isSettled = Array.isArray(settled[file.id]) && settled[file.id].length === own.size && settled[file.id].every((id) => own.has(id))
     const wrong = !isSettled && named.some((id) => !own.has(id))

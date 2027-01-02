@@ -4054,6 +4054,16 @@ describe("media MCP — media_fill_missing", () => {
       expect(rows[0].maybe).toEqual(maybe)
     })
 
+    it.each([
+      ["two titles of its own in another spelling", [3, 4], "S05E03-E04 - Lantern Light and Paper Boat and Rain", { 1: "Harbor", 2: "Rain", 3: "Lantern Lights", 4: "Paper Boats" }, 2],
+      ["a title that a longer one of that season starts with", [3], "S05E03 - Lantern Light and Fog", { 1: "Harbor", 2: "Early Tide", 3: "Lantern Lights", 4: "Fog", 5: "Fog & Shadow" }, 4],
+    ])("knows the other episode in a file when the rest of its name is %s", (_, own, text, titles, other) => {
+      const season = Object.entries(titles).map(([n, title]) => ({ id: Number(n), seasonNumber: 5, episodeNumber: Number(n), title, episodeFileId: own.includes(Number(n)) ? 508 : 0 }))
+      const name = `Harbor Kids - ${text}.mkv`
+      const { held } = mod.compareNumbering({ seriesTitle: "Harbor Kids", episodes: season, files: [{ id: 508, path: `/x/${name}`, relativePath: name }] })
+      expect([...held.keys()]).toEqual([other])
+    })
+
     it("shows a name it can read only in part without calling it wrong", async () => {
       put(508, "Harbor Kids S05E28 Fire and Fog 1080p.mkv", [28])
       const out = await mod.mediaEpisodeNumbering({ service_id: 191 })
