@@ -42,6 +42,8 @@ export interface MoveRecord {
   notCarried?: NotCarried[]
   /** Why his A2A key isn't in place yet. The next `to-v2` tries again. */
   a2aKeyWaits?: string
+  /** What his settings were last given here as `senses.a2a.modelBilling`. Another word there is his owner's. */
+  modelBilling?: string
 }
 
 /** What happened on v2 that v1 has to know. `keptFor` is the way back it was read on: by the end of that one the store and the habits are gone. */
@@ -127,6 +129,7 @@ export function settingsForV1(config: Json, before: Json | null): Json {
   const a2a = objectOf(objectOf(next.senses).a2a)
   delete a2a.listen
   delete a2a.publicUrl
+  delete a2a.modelBilling
   for (const key of ["autoUpdate", "desk", "frontTools"]) if (before && !(key in before)) delete next[key]
   return next
 }
@@ -198,6 +201,27 @@ async function setUpA2A(places: MovePlaces, agent: string, deps: MoveDeps): Prom
   return keepA2AKey(places, agent, config) ?? undefined
 }
 
+/** The only provider here that comes with a plan. Each of the others takes an API key, and every call adds to somebody's bill. */
+const ON_A_PLAN = "github-copilot"
+
+/**
+ * Has his card tell other agents whether his model is billed by use: each message they send him starts a turn. It goes by the models he
+ * answers with, not by their backups, and is read at each start because his owner can give him another model. A key can also come from a
+ * plan, which doesn't show here, so a word his owner put there stays. Answers the word that was given here.
+ */
+function sayWhoPays(places: MovePlaces, given: string | undefined): string | undefined {
+  const settings = readOwnJson(places.agentJson)
+  const providers = [settings.outward ?? settings.humanFacing, settings.inner ?? settings.agentFacing].map((model) => textOf(objectOf(model).provider)).filter(Boolean)
+  if (!talksToAgents(settings) || providers.length === 0) return given
+  const word = providers.every((provider) => provider === ON_A_PLAN) ? "plan" : "by-use"
+  const senses = objectOf(settings.senses)
+  const a2a = objectOf(senses.a2a)
+  if (a2a.modelBilling === word) return word
+  if (a2a.modelBilling !== undefined && a2a.modelBilling !== given) return undefined
+  writeJson(places.agentJson, { ...settings, senses: { ...senses, a2a: { ...a2a, enabled: true, modelBilling: word } } })
+  return word
+}
+
 /** v1's own marks of when it had cut a chat short. He wrote none of them, and a home that has run for months has one for each day. */
 const V1_WORKINGS = "arc/flight-recorder/context-loss-sentinel/"
 
@@ -214,8 +238,8 @@ function movedNote(at: string, waits: Wait[], often: string[], left: NotCarried[
 }
 
 /**
- * Moves the home to v2, or finishes doing so. On one that is there already it only tries again for an A2A key that waited, and lets v2
- * push his folder, since his owner can have given it a place on GitHub since.
+ * Moves the home to v2, or finishes doing so. On one that is there already it only tries again for an A2A key that waited, lets v2
+ * push his folder, since his owner can have given it a place on GitHub since, and sees what his card says of who pays for his model.
  */
 export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord> {
   const places = placesOf(where)
@@ -226,10 +250,11 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   if (record.state === "v2") {
     setUpSync(places, deps)
     keepRoundsOff(places)
-    if (!record.a2aKeyWaits) return record
-    const { a2aKeyWaits: _waited, ...rest } = record
-    const a2aKeyWaits = await setUpA2A(places, where.agent, deps)
-    return save({ ...rest, ...(a2aKeyWaits ? { a2aKeyWaits } : {}) })
+    const { a2aKeyWaits: waited, modelBilling: given, ...rest } = record
+    const modelBilling = sayWhoPays(places, given)
+    if (!waited && modelBilling === given) return record
+    const a2aKeyWaits = waited && await setUpA2A(places, where.agent, deps)
+    return save({ ...rest, ...(a2aKeyWaits ? { a2aKeyWaits } : {}), ...(modelBilling ? { modelBilling } : {}) })
   }
   if (record.state === "v1") {
     putBackupAside(places, stamp(deps.now()))
@@ -266,10 +291,11 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   left.push(...step("sync", setUpSync(places, deps)))
   const quarantined = step("arc", importArc(places, deps))
   const a2aKeyWaits = step("a2a", await setUpA2A(places, where.agent, deps))
+  const modelBilling = sayWhoPays(places, undefined)
   left.push(...quarantined)
   step("note", writeText(places.movedNote, movedNote(at, waits, often, left)))
   emitNervesEvent({ component: "daemon", event: "daemon.butler_moved_to_v2", message: "moved the Butler's home to the v2 engine", meta: { waits: waits.length, people: people.length, messages, notCarried: left.length } })
-  return save({ state: "v2", at, backup: places.before, leftOut: LEFT_OUT, waits, people: people.length, agents: peers.listed, messages, notCarried: left, ...(a2aKeyWaits ? { a2aKeyWaits } : {}) })
+  return save({ state: "v2", at, backup: places.before, leftOut: LEFT_OUT, waits, people: people.length, agents: peers.listed, messages, notCarried: left, ...(a2aKeyWaits ? { a2aKeyWaits } : {}), ...(modelBilling ? { modelBilling } : {}) })
 }
 
 const CLOSED = /fulfilled|kept|cancel|moot|lapsed|done|returned|released|let_go|closed|dropped/u
