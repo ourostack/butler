@@ -12,7 +12,7 @@ export type DriveRole = "data" | "cache" | "parity"
 /** One drive in the server's array or pools. Parity holds no files, so it has no sizes, nor do a pool's further drives. */
 export interface Drive { name: string; role: DriveRole; usedBytes: number | null; freeBytes: number | null; usedPercent: number | null }
 
-interface Reading { at: string; server: string; usedBytes: number; freeBytes: number }
+interface Reading { at: string; server: string; drives: string; usedBytes: number; freeBytes: number }
 
 export type StorageGrowth =
   | { state: "too_few_readings"; days: number; summary: string }
@@ -54,8 +54,7 @@ export function growthOf(readings: Pick<Reading, "at" | "usedBytes" | "freeBytes
   const first = readings[0]
   const last = readings.at(-1)
   const days = first && last ? Math.round((Date.parse(last.at) - Date.parse(first.at)) / DAY_MS) : 0
-  if (!first || !last || days < MIN_DAYS) return { state: "too_few_readings", days, summary: `There is no rate yet: it takes readings ${MIN_DAYS} days apart, and so far they span ${days}.` }
-  // What is used, not what is free: a drive that is added changes only what is free.
+  if (!first || !last || days < MIN_DAYS) return { state: "too_few_readings", days, summary: `There is no rate yet: it takes readings of the same drives ${MIN_DAYS} days apart, and so far they span ${days}.` }
   const usedBytesChange = last.usedBytes - first.usedBytes
   const bytesPerMonth = Math.round(usedBytesChange / days * DAYS_IN_A_MONTH)
   const measured = { state: "measured" as const, since: first.at, days, usedBytesChange, bytesPerMonth }
@@ -75,21 +74,25 @@ export function withGrowth<T extends { ok: boolean }>(result: T, agentRoot: stri
   // A reading of another server, as after a move, or from a clock that was ahead says nothing about this one.
   const readings = savedReadings(agentRoot).filter((one) => one.server === server && one.at <= now && nowMs - Date.parse(one.at) <= WINDOW_DAYS * DAY_MS)
   const dataDrives = drives.filter(({ role }) => role === "data")
+  const names = dataDrives.map(({ name }) => name).sort().join()
   // While the array starts, its drives come one by one, and what isn't there yet would look like space that was freed.
   if (array.state === "STARTED" && !array.degraded && dataDrives.length > 0 && dataDrives.every(({ usedPercent }) => usedPercent !== null)) {
     const earlier = readings.filter((one) => one.at.slice(0, 10) !== now.slice(0, 10))
-    readings.splice(0, readings.length, ...earlier, { at: now, server, usedBytes: array.usedBytes, freeBytes: array.freeBytes })
+    readings.splice(0, readings.length, ...earlier, { at: now, server, drives: names, usedBytes: array.usedBytes, freeBytes: array.freeBytes })
     save(agentRoot, readings)
   }
-  return { ...result, data: { ...data, growth: growthOf(readings) } }
+  // Unraid leaves a drive that was taken out off its list, and what it held out of its sums.
+  return { ...result, data: { ...data, growth: growthOf(readings.filter((one) => one.drives === names)) } }
 }
 
 /**
  * Whether a notification is only Unraid saying that one data drive passed its warning line while another still has room.
- * Unraid puts new files there by itself, so the owner has nothing to do.
+ * Unraid puts new files there by itself, so the owner has nothing to do. Without the drives, as when they couldn't be read
+ * this time, it counts as one too: the next good look decides.
  */
-export function oneDriveFillingUp(notification: string, drives: Drive[]): boolean {
+export function oneDriveFillingUp(notification: string, drives?: Drive[]): boolean {
   const number = / - Disk (\d+) is (?:high on usage|low on space) \(\d+%\)/u.exec(notification)?.[1]
+  if (!number || !drives) return Boolean(number)
   const dataDrives = drives.filter(({ role }) => role === "data")
   return dataDrives.some(({ name }) => name === `disk${number}`)
     && dataDrives.some(({ name, usedPercent }) => name !== `disk${number}` && usedPercent !== null && usedPercent < FULL_PERCENT)

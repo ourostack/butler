@@ -26,7 +26,7 @@ beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "storage-growth-
 
 describe("storage growth", () => {
   it("gives the real rate and the time left from its own readings, 0.53 TB in 66 days being about 0.24 TB a month", () => {
-    expect(read(0, 16)).toEqual({ state: "too_few_readings", days: 0, summary: "There is no rate yet: it takes readings 14 days apart, and so far they span 0." })
+    expect(read(0, 16)).toEqual({ state: "too_few_readings", days: 0, summary: "There is no rate yet: it takes readings of the same drives 14 days apart, and so far they span 0." })
     expect(read(13, 16.1)).toMatchObject({ state: "too_few_readings", days: 13 })
     const growth = read(66, 16.53)
     expect(growth).toMatchObject({ state: "measured", since: "2026-10-27T12:00:00.000Z", days: 66, monthsLeft: 16.4, summary: "about 0.24 TB more is used each month, measured over 66 days, and at that rate there is room for about 16 months" })
@@ -46,6 +46,13 @@ describe("storage growth", () => {
     read(40, 1); read(0, 1, { server: "b" })
     expect(read(20, 2)).toMatchObject({ state: "too_few_readings", days: 0 })
     expect(kept()).toHaveLength(1)
+  })
+
+  it("never compares readings of different drives, so a drive that was out for a while doesn't look like a rush", () => {
+    read(0, 16); read(1, 7, { drives: [drive("disk1", 91)] })
+    expect(read(20, 7.1, { drives: [drive("disk1", 91)] })).toMatchObject({ days: 19, usedBytesChange: expect.closeTo(0.1 * TB, 0) })
+    expect(read(30, 16.2)).toMatchObject({ state: "measured", days: 30, usedBytesChange: expect.closeTo(0.2 * TB, 0) })
+    expect(read(91, 16.5)).toMatchObject({ days: 61 })
   })
 
   it("starts again after a file it can't use, and drops a broken reading", () => {
@@ -80,6 +87,8 @@ describe("one drive filling up", () => {
     expect(oneDriveFillingUp(critical, DRIVES)).toBe(true)
     expect(oneDriveFillingUp("Warning [TOWER] - Disk 2 is high on usage (91%)", [drive("disk1", 50), drive("disk2", 91)])).toBe(true)
     expect(oneDriveFillingUp(critical, [drive("disk1", 91), drive("disk2", 90), drive("disk3", null), drive("cache", 5, "cache")])).toBe(false)
+    expect(oneDriveFillingUp(critical)).toBe(true)
+    expect(oneDriveFillingUp("Alert [TOWER] - Disk 1 in error state (disk dsbl)")).toBe(false)
     expect(oneDriveFillingUp(critical, [drive("disk2", 50)])).toBe(false)
     expect(oneDriveFillingUp("Alert [TOWER] - Cache is low on space (91%)", DRIVES)).toBe(false)
     expect(oneDriveFillingUp("Alert [TOWER] - Disk 1 in error state (disk dsbl)", DRIVES)).toBe(false)

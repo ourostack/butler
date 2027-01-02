@@ -389,12 +389,13 @@ export function createSanctuaryHealthSweep(options: {
       const parity = record(disks.parity)
       if (!parity || (parity.result !== "in_progress" && ((parity.result !== "success" && parity.result !== "completed") || typeof parity.ageHours !== "number" || parity.ageHours >= 45 * 24))) add("parity:stale-or-failed", "parity check is unsuccessful, unknown, or older than 45 days")
     }
+    const previous = load(options.statePath)
     const notifications = record(notificationsResult)?.ok ? record(record(notificationsResult)?.data)?.unacknowledged : null
     if (!Array.isArray(notifications)) add("notifications:unavailable", "notification status is unavailable")
     // Informational (Unraid "normal") notifications are not incidents; warnings and alerts are.
-    // Nor is one drive past its line while another has room; the array's and the shares' own lines are above.
-    else for (const item of notifications) if (item.severity !== "info" && !oneDriveFillingUp(String(item.summary), Array.isArray(storage?.drives) ? storage.drives : [])) add(`notification:${item.id}`, `unacknowledged notification: ${item.title || item.id}`)
-    const previous = load(options.statePath)
+    // Nor is one drive past its line while another has room; the array's and the shares' own lines are above. One that is
+    // already open stays open until Unraid drops it, or the owner would hear that it is over while the drive is as full.
+    else for (const item of notifications) if (item.severity !== "info" && (previous.incidents[`notification:${item.id}`] || !oneDriveFillingUp(String(item.summary), storage?.drives ?? disks?.drives))) add(`notification:${item.id}`, `unacknowledged notification: ${item.title || item.id}`)
     const endpointFailures: Record<string, number> = {}
     for (const endpoint of endpoints) {
       if (endpoint.ok) continue
