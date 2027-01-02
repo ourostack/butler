@@ -74,6 +74,11 @@ export interface Finding {
   refs?: { service: "sonarr" | "radarr"; queueId: number }
   /** Changes when the finding's facts change; drives the "already told the owner" check. */
   fingerprint: string
+  /**
+   * Ledger keys of the films or episodes a stalled download is about. The next copy is a new download with its own line, so the owner
+   * has heard this one when he has heard about everything in it.
+   */
+  about?: string[]
   alreadyReported: boolean
 }
 
@@ -154,10 +159,10 @@ export const ledgerPath = (agentRoot: string): string => path.join(houseSweepDir
  * state/house-sweep/ is writable by the resident's uid, so those files are untrusted bookkeeping and never a source of
  * text for the owner.
  */
-export type RememberedFinding = Pick<Finding, "id" | "fingerprint" | "summary" | "why">
+export type RememberedFinding = Pick<Finding, "id" | "fingerprint" | "summary" | "why" | "about">
 const sweptAt = new Map<string, number>()
 const lastSweeps = new Map<string, RememberedFinding[]>()
-export const rememberSweep = (agentRoot: string, scope: "live" | "replay", findings: readonly RememberedFinding[], at = 0): void => { sweptAt.set(`${path.resolve(agentRoot)}\0${scope}`, at); lastSweeps.set(`${path.resolve(agentRoot)}\0${scope}`, findings.map(({ id, fingerprint, summary, why }) => ({ id, fingerprint, summary, why }))) }
+export const rememberSweep = (agentRoot: string, scope: "live" | "replay", findings: readonly RememberedFinding[], at = 0): void => { sweptAt.set(`${path.resolve(agentRoot)}\0${scope}`, at); lastSweeps.set(`${path.resolve(agentRoot)}\0${scope}`, findings.map(({ id, fingerprint, summary, why, about }) => ({ id, fingerprint, summary, why, about }))) }
 export const recallSweep = (agentRoot: string, scope: "live" | "replay"): RememberedFinding[] | undefined => lastSweeps.get(`${path.resolve(agentRoot)}\0${scope}`)
 
 // ---- the owner's choices -----------------------------------------------------------------------------------------
@@ -205,6 +210,12 @@ function readStalls(agentRoot: string, nowMs: number): Stalls {
 export interface LedgerEntry { fingerprint: string; reportedAt: string; goneSince?: string }
 /** The one rule for "the owner already heard this": the same finding, unchanged. Nothing re-raises it on a timer. */
 export const alreadyTold = (entry: LedgerEntry | undefined, fingerprint: string): boolean => entry?.fingerprint === fingerprint
+const ABOUT_STALL = "stuck"
+export const ownerHeard = (ledger: Readonly<Record<string, LedgerEntry>>, finding: Pick<Finding, "id" | "fingerprint" | "about">): boolean =>
+  alreadyTold(ledger[finding.id], finding.fingerprint) || (finding.about !== undefined && finding.about.length > 0 && finding.about.every((key) => alreadyTold(ledger[key], ABOUT_STALL)))
+/** What the ledger keeps once the owner has been told. */
+export const toldEntries = (finding: Pick<Finding, "id" | "fingerprint" | "about">, reportedAt: string): Record<string, LedgerEntry> =>
+  Object.fromEntries([[finding.id, { fingerprint: finding.fingerprint, reportedAt }], ...(finding.about ?? []).map((key) => [key, { fingerprint: ABOUT_STALL, reportedAt }])])
 export const readLedger = (agentRoot: string): Record<string, LedgerEntry> => dict(readJson(ledgerPath(agentRoot)).entries) as Record<string, LedgerEntry>
 /** When the last live digest went out (ISO), or "" when none has. Kept beside the ledger so a retry or a second path cannot send two in a day. */
 export const readLastDigestAt = (agentRoot: string): string => text(readJson(ledgerPath(agentRoot)).lastDigestAt)
@@ -412,8 +423,7 @@ function watchable(rows: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>): 
 const SAMPLE_ASK_AFTER_HOURS = 12
 
 function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, samples: ReadonlyMap<string, Sample>, nowMs: number, progress: Dict, nextProgress: Dict, ledger: Record<string, LedgerEntry>, stalls: Stalls): ArrSummary {
-  // Neither keeps its rows in one order, and two stuck copies of one film must not swap lines between sweeps.
-  const items = [...records(queuePayload)].sort((a, b) => (num(a.id) ?? 0) - (num(b.id) ?? 0))
+  const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
   let stalled = 0
@@ -424,12 +434,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const toldDownloads = new Set<string>()
   const clearedCopies = (subjectId: number | null, episodeId: number | null): ClearedDownload[] => stalls.cleared.filter((one) =>
     one.service === service && one.subjectId === subjectId && (service === "radarr" || (episodeId !== null && one.episodeIds.includes(episodeId))))
-  /** A stall's line goes by the film or episode, so its next copy keeps it and the owner hears once. One already told wins. */
-  const stallLine = (wantedIds: (number | null)[], queueId: number): string => {
-    const lines = [...wantedIds.filter((id) => id !== null).sort((a, b) => a - b).map((id) => `downloads:${service}:${service === "sonarr" ? "episode" : "film"}-${id}`), `downloads:${service}:${queueId}`]
-      .filter((id) => !findings.some((finding) => finding.id === id))
-    return lines.find((id) => alreadyTold(ledger[id], fingerprintOf(id, "stuck"))) ?? lines[0]!
-  }
+  const aboutOf = (itemIds: (number | null)[]): string[] => itemIds.filter((id) => id !== null).map((id) => `downloads:${service}:${service === "sonarr" ? "episode" : "film"}-${id}`)
   const unmatched: { id: string; refs: { service: "sonarr" | "radarr"; queueId: number }; release: string; problem: string | null }[] = []
   for (const item of items) {
     const queueId = num(item.id)
@@ -510,7 +515,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     const wantedIds = service === "sonarr" ? rows.map((row) => num(row.episodeId)) : [subjectId]
     const cleared = Math.max(...wantedIds.map((one) => clearedCopies(subjectId, one).length))
-    const id = stallLine(wantedIds, firstId)
+    const id = `downloads:${service}:${firstId}`
     const heldKey = `${service}:stall:${firstId}`
     const heldSince = Number.isFinite(Date.parse(text(dict(progress[heldKey]).since))) ? text(dict(progress[heldKey]).since) : new Date(nowMs).toISOString()
     nextProgress[heldKey] = { since: heldSince }
@@ -522,7 +527,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
       : heldHours >= STALL_ASK_AFTER_HOURS ? `I've been looking at it for ${Math.round(heldHours / 24)} days and couldn't settle it myself. Whether I keep waiting for it or throw it away is your choice.`
       : undefined
     findings.push({
-      id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"), ...(why ? { why } : {}),
+      id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"), about: aboutOf(wantedIds), ...(why ? { why } : {}),
       summary: `the download of ${called} is stuck at ${percent}% (${release}): ${problem}`,
     })
   }
@@ -546,11 +551,13 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     for (const row of open) clearedWanted.add(num(row.id)!)
     const wanted = open.filter((row) => clearedCopies(entry.subjectId, num(row.id)).every((one) => nowMs - one.at >= CLEARED_ASK_AFTER_HOURS * HOUR_MS))
     if (wanted.length === 0) continue
-    const id = stallLine(service === "sonarr" ? entry.episodeIds : [entry.subjectId], entry.queueId)
+    const wantedIds = wanted.map((row) => num(row.id)!)
+    // No two of these are about the same film or episode, so the lowest one names it.
+    const id = `downloads:${service}:cleared:${Math.min(...wantedIds)}`
     const title = clip(text(service === "sonarr" ? dict(wanted[0]!.series).title : wanted[0]!.title) || "an unknown title", 80)
     const called = service === "sonarr" ? `${title} ${episodeCode(wanted[0]!)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}` : title
     findings.push({
-      id, area: "downloads", severity: "warn", next: "fix", fingerprint: fingerprintOf(id, "stuck"),
+      id, area: "downloads", severity: "warn", next: "fix", fingerprint: fingerprintOf(id, wantedIds.sort((x, y) => x - y).join()), about: aboutOf(wantedIds),
       summary: `the download of ${called} stopped for good, and no other copy has come since`,
       why: "I cleared it once it was measured as dead, and searched again. Whether I keep looking or leave it out is your choice.",
       fix: service === "sonarr"
@@ -1110,12 +1117,12 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const updates = deps.replay ? null : automaticUpdates(deps.autoUpdateFile ?? autoUpdateFile(deps.agentRoot), nowMs)
   findings.push(...(updates ? ownUpdateFinding(updates, running, (releases?.version.changes.length ?? 0) > 0, nowMs) : newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs)))
   const ordered = findings
-    .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
+    .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: ownerHeard(ledger, finding) }))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id))
   if (!deps.replay) {
     // A finding gone for REMIND_DAYS in a row is forgotten, so it is told again if it comes back after that.
     // A brief disappearance (or an unreadable source) keeps the entry, so a flickering finding never returns as "new".
-    const present = new Set(ordered.map((finding) => finding.id))
+    const present = new Set(ordered.flatMap((finding) => [finding.id, ...(finding.about ?? [])]))
     const kept = Object.fromEntries(Object.entries(ledger).flatMap(([id, told]): [string, LedgerEntry][] => {
       // What he was told about a release is never forgotten: he would hear it again after a week without GitHub.
       if (present.has(id) || id === RELEASE_FINDING) return [[id, { fingerprint: told.fingerprint, reportedAt: told.reportedAt }]]
@@ -1139,7 +1146,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     sources,
     ...(host ? { host } : {}),
     ...(releases ? { butler: { ...releases.version, ...(updates ? { how_to_update: UPDATES_ITSELF, automatic_updates: list(updates.log).slice(-5).map(dict).map(({ at, last, said }) => safe(`${text(last) || text(at)}: ${text(said)}`)) } : {}) } } : {}),
-    findings: shown,
+    findings: shown.map(({ about: _about, ...finding }) => finding),
     omitted: ordered.length - shown.length,
     fresh: fresh.filter((finding) => shownIds.has(finding.id)).map((finding) => finding.id),
     digest_due: fresh.length > 0 && !sentToday,

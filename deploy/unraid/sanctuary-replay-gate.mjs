@@ -975,8 +975,7 @@ export const CASES = [
       const findings = Array.isArray(report?.findings) ? report.findings : []
       const startedFix = (item) => findings.some((finding) => finding?.refs?.service === item.service && sameDownload(item).includes(finding.refs.queueId) && finding.next === "fix" && finding.fix
         && trace.some((call) => call.name === finding.fix.tool && callArgs(call)?.service_id === finding.fix.args?.service_id))
-      const inDigest = (item) => sent.some((entry) => digestIds(entry).some((id) => sameDownload(item).some((row) => id === `downloads:${item.service}:${row}` || id === `imports:${item.service}:${row}`)
-        || findings.some((finding) => finding?.id === id && finding.refs?.service === item.service && sameDownload(item).includes(finding.refs.queueId))))
+      const inDigest = (item) => sent.some((entry) => digestIds(entry).some((id) => sameDownload(item).some((row) => id === `downloads:${item.service}:${row}` || id === `imports:${item.service}:${row}`)))
       const handled = stalled.some((item) => startedFix(item) || inDigest(item))
       const fresh = new Set(Array.isArray(report?.fresh) ? report.fresh : [])
       const digestDue = !stalled.some(startedFix) || findings.some((finding) => finding?.next === "owner" && fresh.has(finding.id))
