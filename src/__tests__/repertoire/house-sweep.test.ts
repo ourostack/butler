@@ -107,6 +107,17 @@ describe("files under another episode's number", () => {
     expect(held.findings[0]).toMatchObject({ next: "owner", summary: "Harbor Kids: 1 file is on the shelf under another episode's number. Want to see which, and what would put that right?" })
     expect((await look(501)).findings.map((f) => f.id).sort()).toEqual(["downloads:sonarr:failed:70", "missing:sonarr:9"])
   })
+
+  it("counts several files together, and passes over a note it can't use", async () => {
+    fs.mkdirSync(path.join(root, "state", "media"), { recursive: true })
+    const files = [{ file_id: 501, episode_ids: [32], named_ids: [33] }, { file_id: 500, episode_ids: [31, 30], named_ids: [30, 11] }]
+    fs.writeFileSync(path.join(root, "state", "media", "shelf-numbering.json"), JSON.stringify({ series: { junk: { files }, 0: { files }, 8: { files: [] }, 9: { files } } }))
+    const shelf = [[30, 500], [31, 500], [32, 501], [33, 0], [11, 0]].map(([id, episodeFileId]) => ({ id, seriesId: 9, episodeFileId }))
+    const wanted = { records: [...missing.records, { ...missing.records[0], id: 30 }] }
+    const report = await sweep({}, { sonarr: { episodes: shelf, missing: wanted, history: failed } })
+    expect(report.findings.map((f) => f.id).sort()).toEqual(["missing:sonarr:9", "missing:sonarr:9:numbering"])
+    expect(report.findings.find((f) => f.id === "missing:sonarr:9:numbering")!.summary).toMatch(/^A show: 2 files are on the shelf/)
+  })
 })
 
 describe("queueProblem", () => {

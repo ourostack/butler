@@ -4043,11 +4043,14 @@ describe("media MCP — media_fill_missing", () => {
       ["a piece of a longer title beside one that stands out", "Early Tide and Fog and Shadows", [5001], [5004]],
       ["the file's own title in another spelling, and a second one", "Black Sands and Fog", [5028, 5004], undefined],
       ["a title with a number in words", "Two Kites and Something Else", [5010], undefined],
+      ["the file's own title in another spelling, and more that isn't known", "Black Sands and Fog and Go", [5028], [5004]],
+      ["the file's own title in another spelling, and much more that isn't known", "Black Sands and Early Tide and Something Else", [], [5001]],
+      ["a title that is a piece of a longer one of that season", "Red Kites and Shadow", [], [5011]],
     ])("tells what counts in a name read only in part: %s", (_, text, named, maybe) => {
-      episodes.push({ ...at(1), id: 5010, episodeNumber: 10, title: "Two Kites" })
+      episodes.push({ ...at(1), id: 5010, episodeNumber: 10, title: "Two Kites" }, { ...at(1), id: 5011, episodeNumber: 11, title: "Red Kites" }, { ...at(1), id: 5012, episodeNumber: 12, title: "Red Kites and Shadows" })
       const name = `Harbor Kids - S05E28 - ${text}.mkv`
       const { rows } = mod.compareNumbering({ seriesTitle: "Harbor Kids", episodes: episodes.map((e) => ({ ...e, episodeFileId: e.id === 5028 ? 508 : 0 })), files: [{ id: 508, path: `/x/${name}`, relativePath: name }] })
-      expect(rows[0]).toMatchObject({ named, wrong: true, complete: false })
+      expect(rows[0]).toMatchObject({ named, wrong: named.some((id) => id !== 5028), complete: false })
       expect(rows[0].maybe).toEqual(maybe)
     })
 

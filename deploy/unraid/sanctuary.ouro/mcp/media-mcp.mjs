@@ -8370,20 +8370,23 @@ function tellingTitles(episodes, season) {
 }
 
 // Whether the name has the title Sonarr has for the file, spelled a little differently: "Fire and Ice" for "Of Fire and Ice". Returns
-// the other titles in the name that are no part of it, or null when it isn't there. A title is a part of it when the name is less
-// like it without that one.
+// the other titles in the name that are no part of it, and whether anything else is left; or null when it isn't there. A title is a
+// part of it when the name is less like it without that one.
 function besideOwnTitle({ words, ids, without }, assigned) {
   const parts = (list) => titleParts(bigWords(list).join(" "))
   const own = assigned.map((e) => titleWords(e.title)), mine = [...own, own.flat()].map(parts).filter((t) => t.words)
   const trimmed = (list) => parts(list.slice(0, list.findLastIndex((w) => !RELEASE_WORD.test(w)) + 1))
   const like = (list) => Math.max(0, ...mine.map((t) => likeness(trimmed(list).words, t.words)))
   const others = ids.filter((id) => like(without([id])) > like(words))
-  const rest = trimmed(without(others))
-  return rest.words && mine.some((t) => nearTitles(rest, t)) ? others : null
+  const left = without(others), rest = trimmed(left)
+  if (!rest.words || !mine.some((t) => nearTitles(rest, t))) return null
+  const pieces = left.join(" ").split(" and ")
+  return { others, more: pieces.some((_, i) => like(pieces.filter((_, j) => j !== i).join(" ").split(" ")) > like(left)) }
 }
 
 // Which titles of a name read only in part still count. A short one may be a piece of a longer title, and so may any title beside
-// words of the file's own.
+// words of the file's own, or one that stands in a longer title of that season.
+const inLongerTitle = (id, titles) => titles.some((t) => t.id !== id && t.forms.some((long) => titles.find((x) => x.id === id).forms.some((form) => long.length > form.length && hasWord(long.join(" "), form.join(" ")))))
 function countsInPart(words, assigned, others) {
   const own = new Set(assigned.flatMap((e) => bigWords(titleWords(e.title))).filter((w) => w.length > 2))
   return words.some((w) => own.has(w)) ? [] : others.filter((e) => distinctiveTitle(normalizeTitle(e.title))).map((e) => e.id)
@@ -8413,9 +8416,10 @@ export function compareNumbering({ seriesTitle, episodes, files, imports = [], s
     const own = new Set(assigned.map((e) => e.id))
     // "Gray Kites" and "Grey Kites" are one episode spelled two ways, so that is no disagreement.
     const beside = read.ids.some((id) => own.has(id)) ? null : besideOwnTitle(read, assigned)
-    const says = [...(beside ? own : []), ...(beside ?? read.ids).filter((id) => own.has(id) || !assigned.some((e) => !read.ids.includes(e.id) && nearTitles(titleParts(byId.get(id).title), titleParts(e.title))))]
+    const says = [...(beside ? own : []), ...(beside?.others ?? read.ids).filter((id) => own.has(id) || !assigned.some((e) => !read.ids.includes(e.id) && nearTitles(titleParts(byId.get(id).title), titleParts(e.title))))]
     const others = says.filter((id) => !own.has(id)).map((id) => byId.get(id))
-    const count = read.complete || beside ? others.map((e) => e.id) : countsInPart(read.words, assigned, others)
+    const count = read.complete ? others.map((e) => e.id)
+      : (!beside ? countsInPart(read.words, assigned, others) : beside.more ? [] : others.map((e) => e.id)).filter((id) => !inLongerTitle(id, titlesOf(season)))
     const named = says.filter((id) => own.has(id) || count.includes(id)), maybe = says.filter((id) => !named.includes(id))
     const isSettled = Array.isArray(settled[file.id]) && settled[file.id].length === own.size && settled[file.id].every((id) => own.has(id))
     const wrong = !isSettled && named.some((id) => !own.has(id))
