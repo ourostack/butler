@@ -68,6 +68,7 @@ describe("media MCP: media_blocklist reject_file", () => {
     process.env.SANCTUARY_MEDIA_CREDENTIALS = credPath
     auditPath = join(dir, "audit.ndjson")
     process.env.SANCTUARY_MEDIA_AUDIT = auditPath
+    process.env.SANCTUARY_MEDIA_STATE = join(dir, "progress.json")
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const method = init.method ?? "GET"
       const body = init.body ? JSON.parse(init.body) : undefined
@@ -128,7 +129,7 @@ describe("media MCP: media_blocklist reject_file", () => {
     vi.resetModules()
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
   })
-  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_AUDIT })
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_AUDIT; delete process.env.SANCTUARY_MEDIA_STATE })
   const writes = () => calls.filter((c) => c.method !== "GET")
 
   it("without the owner's words shows what it would remove and changes nothing", async () => {
