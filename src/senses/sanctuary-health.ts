@@ -3,6 +3,7 @@ import * as path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 
 import type { ToolContext } from "@ouro.bot/cli/repertoire/tools-base"
+import { FULL_PERCENT, oneDriveFillingUp } from "../repertoire/storage-growth"
 import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { sanctuaryAcceptanceEventMeta } from "../heart/daemon/sanctuary-acceptance-marker"
 import type { SanctuaryHouse } from "./sanctuary-house"
@@ -375,8 +376,8 @@ export function createSanctuaryHealthSweep(options: {
     const storage = record(storageResult)?.ok ? record(record(storageResult)?.data) : null
     const array = record(storage?.array)
     if (!array || array.degraded || typeof array.usedPercent !== "number") add("storage:array:capacity", "array capacity is unavailable")
-    else if (array.usedPercent >= 90) add("storage:array:capacity", `array usage is ${array.usedPercent}%`)
-    for (const share of Array.isArray(storage?.shares) ? storage.shares : []) if (share.degraded || typeof share.usedPercent !== "number") add(`storage:share:${share.name}:capacity`, `${share.name} capacity is unavailable`); else if (share.usedPercent >= 90) add(`storage:share:${share.name}:capacity`, `${share.name} usage is ${share.usedPercent}%`)
+    else if (array.usedPercent >= FULL_PERCENT) add("storage:array:capacity", `array usage is ${array.usedPercent}%`)
+    for (const share of Array.isArray(storage?.shares) ? storage.shares : []) if (share.degraded || typeof share.usedPercent !== "number") add(`storage:share:${share.name}:capacity`, `${share.name} capacity is unavailable`); else if (share.usedPercent >= FULL_PERCENT) add(`storage:share:${share.name}:capacity`, `${share.name} usage is ${share.usedPercent}%`)
     const disks = record(disksResult)?.ok ? record(record(disksResult)?.data) : null
     if (!disks) add("disks:unavailable", "disk health is unavailable")
     else {
@@ -391,7 +392,8 @@ export function createSanctuaryHealthSweep(options: {
     const notifications = record(notificationsResult)?.ok ? record(record(notificationsResult)?.data)?.unacknowledged : null
     if (!Array.isArray(notifications)) add("notifications:unavailable", "notification status is unavailable")
     // Informational (Unraid "normal") notifications are not incidents; warnings and alerts are.
-    else for (const item of notifications) if (item.severity !== "info") add(`notification:${item.id}`, `unacknowledged notification: ${item.title || item.id}`)
+    // Nor is one drive past its line while another has room; the array's and the shares' own lines are above.
+    else for (const item of notifications) if (item.severity !== "info" && !oneDriveFillingUp(String(item.summary), Array.isArray(storage?.drives) ? storage.drives : [])) add(`notification:${item.id}`, `unacknowledged notification: ${item.title || item.id}`)
     const previous = load(options.statePath)
     const endpointFailures: Record<string, number> = {}
     for (const endpoint of endpoints) {

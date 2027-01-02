@@ -24,7 +24,7 @@ const lamp = { id: "server:lamp", names: ["/lamp"], state: "RUNNING", status: "U
 const server = () => ({
   vars: { id: "server:1", name: "Lantern House", version: "7.2.3" }, info: { time: new Date().toISOString(), os: { uptime: 400_000 }, versions: { core: { unraid: "7.2.3", api: "4.0.0" } } },
   docker: { containers: [{ id: "server:butler", names: ["/ouro-butler"], state: "RUNNING", status: "Up 5 days", autoStart: true }, lamp] },
-  array: { state: "STARTED", capacity: { kilobytes: { used: 400, free: 600, total: 1000 } }, parityCheckStatus: { status: "COMPLETED", date: new Date(Date.now() - 86_400_000).toISOString(), errors: 0 } },
+  array: { state: "STARTED", capacity: { kilobytes: { used: 400, free: 600, total: 1000 } }, disks: [{ name: "disk1", fsUsed: 400, fsFree: 600 }], parityCheckStatus: { status: "COMPLETED", date: new Date(Date.now() - 86_400_000).toISOString(), errors: 0 } },
   shares: [{ id: "server:tv", name: "tv", used: 400, free: 600, size: 1000 }], disks: [{ id: "server:disk", name: "disk1", smartStatus: "PASSED", temperature: 31 }], parityHistory: [], notifications: { list: [] },
 })
 /** What Sonarr was told, and what it says of itself. */
