@@ -196,7 +196,7 @@ interface Stalls { hopeless: ReadonlyMap<string, number>; cleared: ClearedDownlo
 function readStalls(agentRoot: string, nowMs: number): Stalls {
   const file = readJson(path.join(agentRoot, "state", "media", "stalls.json"))
   return {
-    hopeless: new Map(Object.entries(dict(file.looks)).filter(([, look]) => dict(look).dead === true && dict(look).no_other_copy === true).map(([key, look]) => [key, num(dict(look).sizeleft) ?? 0])),
+    hopeless: new Map(Object.entries(dict(file.looks)).filter(([, look]) => dict(look).dead === true && dict(look).no_other_copy === true && num(dict(look).sizeleft) !== null).map(([key, look]) => [key, num(dict(look).sizeleft)!])),
     cleared: list(file.cleared).map(dict).flatMap((entry): ClearedDownload[] => {
       const at = num(entry.at) ?? 0
       const [subjectId] = ids([entry.service_id])
@@ -545,9 +545,9 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const clearedWanted = new Set<number>()
   for (const entry of stalls.cleared) {
     if (entry.service !== service) continue
-    const open = records(missingPayload).filter((row) => row.monitored !== false && !clearedWanted.has(num(row.id) ?? 0) && (service === "radarr"
+    const open = records(missingPayload).filter((row) => row.monitored !== false && !clearedWanted.has(num(row.id)!) && (service === "radarr"
       ? num(row.id) === entry.subjectId && row.isAvailable !== false && !inFlight.has(entry.subjectId)
-      : row.seriesId === entry.subjectId && entry.episodeIds.includes(num(row.id) ?? 0) && row.seasonNumber !== EXTRAS_SEASON && !queuedEpisodes.has(num(row.id)) && !chosenEpisodes.has(num(row.id)!)))
+      : row.seriesId === entry.subjectId && entry.episodeIds.includes(num(row.id)!) && row.seasonNumber !== EXTRAS_SEASON && !queuedEpisodes.has(num(row.id)) && !chosenEpisodes.has(num(row.id)!)))
     for (const row of open) clearedWanted.add(num(row.id)!)
     const wanted = open.filter((row) => clearedCopies(entry.subjectId, num(row.id)).every((one) => nowMs - one.at >= CLEARED_ASK_AFTER_HOURS * HOUR_MS))
     if (wanted.length === 0) continue

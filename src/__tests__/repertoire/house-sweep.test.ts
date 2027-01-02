@@ -936,6 +936,18 @@ describe("when the owner hears about a stalled download", () => {
     const report = await sweep({}, { sonarr: { queue: [episode(3, { timeleft: "01:00:00" })], missing: { records: [wanted(51, 1), wanted(52, 2), wanted(53, 3), wanted(60, 9)] } } })
     expect(report.findings.find((f) => f.id === "downloads:sonarr:cleared:51")).toMatchObject({ summary: expect.stringMatching(/Kite Show S02E01 and 1 more stopped for good/u), fix: { tool: "media_fill_missing", args: { service_id: 5 } } })
   })
+  it("names a single cleared episode on its own, also when its show has no title", async () => {
+    const wanted = (series: unknown) => ({ id: 51, seriesId: 5, series, seasonNumber: 2, episodeNumber: 1, airDateUtc: iso(-DAY), monitored: true })
+    writeStalls({ cleared: [cleared(1, 20, { kind: "series", service_id: 5, episode_ids: [51] })] })
+    for (const [series, name] of [[{ title: "Kite Show" }, "Kite Show"], [{}, "an unknown title"]] as const) {
+      const report = await sweep({}, { sonarr: { missing: { records: [wanted(series)] } } })
+      expect(report.findings.map((f) => f.summary)).toEqual([`the download of ${name} S02E01 stopped for good, and no other copy has come since`])
+    }
+  })
+  it("doesn't count a cleared copy without a date, or a measure without the bytes left", async () => {
+    writeStalls({ cleared: [cleared(3, 60), cleared(4, 30, { at: "x" })], looks: { "MOVIE:A1B2": { at: NOW, dead: true, no_other_copy: true } } })
+    expect((await sweep({}, { radarr: { queue: [film()] } })).fresh).toEqual([])
+  })
 })
 
 describe("runHouseSweep reporting ledger", () => {
