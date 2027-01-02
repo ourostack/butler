@@ -2098,7 +2098,7 @@ async function requesterTag({ requestedBy: by }) {
   return made.id
 }
 /** Sonarr's season search also looks for what is here already, and its episode search takes no season packs. So the first is for a season with nothing here or on its way. */
-const searchMissing = (id, season, episodeIds, whole) => sonarr("/command", { method: "POST", body: whole ? { name: "SeasonSearch", seriesId: id, seasonNumber: season } : { name: "EpisodeSearch", episodeIds } })
+const searchMissing = async (id, season, episodeIds, whole) => (whole ? { command: await sonarr("/command", { method: "POST", body: { name: "SeasonSearch", seriesId: id, seasonNumber: season } }) } : searchByNumber(id, { episodeIds }))
 const NO_SEARCH = "Jellyseerr is set not to search by itself, so nothing is being looked for yet. Once Sonarr has the show, media_search_now starts a search."
 const thenGrabs = (server) => `${server ? "" : ", unless Jellyseerr is set not to search, which couldn't be read"}; media_request_status will show whether a release was grabbed.`
 /** The Sonarr that Jellyseerr sends a request to, or null when that can't be read. */
@@ -2164,7 +2164,8 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
   const are = (n) => `${n} ${n === 1 ? "is" : "are"}`
   const here = look.on_shelf === null ? `Sonarr has ${now.here} of its ${now.aired} aired episodes (Jellyfin couldn't be asked)` : `${now.here} of its ${now.aired} aired episodes ${now.here === 1 ? "is" : "are"} on the shelf`
   const counts = `${here}${loading && wanted ? `, ${are(loading)} in the downloads` : ""}`
-  const hunt = (failed) => (!wanted ? `${counts}, and ${are(loading)} in the downloads.` : failed ? `${counts}, but the search for the other ${wanted} didn't start: ${failed}. media_search_now starts one.` : `${counts}, and ${are(wanted)} being searched for now.`)
+  const started = (search) => search.then((done) => ({ left: done.left_out?.message }), (e) => ({ failed: e.message }))
+  const hunt = ({ failed, left } = {}) => (!wanted ? `${counts}, and ${are(loading)} in the downloads.` : failed ? `${counts}, but the search for the other ${wanted} didn't start: ${failed}. media_search_now starts one.` : left ? `${counts}. ${left}` : `${counts}, and ${are(wanted)} being searched for now.`)
   if (watched) {
     if (!now.missing.length) return answer(request ? "already_requested" : "already_in_sonarr", `Sonarr is already set to get season ${season}${now.listed ? " as it airs" : ", and lists no episodes for it yet"}. Nothing new was requested.`, request)
     if (!wanted) return answer(request ? "already_requested" : "already_in_sonarr", `What is missing of season ${season} is in Sonarr's downloads already: ${here}, and ${are(loading)} in the downloads. Nothing new was requested.${request ? " media_request_status says how far they are." : ""}`, request)
@@ -2175,8 +2176,8 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
 
   if (straightToSonarr) {
     await turnOn(show.id, season, now.elsewhere)
-    const failed = wanted > 0 && await search().then(() => null, (e) => e.message)
-    const next = !now.listed ? ", which lists no episodes for it yet." : !now.missing.length ? ", and is fetched as it airs." : `. ${hunt(failed)}`
+    const searched = wanted > 0 ? await started(search()) : undefined
+    const next = !now.listed ? ", which lists no episodes for it yet." : !now.missing.length ? ", and is fetched as it airs." : `. ${hunt(searched)}`
     return { ...answer("sent_to_sonarr", `Season ${season} is turned on in Sonarr${next}`, request), seasons_requested: [season] }
   }
   if (request && show) return requested(", and Sonarr doesn't list it yet. Nothing new was requested.")
@@ -2224,7 +2225,7 @@ async function askForSeason(season, media, { title, year, tmdb_id }) {
       // Jellyseerr can be set not to search, and then only turns the season on.
       const server = await sonarrOf()
       if (server?.preventSearch && show && look.on_shelf === null) return "Nothing is being looked for yet: Jellyseerr is set not to search by itself, and Jellyfin couldn't be asked what is here. Call this again in a few minutes."
-      if (server?.preventSearch && show) return hunt(await turnOn(show.id, season, now.elsewhere).then(search).then(() => null, (e) => e.message))
+      if (server?.preventSearch && show) return hunt(await started(turnOn(show.id, season, now.elsewhere).then(search)))
       if (server?.preventSearch) return NO_SEARCH
       const runs = `runs next${thenGrabs(server)}`
       return show ? `${counts}, and the indexer hunt for the other ${wanted} ${runs}` : `The indexer hunt ${runs}`
@@ -3823,14 +3824,13 @@ async function fixTitle(a, before, startedAt, patiently) {
                          : `Nothing was changed. Radarr couldn't say whether this film is out yet (${silent.message}), and a search before then only finds fakes and cinema recordings. Try again when Radarr answers.` }
   const tooBig = action === "rescan" && kind === "movie" && !early ? await filmOverLimit(svcId) : null
   if (tooBig) return { action, dry_run: false, result: "only_over_size_limit", only_over_size_limit: tooBig, before: { diagnosis: before.diagnosis }, ...unread, human_action_required: false, human_action_reason: null }
-  let commanded = null, sameTorrent = null
+  let commanded = null, leftOut, sameTorrent = null
   if (action === "rescan" || action === "enable_monitoring") {
     if (action === "enable_monitoring") {
       if (kind === "series") await sonarr(`/series/${svcId}`, { method: "PUT", body: { ...(await sonarr(`/series/${svcId}`)), monitored: true } })
       else await radarr(`/movie/${svcId}`, { method: "PUT", body: { ...(await radarr(`/movie/${svcId}`)), monitored: true } })
     }
-    const cmd = kind === "series" ? { name: "SeriesSearch", seriesId: svcId } : { name: "MoviesSearch", movieIds: [svcId] }
-    if (!early) commanded = kind === "series" ? await sonarr("/command", { method: "POST", body: cmd }) : await radarr("/command", { method: "POST", body: cmd })
+    if (!early) ({ command: commanded, left_out: leftOut } = await runSearch(kind, svcId))
   } else if (action === "blocklist_and_research") {
     // Removing with blocklist=true is what stops the same dead release being
     // grabbed straight back. The search that follows is then free to pick a
@@ -3846,8 +3846,7 @@ async function fixTitle(a, before, startedAt, patiently) {
       await client(`/queue/${item.queue_id}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: true } })
     }
     sameTorrent = await refuseSameTorrents(kind, a.caller)
-    const cmd = kind === "series" ? { name: "SeriesSearch", seriesId: svcId } : { name: "MoviesSearch", movieIds: [svcId] }
-    if (!early) commanded = kind === "series" ? await sonarr("/command", { method: "POST", body: cmd }) : await radarr("/command", { method: "POST", body: cmd })
+    if (!early) ({ command: commanded, left_out: leftOut } = await runSearch(kind, svcId))
   } else {
     return { action, result: "unsupported_action", before, after: null, human_action_required: false,
              human_action_reason: `Action "${action}" is not implemented. Supported: rescan, enable_monitoring, blocklist_and_research, replace_stalled, report_only.` }
@@ -3857,7 +3856,7 @@ async function fixTitle(a, before, startedAt, patiently) {
     return { action, dry_run: false, result: "not_out_yet", not_out_yet: early, before: { diagnosis: before.diagnosis }, ...(sameTorrent ? { same_torrent_setting: sameTorrent } : {}), ...unread, human_action_required: false, human_action_reason: null }
   }
 
-  await new Promise((r) => setTimeout(r, 12_000))
+  if (commanded) await new Promise((r) => setTimeout(r, 12_000))
   // By id: the title was looked up once already, and a slow Jellyfin needn't be waited for again.
   // The change is made by now, so Jellyseerr not answering here doesn't lose the answer.
   const requested = before.request.id ? await patiently(() => mediaRequestStatus({ request_id: before.request.id }, { language: false })).catch(() => null) : null
@@ -3865,7 +3864,7 @@ async function fixTitle(a, before, startedAt, patiently) {
     : await patiently(() => statusOf(asRequest({ kind, tmdb_id: before.request.tmdb_id, tvdb_id: before.request.tvdb_id, service_id: svcId }), { language: false }))
   return {
     action, dry_run: false, applied_at: new Date().toISOString(),
-    command: { id: commanded?.id ?? null, name: commanded?.name ?? null },
+    command: { id: commanded?.id ?? null, name: commanded?.name ?? null }, ...(leftOut ? { not_searched: leftOut } : {}),
     before: { diagnosis: before.diagnosis, grab_attempts: before.search.grab_attempts, active_downloads: before.download.active_downloads },
     after: { diagnosis: after.diagnosis, grab_attempts: after.search.grab_attempts, active_downloads: after.download.active_downloads },
     ...(sameTorrent ? { same_torrent_setting: sameTorrent } : {}), ...unread,
@@ -5464,9 +5463,8 @@ async function refuseEarlierTurnedDown(kind) {
 }
 
 async function runSearch(kind, serviceId) {
-  const body = kind === "series" ? { name: "SeriesSearch", seriesId: serviceId } : { name: "MoviesSearch", movieIds: [serviceId] }
-  const c = await arrFor(kind)("/command", { method: "POST", body })
-  return { id: c?.id ?? null, name: c?.name ?? body.name, status: c?.status ?? null }
+  const { command: c, left_out } = kind === "series" ? await searchByNumber(serviceId) : { command: await radarr("/command", { method: "POST", body: { name: "MoviesSearch", movieIds: [serviceId] } }) }
+  return { command: c === null && left_out ? null : { id: c?.id ?? null, name: c?.name ?? (kind === "series" ? "SeriesSearch" : "MoviesSearch"), status: c?.status ?? null }, left_out }
 }
 
 export async function mediaSearchNow(a) {
@@ -5484,7 +5482,7 @@ export async function mediaSearchNow(a) {
   } else early = await notOutYet(a.kind, item.id)
   const tooBig = a.kind === "movie" && !early ? await filmOverLimit(item.id) : null
   const sameTorrent = early || tooBig ? null : await refuseEarlierTurnedDown(a.kind)
-  const command = early || tooBig ? null : await runSearch(a.kind, item.id)
+  const { command, left_out } = early || tooBig ? { command: null } : await runSearch(a.kind, item.id)
   const queue = queueReport(await itemQueue(a.kind, item.id), a.kind)
   if (early) {
     const { message, ...dates } = early
@@ -5493,7 +5491,7 @@ export async function mediaSearchNow(a) {
   if (tooBig) return { result: "only_over_size_limit", kind: a.kind, service_id: item.id, title: item.title, only_over_size_limit: tooBig, queue, summary: `Nothing was taken for ${item.title}. ${tooBig.message}` }
   const rows = queue.length
   const summary = `${a.kind === "series" ? "Sonarr" : "Radarr"} started a search for ${item.title}; ${rows === 0 ? "nothing is downloading for it yet" : `${rows} download${rows === 1 ? " is" : "s are"} in its queue`}.`
-  return { result: "search_started", kind: a.kind, service_id: item.id, title: item.title, command, queue, ...(sameTorrent ? { same_torrent_setting: sameTorrent } : {}), summary }
+  return { result: command ? "search_started" : "not_searched_by_number", kind: a.kind, service_id: item.id, title: item.title, command, queue, ...(left_out ? { not_searched: left_out } : {}), ...(sameTorrent ? { same_torrent_setting: sameTorrent } : {}), summary: !left_out ? summary : command ? `${summary} ${left_out.message}` : left_out.message }
 }
 
 // Whether a download may be removed unasked: never started past the stall window, or measured moving under 1 MB in
@@ -5575,9 +5573,9 @@ export async function mediaBlocklistStalled(a) {
   const noted = goAhead && removed.length ? noteTurnedDown(a, "media_blocklist_stalled", targets.filter((r) => removed.includes(r.id)), { go_ahead: goAhead }) : {}
   const sameTorrent = removed.length ? await refuseSameTorrents(a.kind, a.caller) : null
   const early = a.research === false ? null : await notOutYet(a.kind, serviceId)
-  const command = a.research === false || early ? null : await runSearch(a.kind, serviceId)
-  return { ...noted, ...(sameTorrent ? { same_torrent_setting: sameTorrent } : {}), result: failed.length ? "partly_removed" : "removed", removed, ...(failed.length ? { failed } : {}), ...(kept.length ? { kept } : {}), ...(goAhead ? { removed_on_go_ahead: goAhead } : {}), command, ...(early ? { not_out_yet: early } : {}),
-           summary: `Removed and blocklisted ${removed.length} download${removed.length === 1 ? "" : "s"}; monitoring is unchanged. ${command ? "A new search started: check media_queue in a few minutes for the new grab, or none if no release is left." : early ? `No new search was started. ${early.message}` : "No new search was started (research false)."}`,
+  const { command, left_out } = a.research === false || early ? { command: null } : await runSearch(a.kind, serviceId)
+  return { ...noted, ...(sameTorrent ? { same_torrent_setting: sameTorrent } : {}), result: failed.length ? "partly_removed" : "removed", removed, ...(failed.length ? { failed } : {}), ...(kept.length ? { kept } : {}), ...(goAhead ? { removed_on_go_ahead: goAhead } : {}), command, ...(left_out ? { not_searched: left_out } : {}), ...(early ? { not_out_yet: early } : {}),
+           summary: `Removed and blocklisted ${removed.length} download${removed.length === 1 ? "" : "s"}; monitoring is unchanged. ${command ? `A new search started: check media_queue in a few minutes for the new grab, or none if no release is left.${left_out ? ` ${left_out.message}` : ""}` : left_out ? left_out.message : early ? `No new search was started. ${early.message}` : "No new search was started (research false)."}`,
            queue: queueReport(await itemQueue(a.kind, serviceId), a.kind) }
 }
 
@@ -5634,18 +5632,17 @@ export async function mediaMonitor(a, { andShow = false } = {}) {
     for (const e of await seriesEpisodes(seriesId)) if (seasons.includes(e.seasonNumber) && !episodeIds.includes(e.id)) episodeIds.push(e.id)
   }
   if (episodeIds.length) await sonarr("/episode/monitor", { method: "PUT", body: { episodeIds, monitored: a.monitored } })
-  const searched = []
-  if (a.search && a.monitored) {
-    for (const seasonNumber of seasons) {
-      await sonarr("/command", { method: "POST", body: { name: "SeasonSearch", seriesId, seasonNumber } })
-      searched.push(`season ${seasonNumber}`)
-    }
-    if (picked.length) {
-      await sonarr("/command", { method: "POST", body: { name: "EpisodeSearch", episodeIds: picked } })
-      searched.push(`episodes ${picked.join(", ")}`)
-    }
+  const searched = [], notSearched = []
+  const search = async (what, name) => {
+    const { command, left_out } = await searchByNumber(seriesId, what)
+    if (command || !left_out) searched.push(name)
+    if (left_out) notSearched.push(left_out)
   }
-  return { result: "monitoring_changed", series_id: seriesId, monitored: a.monitored, seasons, episode_ids: episodeIds, searched }
+  if (a.search && a.monitored) {
+    for (const seasonNumber of seasons) await search({ seasonNumber }, `season ${seasonNumber}`)
+    if (picked.length) await search({ episodeIds: picked }, `episodes ${picked.join(", ")}`)
+  }
+  return { result: "monitoring_changed", series_id: seriesId, monitored: a.monitored, seasons, episode_ids: episodeIds, searched, ...(notSearched.length ? { not_searched: notSearched } : {}) }
 }
 
 const WATCH_STATES = ["all", "played", "in_progress"]
@@ -6467,6 +6464,7 @@ const previewReport = (rows) => rows.map((r) => ({ path: r.path, name: r.name ??
 
 export async function mediaManualImport(a) {
   if (a.service_id === undefined || a.service_id === null) return { result: "service_id_required" }
+  if (Array.isArray(a.file_ids) && a.file_ids.length) return putNumbersRight(a)
   if (!a.download_id) return { result: "download_id_required" }
   const seriesId = Number(a.service_id)
   const { rows, others } = await previewRows(seriesId, a.download_id)
@@ -6650,8 +6648,11 @@ export function matchReleaseToEpisodes(release, ctx) {
   return { reject, ...(m.episode_ids ? { would_match: { episode_ids: m.episode_ids, basis: m.basis, ...(tooBig ? { over_size_limit: true } : {}) } } : {}) }
 }
 
+const NUMBER_SAYS_NOTHING = "only_a_number_in_a_season_numbered_two_ways"
 // `episodes` is every episode of the series, whatever its season, file or monitoring.
-function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, have, episodes = [...wanted, ...have] }, rejections) {
+function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, have, episodes = [...wanted, ...have], twoWays = new Set() }, rejections) {
+  // In a season numbered two ways a number says nothing about which episode a copy is. Only a title does.
+  const onlyNumber = (ids) => (ids.some((id) => twoWays.has(wantedById.get(id)?.seasonNumber)) ? { reject: NUMBER_SAYS_NOTHING } : null)
   const title = release.title ?? ""
   const norm = normalizeTitle(title)
   const base = seriesBaseTitle(seriesTitle)
@@ -6680,7 +6681,7 @@ function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, ha
   if (titled.length) return { reject: holdsOthers(titled) }
   const mappedWanted = mapped.filter((id) => wantedById.has(id))
   if (mappedWanted.length) {
-    if (mappedWanted.every((id) => parseAgrees(release, wantedById.get(id)))) return { episode_ids: mappedWanted, basis: "sonarr_parse", holds: release.fullSeason ? namedIn(release.seasonNumber).size || airedOf(mapped).length || mapped.length : mapped.length }
+    if (mappedWanted.every((id) => parseAgrees(release, wantedById.get(id)))) return onlyNumber(mappedWanted) ?? { episode_ids: mappedWanted, basis: "sonarr_parse", holds: release.fullSeason ? namedIn(release.seasonNumber).size || airedOf(mapped).length || mapped.length : mapped.length }
     return { reject: "parse_disagrees_with_numbering" }
   }
   // A season pack named with the season and the air year of the missing episodes
@@ -6689,7 +6690,7 @@ function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, ha
   if (season !== null && years.size && !/\bE[0-9]{1,3}\b/i.test(title)) {
     const named = namedIn(season)
     const covered = wanted.filter((e) => e.seasonNumber === season && years.has(airYear(e)) && (!named.size || named.has(e.id)))
-    if (covered.length) return { episode_ids: covered.map((e) => e.id), basis: "season_and_air_year", holds: named.size || airedOf(episodes.filter((e) => e.seasonNumber === season).map((e) => e.id)).length }
+    if (covered.length) return onlyNumber(covered.map((e) => e.id)) ?? { episode_ids: covered.map((e) => e.id), basis: "season_and_air_year", holds: named.size || airedOf(episodes.filter((e) => e.seasonNumber === season).map((e) => e.id)).length }
   }
   return { reject: mapped.length ? holdsOthers(mapped) : "no_episode_match" }
 }
@@ -7177,14 +7178,22 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const scope = episodes.filter((e) => (season === null ? e.seasonNumber > 0 : e.seasonNumber === season))
   const aired = (e) => Boolean(e.airDateUtc ?? e.airDate) && Date.parse(e.airDateUtc ?? e.airDate) <= nowMs
   const missing = scope.filter((e) => !e.hasFile && aired(e))
-  const wanted = missing.filter((e) => e.monitored)
   const have = scope.filter((e) => e.hasFile)
+  let imports
+  const readImports = () => (imports ??= seriesHistory(seriesId, "downloadFolderImported"))
+  // What is missing may be here under another number. Without that answer a fill could fetch what is on the shelf, so no answer stops it.
+  const gaps = missing.filter((e) => e.monitored)
+  const numbering = gaps.some((e) => have.some((h) => h.seasonNumber === e.seasonNumber)) ? await readShelfNumbering(seriesId, seriesTitle, episodes, readImports) : { held: new Map(), twoWays: new Set() }
+  const heldHere = gaps.filter((e) => numbering.held.has(e.id))
+  const wanted = gaps.filter((e) => !numbering.held.has(e.id))
+  const heldLine = heldHere.length ? heldSay(heldHere, numbering.held) : ""
   const code = (e) => ({ episode_id: e.id, code: sxe(e), title: e.title ?? null, air_date: e.airDate ?? null })
   // Season 0 holds extras: interviews, shorts, behind the scenes. They are looked for only when somebody asks for them.
   const extras = season === null ? episodes.filter((e) => e.seasonNumber === 0 && e.monitored && !e.hasFile && aired(e)).length : 0
   const base = { series_id: seriesId, series: seriesTitle, season_number: season, checked_at: new Date(nowMs).toISOString(),
                  on_shelf: { count: have.length, of: scope.filter(aired).length },
-                 ...(missing.length > wanted.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}),
+                 ...(heldHere.length ? { on_shelf_under_other_number: heldHere.map((e) => ({ ...code(e), file: numbering.held.get(e.id).name })) } : {}),
+                 ...(missing.length > gaps.length ? { not_monitored_missing: missing.filter((e) => !e.monitored).map(code) } : {}),
                  ...(extras ? { extras_missing: extras } : {}) }
   const actions = []
   // Turned-down copies that Sonarr put on the shelf though nobody asked for them.
@@ -7198,7 +7207,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const nothingMissing = () => {
     saveChoices(seriesId, [], scope, nowMs)
     return { ...base, goal_met: true, in_flight: [], not_found: [], actions,
-             summary: extras ? `No regular episode that is monitored is missing: ${have.length} of ${base.on_shelf.of} aired are on the shelf. ${extras === 1 ? "One extra is" : `${extras} extras are`} missing.`
+             summary: heldLine ? `Nothing is left to fetch. ${heldLine}` : extras ? `No regular episode that is monitored is missing: ${have.length} of ${base.on_shelf.of} aired are on the shelf. ${extras === 1 ? "One extra is" : `${extras} extras are`} missing.`
                : `Nothing monitored is missing: ${have.length} of ${base.on_shelf.of} aired episodes are on the shelf.`,
              next_step: base.not_monitored_missing ? "Nothing monitored is missing. The episodes in not_monitored_missing are not monitored, so nothing looks for them."
                : extras ? "Goal met: only extras are left, and they stay monitored. If somebody wants them, season_number 0 looks for them." : "Goal met: nothing is left to get." }
@@ -7534,7 +7543,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     && String(h.downloadId).toUpperCase() === String(f.downloadId).toUpperCase()))
   // What each copy brought when it was fetched before. A copy that came without an episode is neither offered nor fetched for
   // it again, and one that was turned down waits until somebody asks for it, however either is listed.
-  const shelf = need.length ? await attempt("read import history", async () => [...await seriesHistory(seriesId, "downloadFolderImported"), ...await seriesHistory(seriesId, "episodeFileDeleted")]) : []
+  const shelf = need.length ? await attempt("read import history", async () => [...await readImports(), ...await seriesHistory(seriesId, "episodeFileDeleted")]) : []
   const without = []
   const torrentOf = new Map()
   // The name a listing's torrent was turned down under, when that is another one.
@@ -7548,7 +7557,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       const r = isTurnedDown(torrentHashes.get(row?.guid)) ? { ...row, infoHash: torrentHashes.get(row.guid) } : row
       if (!r?.guid || candidates.has(r.guid) || rejected.has(r.guid)) continue
       if (repeated.some((x) => x.guid === r.guid) || queuedRepeats.has(r.guid)) continue
-      const m = matchReleaseToEpisodes(r, { seriesId, seriesTitle, seriesYear, wanted: need, have, episodes, limits })
+      const m = matchReleaseToEpisodes(r, { seriesId, seriesTitle, seriesYear, wanted: need, have: [...have, ...heldHere], episodes, limits, twoWays: numbering.twoWays })
       const sameAsInFlight = inFlightTitles.has(normalizeTitle(r.title))
       const matched = m.would_match ?? m
       const past = matched.episode_ids && !sameAsInFlight && !queuedFor(r.infoHash) ? pastOf(r, matched.episode_ids, history, shelf ?? [], refused) : undefined
@@ -8188,6 +8197,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const cannotHold = without.map(({ title, brought, ids }) => ({ title, episodes_it_brought: brought, episodes: notFound.filter((e) => ids.includes(e.episode_id)).map((e) => e.code) })).filter((x) => x.episodes.length)
   const tooBigCodes = [...new Set(tooBig.flatMap((x) => x.episodes))]
   const tried = new Set(notBack.filter((x) => !x.blocklist_id).flatMap((x) => x.episodes))
+  const onlyNumbered = [...rejected.values()].some((r) => r.reason === NUMBER_SAYS_NOTHING) ? [...numbering.twoWays].filter((n) => notFound.some((e) => byId.get(e.episode_id)?.seasonNumber === n)) : []
   const nowhere = notFound.filter((e) => !blockedCodes.has(e.code) && !tried.has(e.code) && !tooBigCodes.includes(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0
   noteStallLooks(stalled, !incomplete, nowMs)
@@ -8202,7 +8212,8 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   // One that this call itself found out about is already told in notBack.
   const waitsNow = waits.map(({ entry, restarted }) => ({ title: entry.title, episodes: entry.episodes, restarted })).filter((x) => x.episodes.length && !notBack.some((n) => n.waits_for_sonarr_restart && n.title === x.title))
   const summary = [
-    `${onShelf} of ${base.on_shelf.of} aired episodes are on the shelf; ${stillMissing} monitored ${stillMissing === 1 ? "episode is" : "episodes are"} missing.`,
+    heldLine,
+    `${onShelf} of ${base.on_shelf.of} aired episodes are on the shelf${heldLine ? " under their own number" : ""}; ${stillMissing}${heldLine ? " more" : ""} monitored ${stillMissing === 1 ? "episode is" : "episodes are"} missing.`,
     ...actions.filter((x) => x.action === "put_back_on_shelf").map((x) => `Put ${x.title} back on the shelf for ${x.episodes.join(", ")}: its file was still there, so nothing was downloaded.`),
     ...notBack.map((x) => `${x.title} couldn't be taken back${x.episodes.length ? ` for ${x.episodes.join(", ")}` : ""}. ${x.why}${x.still_on_blocklist === undefined ? "" : x.turned_down ? " It is still marked as turned down." : x.still_on_blocklist ? " It is still on the blocklist." : " It is no longer on the blocklist."}${x.fetched_instead ? ` Another copy was fetched instead: ${x.fetched_instead}.` : ""}`),
     ...unsure.map((x) => `Sonarr didn't answer when asked to fetch ${x.title} for ${x.episodes.join(", ")}, so whether it is being fetched isn't known.`),
@@ -8222,6 +8233,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     stuck.length ? `${stuck.length} download(s) stalled with no peers and no other usable release (${stuck.map((s) => `${s.title} at ${s.percent}%`).join("; ")}).` : "",
     timing.length ? `${timing.length} download(s) look stalled and a seeded copy exists (${timing.map((s) => `${s.title} at ${s.percent}%`).join("; ")}); the 30-minute measure has started.` : "",
     nowhere.length ? `No usable release found for ${nowhere.map((e) => e.code).join(", ")}.` : "",
+    onlyNumbered.length ? `Copies that carry only a number weren't taken for ${seasonsSay(onlyNumbered)}: the files there are numbered two ways, so a number doesn't say which episode a copy is. Somebody who knows can take one with media_release_grab.` : "",
     tooBig.length ? `Every copy that would do for ${tooBigCodes.join(", ")} is over the size limit; the smallest is ${tooBig[0].title} at ${tooBig[0].size_gb} GB. Taking one anyway is the asker's choice: media_release_search, then media_release_grab.` : "",
     blockedReport.length ? `The only matching release${blockedReport.length === 1 ? " is" : "s are"} on the blocklist: ${blockedReport.map((x) => `${x.title} (${x.seeders ?? 0} seeders${x.over_size_limit ? `, ${x.over_size_limit}, over the size limit` : ""}${x.turned_down ? `, turned down before${x.turned_down_as ? ` as ${x.turned_down_as}` : ""}` : ""}) for ${x.episodes.join(", ")}`).join("; ")}.${choices.length ? " Whether to try a seeded one again is the owner's choice; house_sweep now lists it as a finding." : ""}` : "",
     ...cannotHold.map((x) => `${x.title} was fetched before and didn't bring ${x.episodes.join(", ")}, so it isn't tried for ${x.episodes.length === 1 ? "it" : "them"} again.`),
@@ -8264,6 +8276,302 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
            ...(deferred.size ? { deferred: need.filter((e) => deferred.has(e.id)).map(code) } : {}), ...(unsearched.length ? { unsearched: unsearched.map(code) } : {}),
            searched, ...(blockedReport.length ? { blocklisted_matches: blockedReport } : {}), ...(notBack.length ? { could_not_take_back: notBack } : {}), ...(unsure.length ? { outcome_unknown: unsure } : {}), ...(cannotHold.length ? { copies_without_them: cannotHold } : {}), ...(tooBig.length ? { only_over_size_limit: tooBig.slice(0, 12) } : {}), ...(rejected.size ? { rejected_releases: [...rejected.values()].slice(0, 12) } : {}), ...(evidence ? { indexer_evidence: evidence } : {}),
            ...(errors.length ? { errors } : {}), ...(incomplete ? { incomplete: true } : {}), held: passHeld }
+}
+
+// ------------------------------------------------------- tool: episode numbering
+//
+// A season can be numbered two ways: some files follow Sonarr's numbers and others a release's own. Sonarr files a copy by its
+// number, so "S05E03 Early Tide and Waiting and Fog" becomes episode 3 whatever episode 3 is called, and the episodes the file
+// really holds count as missing and are fetched again. So each file's name is compared with the titles Sonarr has.
+
+const VIDEO_EXTENSION = /\.(?:mkv|mp4|m4v|avi|ts|m2ts|wmv|mov|webm|mpg|mpeg)$/i
+const fileName = (path) => String(path ?? "").split(/[\\/]/).at(-1)
+// S05E03, S05E03-E05, S05E03-05 and 5x03.
+const EPISODE_CODE = /(?<![a-z0-9])(?:S0*[0-9]{1,2}(?:[\s._-]*E[0-9]{1,3})+(?:-[0-9]{1,3}(?![0-9p]))?|[0-9]{1,2}x[0-9]{2,3}(?:-[0-9]{2,3}(?![0-9p]))?)(?![a-z0-9])/gi
+// Where a release name stops being about the episode. The second list can also be words of a title, so those only end one.
+const RELEASE_START = /^(?:[0-9]{3,4}[pi]|[0-9]{3,4}x[0-9]{3,4}|4k|uhd|webdl|webrip|bluray|bdrip|brrip|dvdrip|hdtv|pdtv|sdtv|[xh]26[45]|hevc|xvid|av1|aac[0-9]*|ddp?[0-9]+|eac3|ac3|dts|truehd|remux)$/
+const RELEASE_WORD = /^(?:web|dvd|amzn|nf|dsnp|hulu|max|hmax|atvp|pcok|it|proper|repack|internal|multi|dubbed|subbed|uncut|extended|real|dv|hdr|english|german|french|spanish|italian)$/
+// Titles that stand for not knowing one.
+const UNNAMED_EPISODE = new Set(["tba", "tbd", "to be announced", "to be determined", "title tba"])
+
+// A name or title as words, with everything that joins two titles turned into "and".
+const titleWords = (text) => inDigits(normalizeTitle(String(text ?? "")
+  .replace(/web[\s._-]?dl/gi, " webdl ").replace(/web[\s._-]?rip/gi, " webrip ").replace(/blu[\s._-]?ray/gi, " bluray ").replace(/\b([xh])[\s._-]?26([45])\b/gi, " $126$2 ")
+  .replace(/[&+,;|/]/g, " and ").replace(/[\s._]+[-\u2013\u2014][\s._]+/g, " and "))).split(" ").filter(Boolean)
+const bareWords = (title) => inDigits(normalizeTitle(title)).split(" ").filter(Boolean)
+const startsWith = (words, part, at) => part.length > 0 && part.every((w, i) => words[at + i] === w)
+
+// The parts of a file's name that can hold titles: what follows its number, and what stands between the show's name and it.
+function titleRegions(name, seriesTitle) {
+  const bare = fileName(name).replace(VIDEO_EXTENSION, "")
+  const codes = [...bare.matchAll(EPISODE_CODE)]
+  const base = seriesBaseTitle(seriesTitle).split(" ")
+  const clean = (text, before) => {
+    let words = titleWords(text)
+    if (before) {
+      const skip = words[0] === "the" ? 1 : 0
+      if (startsWith(words, base, skip)) words = words.slice(skip + base.length)
+    }
+    while (words.length && /^(?:and|(?:19|20)[0-9]{2})$/.test(words[0])) words = words.slice(1)
+    const end = words.findIndex((w) => RELEASE_START.test(w))
+    if (end >= 0) words = words.slice(0, end)
+    while (words.at(-1) === "and") words = words.slice(0, -1)
+    return words
+  }
+  if (!codes.length) return [clean(bare, true)]
+  const last = codes.at(-1)
+  return [clean(bare.slice(last.index + last[0].length), false), clean(bare.slice(0, codes[0].index), true)]
+}
+
+// The titles in one part of a name. A title counts only when it stands by itself there or next to another one, so "Lanterns" isn't
+// read out of "Lanterns Burning Out". `complete` is true when nothing else is left in it.
+function titlesAt(words, titles) {
+  const spots = titles.flatMap(({ id, forms }) => forms.flatMap((form) => words.flatMap((_, at) => (startsWith(words, form, at)
+    ? [{ id, from: at > 0 && words[at - 1] === "the" ? at - 1 : at, to: at + form.length }] : []))))
+  const whole = spots.filter((s) => !spots.some((o) => o !== s && o.from <= s.from && o.to >= s.to && o.to - o.from > s.to - s.from))
+  const ends = (to) => to === words.length || words[to] === "and" || words.slice(to).every((w) => RELEASE_WORD.test(w))
+  const spread = (touches, next) => {
+    const ok = new Set(whole.filter(touches))
+    for (let grew = true; grew;) {
+      grew = false
+      for (const s of whole) if (!ok.has(s) && [...ok].some((o) => next(o, s))) { ok.add(s); grew = true }
+    }
+    return ok
+  }
+  const left = spread((s) => s.from === 0 || words[s.from - 1] === "and", (o, s) => o.to === s.from)
+  const right = spread((s) => ends(s.to), (o, s) => o.from === s.to)
+  const found = whole.filter((s) => left.has(s) && right.has(s))
+  let end = words.length
+  while (end > 0 && RELEASE_WORD.test(words[end - 1]) && !found.some((s) => s.to >= end)) end -= 1
+  return { ids: [...new Set(found.map((s) => s.id))], complete: found.length > 0 && words.slice(0, end).every((w, i) => w === "and" || found.some((s) => i >= s.from && i < s.to)) }
+}
+
+// What Sonarr's episodes say and what the files' names say, file by file. `imports` is the series' import history: the name a file
+// came with is better evidence than the one it has now, which Sonarr may have given it from the number. `settled` is what somebody
+// put right, by file id. A file whose own name carries no title can't be told from here.
+export function compareNumbering({ seriesTitle, episodes, files, imports = [], settled = {} }) {
+  const inSeason = new Map()
+  const titlesOf = (season) => {
+    if (!inSeason.has(season)) inSeason.set(season, episodes.filter((e) => e.seasonNumber === season).flatMap((e) => {
+      const plain = normalizeTitle(e.title), words = bareWords(e.title), parts = titleParts(e.title)
+      const usable = words.length && !UNNAMED_EPISODE.has(plain) && !GENERIC_TITLE_WORDS.has(plain) && !COUNTER_TITLE.test(inDigits(plain)) && !/^[0-9 ]+$/.test(words.join(" "))
+      if (!usable || episodes.some((o) => o !== e && mayMean(parts, titleParts(o.title)))) return []
+      const joined = titleWords(e.title)
+      return [{ id: e.id, forms: joined.join(" ") === words.join(" ") ? [words] : [words, joined] }]
+    }))
+    return inSeason.get(season)
+  }
+  const byId = new Map(episodes.map((e) => [e.id, e]))
+  const rows = []
+  for (const file of files) {
+    const assigned = episodes.filter((e) => e.episodeFileId === file.id)
+    if (!assigned.length) continue
+    const season = assigned[0].seasonNumber
+    const came = imports.filter((h) => Number(h.data?.fileId) === file.id || (h.data?.importedPath && h.data.importedPath === file.path)).sort((x, y) => eventTime(y) - eventTime(x))
+    const original = [...new Set([came[0]?.data?.droppedPath, file.sceneName].filter(Boolean).map(fileName))]
+    const now = fileName(file.relativePath ?? file.path)
+    const names = original.length ? original : [now]
+    const reads = names.map((name) => ({ name, ...(titleRegions(name, seriesTitle).map((words) => titlesAt(words, titlesOf(season))).find((r) => r.ids.length) ?? { ids: [], complete: false }) }))
+    const read = reads.find((r) => r.ids.length) ?? reads[0]
+    const own = new Set(assigned.map((e) => e.id))
+    // "Gray Kites" and "Grey Kites" are one episode spelled two ways, so that is no disagreement.
+    const named = read.ids.filter((id) => own.has(id) || !assigned.some((e) => !read.ids.includes(e.id) && nearTitles(titleParts(byId.get(id).title), titleParts(e.title))))
+    const isSettled = Array.isArray(settled[file.id]) && settled[file.id].length === own.size && settled[file.id].every((id) => own.has(id))
+    const wrong = !isSettled && named.some((id) => !own.has(id))
+    const itsCodes = new Set(assigned.flatMap((e) => [sxe(e), ...(Number.isInteger(e.sceneSeasonNumber) && Number.isInteger(e.sceneEpisodeNumber) ? [sxe({ seasonNumber: e.sceneSeasonNumber, episodeNumber: e.sceneEpisodeNumber })] : [])]))
+    const otherNumber = isSettled || (named.length > 0 && codesIn(read.name).some((c) => !itsCodes.has(c)))
+    rows.push({ file, name: read.name, now, season, assigned: [...own], named, complete: read.complete && named.length === read.ids.length, wrong, two_ways: wrong || otherNumber, untitled: !isSettled && !named.length })
+  }
+  const wrong = rows.filter((r) => r.wrong)
+  const held = new Map(wrong.flatMap((r) => r.named.filter((id) => !r.assigned.includes(id)).map((id) => [id, r])))
+  const twoWays = new Set(rows.filter((r) => r.two_ways).map((r) => r.season))
+  return { rows, wrong, held, twoWays, untitled: rows.filter((r) => r.untitled && twoWays.has(r.season)) }
+}
+
+// What was found, for house_sweep, and which files somebody put right: { series: { "<seriesId>": { at, files: [{ file_id, episode_ids,
+// named_ids }] } }, settled: { "<seriesId>": { "<file id>": [episode ids] } } }. Ids only, for the reason given at saveChoices.
+const numberingPath = () => join(dirname(progressPath()), "shelf-numbering.json")
+function readNumbering() {
+  try {
+    const all = JSON.parse(readFileSync(numberingPath(), "utf8")) ?? {}
+    return { series: all.series ?? {}, settled: all.settled ?? {} }
+  } catch { return { series: {}, settled: {} } }
+}
+function saveNumbering(change) {
+  try {
+    const all = readNumbering(), before = JSON.stringify(all)
+    change(all)
+    if (JSON.stringify(all) === before) return
+    mkdirSync(dirname(numberingPath()), { recursive: true, mode: 0o700 })
+    const tmp = `${numberingPath()}.tmp-${process.pid}`
+    writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 })
+    renameSync(tmp, numberingPath())
+  } catch (e) {
+    process.stderr.write(`media-mcp: episode numbering not saved: ${e.message}\n`)
+  }
+}
+
+async function readShelfNumbering(seriesId, seriesTitle, episodes, readImports = () => seriesHistory(seriesId, "downloadFolderImported")) {
+  const [list, imports] = await Promise.all([sonarr("/episodefile", { query: { seriesId } }), readImports().catch(() => [])])
+  const found = compareNumbering({ seriesTitle, episodes, files: Array.isArray(list) ? list : [], imports, settled: readNumbering().settled[seriesId] })
+  saveNumbering(({ series }) => {
+    const files = found.wrong.map((r) => ({ file_id: r.file.id, episode_ids: r.assigned, named_ids: r.named }))
+    if (files.length) series[seriesId] = { at: Date.now(), files }
+    else delete series[seriesId]
+  })
+  return found
+}
+
+const seasonsSay = (seasons) => `${seasons.length === 1 ? "season" : "seasons"} ${listed([...seasons].sort((x, y) => x - y).map(String))}`
+const heldSay = (episodes, held) => {
+  const rows = [...new Set(episodes.map((e) => held.get(e.id)))]
+  return `${rows.map((r) => { const own = episodes.filter((e) => held.get(e.id) === r); return `${listed(own.map((e) => `${sxe(e)} "${e.title}"`))} ${own.length === 1 ? "is" : "are"} on the shelf already, in the file ${r.name}` }).join("; ")}. Sonarr has ${rows.length === 1 ? "that file" : "those files"} under another number, so nothing is fetched for ${episodes.length === 1 ? "it" : "them"}. media_episode_numbering shows what would put that right.`
+}
+
+// Sonarr's own searches go by number alone. In a season numbered two ways that fetches what is here already, and takes a copy for an
+// episode it isn't, so there media_fill_missing looks instead: it goes by title. Returns the command and what was left out of it.
+async function searchByNumber(seriesId, { seasonNumber, episodeIds } = {}) {
+  const post = async (body) => sonarr("/command", { method: "POST", body })
+  const asked = episodeIds ? { name: "EpisodeSearch", episodeIds } : seasonNumber !== undefined ? { name: "SeasonSearch", seriesId, seasonNumber } : { name: "SeriesSearch", seriesId }
+  const episodes = await seriesEpisodes(seriesId)
+  const withFiles = new Set(episodes.filter((e) => e.hasFile).map((e) => e.seasonNumber))
+  const inSearch = (e) => (episodeIds ? episodeIds.includes(e.id) : seasonNumber !== undefined ? e.seasonNumber === seasonNumber : e.monitored)
+  const looked = episodes.filter((e) => inSearch(e) && !e.hasFile && withFiles.has(e.seasonNumber) && Date.parse(e.airDateUtc ?? e.airDate) <= Date.now())
+  if (!looked.length) return { command: await post(asked) }
+  const title = (await sonarr(`/series/${seriesId}`))?.title ?? ""
+  const { held, twoWays } = await readShelfNumbering(seriesId, title, episodes)
+  const left = looked.filter((e) => twoWays.has(e.seasonNumber))
+  if (!left.length) return { command: await post(asked) }
+  const here = left.filter((e) => held.has(e.id)), rest = left.filter((e) => !held.has(e.id))
+  const seasons = [...new Set(left.map((e) => e.seasonNumber))]
+  const left_out = { seasons, ...(here.length ? { on_shelf_under_other_number: here.map(sxe) } : {}), ...(rest.length ? { to_look_for_by_title: rest.map(sxe) } : {}),
+    message: `Sonarr wasn't asked to search ${seasonsSay(seasons)}: the files there are numbered two ways, and Sonarr goes by number alone.${here.length ? ` ${heldSay(here, held)}` : ""}${rest.length ? ` media_fill_missing looks for ${listed(rest.map(sxe))} by title.` : ""}` }
+  let command = null
+  if (episodeIds) {
+    const gone = new Set(episodes.filter((e) => twoWays.has(e.seasonNumber)).map((e) => e.id)), others = episodeIds.filter((id) => !gone.has(id))
+    if (others.length) command = await post({ name: "EpisodeSearch", episodeIds: others })
+  } else if (seasonNumber === undefined) {
+    for (const other of new Set(episodes.filter((e) => e.monitored && !seasons.includes(e.seasonNumber)).map((e) => e.seasonNumber))) command = await post({ name: "SeasonSearch", seriesId, seasonNumber: other })
+  }
+  return { command, left_out }
+}
+
+// Which of the files can move to the episodes their names say. One that can't says why, and nothing is guessed: every part of the name
+// has to be a title, no two files may claim one episode, and an episode's own file has to move away as well.
+function planNumbering({ rows, wrong }, episodes, fileIds) {
+  const byId = new Map(episodes.map((e) => [e.id, e]))
+  let moves = wrong.filter((r) => !fileIds || fileIds.includes(r.file.id))
+  const blocked = []
+  for (let before = -1; before !== moves.length;) {
+    before = moves.length
+    moves = moves.filter((r) => {
+      const other = (id) => rows.find((o) => o !== r && o.named.includes(id) && (o.wrong || o.assigned.includes(id)))
+      const taken = (id) => rows.find((o) => o !== r && o.assigned.includes(id) && !moves.includes(o))
+      const clash = r.named.find(other), full = r.named.find(taken)
+      const why = !r.complete ? "Part of its name isn't the title of an episode of that season, so what else it holds isn't known."
+        : clash !== undefined ? `${fileName(other(clash).name)} is named for ${sxe(byId.get(clash))} as well. Which of them it is has to be looked at.`
+        : full !== undefined ? `${sxe(byId.get(full))} has another file, ${fileName(taken(full).name)}, which would lose its place.` : null
+      if (why) blocked.push({ row: r, why })
+      return !why
+    })
+  }
+  return { moves, blocked }
+}
+
+// Subtitles and other files that go with a video. When Sonarr takes a file under other episodes, it throws away the ones it knows of.
+async function sideFiles(rows) {
+  const out = new Map()
+  // With the slash at its end: without it Sonarr lists the folder above.
+  const folderOf = (path) => String(path).slice(0, Math.max(String(path).lastIndexOf("/"), String(path).lastIndexOf("\\")) + 1)
+  const listings = new Map()
+  for (const r of rows) {
+    const folder = folderOf(r.file.path)
+    if (!listings.has(folder)) listings.set(folder, (await sonarr("/filesystem", { query: { path: folder, includeFiles: true } }))?.files ?? [])
+    // Sonarr answers with an empty list for a folder it can't read, so the video has to be in it for the list to mean anything.
+    if (!listings.get(folder).some((f) => f.name === fileName(r.file.path))) throw new Error("the folder couldn't be listed")
+    const stem = fileName(r.file.path).replace(VIDEO_EXTENSION, "")
+    out.set(r.file.id, listings.get(folder).map((f) => f.name).filter((name) => name !== fileName(r.file.path) && String(name).startsWith(stem) && !VIDEO_EXTENSION.test(name)))
+  }
+  return out
+}
+
+const episodeView = (e) => ({ episode_id: e.id, code: sxe(e), title: e.title ?? null })
+
+export async function mediaEpisodeNumbering(a) {
+  const found = await resolveLibraryItem({ kind: "series", service_id: a.service_id, title: a.series, season_number: a.season_number }, { checkCatalog: true, titleArg: "series" })
+  if (!found.item) return { result: found.result, candidates: found.candidates, message: found.message ?? "Name the series by its Sonarr service_id or exact title." }
+  const seriesId = found.item.id
+  const episodes = await seriesEpisodes(seriesId)
+  const all = await readShelfNumbering(seriesId, found.item.title, episodes)
+  const asked = (r) => a.season_number === undefined || a.season_number === null || r.season === Number(a.season_number)
+  const byId = new Map(episodes.map((e) => [e.id, e]))
+  const views = (ids) => ids.map((id) => episodeView(byId.get(id)))
+  const wrong = all.wrong.filter(asked), untitled = all.untitled.filter(asked)
+  const { moves, blocked } = planNumbering(all, episodes, wrong.map((r) => r.file.id))
+  const sides = moves.length ? await sideFiles(moves).catch(() => null) : new Map()
+  const placed = new Set(moves.flatMap((r) => r.named))
+  const emptied = moves.flatMap((r) => r.assigned).filter((id) => !placed.has(id))
+  const twoWays = [...all.twoWays].filter((n) => asked({ season: n }))
+  const canMove = moves.map((r) => r.file.id)
+  const summary = !twoWays.length ? "No file's name disagrees with the episode Sonarr has it under. A file whose name has no title can't be checked this way."
+    : [wrong.length ? `${wrong.length} ${wrong.length === 1 ? "file is" : "files are"} under another number than the name says, in ${seasonsSay([...new Set(wrong.map((r) => r.season))])}.`
+        : `The files in ${seasonsSay(twoWays)} are numbered two ways, and Sonarr has each that can be told under the right episode.`,
+      untitled.length ? `${untitled.length} more ${untitled.length === 1 ? "carries" : "carry"} only a number, so which episode ${untitled.length === 1 ? "it is" : "they are"} can't be told from the name.` : "",
+      emptied.length ? `Once put right, ${listed(views(emptied).map((e) => `${e.code} "${e.title}"`))} would have no file.` : ""].filter(Boolean).join(" ")
+  return { series_id: seriesId, series: found.item.title, season_number: a.season_number ?? null, summary, seasons_numbered_two_ways: twoWays,
+    wrong_number: wrong.map((r) => ({ file_id: r.file.id, file: r.now, ...(r.name === r.now ? {} : { came_as: r.name }), sonarr_says: views(r.assigned), name_says: views(r.named),
+      ...(canMove.includes(r.file.id) ? { can_be_put_right: true, ...(sides?.get(r.file.id)?.length ? { side_files: sides.get(r.file.id) } : {}) } : { can_be_put_right: false, why_not: blocked.find((b) => b.row === r)?.why }) })),
+    ...(untitled.length ? { only_a_number: untitled.map((r) => ({ file_id: r.file.id, file: r.now, sonarr_says: views(r.assigned) })) } : {}),
+    ...(emptied.length ? { would_have_no_file: views(emptied) } : {}),
+    ...(canMove.length ? { next_step: `Nothing was changed. Show this to whoever asked. After their yes, media_manual_import with mode import, file_ids [${canMove.join(", ")}] and owner_words changes which episodes Sonarr has these files under. No video is moved, renamed or split.${!sides ? " Which subtitles go with them couldn't be read." : [...sides.values()].some((x) => x.length) ? " Sonarr throws away the side_files it knows of when it does that, subtitles among them, so say so first; if that is fine, add side_files_may_go: true." : ""}` } : {}) }
+}
+
+// How long a change of numbers waits for Sonarr to finish it.
+const RENUMBER_MS = 60_000
+/** media_manual_import for files on the shelf: each goes to the episodes its name says, as media_episode_numbering showed them. */
+async function putNumbersRight(a) {
+  const seriesId = Number(a.service_id), fileIds = [...new Set(a.file_ids.map(Number))]
+  if (a.caller_rung === "friend") return { result: "family_only", tool: "media_manual_import", argument: "file_ids" }
+  if (a.mode !== "import") return mediaEpisodeNumbering({ service_id: seriesId })
+  if (!ownerWordsOf(a)) return { result: "owner_words_required", message: "Nothing was changed. Show what media_episode_numbering found, and pass the words of their yes in owner_words." }
+  if (fillRunning.has(seriesId)) return { result: "already_running", series_id: seriesId, message: "media_fill_missing is at work on this series. Nothing was changed; try again when it has ended." }
+  fillRunning.add(seriesId)
+  try {
+    const title = (await sonarr(`/series/${seriesId}`))?.title ?? ""
+    const episodes = await seriesEpisodes(seriesId)
+    const found = await readShelfNumbering(seriesId, title, episodes)
+    const unknown = fileIds.filter((id) => !found.wrong.some((r) => r.file.id === id))
+    if (unknown.length) return { result: "file_not_under_wrong_number", file_ids: unknown, message: "Nothing was changed. media_episode_numbering doesn't list these files, or no longer does." }
+    const { moves, blocked } = planNumbering(found, episodes, fileIds)
+    if (blocked.length) return { result: "cannot_tell", files: blocked.map(({ row, why }) => ({ file_id: row.file.id, file: row.now, why })), message: "Nothing was changed." }
+    const sides = await sideFiles(moves).catch(() => null)
+    const going = sides ? [...sides.values()].flat() : []
+    if (a.side_files_may_go !== true && (!sides || going.length)) return { result: "side_files_would_go", ...(sides ? { side_files: going } : {}),
+      message: `Nothing was changed. ${sides ? "Sonarr throws away the subtitles and other files it knows of beside a video when it takes it under other episodes" : "Which subtitles lie beside these files couldn't be read, and Sonarr throws away the ones it knows of"}. If they say that is fine, pass side_files_may_go: true.` }
+    const files = moves.map((r) => ({ path: r.file.path, seriesId, episodeIds: r.named, quality: r.file.quality, languages: r.file.languages, releaseGroup: r.file.releaseGroup ?? "",
+      indexerFlags: r.file.indexerFlags ?? 0, releaseType: r.named.length > 1 ? "multiEpisode" : "singleEpisode" }))
+    const command = await sonarr("/command", { method: "POST", body: { name: "ManualImport", files, importMode: "auto" } })
+    const audit = auditChange({ ...a, kind: "series" }, "media_manual_import", { action: "files_put_under_other_episodes", series_id: seriesId, files: moves.map((r) => ({ file_id: r.file.id, before: r.assigned, after: r.named })) })
+    const ended = command?.id ? await endedCommand(command.id, RENUMBER_MS) : null
+    const base = { series_id: seriesId, command: { id: command?.id ?? null, status: ended?.status ?? command?.status ?? null }, ...audit }
+    if (!ended) return { result: "started", ...base, message: "Sonarr hasn't finished it yet. media_episode_numbering shows in a few minutes whether it worked." }
+    const [now, list] = await Promise.all([seriesEpisodes(seriesId), sonarr("/episodefile", { query: { seriesId } })])
+    const done = moves.map((r) => {
+      const file = (Array.isArray(list) ? list : []).find((f) => f.path === r.file.path)
+      const has = now.filter((e) => file && e.episodeFileId === file.id).map((e) => e.id)
+      return { row: r, file, ok: has.length === r.named.length && r.named.every((id) => has.includes(id)) }
+    })
+    // Sonarr keeps no trace of the name a file came with once it has a new record, so what was settled is remembered here.
+    saveNumbering(({ settled }) => { settled[seriesId] = { ...settled[seriesId], ...Object.fromEntries(done.filter((d) => d.ok).map((d) => [d.file.id, d.row.named])) } })
+    const after = await readShelfNumbering(seriesId, title, now)
+    const failed = done.filter((d) => !d.ok)
+    const empty = now.filter((e) => !e.hasFile && moves.some((r) => r.assigned.includes(e.id))).map(episodeView)
+    return { result: failed.length ? "partly_done" : "numbers_put_right", ...base, files: done.map((d) => ({ file_id: d.file?.id ?? null, file: d.row.now, episodes: d.row.named.map((id) => episodeView(now.find((e) => e.id === id))), done: d.ok })),
+      ...(empty.length ? { have_no_file_now: empty } : {}), still_under_wrong_number: after.wrong.length,
+      message: failed.length ? `Sonarr didn't take ${failed.length} of ${done.length} files under the episodes their names say. No video was moved or removed.` : `Sonarr has ${done.length === 1 ? "the file" : "the files"} under the episodes the names say. No video was moved, renamed or split.${empty.length ? " media_fill_missing looks for the episodes that have no file now." : ""}` }
+  } finally {
+    fillRunning.delete(seriesId)
+  }
 }
 
 // ------------------------------------------------- tool: quality profiles
@@ -9753,7 +10061,7 @@ const TOOL_LIST = [
   {
     name: "media_fill_missing",
     _meta: { [TIMEOUT_META_KEY]: 240_000 },
-    description: "Gets a series' missing episodes in one call: it re-reads Sonarr, searches the indexers, grabs the best seeded release for each monitored aired episode (matched by episode title and air year as well as Sonarr's numbering), imports finished downloads, and replaces a stalled download it keeps by itself once a seeded alternative exists, over up to 3 passes in 3 minutes. It leaves what is already in flight alone. Returns on_shelf, in_flight, not_found, actions, indexer_evidence, summary and next_step; goal_met is true when nothing is left to get, and blocklisted_matches lists episodes whose only release is blocklisted.",
+    description: "Gets a series' missing episodes in one call: it re-reads Sonarr, searches the indexers, grabs the best seeded release for each monitored aired episode (matched by episode title and air year as well as Sonarr's numbering), imports finished downloads, and replaces a stalled download it keeps by itself once a seeded alternative exists, over up to 3 passes in 3 minutes. It leaves what is already in flight alone. Returns on_shelf, in_flight, not_found, actions, indexer_evidence, summary and next_step; goal_met is true when nothing is left to get, and blocklisted_matches lists episodes whose only release is blocklisted, and on_shelf_under_other_number those a file on the shelf already holds, which aren't fetched.",
     inputSchema: { type: "object", properties: {
       series: { type: "string", description: "Series title as the owner said it." },
       service_id: { type: "number", description: "Sonarr series id, when known." },
@@ -9770,6 +10078,16 @@ const TOOL_LIST = [
       service_id: { type: "number", description: "Sonarr series id." },
       season_number: { type: "number" },
     }, required: ["service_id"] },
+  },
+  {
+    name: "media_episode_numbering",
+    annotations: { readOnlyHint: true },
+    description: "Says which files of a series are on the shelf under the wrong episode number: it compares the titles in each file's name with the titles Sonarr has for the episodes it is filed under. Use it when an episode plays as another one, when a show's numbers look mixed up, or when media_fill_missing says an episode is on the shelf under another number. wrong_number lists each such file with what Sonarr says and what the name says, only_a_number the ones that can't be told by name, and would_have_no_file what would be missing once it is put right. It changes nothing; next_step says how to.",
+    inputSchema: { type: "object", properties: {
+      series: { type: "string", description: "Series title as the owner said it." },
+      service_id: { type: "number", description: "Sonarr series id, when known." },
+      season_number: { type: "number", description: "Limit to one season." },
+    } },
   },
   {
     name: "media_monitor",
@@ -9883,13 +10201,16 @@ const TOOL_LIST = [
   },
   {
     name: "media_manual_import",
-    description: "Map downloaded files to episodes by hand when their names carry the wrong numbering (Sonarr only). mode 'preview' lists the files of a download with the parsed and mapped episodes and rejections. mode 'import' takes files [{path, episode_ids}]: paths must come from that download's preview and episode_ids must belong to the series; quality and languages come from the preview. Match files to episodes by title using media_episodes.",
+    description: "Map downloaded files to episodes by hand when their names carry the wrong numbering (Sonarr only). mode 'preview' lists the files of a download with the parsed and mapped episodes and rejections. mode 'import' takes files [{path, episode_ids}]: paths must come from that download's preview and episode_ids must belong to the series; quality and languages come from the preview. Match files to episodes by title using media_episodes. It also puts right files on the shelf that media_episode_numbering lists under the wrong number: mode 'import' with file_ids and owner_words moves them, in Sonarr's list only, to the episodes their names say.",
     inputSchema: { type: "object", properties: {
       mode: { type: "string", enum: ["preview", "import"], description: "Default preview." },
       service_id: { type: "number", description: "Sonarr series id." },
       download_id: { type: "string", description: "Download client id of the completed download (queue row downloadId)." },
       files: { type: "array", items: { type: "object", properties: { path: { type: "string" }, episode_ids: { type: "array", items: { type: "number" } } }, required: ["path", "episode_ids"] } },
-    }, required: ["service_id", "download_id"] },
+      file_ids: { type: "array", items: { type: "number" }, description: "Instead of download_id and files: the file_id of each file on the shelf to put right, from media_episode_numbering." },
+      owner_words: { type: "string", description: "With file_ids: the words of the yes to what media_episode_numbering showed." },
+      side_files_may_go: { type: "boolean", description: "With file_ids: true once they know that Sonarr throws away the subtitles listed as side_files, and said that is fine." },
+    }, required: ["service_id"] },
   },
   {
     name: "media_audio_rule",
@@ -9939,6 +10260,7 @@ const HANDLERS = {
   media_queue: mediaQueue,
   media_blocklist_stalled: mediaBlocklistStalled,
   media_episodes: mediaEpisodes,
+  media_episode_numbering: mediaEpisodeNumbering,
   media_monitor: mediaMonitor,
   media_watch_history: mediaWatchHistory,
   media_fill_missing: mediaFillMissing,

@@ -691,6 +691,34 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
   return { findings, episodes: chosen }
 }
 
+/**
+ * The shows with files under another number than their names say (media-mcp.mjs, saveNumbering), and the episodes those files hold, which
+ * aren't missing. Untrusted like the choices above: a file counts only while Sonarr still has it under the same episodes, so once it
+ * is put right or gone, the episodes are missing like any other.
+ */
+async function numberingFindings(agentRoot: string, creds: ArrCredentials, fetchImpl: typeof fetch): Promise<{ findings: Omit<Finding, "alreadyReported">[]; held: Set<number> }> {
+  const findings: Omit<Finding, "alreadyReported">[] = []
+  const held = new Set<number>()
+  for (const [key, value] of Object.entries(dict(readJson(path.join(agentRoot, "state", "media", "shelf-numbering.json")).series))) {
+    const seriesId = Number(key)
+    const noted = list(dict(value).files).map(dict).map((file) => ({ id: num(file.file_id), episodeIds: ids(file.episode_ids), namedIds: ids(file.named_ids) })).filter((file) => file.id !== null && file.episodeIds.length > 0)
+    if (!Number.isSafeInteger(seriesId) || seriesId <= 0 || noted.length === 0) continue
+    const episodes = records(await arrGet("sonarr", creds, `/episode?seriesId=${seriesId}&includeSeries=true`, fetchImpl))
+    const files = noted.filter((file) => file.episodeIds.every((id) => episodes.some((episode) => episode.id === id && episode.episodeFileId === file.id)))
+    if (files.length === 0) continue
+    for (const file of files) for (const id of file.namedIds) if (!file.episodeIds.includes(id)) held.add(id)
+    const id = `missing:sonarr:${seriesId}:numbering`
+    const name = clip(text(dict(episodes[0]!.series).title) || "A show", 60)
+    findings.push({
+      id, area: "missing", severity: "warn", next: "owner",
+      summary: `${name}: ${files.length} ${files.length === 1 ? "file is" : "files are"} on the shelf under another episode's number. Want to see which, and what would put that right?`,
+      fingerprint: fingerprintOf(id, files.map((file) => file.id!).sort((a, b) => a - b).join()),
+      why: "I don't fetch what those files already hold. Changing their numbers is your choice, and media_episode_numbering shows it first.",
+    })
+  }
+  return { findings, held }
+}
+
 /** The size limits the owner has set for Sonarr, oldest first, from the media tool's audit file. */
 function sizeLimitsSet(agentRoot: string): Dict[] {
   let lines: string[] = []
@@ -1079,11 +1107,13 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const tests = testDownloadIds(grabsPayload)
       const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)) && (subjectOf(service, item) !== null || leftBehind(item)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
+      const numbering = sonarr ? await numberingFindings(deps.agentRoot, creds, fetchImpl) : { findings: [], held: new Set<number>() }
+      const notHeld = (payload: unknown, key: string): Dict[] => records(payload).filter((row) => !numbering.held.has(num(row[key]) ?? 0))
       const onShelf = await copiesOnShelf(service, creds, queuePayload, fetchImpl)
       const samples = await unairedSamples(service, creds, queuePayload, onShelf, nowMs, fetchImpl)
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, onShelf, samples, nowMs, progress, nextProgress, toldBefore, stalls)
+      const summary = summarizeArr(service, queuePayload, notHeld(missingPayload, "id"), notHeld(historyPayload, "episodeId"), grabsPayload, choices.episodes, onShelf, samples, nowMs, progress, nextProgress, toldBefore, stalls)
       queue[service] = summary.queue
-      findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
+      findings.push(...choices.findings, ...numbering.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
       moving.push(...summary.moving)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
