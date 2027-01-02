@@ -51,8 +51,13 @@ jobs:
             # because GitHub's list of releases isn't in order, and an hour's other releases can fill its first page.
             version=
             for tag in $(git ls-remote --refs --tags https://github.com/ourostack/ouroboros.git 'v2-*' | grep -oE 'v2-[0-9]+[.][0-9]+[.][0-9]+$' | sort -rV | head -30); do
-              if gh api "repos/ourostack/ouroboros/releases/tags/$tag" 2>/dev/null | jq -e --arg tag "$tag" '(.draft or .prerelease | not)
-                  and ["ouro-v2-\($tag)-x86_64-unknown-linux-gnu.tar.gz", "ouro-v2-\($tag)-aarch64-unknown-linux-gnu.tar.gz", "SHA256SUMS.txt"] - [.assets[].name] == []' > /dev/null; then version=$tag; break; fi
+              # No release yet is one to pass over. GitHub not answering isn't: it would take him to an older engine.
+              if ! release=$(gh api "repos/ourostack/ouroboros/releases/tags/$tag" 2> "$RUNNER_TEMP/said"); then
+                if grep -q "HTTP 404" "$RUNNER_TEMP/said"; then continue; fi
+                cat "$RUNNER_TEMP/said"; exit 1
+              fi
+              if jq -e --arg tag "$tag" '(.draft or .prerelease | not)
+                  and ["ouro-v2-\($tag)-x86_64-unknown-linux-gnu.tar.gz", "ouro-v2-\($tag)-aarch64-unknown-linux-gnu.tar.gz", "SHA256SUMS.txt"] - [.assets[].name] == []' <<< "$release" > /dev/null; then version=$tag; break; fi
             done
             if [ -z "$version" ]; then echo "::error::none of the last 30 v2 versions of ourostack/ouroboros has an engine for Linux"; exit 1; fi
           else
@@ -70,7 +75,8 @@ jobs:
           if [ -n "$number" ]; then
             if [ "$version" = "$(pinned origin/$PIN/update)" ]; then echo "#$number already moves to $version"; exit 0; fi
             # Someone fixing what the new harness broke works on this branch, and their commits stay theirs.
-            if git log --format=%ae "origin/main..origin/$PIN/update" | grep -vqxF "$bot"; then echo "#$number holds someone's work, so it stays on its version"; exit 0; fi
+            # The merge keeper's merges of main aren't somebody's work.
+            if git log --no-merges --format=%ae "origin/main..origin/$PIN/update" | grep -vqxF "$bot"; then echo "#$number holds someone's work, so it stays on its version"; exit 0; fi
           fi
           git switch -c "$PIN/update"
           if [ "$PIN" = engine ]; then
@@ -105,12 +111,14 @@ jobs:
       TITLE: The Butler can't move to a newer Ouroboros
     steps:
       - run: |
-          stuck=
+          stuck='' waits=''
           for pin in harness engine; do
             # Two hours are enough for its tests and for a second try of a test that failed by chance.
             pull=$(gh pr list --head "$pin/update" --json url,title,createdAt --jq '.[0] | select(. and (.createdAt | fromdate) < now - 7200) | "\(.title): \(.url)"')
             test -n "$pull" || continue
-            failed=$(gh run list --workflow tests.yml --branch "$pin/update" --status completed --limit 1 --json conclusion,url --jq '.[] | select(.conclusion == "failure") | .url')
+            waits=yes
+            # A run that was held or cancelled says nothing.
+            failed=$(gh run list --workflow tests.yml --branch "$pin/update" --status completed --limit 20 --json conclusion,url --jq '[.[] | select(.conclusion == "failure" or .conclusion == "success")][0] | select(.conclusion == "failure") | .url')
             test -z "$failed" || stuck+="- $pull has been open for over two hours, and its tests failed: $failed"$'\n'
           done
           # Once can be GitHub or the network.
@@ -122,6 +130,6 @@ jobs:
           if test -n "$stuck"; then
             printf '%s\n' "$stuck" | tee -a "$GITHUB_STEP_SUMMARY"
             test -n "$open" || gh issue create --title "$TITLE" --label priority --body "$stuck"$'\n'"Until this is fixed he stays on the version he has, with its faults. A fix can go on the pull request's own branch: the hourly job leaves a branch alone that holds somebody's commits. This closes itself once he moves again."
-          elif test -n "$open" && test "$BUMPED" = success; then
+          elif test -n "$open" && test -z "$waits" && test "$BUMPED" = success; then
             gh issue close "$open" --comment "He moves to newer versions again: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
