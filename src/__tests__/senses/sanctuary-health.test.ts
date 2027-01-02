@@ -69,6 +69,39 @@ function writeState(filePath: string, state: unknown): void {
 }
 
 describe("Sanctuary deterministic health sweep", () => {
+  it("doesn't report one data drive past its warning line while another has room, but does a pool's or a drive's fault", async () => {
+    const toolContext = context("running")
+    const drives = [{ name: "disk1", role: "data", usedPercent: 91 }, { name: "disk2", role: "data", usedPercent: 71 }]
+    toolContext.sanctuary.getStorage.mockResolvedValue({ ok: true, data: { array: { state: "STARTED", usedPercent: 81, degraded: false }, drives, shares: [], truncated: false } })
+    toolContext.sanctuary.getNotifications.mockResolvedValue({ ok: true, data: { unacknowledged: [
+      { id: "n1", title: "Unraid Disk 1 disk utilization", severity: "unknown", summary: "Alert [TOWER] - Disk 1 is low on space (91%)\nDrive (sdb)" },
+      { id: "n2", title: "Unraid Cache disk utilization", severity: "warning", summary: "Warning [TOWER] - Cache is high on usage (75%)\nDrive (sdc)" },
+      { id: "n3", title: "Unraid Disk 1 error", severity: "unknown", summary: "Alert [TOWER] - Disk 1 in error state (disk dsbl)\nDrive (sdb)" },
+    ] } })
+    const sweep = createSanctuaryHealthSweep({ house: TEST_HOUSE, toolContext, statePath: statePath(), fetch: vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof globalThis.fetch, endpointRetryDelayMs: 0 })
+    expect((await sweep()).incidents.map(({ id }) => id)).toEqual(["notification:n2", "notification:n3"])
+
+    toolContext.sanctuary.getStorage.mockResolvedValue({ ok: false, error: {} })
+    toolContext.sanctuary.getDisks.mockResolvedValue({ ok: true, data: { disks: [], drives, parity: { result: "success", ageHours: 10 } } })
+    expect((await sweep()).incidents.map(({ id }) => id)).toEqual(["notification:n2", "notification:n3", "storage:array:capacity"])
+    toolContext.sanctuary.getDisks.mockResolvedValue({ ok: false, error: {} })
+    expect((await sweep()).incidents.map(({ id }) => id)).not.toContain("notification:n1")
+  })
+
+  it("keeps a drive warning that was already reported open until Unraid drops it, so nobody hears that it is over", async () => {
+    const toolContext = context("running")
+    const storage = (other: number) => toolContext.sanctuary.getStorage.mockResolvedValue({ ok: true, data: { array: { state: "STARTED", usedPercent: 85, degraded: false }, drives: [{ name: "disk1", role: "data", usedPercent: 91 }, { name: "disk2", role: "data", usedPercent: other }], shares: [] } })
+    const warning = { id: "n1", title: "Unraid Disk 1 disk utilization", severity: "unknown", summary: "Alert [TOWER] - Disk 1 is low on space (91%)" }
+    toolContext.sanctuary.getNotifications.mockResolvedValue({ ok: true, data: { unacknowledged: [warning] } })
+    const sweep = createSanctuaryHealthSweep({ house: TEST_HOUSE, toolContext, statePath: statePath(), fetch: vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof globalThis.fetch, endpointRetryDelayMs: 0 })
+    storage(92)
+    expect(await sweep()).toMatchObject({ transition: "opened", incidents: [{ id: "notification:n1" }] })
+    storage(71)
+    expect(await sweep()).toMatchObject({ transition: "unchanged", recovered: [], incidents: [{ id: "notification:n1" }] })
+    toolContext.sanctuary.getNotifications.mockResolvedValue({ ok: true, data: { unacknowledged: [] } })
+    expect(await sweep()).toMatchObject({ transition: "recovered", incidents: [] })
+  })
+
   it("exposes the canonical health state through its read-only projection", () => {
     const filePath = statePath()
     writeState(filePath, validState({ lastDigestDay: "2026-08-29" }))

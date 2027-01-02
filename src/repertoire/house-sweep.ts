@@ -10,6 +10,7 @@ import { parseAwaitFile } from "@ouro.bot/cli/heart/awaiting/await-parser"
 import { openDatabase } from "@ouro.bot/cli/heart/sqlite"
 import type { ToolContext } from "@ouro.bot/cli/repertoire/tools-base"
 import { butlerPackageVersion } from "../products/butler-package"
+import { FULL_PERCENT } from "./storage-growth"
 
 /**
  * The Butler's daily house-care sweep, gathered in one deterministic read so the model does not chain a dozen calls:
@@ -20,7 +21,10 @@ import { butlerPackageVersion } from "../products/butler-package"
  */
 
 export const STALL_MIN_AGE_HOURS = 6
-export const CAPACITY_PERCENT = 90
+/** Time to think about more room, however full it is now: a drive has to be chosen, bought and fitted. */
+export const MIN_MONTHS_LEFT = 4
+/** One big download in a shorter stretch than this could make it look as if there was no time left. */
+const MIN_GROWTH_DAYS = 30
 export const CRITICAL_CAPACITY_PERCENT = 98
 export const TEMPERATURE_C = 50
 export const PARITY_MAX_AGE_DAYS = 45
@@ -899,11 +903,14 @@ async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, po
   const arrayInfo = dict(storage?.array)
   summary.array = text(arrayInfo.state) || null
   summary.arrayUsedPercent = num(arrayInfo.usedPercent)
-  const capacity = (id: string, label: string, percent: number | null): void => {
-    if (percent === null || percent < CAPACITY_PERCENT) return
-    findings.push({ id, area: "disk", severity: percent >= CRITICAL_CAPACITY_PERCENT ? "critical" : "warn", next: "owner", summary: `${label} is ${percent}% full`, fingerprint: fingerprintOf(id, percent >= CRITICAL_CAPACITY_PERCENT ? "critical" : "full"), why: "I don't delete anything to make room. What can go, or whether to buy more space, is your choice." })
+  const capacity = (id: string, label: string, percent: number | null, runningOut = false, pace = ""): void => {
+    if (percent === null || (percent < FULL_PERCENT && !runningOut)) return
+    findings.push({ id, area: "disk", severity: percent >= CRITICAL_CAPACITY_PERCENT ? "critical" : "warn", next: "owner", summary: `${label} is ${percent}% full${pace}`, fingerprint: fingerprintOf(id, percent >= CRITICAL_CAPACITY_PERCENT ? "critical" : "full"), why: "I don't delete anything to make room. What can go, or whether to buy more space, is your choice." })
   }
-  capacity("disk:array:capacity", "the array", summary.arrayUsedPercent)
+  const growth = dict(storage?.growth)
+  const monthsLeft = num(growth.monthsLeft)
+  capacity("disk:array:capacity", "the array", summary.arrayUsedPercent,
+    monthsLeft !== null && monthsLeft < MIN_MONTHS_LEFT && Number(growth.days) >= MIN_GROWTH_DAYS, monthsLeft === null ? "" : `: ${text(growth.summary)}`)
   for (const share of list(storage?.shares).map(dict)) capacity(`disk:share:${text(share.name)}:capacity`, `share ${text(share.name)}`, num(share.usedPercent))
   if (storage && summary.array && summary.array.toUpperCase() !== "STARTED") findings.push({ id: "disk:array:state", area: "disk", severity: "critical", next: "owner", summary: `the array is ${summary.array}`, fingerprint: fingerprintOf("disk:array:state", summary.array), why: "I only read its state. Starting it needs your approval." })
 

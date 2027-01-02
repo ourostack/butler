@@ -48,6 +48,12 @@ const CATALOG = [
   { untrustedTitle: "Winter Orchard", type: "Episode", productionYear: 2023, premiereDate: "2023-02-01" },
 ]
 
+const DRIVES = {
+  disks: [{ name: "disk1", fsUsed: "3600000000", fsFree: "400000000" }, { name: "disk2", fsUsed: "2400000000", fsFree: "1600000000" }],
+  caches: [{ name: "cache", fsUsed: "300000000", fsFree: "700000000" }],
+  parities: [{ name: "parity" }],
+}
+
 async function syntheticRead(document: string, variables: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (document === SANCTUARY_CONTAINERS_QUERY) return { docker: { containers: CONTAINERS } }
   if (document === SANCTUARY_CONTAINER_LOGS_QUERY) {
@@ -56,10 +62,10 @@ async function syntheticRead(document: string, variables: Record<string, unknown
   if (document === SANCTUARY_STORAGE_QUERY) {
     return {
       vars: { id: SERVER_ID },
-      array: { state: "STARTED", capacity: { kilobytes: { used: "6000000000", free: "2000000000", total: "8000000000" } } },
+      array: { state: "STARTED", capacity: { kilobytes: { used: "6000000000", free: "2000000000", total: "8000000000" } }, ...DRIVES },
       shares: [
-        { id: "eval:media", name: "media", used: 4_000_000_000_000, free: 1_000_000_000_000, size: 0 },
-        { id: "eval:books", name: "books", used: 50_000_000_000, free: 1_000_000_000_000, size: 0 },
+        { id: "eval:media", name: "media", used: 4_000_000_000, free: 2_000_000_000, size: 0 },
+        { id: "eval:books", name: "books", used: 50_000_000, free: 2_000_000_000, size: 0 },
       ],
       docker: { containers: CONTAINERS },
     }
@@ -70,7 +76,7 @@ async function syntheticRead(document: string, variables: Record<string, unknown
         { id: "eval:disk1", name: "disk1", smartStatus: "PASSED", temperature: 34 },
         { id: "eval:parity", name: "parity", smartStatus: "PASSED", temperature: 36 },
       ],
-      array: { parityCheckStatus: { status: "COMPLETED", date: "2026-01-10T03:00:00.000Z", duration: 40_000, errors: 0, progress: 100, correcting: false, paused: false, running: false } },
+      array: { parityCheckStatus: { status: "COMPLETED", date: "2026-01-10T03:00:00.000Z", duration: 40_000, errors: 0, progress: 100, correcting: false, paused: false, running: false }, ...DRIVES },
     }
   }
   if (document === SANCTUARY_NOTIFICATIONS_QUERY) return { notifications: { list: [] } }

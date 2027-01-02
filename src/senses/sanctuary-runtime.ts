@@ -11,6 +11,7 @@ import { loadOrCreateMachineIdentity } from "@ouro.bot/cli/heart/machine-identit
 import { readMachineRuntimeCredentialConfig, refreshMachineRuntimeCredentialConfig } from "@ouro.bot/cli/heart/runtime-credentials"
 import { createApprovedUnraidRestartExecutor, type UnraidRestartAttempt } from "../repertoire/unraid-restart"
 import { annotateContainers, serviceContainers } from "../repertoire/sanctuary-container-policy"
+import { withGrowth } from "../repertoire/storage-growth"
 import { consumeRoutineActionGrant, readStewardPolicy, recoverRoutineActionReceipts, transitionRoutineActionReceipt, withRoutineActionAttempt, withStewardPolicyLease } from "../heart/steward-policy"
 import { UnraidClient } from "../repertoire/unraid-client"
 import { createUnraidReadTools } from "../repertoire/tools-unraid"
@@ -277,7 +278,7 @@ export function createSanctuaryToolContext(agentName: string): Pick<ToolContext,
       // The model-facing list carries the steward policy's desired state beside docker's: a container kept stopped on purpose is not a fault. The restart path reads the plain list.
       listContainers: acceptanceRead("unraid_list_containers", async (signal?: AbortSignal) => annotateContainers(signal ? await reads.listContainers(signal) : await reads.listContainers(), currentStewardPolicy(agentRoot), Date.now(), serviceContainers(readSanctuaryHouse(agentRoot)))),
       getContainerLogs: acceptanceRead("unraid_get_container_logs", reads.getContainerLogs),
-      getStorage: acceptanceRead("unraid_get_storage", reads.getStorage),
+      getStorage: acceptanceRead("unraid_get_storage", async () => withGrowth(await reads.getStorage(), agentRoot)),
       getDisks: acceptanceRead("unraid_get_disks", reads.getDisks),
       getNotifications: acceptanceRead("unraid_get_notifications", reads.getNotifications),
       getSystem: acceptanceRead("unraid_get_system", reads.getSystem),

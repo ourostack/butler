@@ -288,6 +288,14 @@ describe("Sanctuary runtime tool context", () => {
     expect(runtimeMocks.refreshMachineRuntimeCredentialConfig).not.toHaveBeenCalled()
   })
 
+  it("keeps a reading of each good storage read, and says how fast the space goes", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sanctuary-storage-"))
+    runtimeMocks.getAgentRoot.mockReturnValueOnce(root)
+    runtimeMocks.readTools.getStorage.mockResolvedValueOnce({ ok: true, data: { sourceIdentityDigest: "a", array: { state: "STARTED", degraded: false, usedBytes: 1, freeBytes: 1 }, drives: [{ name: "disk1", role: "data", usedBytes: 1, freeBytes: 1, usedPercent: 50 }] } })
+    await expect(createSanctuaryToolContext("slugger").sanctuary!.getStorage()).resolves.toMatchObject({ ok: true, data: { growth: { state: "too_few_readings" } } })
+    expect(fs.existsSync(path.join(root, "state", "storage", "readings.json"))).toBe(true)
+  })
+
   it("wires read tools once and reloads the write credential only for an approved restart", async () => {
     const context = createSanctuaryToolContext("slugger")
 

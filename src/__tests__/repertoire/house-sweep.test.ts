@@ -758,6 +758,16 @@ describe("runHouseSweep host", () => {
     expect(byId["disk:d2:smart"]).toBeUndefined()
     expect(report.host).toMatchObject({ array: "STOPPED", arrayUsedPercent: 99, parity: "failed" })
   })
+  it("says when it is time to think about more room, with the measured rate, and not because one drive is full", async () => {
+    const capacity = async (usedPercent: number, growth?: unknown) => (await sweep({ sanctuary: host({ storage: { array: { state: "STARTED", usedPercent }, drives: [{ name: "disk1", role: "data", usedPercent: 99 }, { name: "disk2", role: "data", usedPercent: 50 }], shares: [], growth } }) })).findings.map(({ id, summary }) => [id, summary])
+    const pace = (days: number, monthsLeft: number | null) => ({ state: "measured", days, monthsLeft, summary: "about 0.25 TB more is used each month" })
+    expect(await capacity(75)).toEqual([])
+    expect(await capacity(75, pace(66, 18))).toEqual([])
+    expect(await capacity(75, pace(20, 2))).toEqual([])
+    expect(await capacity(75, pace(66, 3.9))).toEqual([["disk:array:capacity", "the array is 75% full: about 0.25 TB more is used each month"]])
+    expect(await capacity(91, pace(66, 18))).toEqual([["disk:array:capacity", "the array is 91% full: about 0.25 TB more is used each month"]])
+    expect(await capacity(91, pace(66, null))).toEqual([["disk:array:capacity", "the array is 91% full"]])
+  })
   it("flags old, unknown, and skips in-progress parity", async () => {
     const old = await sweep({ sanctuary: host({ disks: { disks: [], parity: { result: "success", ageHours: 24 * 60 } } }) })
     expect(old.findings.find((f) => f.id === "parity:age")!.summary).toContain("60 days")

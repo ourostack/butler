@@ -231,13 +231,18 @@ describe("Unraid typed read tools", () => {
     const serverPrefixedId = LIVE_SERVER_ID
     const sourceIdentityDigest = createHash("sha256").update(serverPrefixedId).digest("hex")
     const read = vi.fn()
-      .mockResolvedValueOnce({ vars: { id: serverPrefixedId }, array: { state: "STARTED", capacity: { kilobytes: { used: 2, free: 3, total: 5 } } }, shares: [{ id: "s1", name: "media", used: 1024, free: 1024, size: 2048 }] })
-      .mockResolvedValueOnce({ disks: [{ id: "sanctuary:d1", name: "disk1", smartStatus: "PASSED", temperature: 38 }], array: { parityCheckStatus: { status: "COMPLETED", date: "2026-08-18T00:00:00Z", errors: 0, running: false } } })
+      .mockResolvedValueOnce({ vars: { id: serverPrefixedId }, array: { state: "STARTED", capacity: { kilobytes: { used: 2, free: 3, total: 5 } }, disks: [{ name: "disk1", fsUsed: "91", fsFree: "9" }, { name: "disk2", fsUsed: 71, fsFree: 29 }], caches: [{ name: "cache", fsUsed: 3, fsFree: 7 }], parities: [{ name: "parity" }] }, shares: [{ id: "s1", name: "media", used: 1024, free: 1024, size: 2048 }] })
+      .mockResolvedValueOnce({ disks: [{ id: "sanctuary:d1", name: "disk1", smartStatus: "PASSED", temperature: 38 }], array: { parityCheckStatus: { status: "COMPLETED", date: "2026-08-18T00:00:00Z", errors: 0, running: false }, disks: [{ name: "disk1", fsUsed: 91, fsFree: 9 }], parities: [{ name: "parity" }] } })
       .mockResolvedValueOnce({ notifications: { list: [{ id: "n1", timestamp: "2026-08-18T00:00:00Z", importance: "WARNING", title: "Disk warm", subject: "disk1", description: "38C", type: "UNREAD" }] } })
       .mockResolvedValueOnce({ vars: { id: serverPrefixedId, name: "Sanctuary", version: "7.2.3" }, info: { os: { uptime: 1234 }, versions: { core: { unraid: "7.2.3", api: "4.37.1" } } }, array: { state: "STARTED" } })
     const tools = createUnraidReadTools({ read } as any)
-    await expect(tools.getStorage()).resolves.toMatchObject({ ok: true, data: { sourceIdentityDigest, array: { usedBytes: 2048, freeBytes: 3072, usedPercent: 40 }, shares: [{ name: "media", usedBytes: 1024, freeBytes: 1024, usedPercent: 50 }] } })
-    await expect(tools.getDisks()).resolves.toMatchObject({ ok: true, data: { disks: [{ id: "sanctuary:d1", name: "disk1", smart: "passed", temperatureC: 38, degraded: false }], parity: { result: "success" } } })
+    await expect(tools.getStorage()).resolves.toMatchObject({ ok: true, data: { sourceIdentityDigest, array: { usedBytes: 2000, freeBytes: 3000, usedPercent: 40 }, drives: [
+      { name: "disk1", role: "data", usedBytes: 91_000, freeBytes: 9_000, usedPercent: 91 },
+      { name: "disk2", role: "data", usedBytes: 71_000, freeBytes: 29_000, usedPercent: 71 },
+      { name: "cache", role: "cache", usedBytes: 3_000, freeBytes: 7_000, usedPercent: 30 },
+      { name: "parity", role: "parity", usedBytes: null, freeBytes: null, usedPercent: null },
+    ], shares: [{ name: "media", usedBytes: 1_024_000, freeBytes: 1_024_000, usedPercent: 50 }] } })
+    await expect(tools.getDisks()).resolves.toMatchObject({ ok: true, data: { disks: [{ id: "sanctuary:d1", name: "disk1", smart: "passed", temperatureC: 38, degraded: false }], drives: [{ name: "disk1", role: "data", usedPercent: 91 }, { name: "parity", role: "parity", usedPercent: null }], parity: { result: "success" } } })
     await expect(tools.getNotifications()).resolves.toMatchObject({ ok: true, data: { unacknowledged: [{ id: "n1", createdAt: "2026-08-18T00:00:00.000Z", severity: "warning", title: "Disk warm", summary: "disk1\n38C", degraded: false }] } })
     await expect(tools.getSystem()).resolves.toEqual({ ok: true, data: { sourceIdentityDigest, serverName: "Sanctuary", unraidVersion: "7.2.3", apiVersion: "4.37.1", arrayState: "STARTED", uptimeSeconds: 1234, degraded: false } })
     expect(String(read.mock.calls[0]?.[0])).toContain("vars { id }")
@@ -261,9 +266,9 @@ describe("Unraid typed read tools", () => {
       ok: true,
       data: {
         largestCandidates: [
-          { kind: "share", name: "media", usedBytes: 900 },
-          { kind: "share", name: "archive", usedBytes: 300 },
-          { kind: "share", name: "downloads", usedBytes: 300 },
+          { kind: "share", name: "media", usedBytes: 900_000 },
+          { kind: "share", name: "archive", usedBytes: 300_000 },
+          { kind: "share", name: "downloads", usedBytes: 300_000 },
         ],
         optimization: {
           unmanic: { state: "running", degraded: false },
@@ -281,7 +286,7 @@ describe("Unraid typed read tools", () => {
     const payload = (containers: unknown[]) => ({ vars: { id: LIVE_SERVER_ID }, array: { state: "STARTED", capacity: { kilobytes: { used: 1, free: 1 } } }, shares, docker: { containers } })
     const missing = await createUnraidReadTools({ read: vi.fn(async () => payload([])) } as any).getStorage()
     expect(missing).toMatchObject({ ok: true, data: { largestCandidates: { length: 10 }, optimization: { unmanic: { state: "unknown", degraded: true } } } })
-    expect((missing as any).data.largestCandidates.map((item: any) => item.usedBytes)).toEqual([19, 18, 17, 16, 15, 14, 13, 12, 11, 10])
+    expect((missing as any).data.largestCandidates.map((item: any) => item.usedBytes)).toEqual([19, 18, 17, 16, 15, 14, 13, 12, 11, 10].map((kb) => kb * 1000))
     const ambiguous = await createUnraidReadTools({ read: vi.fn(async () => payload([
       { id: "Docker:a", names: ["unmanic"], state: "RUNNING", status: "Up 1 hour", autoStart: true },
       { id: "Docker:b", names: ["/unmanic"], state: "EXITED", status: "Exited (1) 1 hour ago", autoStart: true },
@@ -404,8 +409,8 @@ describe("Unraid typed read tools", () => {
     const shares = Array.from({ length: 257 }, (_, index) => ({ name: `share-${index}`, used: index === 0 ? "10" : "bad", free: index === 0 ? 0n : null }))
     const read = vi.fn(async () => ({ vars: { id: LIVE_SERVER_ID }, array: { state: 42, capacity: { kilobytes: { used: "2", free: 0n } } }, shares }))
     const result = await createUnraidReadTools({ read } as any).getStorage()
-    expect(result).toMatchObject({ ok: true, data: { array: { state: "", usedBytes: 2048, freeBytes: 0, usedPercent: 100, degraded: true }, shares: { length: 256 }, truncated: true } })
-    expect((result as any).data.shares.find((share: any) => share.name === "share-0")).toMatchObject({ usedBytes: 10, freeBytes: 0, usedPercent: 100, degraded: false })
+    expect(result).toMatchObject({ ok: true, data: { array: { state: "", usedBytes: 2000, freeBytes: 0, usedPercent: 100, degraded: true }, shares: { length: 256 }, truncated: true } })
+    expect((result as any).data.shares.find((share: any) => share.name === "share-0")).toMatchObject({ usedBytes: 10_000, freeBytes: 0, usedPercent: 100, degraded: false })
     expect(read).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("query SanctuaryStorage"), {})
   })
 
