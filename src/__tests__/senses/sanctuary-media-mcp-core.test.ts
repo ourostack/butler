@@ -3882,6 +3882,11 @@ describe("media MCP — media_fill_missing", () => {
     const folder = "/tv/Harbor Kids/Season 05/"
     const titles: Record<number, string> = { 1: "Early Tide", 2: "Waiting", 3: "The Long Pier", 4: "Fog", 7: "Boat Lesson", 20: "Picture Day", 26: "No Pay", 27: "Lanterns", 28: "Black Sand", 29: "The Ferry" }
     let files: any[], listing: string[]
+    // `listing` is what lies in the season's folder, with the names of folders in front of what they hold.
+    const listed = (path: string) => {
+      const inside = path.startsWith(folder) ? listing.filter((n) => n.startsWith(path.slice(folder.length))).map((n) => n.slice(path.length - folder.length)) : []
+      return { files: inside.filter((n) => !n.includes("/")).map((name) => ({ name })), directories: [...new Set(inside.filter((n) => n.includes("/")).map((n) => n.split("/")[0]))].map((name) => ({ name })) }
+    }
     const put = (id: number, name: string, numbers: number[]) => {
       files.push({ id, seriesId: 191, seasonNumber: 5, relativePath: `Season 05/${name}`, path: folder + name, quality: q, languages: langs, releaseGroup: "Joy", indexerFlags: 0 })
       listing.push(name)
@@ -3907,7 +3912,7 @@ describe("media MCP — media_fill_missing", () => {
       vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
         if (url.startsWith("http://sonarr/api/v3/episodefile")) return json(files)
         // Without the slash at the end Sonarr lists the folder above.
-        if (url.startsWith("http://sonarr/api/v3/filesystem")) return json({ files: new URL(url).searchParams.get("path") === folder ? listing.map((name) => ({ name })) : [] })
+        if (url.startsWith("http://sonarr/api/v3/filesystem")) return json(listed(new URL(url).searchParams.get("path")!))
         const show = { id: 191, title: "Harbor Kids", year: 2016, seasons: [{ seasonNumber: 5, monitored: true }] }
         if (url.startsWith("http://sonarr/api/v3/series")) return json(url.includes("/series/191") ? show : [show])
         if (url.endsWith("/command") && init.method === "POST" && JSON.parse(init.body).name === "ManualImport") {
@@ -4000,6 +4005,64 @@ describe("media MCP — media_fill_missing", () => {
       expect(read("Harbor Kids S05E03 Lanterns 1080p NF WEB-DL.mkv")).toEqual([5027])
       expect(read("Harbor.Kids.S05E03.Early.Tide.Waiting.Fog.1080p.mkv")).toEqual([5001, 5002, 5004])
       expect(read("Harbor Kids S05E03 Long Pier 1080p.mkv")).toEqual([5003])
+    })
+
+    it("counts subtitles Sonarr knows by their number, and those without one", async () => {
+      listing.push("Harbor.Kids.S05E03.en.srt", "Subs/Harbor Kids 5x28.srt", "Subs/Harbor.Kids.S05E07/2_English.srt", "commentary.srt", "folder.jpg")
+      const out = await renumber()
+      expect(out.result).toBe("side_files_would_go")
+      expect([...out.side_files].sort()).toEqual(["Harbor.Kids.S05E03.en.srt", "Subs/Harbor Kids 5x28.srt", "commentary.srt"])
+      expect(posts()).toEqual([])
+    })
+
+    it.each([
+      ["Of Fire and Ice", "Ice", "Harbor.Kids.S05E28.Fire.and.Ice.1080p.mkv"],
+      ["Mr. Smith and Jones", "Jones", "Harbor.Kids.S05E28.Mister.Smith.and.Jones.1080p.mkv"],
+      ["Rise and Fall", "Fall", "Harbor.Kids.S05E28.Rise.&.The.Fall.1080p.mkv"],
+      ["The Opening", "Ice", "Harbor.Kids.S05E28.Fire.and.Ice.1080p.mkv"],
+      ["Early Tide", "Max", "Harbor.Kids.S05E28.Early.Tide.MAX.WEB-DL.1080p.mkv"],
+      ["Early Tide", "The Web", "Harbor.Kids.S05E28.Web.1080p.mkv"],
+      ["Early Tide", "The German", "Harbor.Kids.S05E28.German.1080p.mkv"],
+    ])("still fetches an episode whose title is only a piece of %s's file name, or a release word (%s)", async (own, other, name) => {
+      at(1)!.title = "First Light"
+      at(28)!.title = own
+      at(20)!.title = other
+      files = []
+      for (const e of episodes) Object.assign(e, { hasFile: e.episodeNumber !== 20, episodeFileId: 0 })
+      put(528, name, [28])
+      releases = { "seasonNumber=5": [rel("g-20", `Harbor Kids S05E20 ${other} 1080p`, 9, { seasonNumber: 5, episodeNumbers: [20], mappedEpisodeInfo: [{ id: 5020 }] })] }
+      const out = await fill()
+      expect(out.on_shelf_under_other_number).toBeUndefined()
+      expect(posts().map((c) => c.body.guid)).toEqual(["g-20"])
+      expect((await mod.mediaEpisodeNumbering({ service_id: 191 })).wrong_number).toEqual([])
+    })
+
+    it("shows a name it can read only in part without calling it wrong", async () => {
+      put(508, "Harbor Kids S05E28 Fire and Fog 1080p.mkv", [28])
+      const out = await mod.mediaEpisodeNumbering({ service_id: 191 })
+      expect(out.wrong_number.map((f: any) => f.file_id)).toEqual([503, 527])
+      expect(out.read_only_in_part).toMatchObject([{ file_id: 508, name_may_say: [{ code: "S05E04" }] }])
+      expect(out.summary).toContain("only in part")
+    })
+
+    it("takes a copy when its number and a short title agree", async () => {
+      episodes.push({ ...at(1), id: 5010, episodeNumber: 10, title: "Picnic" })
+      releases = { "seasonNumber=5": [rel("g-short", "Harbor Kids S05E10 Picnic 1080p", 2, { seasonNumber: 5, episodeNumbers: [10], mappedEpisodeInfo: [{ id: 5010 }] })] }
+      await fill()
+      expect(posts().map((c) => c.body.guid)).toEqual(["g-short"])
+    })
+
+    it("fetches nothing, and keeps what it knew, while the import history can't be read", async () => {
+      await mod.mediaEpisodeNumbering({ service_id: 191 })
+      const saved = () => readFileSync(join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "shelf-numbering.json"), "utf8")
+      const before = saved()
+      files[0].path = `${folder}Harbor Kids - S05E03 - The Long Pier.mkv`
+      files[0].relativePath = "Season 05/Harbor Kids - S05E03 - The Long Pier.mkv"
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => (url.includes("/history/series") ? { ok: false, status: 500, json: async () => ({}), text: async () => "" } : base(url, init)))
+      await expect(fill()).rejects.toThrow()
+      expect(posts()).toEqual([])
+      expect(saved()).toBe(before)
     })
 
     it("goes by the name a file came with, not the one Sonarr gave it", async () => {

@@ -6394,8 +6394,8 @@ async function rejectFile(a) {
   if (a.research === true) {
     await step("search again", async () => {
       if (early) return `not searched: ${early.message}`
-      const c = await arr("/command", { method: "POST", body: kind === "movie" ? { name: "MoviesSearch", movieIds: [serviceId] } : { name: "EpisodeSearch", episodeIds } })
-      return `command ${c?.id ?? "queued"}`
+      const { command: c, left_out } = kind === "movie" ? { command: await arr("/command", { method: "POST", body: { name: "MoviesSearch", movieIds: [serviceId] } }) } : await searchByNumber(serviceId, { episodeIds })
+      return [c || !left_out ? `command ${c?.id ?? "queued"}` : "", left_out?.message].filter(Boolean).join(". ")
     })
   }
 
@@ -6651,8 +6651,10 @@ export function matchReleaseToEpisodes(release, ctx) {
 const NUMBER_SAYS_NOTHING = "only_a_number_in_a_season_numbered_two_ways"
 // `episodes` is every episode of the series, whatever its season, file or monitoring.
 function matchUnblocked(release, { seriesId, seriesTitle, seriesYear, wanted, have, episodes = [...wanted, ...have], twoWays = new Set() }, rejections) {
-  // In a season numbered two ways a number says nothing about which episode a copy is. Only a title does.
-  const onlyNumber = (ids) => (ids.some((id) => twoWays.has(wantedById.get(id)?.seasonNumber)) ? { reject: NUMBER_SAYS_NOTHING } : null)
+  // In a season numbered two ways a number says nothing about which episode a copy is. Only a title does, and beside an agreeing
+  // number a short one such as "Fog" will do.
+  const titleAgrees = (id) => titleRegions(title, seriesTitle).some((words) => titlesAt(words, tellingTitles(episodes, wantedById.get(id).seasonNumber)).ids.includes(id))
+  const onlyNumber = (ids) => (ids.some((id) => twoWays.has(wantedById.get(id)?.seasonNumber) && !titleAgrees(id)) ? { reject: NUMBER_SAYS_NOTHING } : null)
   const title = release.title ?? ""
   const norm = normalizeTitle(title)
   const base = seriesBaseTitle(seriesTitle)
@@ -8299,6 +8301,10 @@ const titleWords = (text) => inDigits(normalizeTitle(String(text ?? "")
   .replace(/web[\s._-]?dl/gi, " webdl ").replace(/web[\s._-]?rip/gi, " webrip ").replace(/blu[\s._-]?ray/gi, " bluray ").replace(/\b([xh])[\s._-]?26([45])\b/gi, " $126$2 ")
   .replace(/[&+,;|/]/g, " and ").replace(/[\s._]+[-\u2013\u2014][\s._]+/g, " and "))).split(" ").filter(Boolean)
 const bareWords = (title) => inDigits(normalizeTitle(title)).split(" ").filter(Boolean)
+// Words that come and go between two spellings of one title, and say nothing about which title it is.
+const SMALL_WORDS = new Set(["the", "a", "an", "and", "of"])
+const bigWords = (words) => words.filter((w) => !SMALL_WORDS.has(w))
+const onlyReleaseWords = (words) => bigWords(words).every((w) => RELEASE_WORD.test(w) || RELEASE_START.test(w))
 const startsWith = (words, part, at) => part.length > 0 && part.every((w, i) => words[at + i] === w)
 
 // The parts of a file's name that can hold titles: what follows its number, and what stands between the show's name and it.
@@ -8346,19 +8352,44 @@ function titlesAt(words, titles) {
   return { ids: [...new Set(found.map((s) => s.id))], complete: found.length > 0 && words.slice(0, end).every((w, i) => w === "and" || found.some((s) => i >= s.from && i < s.to)) }
 }
 
+// An episode's number, and its scene number when Sonarr has one.
+const codesOf = (e) => [sxe(e), ...(Number.isInteger(e.sceneSeasonNumber) && Number.isInteger(e.sceneEpisodeNumber) ? [sxe({ seasonNumber: e.sceneSeasonNumber, episodeNumber: e.sceneEpisodeNumber })] : [])]
+
+// The titles of a season that can tell which episode a name is about. One that two episodes share can't, and neither can one that is
+// also a word of release names, such as "Max" or "The Web".
+function tellingTitles(episodes, season) {
+  return episodes.filter((e) => e.seasonNumber === season).flatMap((e) => {
+    const plain = normalizeTitle(e.title), words = bareWords(e.title), parts = titleParts(e.title)
+    const usable = words.length && !onlyReleaseWords(words) && !UNNAMED_EPISODE.has(plain) && !GENERIC_TITLE_WORDS.has(plain) && !COUNTER_TITLE.test(inDigits(plain)) && !/^[0-9 ]+$/.test(words.join(" "))
+    if (!usable || episodes.some((o) => o !== e && mayMean(parts, titleParts(o.title)))) return []
+    const joined = titleWords(e.title)
+    return [{ id: e.id, forms: joined.join(" ") === words.join(" ") ? [words] : [words, joined] }]
+  })
+}
+
+// Whether a part of a name is the title Sonarr has for the file, spelled a little differently: "Fire and Ice" for "Of Fire and Ice".
+function spellsOwnTitle(words, assigned) {
+  let end = words.length
+  while (end > 0 && RELEASE_WORD.test(words[end - 1])) end -= 1
+  const parts = (list) => titleParts(bigWords(list).join(" "))
+  const here = parts(words.slice(0, end)), own = assigned.map((e) => titleWords(e.title))
+  return [...own, own.flat()].some((title) => { const t = parts(title); return Boolean(here.words && t.words) && nearTitles(here, t) })
+}
+
+// A name read only in part can still show that a file is another episode, but a short title in it may be a piece of a longer one, and
+// so may any title beside words of the file's own.
+const partTells = (words, assigned, others) => {
+  const own = new Set(assigned.flatMap((e) => bigWords(titleWords(e.title))).filter((w) => w.length > 2))
+  return !words.some((w) => own.has(w)) && others.some((e) => episodeTitleIn(words.join(" "), e))
+}
+
 // What Sonarr's episodes say and what the files' names say, file by file. `imports` is the series' import history: the name a file
 // came with is better evidence than the one it has now, which Sonarr may have given it from the number. `settled` is what somebody
 // put right, by file id. A file whose own name carries no title can't be told from here.
 export function compareNumbering({ seriesTitle, episodes, files, imports = [], settled = {} }) {
   const inSeason = new Map()
   const titlesOf = (season) => {
-    if (!inSeason.has(season)) inSeason.set(season, episodes.filter((e) => e.seasonNumber === season).flatMap((e) => {
-      const plain = normalizeTitle(e.title), words = bareWords(e.title), parts = titleParts(e.title)
-      const usable = words.length && !UNNAMED_EPISODE.has(plain) && !GENERIC_TITLE_WORDS.has(plain) && !COUNTER_TITLE.test(inDigits(plain)) && !/^[0-9 ]+$/.test(words.join(" "))
-      if (!usable || episodes.some((o) => o !== e && mayMean(parts, titleParts(o.title)))) return []
-      const joined = titleWords(e.title)
-      return [{ id: e.id, forms: joined.join(" ") === words.join(" ") ? [words] : [words, joined] }]
-    }))
+    if (!inSeason.has(season)) inSeason.set(season, tellingTitles(episodes, season))
     return inSeason.get(season)
   }
   const byId = new Map(episodes.map((e) => [e.id, e]))
@@ -8371,21 +8402,26 @@ export function compareNumbering({ seriesTitle, episodes, files, imports = [], s
     const original = [...new Set([came[0]?.data?.droppedPath, file.sceneName].filter(Boolean).map(fileName))]
     const now = fileName(file.relativePath ?? file.path)
     const names = original.length ? original : [now]
-    const reads = names.map((name) => ({ name, ...(titleRegions(name, seriesTitle).map((words) => titlesAt(words, titlesOf(season))).find((r) => r.ids.length) ?? { ids: [], complete: false }) }))
+    const reads = names.map((name) => ({ name, ...(titleRegions(name, seriesTitle).map((words) => ({ words, ...titlesAt(words, titlesOf(season)) })).find((r) => r.ids.length) ?? { words: [], ids: [], complete: false }) }))
     const read = reads.find((r) => r.ids.length) ?? reads[0]
     const own = new Set(assigned.map((e) => e.id))
     // "Gray Kites" and "Grey Kites" are one episode spelled two ways, so that is no disagreement.
-    const named = read.ids.filter((id) => own.has(id) || !assigned.some((e) => !read.ids.includes(e.id) && nearTitles(titleParts(byId.get(id).title), titleParts(e.title))))
+    const spelled = !read.ids.some((id) => own.has(id)) && spellsOwnTitle(read.words, assigned)
+    const says = spelled ? [...own] : read.ids.filter((id) => own.has(id) || !assigned.some((e) => !read.ids.includes(e.id) && nearTitles(titleParts(byId.get(id).title), titleParts(e.title))))
+    const others = says.filter((id) => !own.has(id)).map((id) => byId.get(id))
+    const unsure = others.length > 0 && !read.complete && !partTells(read.words, assigned, others)
+    const named = unsure ? [] : says
     const isSettled = Array.isArray(settled[file.id]) && settled[file.id].length === own.size && settled[file.id].every((id) => own.has(id))
     const wrong = !isSettled && named.some((id) => !own.has(id))
-    const itsCodes = new Set(assigned.flatMap((e) => [sxe(e), ...(Number.isInteger(e.sceneSeasonNumber) && Number.isInteger(e.sceneEpisodeNumber) ? [sxe({ seasonNumber: e.sceneSeasonNumber, episodeNumber: e.sceneEpisodeNumber })] : [])]))
+    const itsCodes = new Set(assigned.flatMap(codesOf))
     const otherNumber = isSettled || (named.length > 0 && codesIn(read.name).some((c) => !itsCodes.has(c)))
-    rows.push({ file, name: read.name, now, season, assigned: [...own], named, complete: read.complete && named.length === read.ids.length, wrong, two_ways: wrong || otherNumber, untitled: !isSettled && !named.length })
+    rows.push({ file, name: read.name, now, season, assigned: [...own], named, complete: read.complete && named.length === read.ids.length, wrong, two_ways: wrong || otherNumber,
+      untitled: !isSettled && !named.length && !unsure, ...(unsure && !isSettled ? { maybe: says } : {}) })
   }
   const wrong = rows.filter((r) => r.wrong)
   const held = new Map(wrong.flatMap((r) => r.named.filter((id) => !r.assigned.includes(id)).map((id) => [id, r])))
   const twoWays = new Set(rows.filter((r) => r.two_ways).map((r) => r.season))
-  return { rows, wrong, held, twoWays, untitled: rows.filter((r) => r.untitled && twoWays.has(r.season)) }
+  return { rows, wrong, held, twoWays, untitled: rows.filter((r) => r.untitled && twoWays.has(r.season)), unsure: rows.filter((r) => r.maybe) }
 }
 
 // What was found, for house_sweep, and which files somebody put right: { series: { "<seriesId>": { at, files: [{ file_id, episode_ids,
@@ -8411,8 +8447,9 @@ function saveNumbering(change) {
   }
 }
 
+// An import history that can't be read is no answer: a file Sonarr renamed would look right, and its episodes would be fetched again.
 async function readShelfNumbering(seriesId, seriesTitle, episodes, readImports = () => seriesHistory(seriesId, "downloadFolderImported")) {
-  const [list, imports] = await Promise.all([sonarr("/episodefile", { query: { seriesId } }), readImports().catch(() => [])])
+  const [list, imports] = await Promise.all([sonarr("/episodefile", { query: { seriesId } }), readImports()])
   const found = compareNumbering({ seriesTitle, episodes, files: Array.isArray(list) ? list : [], imports, settled: readNumbering().settled[seriesId] })
   saveNumbering(({ series }) => {
     const files = found.wrong.map((r) => ({ file_id: r.file.id, episode_ids: r.assigned, named_ids: r.named }))
@@ -8479,18 +8516,39 @@ function planNumbering({ rows, wrong }, episodes, fileIds) {
 }
 
 // Subtitles and other files that go with a video. When Sonarr takes a file under other episodes, it throws away the ones it knows of.
-async function sideFiles(rows) {
-  const out = new Map()
+// It knows them by the number in their own name or folder, whatever the video is called, anywhere in the show's folder. Its API
+// doesn't list them, so these are all that could be: the same name or number, and subtitles with no number at all.
+const SUBTITLE_EXTENSION = /\.(?:srt|sub|idx|ass|ssa|vtt|smi|sup|psb|txt|utf|utf8|utf-8)$/i
+// A show's folder has one folder a season and a few inside those. Past this many the answer is that it isn't known.
+const SIDE_FOLDERS_MAX = 150
+async function sideFiles(rows, episodes, showPath) {
   // With the slash at its end: without it Sonarr lists the folder above.
   const folderOf = (path) => String(path).slice(0, Math.max(String(path).lastIndexOf("/"), String(path).lastIndexOf("\\")) + 1)
-  const listings = new Map()
+  const seen = new Map()
+  const walk = async (folder) => {
+    if (seen.has(folder)) return
+    if (seen.size >= SIDE_FOLDERS_MAX) throw new Error("the show has too many folders to list")
+    seen.set(folder, [])
+    const list = await sonarr("/filesystem", { query: { path: folder, includeFiles: true } })
+    const names = (list?.files ?? []).map((f) => String(f.name)), inside = (list?.directories ?? []).map((d) => String(d.name))
+    // Sonarr answers with an empty list for a folder it can't read.
+    if (!names.length && !inside.length) throw new Error("a folder couldn't be listed")
+    seen.set(folder, names)
+    for (const name of inside) await walk(`${folder}${name}${folder.includes("/") ? "/" : "\\"}`)
+  }
+  const folders = new Set(rows.map((r) => folderOf(r.file.path)))
+  if (showPath) await walk(/[\\/]$/.test(showPath) ? showPath : `${showPath}${String(showPath).includes("/") ? "/" : "\\"}`)
+  for (const folder of folders) await walk(folder)
+  const out = new Map()
   for (const r of rows) {
-    const folder = folderOf(r.file.path)
-    if (!listings.has(folder)) listings.set(folder, (await sonarr("/filesystem", { query: { path: folder, includeFiles: true } }))?.files ?? [])
-    // Sonarr answers with an empty list for a folder it can't read, so the video has to be in it for the list to mean anything.
-    if (!listings.get(folder).some((f) => f.name === fileName(r.file.path))) throw new Error("the folder couldn't be listed")
-    const stem = fileName(r.file.path).replace(VIDEO_EXTENSION, "")
-    out.set(r.file.id, listings.get(folder).map((f) => f.name).filter((name) => name !== fileName(r.file.path) && String(name).startsWith(stem) && !VIDEO_EXTENSION.test(name)))
+    const home = folderOf(r.file.path), video = fileName(r.file.path), stem = video.replace(VIDEO_EXTENSION, "")
+    if (!seen.get(home).includes(video)) throw new Error("the folder couldn't be listed")
+    const codes = new Set(episodes.filter((e) => r.assigned.includes(e.id)).flatMap(codesOf))
+    const goesWith = (folder, name) => {
+      const named = codesIn(name), numbers = named.length ? named : codesIn(folder)
+      return (folder === home && name.startsWith(stem)) || numbers.some((c) => codes.has(c)) || (!numbers.length && folder.startsWith(home) && SUBTITLE_EXTENSION.test(name))
+    }
+    out.set(r.file.id, [...seen].flatMap(([folder, names]) => names.filter((name) => !VIDEO_EXTENSION.test(name) && goesWith(folder, name)).map((name) => (folder.startsWith(home) ? folder.slice(home.length) + name : folder + name))))
   }
   return out
 }
@@ -8506,22 +8564,24 @@ export async function mediaEpisodeNumbering(a) {
   const asked = (r) => a.season_number === undefined || a.season_number === null || r.season === Number(a.season_number)
   const byId = new Map(episodes.map((e) => [e.id, e]))
   const views = (ids) => ids.map((id) => episodeView(byId.get(id)))
-  const wrong = all.wrong.filter(asked), untitled = all.untitled.filter(asked)
+  const wrong = all.wrong.filter(asked), untitled = all.untitled.filter(asked), unsure = all.unsure.filter(asked)
   const { moves, blocked } = planNumbering(all, episodes, wrong.map((r) => r.file.id))
-  const sides = moves.length ? await sideFiles(moves).catch(() => null) : new Map()
+  const sides = moves.length ? await sonarr(`/series/${seriesId}`).then((show) => sideFiles(moves, episodes, show?.path)).catch(() => null) : new Map()
   const placed = new Set(moves.flatMap((r) => r.named))
   const emptied = moves.flatMap((r) => r.assigned).filter((id) => !placed.has(id))
   const twoWays = [...all.twoWays].filter((n) => asked({ season: n }))
   const canMove = moves.map((r) => r.file.id)
-  const summary = !twoWays.length ? "No file's name disagrees with the episode Sonarr has it under. A file whose name has no title can't be checked this way."
-    : [wrong.length ? `${wrong.length} ${wrong.length === 1 ? "file is" : "files are"} under another number than the name says, in ${seasonsSay([...new Set(wrong.map((r) => r.season))])}.`
-        : `The files in ${seasonsSay(twoWays)} are numbered two ways, and Sonarr has each that can be told under the right episode.`,
-      untitled.length ? `${untitled.length} more ${untitled.length === 1 ? "carries" : "carry"} only a number, so which episode ${untitled.length === 1 ? "it is" : "they are"} can't be told from the name.` : "",
-      emptied.length ? `Once put right, ${listed(views(emptied).map((e) => `${e.code} "${e.title}"`))} would have no file.` : ""].filter(Boolean).join(" ")
+  const summary = [!twoWays.length ? (unsure.length ? "" : "No file's name disagrees with the episode Sonarr has it under. A file whose name has no title can't be checked this way.")
+    : wrong.length ? `${wrong.length} ${wrong.length === 1 ? "file is" : "files are"} under another number than the name says, in ${seasonsSay([...new Set(wrong.map((r) => r.season))])}.`
+      : `The files in ${seasonsSay(twoWays)} are numbered two ways, and Sonarr has each that can be told under the right episode.`,
+  untitled.length ? `${untitled.length} more ${untitled.length === 1 ? "carries" : "carry"} only a number, so which episode ${untitled.length === 1 ? "it is" : "they are"} can't be told from the name.` : "",
+  unsure.length ? `The ${unsure.length === 1 ? "name of 1 file" : `names of ${unsure.length} files`} can be read only in part and may mean another episode, so somebody has to look.` : "",
+  emptied.length ? `Once put right, ${listed(views(emptied).map((e) => `${e.code} "${e.title}"`))} would have no file.` : ""].filter(Boolean).join(" ")
   return { series_id: seriesId, series: found.item.title, season_number: a.season_number ?? null, summary, seasons_numbered_two_ways: twoWays,
     wrong_number: wrong.map((r) => ({ file_id: r.file.id, file: r.now, ...(r.name === r.now ? {} : { came_as: r.name }), sonarr_says: views(r.assigned), name_says: views(r.named),
       ...(canMove.includes(r.file.id) ? { can_be_put_right: true, ...(sides?.get(r.file.id)?.length ? { side_files: sides.get(r.file.id) } : {}) } : { can_be_put_right: false, why_not: blocked.find((b) => b.row === r)?.why }) })),
     ...(untitled.length ? { only_a_number: untitled.map((r) => ({ file_id: r.file.id, file: r.now, sonarr_says: views(r.assigned) })) } : {}),
+    ...(unsure.length ? { read_only_in_part: unsure.map((r) => ({ file_id: r.file.id, file: r.now, sonarr_says: views(r.assigned), name_may_say: views(r.maybe) })) } : {}),
     ...(emptied.length ? { would_have_no_file: views(emptied) } : {}),
     ...(canMove.length ? { next_step: `Nothing was changed. Show this to whoever asked. After their yes, media_manual_import with mode import, file_ids [${canMove.join(", ")}] and owner_words changes which episodes Sonarr has these files under. No video is moved, renamed or split.${!sides ? " Which subtitles go with them couldn't be read." : [...sides.values()].some((x) => x.length) ? " Sonarr throws away the side_files it knows of when it does that, subtitles among them, so say so first; if that is fine, add side_files_may_go: true." : ""}` } : {}) }
 }
@@ -8537,15 +8597,15 @@ async function putNumbersRight(a) {
   if (fillRunning.has(seriesId)) return { result: "already_running", series_id: seriesId, message: "media_fill_missing is at work on this series. Nothing was changed; try again when it has ended." }
   fillRunning.add(seriesId)
   try {
-    const title = (await sonarr(`/series/${seriesId}`))?.title ?? ""
+    const show = await sonarr(`/series/${seriesId}`), title = show?.title ?? ""
     const episodes = await seriesEpisodes(seriesId)
     const found = await readShelfNumbering(seriesId, title, episodes)
     const unknown = fileIds.filter((id) => !found.wrong.some((r) => r.file.id === id))
     if (unknown.length) return { result: "file_not_under_wrong_number", file_ids: unknown, message: "Nothing was changed. media_episode_numbering doesn't list these files, or no longer does." }
     const { moves, blocked } = planNumbering(found, episodes, fileIds)
     if (blocked.length) return { result: "cannot_tell", files: blocked.map(({ row, why }) => ({ file_id: row.file.id, file: row.now, why })), message: "Nothing was changed." }
-    const sides = await sideFiles(moves).catch(() => null)
-    const going = sides ? [...sides.values()].flat() : []
+    const sides = await sideFiles(moves, episodes, show?.path).catch(() => null)
+    const going = sides ? [...new Set([...sides.values()].flat())] : []
     if (a.side_files_may_go !== true && (!sides || going.length)) return { result: "side_files_would_go", ...(sides ? { side_files: going } : {}),
       message: `Nothing was changed. ${sides ? "Sonarr throws away the subtitles and other files it knows of beside a video when it takes it under other episodes" : "Which subtitles lie beside these files couldn't be read, and Sonarr throws away the ones it knows of"}. If they say that is fine, pass side_files_may_go: true.` }
     const files = moves.map((r) => ({ path: r.file.path, seriesId, episodeIds: r.named, quality: r.file.quality, languages: r.file.languages, releaseGroup: r.file.releaseGroup ?? "",
@@ -8563,11 +8623,11 @@ async function putNumbersRight(a) {
     })
     // Sonarr keeps no trace of the name a file came with once it has a new record, so what was settled is remembered here.
     saveNumbering(({ settled }) => { settled[seriesId] = { ...settled[seriesId], ...Object.fromEntries(done.filter((d) => d.ok).map((d) => [d.file.id, d.row.named])) } })
-    const after = await readShelfNumbering(seriesId, title, now)
+    const after = await readShelfNumbering(seriesId, title, now).catch(() => null)
     const failed = done.filter((d) => !d.ok)
     const empty = now.filter((e) => !e.hasFile && moves.some((r) => r.assigned.includes(e.id))).map(episodeView)
     return { result: failed.length ? "partly_done" : "numbers_put_right", ...base, files: done.map((d) => ({ file_id: d.file?.id ?? null, file: d.row.now, episodes: d.row.named.map((id) => episodeView(now.find((e) => e.id === id))), done: d.ok })),
-      ...(empty.length ? { have_no_file_now: empty } : {}), still_under_wrong_number: after.wrong.length,
+      ...(empty.length ? { have_no_file_now: empty } : {}), still_under_wrong_number: after ? after.wrong.length : null,
       message: failed.length ? `Sonarr didn't take ${failed.length} of ${done.length} files under the episodes their names say. No video was moved or removed.` : `Sonarr has ${done.length === 1 ? "the file" : "the files"} under the episodes the names say. No video was moved, renamed or split.${empty.length ? " media_fill_missing looks for the episodes that have no file now." : ""}` }
   } finally {
     fillRunning.delete(seriesId)
