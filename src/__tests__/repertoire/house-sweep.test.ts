@@ -90,6 +90,36 @@ const writeStalls = (stalls: { looks?: Record<string, unknown>; cleared?: unknow
 const noOtherCopy = (sizeleft: number, ...keys: string[]) =>
   writeStalls({ looks: Object.fromEntries(keys.map((key) => [key, { at: NOW - HOUR, sizeleft, dead: true, no_other_copy: true }])) })
 
+describe("files under another episode's number", () => {
+  const episodes = (fileId: number) => [
+    { id: 31, seriesId: 9, seasonNumber: 5, episodeNumber: 3, episodeFileId: fileId, hasFile: true, series: { title: "Harbor Kids" } },
+    { id: 11, seriesId: 9, seasonNumber: 5, episodeNumber: 1, episodeFileId: 0, hasFile: false, series: { title: "Harbor Kids" } },
+  ]
+  const missing = { records: [{ id: 11, seriesId: 9, seasonNumber: 5, monitored: true, airDateUtc: iso(-20 * DAY), series: { title: "Harbor Kids" } }] }
+  const failed = { records: [{ id: 70, seriesId: 9, episodeId: 11, date: iso(-HOUR), sourceTitle: "Harbor Kids S05E01" }] }
+
+  it("asks about them once and doesn't call what they hold missing, until the file is gone", async () => {
+    fs.mkdirSync(path.join(root, "state", "media"), { recursive: true })
+    fs.writeFileSync(path.join(root, "state", "media", "shelf-numbering.json"), JSON.stringify({ series: { 9: { at: NOW - DAY, files: [{ file_id: 500, episode_ids: [31], named_ids: [11] }] } } }))
+    const look = (fileId: number) => sweep({}, { sonarr: { episodes: episodes(fileId), missing, history: failed } })
+    const held = await look(500)
+    expect(held.findings.map((f) => f.id)).toEqual(["missing:sonarr:9:numbering"])
+    expect(held.findings[0]).toMatchObject({ next: "owner", summary: "Harbor Kids: 1 file is on the shelf under another episode's number. Want to see which, and what would put that right?" })
+    expect((await look(501)).findings.map((f) => f.id).sort()).toEqual(["downloads:sonarr:failed:70", "missing:sonarr:9"])
+  })
+
+  it("counts several files together, and passes over a note it can't use", async () => {
+    fs.mkdirSync(path.join(root, "state", "media"), { recursive: true })
+    const files = [{ file_id: 501, episode_ids: [32], named_ids: [33] }, { file_id: 500, episode_ids: [31, 30], named_ids: [30, 11] }]
+    fs.writeFileSync(path.join(root, "state", "media", "shelf-numbering.json"), JSON.stringify({ series: { junk: { files }, 0: { files }, 8: { files: [] }, 9: { files } } }))
+    const shelf = [[30, 500], [31, 500], [32, 501], [33, 0], [11, 0]].map(([id, episodeFileId]) => ({ id, seriesId: 9, episodeFileId }))
+    const wanted = { records: [...missing.records, { ...missing.records[0], id: 30 }] }
+    const report = await sweep({}, { sonarr: { episodes: shelf, missing: wanted, history: failed } })
+    expect(report.findings.map((f) => f.id).sort()).toEqual(["missing:sonarr:9", "missing:sonarr:9:numbering"])
+    expect(report.findings.find((f) => f.id === "missing:sonarr:9:numbering")!.summary).toMatch(/^A show: 2 files are on the shelf/)
+  })
+})
+
 describe("queueProblem", () => {
   it("flags statuses, messages, and error text", () => {
     expect(queueProblem({ trackedDownloadStatus: "warning", errorMessage: "boom" }, NOW)).toBe("boom")

@@ -68,6 +68,7 @@ describe("media MCP: media_blocklist reject_file", () => {
     process.env.SANCTUARY_MEDIA_CREDENTIALS = credPath
     auditPath = join(dir, "audit.ndjson")
     process.env.SANCTUARY_MEDIA_AUDIT = auditPath
+    process.env.SANCTUARY_MEDIA_STATE = join(dir, "progress.json")
     vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
       const method = init.method ?? "GET"
       const body = init.body ? JSON.parse(init.body) : undefined
@@ -104,6 +105,7 @@ describe("media MCP: media_blocklist reject_file", () => {
         if (path === "/indexer") return json([])
         if (path === "/series/191") return json(s.series)
         if (path === "/episode") return json(s.episodes)
+        if (path === "/episodefile") return json(Object.values(s.files).filter((f) => s.episodes.some((e) => e.episodeFileId === f.id)))
         const file = /^\/episodefile\/(\d+)$/u.exec(path)
         if (file && method === "GET") return json(s.files[Number(file[1])])
         if (file && method === "DELETE") { for (const e of s.episodes) if (e.episodeFileId === Number(file[1])) { e.hasFile = false; e.episodeFileId = 0 } return json(undefined) }
@@ -127,7 +129,7 @@ describe("media MCP: media_blocklist reject_file", () => {
     vi.resetModules()
     mod = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
   })
-  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_AUDIT })
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_AUDIT; delete process.env.SANCTUARY_MEDIA_STATE })
   const writes = () => calls.filter((c) => c.method !== "GET")
 
   it("without the owner's words shows what it would remove and changes nothing", async () => {
@@ -329,6 +331,16 @@ describe("media MCP: media_blocklist reject_file", () => {
     const again = await mod.mediaBlocklist({ kind: "series", service_id: 191, action: "reject_file", episode_ids: [14473], owner_words: OWNER, research: true })
     expect(again.steps).toContainEqual({ step: "search again", ok: true, detail: "command 32" })
     expect(calls.filter((c) => c.url.endsWith("/command")).at(-1)!.body).toEqual({ name: "EpisodeSearch", episodeIds: [14473] })
+  })
+
+  it("doesn't search by number for the next copy in a season numbered two ways", async () => {
+    sonarr.episodes = ["Picture Day", "Early Tide", "Black Sand"].map((title, n) => ({ ...sonarr.episodes[n], title, airDate: "2020-09-24" }))
+    Object.assign(sonarr.episodes[2], { hasFile: true, episodeFileId: 78 })
+    sonarr.files[78] = { id: 78, path: "/tv/Kite/S02/Kites.Table.S02E03.Early.Tide.mkv" }
+    const out = await mod.mediaBlocklist({ kind: "series", service_id: 191, action: "reject_file", episode_ids: [14472, 14473], owner_words: OWNER, research: true })
+    expect(calls.filter((c) => c.url.endsWith("/command"))).toEqual([])
+    expect(JSON.stringify(out.steps)).toContain("media_fill_missing looks for S02E01 by title")
+    expect(out.next_step).toContain("No new search was started")
   })
 
   it("reads a runtime given as minutes and seconds, and none when the app has none", () => {

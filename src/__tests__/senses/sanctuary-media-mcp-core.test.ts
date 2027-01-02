@@ -298,6 +298,7 @@ describe("media MCP — search_now and blocklist_stalled", () => {
       if (url.includes("/movie/lookup")) return json(lookups.movie)
       if (url.startsWith("http://jellyfin/Items")) return json({ Items: jellyfinItems })
       if (url.includes("/api/v3/episode")) return json([])
+      if (url.includes("/api/v3/history/series")) return json([])
       const oneSeries = /\/api\/v3\/series\/(\d+)$/u.exec(url)
       if (oneSeries) return json(series.find((s) => s.id === Number(oneSeries[1])))
       if (url.includes("/api/v3/series")) return json(series)
@@ -3449,7 +3450,7 @@ describe("media MCP — read-only annotations", () => {
   it("marks exactly the inspection tools read-only, so an orientation hold still lets the Butler look", async () => {
     const mod: any = await import("../../../deploy/unraid/sanctuary.ouro/mcp/media-mcp.mjs")
     const readOnly = mod.TOOLS.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name).sort()
-    expect(readOnly).toEqual(["media_chain_health", "media_episodes", "media_indexer_search", "media_release_search", "media_request_status", "media_search", "media_watch_history"])
+    expect(readOnly).toEqual(["media_chain_health", "media_episode_numbering", "media_episodes", "media_indexer_search", "media_release_search", "media_request_status", "media_search", "media_watch_history"])
   })
 
   it("marks the quick ones that delete nothing for the v2 engine's chats, and says so in no other way", async () => {
@@ -3877,6 +3878,228 @@ describe("media MCP — media_fill_missing", () => {
     Object.assign(mod.GRAB_LOOK, { forMs: 0 })
   })
   afterEach(() => { vi.unstubAllGlobals(); delete process.env.SANCTUARY_MEDIA_CREDENTIALS; delete process.env.SANCTUARY_MEDIA_STATE })
+
+  describe("a season numbered two ways", () => {
+    const folder = "/tv/Harbor Kids/Season 05/"
+    const titles: Record<number, string> = { 1: "Early Tide", 2: "Waiting", 3: "The Long Pier", 4: "Fog", 7: "Boat Lesson", 20: "Picture Day", 26: "No Pay", 27: "Lanterns", 28: "Black Sand", 29: "The Ferry" }
+    let files: any[], listing: string[]
+    // `listing` is what lies in the season's folder, with the names of folders in front of what they hold.
+    const listed = (path: string) => {
+      const inside = listing.map((n) => (n.startsWith("../") ? `/tv/Harbor Kids/${n.slice(3)}` : folder + n)).filter((n) => n.startsWith(path)).map((n) => n.slice(path.length))
+      return { files: inside.filter((n) => n && !n.includes("/")).map((name) => ({ name })), directories: [...new Set(inside.filter((n) => n.includes("/")).map((n) => n.split("/")[0]))].map((name) => ({ name })) }
+    }
+    const put = (id: number, name: string, numbers: number[]) => {
+      files.push({ id, seriesId: 191, seasonNumber: 5, relativePath: `Season 05/${name}`, path: folder + name, quality: q, languages: langs, releaseGroup: "Joy", indexerFlags: 0 })
+      listing.push(name)
+      for (const e of episodes) if (numbers.includes(e.episodeNumber)) Object.assign(e, { hasFile: true, episodeFileId: id })
+    }
+    const at = (n: number) => episodes.find((e) => e.episodeNumber === n)
+    const fill = () => mod.mediaFillMissing({ service_id: 191 }, { nowMs: now })
+    const codes = (rows: any[]) => rows.map((r) => r.code)
+    const commandsSent = () => posts().filter((c) => c.url.endsWith("/command")).map((c) => c.body)
+    const renumber = (over: Record<string, unknown> = {}) => mod.mediaManualImport({ mode: "import", service_id: 191, file_ids: [503, 527], owner_words: "yes, put them right", ...over })
+
+    beforeEach(() => {
+      files = []
+      listing = []
+      releases = {}
+      prowlarrRows = []
+      commandEnd = "completed"
+      episodes = Object.entries(titles).map(([n, title]) => ({ id: 5000 + Number(n), seriesId: 191, seasonNumber: 5, episodeNumber: Number(n), title, airDate: "2020-09-24", airDateUtc: "2020-09-24T07:00:00Z", hasFile: false, episodeFileId: 0, monitored: true }))
+      put(503, "Harbor.Kids.S05E03.Early.Tide.and.Waiting.and.Fog.1080p.WEB-DL.mkv", [3])
+      put(527, "Harbor Kids - S05E27-E29 - Picture Day and No Pay and Lanterns [1080p].mkv", [27, 28, 29])
+      put(507, "Harbor.Kids.S05E07.1080p.mkv", [7])
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => {
+        if (url.startsWith("http://sonarr/api/v3/episodefile")) return json(files)
+        // Without the slash at the end Sonarr lists the folder above.
+        if (url.startsWith("http://sonarr/api/v3/filesystem")) return json(listed(new URL(url).searchParams.get("path")!))
+        const show = { id: 191, title: "Harbor Kids", path: "/tv/Harbor Kids", year: 2016, seasons: [{ seasonNumber: 5, monitored: true }] }
+        if (url.startsWith("http://sonarr/api/v3/series")) return json(url.includes("/series/191") ? show : [show])
+        if (url.endsWith("/command") && init.method === "POST" && JSON.parse(init.body).name === "ManualImport") {
+          for (const [n, f] of JSON.parse(init.body).files.entries()) {
+            const old = files.find((x) => x.path === f.path)
+            for (const e of episodes) if (e.episodeFileId === old.id) Object.assign(e, { hasFile: false, episodeFileId: 0 })
+            old.id = 900 + n
+            for (const e of episodes) if (f.episodeIds.includes(e.id)) Object.assign(e, { hasFile: true, episodeFileId: old.id })
+          }
+        }
+        return base(url, init)
+      })
+    })
+
+    it("fetches nothing for episodes a file holds under another number, and says which file", async () => {
+      releases = { "seasonNumber=5": [1, 2, 4, 20, 26].map((n) => rel(`g-${n}`, `Harbor Kids S05E${String(n).padStart(2, "0")} ${titles[n]} 1080p`, 9, { seasonNumber: 5, episodeNumbers: [n], mappedEpisodeInfo: [{ id: 5000 + n }] })) }
+      const out = await fill()
+      expect(posts()).toEqual([])
+      expect(codes(out.on_shelf_under_other_number)).toEqual(["S05E01", "S05E02", "S05E04", "S05E20", "S05E26"])
+      expect(out.summary).toContain('S05E01 "Early Tide"')
+      expect(out.summary).toContain("Harbor.Kids.S05E03.Early.Tide")
+    })
+
+    it("takes a copy for a missing episode by its title, not by its number", async () => {
+      episodes.push({ ...at(1), id: 5010, episodeNumber: 10, title: "Kelp Garden" })
+      const numbered = rel("g-number", "Harbor Kids S05E10 1080p", 50, { seasonNumber: 5, episodeNumbers: [10], mappedEpisodeInfo: [{ id: 5010 }] })
+      releases = { "seasonNumber=5": [numbered] }
+      const none = await fill()
+      expect(posts()).toEqual([])
+      expect(none.rejected_releases).toMatchObject([{ reason: "only_a_number_in_a_season_numbered_two_ways" }])
+      expect(none.summary).toContain("carry only a number")
+      releases = { "seasonNumber=5": [numbered, rel("g-title", "Harbor Kids S05E12 Kelp Garden 1080p", 2, { seasonNumber: 5, episodeNumbers: [12] })] }
+      await fill()
+      expect(posts().map((c) => c.body.guid)).toEqual(["g-title"])
+    })
+
+    it("keeps Sonarr's own search, which goes by number, out of that season", async () => {
+      episodes.push({ ...at(1), id: 6001, seasonNumber: 6, episodeNumber: 1, title: "New Boat" })
+      const out = await mod.mediaSearchNow({ kind: "series", service_id: 191 })
+      expect(commandsSent()).toEqual([{ name: "SeasonSearch", seriesId: 191, seasonNumber: 6 }])
+      expect(out.not_searched).toMatchObject({ seasons: [5] })
+      const one = await mod.mediaMonitor({ service_id: 191, season_numbers: [5], monitored: true, search: true })
+      expect(one.searched).toEqual([])
+      expect(one.not_searched).toMatchObject([{ seasons: [5] }])
+    })
+
+    it("lists the files under the wrong number and what can't be told, and changes nothing", async () => {
+      listing.push("Harbor.Kids.S05E03.Early.Tide.and.Waiting.and.Fog.1080p.WEB-DL.en.srt")
+      const out = await mod.mediaEpisodeNumbering({ service_id: 191, season_number: 5 })
+      expect(out.wrong_number.map((f: any) => [f.file_id, codes(f.sonarr_says), codes(f.name_says), f.can_be_put_right])).toEqual([
+        [503, ["S05E03"], ["S05E01", "S05E02", "S05E04"], true], [527, ["S05E27", "S05E28", "S05E29"], ["S05E20", "S05E26", "S05E27"], true]])
+      expect(out.wrong_number[0].side_files).toEqual(["Harbor.Kids.S05E03.Early.Tide.and.Waiting.and.Fog.1080p.WEB-DL.en.srt"])
+      expect(out.only_a_number.map((f: any) => f.file_id)).toEqual([507])
+      expect(codes(out.would_have_no_file)).toEqual(["S05E03", "S05E28", "S05E29"])
+      expect(posts()).toEqual([])
+    })
+
+    it("puts them right on a yes, whole, and then knows they are right", async () => {
+      for (const over of [{ owner_words: undefined }, { caller_rung: "friend" }, { mode: "preview" }]) await renumber(over)
+      expect(posts()).toEqual([])
+      const out = await renumber()
+      expect(commandsSent()[0].files.map((f: any) => [f.path, f.episodeIds, f.releaseType])).toEqual([[files[0].path, [5001, 5002, 5004], "multiEpisode"], [files[1].path, [5020, 5026, 5027], "multiEpisode"]])
+      expect(out).toMatchObject({ result: "numbers_put_right", still_under_wrong_number: 0 })
+      expect(codes(out.have_no_file_now)).toEqual(["S05E03", "S05E28", "S05E29"])
+      const after = await mod.mediaEpisodeNumbering({ service_id: 191 })
+      expect(after.wrong_number).toEqual([])
+      expect(after.seasons_numbered_two_ways).toEqual([5])
+    })
+
+    it("asks before subtitles would go, also when they can't be listed", async () => {
+      listing.push("Harbor.Kids.S05E03.Early.Tide.and.Waiting.and.Fog.1080p.WEB-DL.en.srt")
+      expect(await renumber()).toMatchObject({ result: "side_files_would_go", side_files: [expect.stringContaining(".en.srt")] })
+      listing = []
+      expect((await renumber()).result).toBe("side_files_would_go")
+      expect(posts()).toEqual([])
+      expect((await renumber({ side_files_may_go: true })).result).toBe("numbers_put_right")
+    })
+
+    it("guesses nothing: a name it can't read whole, or an episode two files claim, stays as it is", async () => {
+      put(508, "Harbor Kids S05E28 Early Tide and Something Else 1080p.mkv", [28])
+      const out = await mod.mediaEpisodeNumbering({ service_id: 191 })
+      expect(out.wrong_number.filter((f: any) => f.can_be_put_right).map((f: any) => f.file_id)).toEqual([527])
+      expect((await renumber()).result).toBe("cannot_tell")
+      expect(posts()).toEqual([])
+    })
+
+    it("reads a title only where it stands by itself", () => {
+      const read = (name: string) => mod.compareNumbering({ seriesTitle: "Harbor Kids", episodes, files: [{ id: 503, path: `/x/${name}`, relativePath: name }] }).rows[0].named
+      expect(read("Harbor Kids S05E03 Lanterns Burning Out 1080p.mkv")).toEqual([])
+      expect(read("Harbor Kids S05E03 Lanterns 1080p NF WEB-DL.mkv")).toEqual([5027])
+      expect(read("Harbor.Kids.S05E03.Early.Tide.Waiting.Fog.1080p.mkv")).toEqual([5001, 5002, 5004])
+      expect(read("Harbor Kids S05E03 Long Pier 1080p.mkv")).toEqual([5003])
+    })
+
+    it("counts subtitles Sonarr knows by their number, and those without one", async () => {
+      listing.push("Harbor.Kids.S05E03.en.srt", "Subs/Harbor Kids 5x28.srt", "Subs/Harbor.Kids.S05E07/2_English.srt", "commentary.srt", "folder.jpg")
+      listing.push("../Subs/Harbor Kids Season 5 Episode 3.srt", "../Season 06/Harbor.Kids.S06E03.srt", "../Season 06/03.srt", "../Season 07/")
+      const out = await renumber()
+      expect(out.result).toBe("side_files_would_go")
+      expect([...out.side_files].sort()).toEqual(["/tv/Harbor Kids/Subs/Harbor Kids Season 5 Episode 3.srt", "Harbor.Kids.S05E03.en.srt", "Subs/Harbor Kids 5x28.srt", "commentary.srt"])
+      expect(posts()).toEqual([])
+    })
+
+    it.each([
+      ["Of Fire and Ice", "Ice", "Harbor.Kids.S05E28.Fire.and.Ice.1080p.mkv"],
+      ["Mr. Smith and Jones", "Jones", "Harbor.Kids.S05E28.Mister.Smith.and.Jones.1080p.mkv"],
+      ["Rise and Fall", "Fall", "Harbor.Kids.S05E28.Rise.&.The.Fall.1080p.mkv"],
+      ["The Opening", "Ice", "Harbor.Kids.S05E28.Fire.and.Ice.1080p.mkv"],
+      ["Early Tide", "Max", "Harbor.Kids.S05E28.Early.Tide.MAX.WEB-DL.1080p.mkv"],
+      ["Early Tide", "The Web", "Harbor.Kids.S05E28.Web.1080p.mkv"],
+      ["Early Tide", "The German", "Harbor.Kids.S05E28.German.1080p.mkv"],
+    ])("still fetches an episode whose title is only a piece of %s's file name, or a release word (%s)", async (own, other, name) => {
+      at(1)!.title = "First Light"
+      at(28)!.title = own
+      at(20)!.title = other
+      files = []
+      for (const e of episodes) Object.assign(e, { hasFile: e.episodeNumber !== 20, episodeFileId: 0 })
+      put(528, name, [28])
+      releases = { "seasonNumber=5": [rel("g-20", `Harbor Kids S05E20 ${other} 1080p`, 9, { seasonNumber: 5, episodeNumbers: [20], mappedEpisodeInfo: [{ id: 5020 }] })] }
+      const out = await fill()
+      expect(out.on_shelf_under_other_number).toBeUndefined()
+      expect(posts().map((c) => c.body.guid)).toEqual(["g-20"])
+      expect((await mod.mediaEpisodeNumbering({ service_id: 191 })).wrong_number).toEqual([])
+    })
+
+    it.each([
+      ["a piece of a longer title beside one that stands out", "Early Tide and Fog and Shadows", [5001], [5004]],
+      ["the file's own title in another spelling, and a second one", "Black Sands and Fog", [5028, 5004], undefined],
+      ["a title with a number in words", "Two Kites and Something Else", [5010], undefined],
+      ["the file's own title in another spelling, and more that isn't known", "Black Sands and Fog and Go", [5028], [5004]],
+      ["the file's own title in another spelling, and much more that isn't known", "Black Sands and Early Tide and Something Else", [], [5001]],
+      ["a title that is a piece of a longer one of that season", "Red Kites and Shadow", [], [5011]],
+    ])("tells what counts in a name read only in part: %s", (_, text, named, maybe) => {
+      episodes.push({ ...at(1), id: 5010, episodeNumber: 10, title: "Two Kites" }, { ...at(1), id: 5011, episodeNumber: 11, title: "Red Kites" }, { ...at(1), id: 5012, episodeNumber: 12, title: "Red Kites and Shadows" })
+      const name = `Harbor Kids - S05E28 - ${text}.mkv`
+      const { rows } = mod.compareNumbering({ seriesTitle: "Harbor Kids", episodes: episodes.map((e) => ({ ...e, episodeFileId: e.id === 5028 ? 508 : 0 })), files: [{ id: 508, path: `/x/${name}`, relativePath: name }] })
+      expect(rows[0]).toMatchObject({ named, wrong: named.some((id) => id !== 5028), complete: false })
+      expect(rows[0].maybe).toEqual(maybe)
+    })
+
+    it.each([
+      ["two titles of its own in another spelling", [3, 4], "S05E03-E04 - Lantern Light and Paper Boat and Rain", { 1: "Harbor", 2: "Rain", 3: "Lantern Lights", 4: "Paper Boats" }, 2],
+      ["a title that a longer one of that season starts with", [3], "S05E03 - Lantern Light and Fog", { 1: "Harbor", 2: "Early Tide", 3: "Lantern Lights", 4: "Fog", 5: "Fog & Shadow" }, 4],
+    ])("knows the other episode in a file when the rest of its name is %s", (_, own, text, titles, other) => {
+      const season = Object.entries(titles).map(([n, title]) => ({ id: Number(n), seasonNumber: 5, episodeNumber: Number(n), title, episodeFileId: own.includes(Number(n)) ? 508 : 0 }))
+      const name = `Harbor Kids - ${text}.mkv`
+      const { held } = mod.compareNumbering({ seriesTitle: "Harbor Kids", episodes: season, files: [{ id: 508, path: `/x/${name}`, relativePath: name }] })
+      expect([...held.keys()]).toEqual([other])
+    })
+
+    it("shows a name it can read only in part without calling it wrong", async () => {
+      put(508, "Harbor Kids S05E28 Fire and Fog 1080p.mkv", [28])
+      const out = await mod.mediaEpisodeNumbering({ service_id: 191 })
+      expect(out.wrong_number.map((f: any) => f.file_id)).toEqual([503, 527])
+      expect(out.read_only_in_part).toMatchObject([{ file_id: 508, name_may_say: [{ code: "S05E04" }] }])
+      expect(out.summary).toContain("only in part")
+    })
+
+    it("takes a copy when its number and a short title agree", async () => {
+      episodes.push({ ...at(1), id: 5010, episodeNumber: 10, title: "Picnic" })
+      releases = { "seasonNumber=5": [rel("g-short", "Harbor Kids S05E10 Picnic 1080p", 2, { seasonNumber: 5, episodeNumbers: [10], mappedEpisodeInfo: [{ id: 5010 }] })] }
+      await fill()
+      expect(posts().map((c) => c.body.guid)).toEqual(["g-short"])
+    })
+
+    it("fetches nothing, and keeps what it knew, while the import history can't be read", async () => {
+      await mod.mediaEpisodeNumbering({ service_id: 191 })
+      const saved = () => readFileSync(join(dirname(process.env.SANCTUARY_MEDIA_STATE!), "shelf-numbering.json"), "utf8")
+      const before = saved()
+      files[0].path = `${folder}Harbor Kids - S05E03 - The Long Pier.mkv`
+      files[0].relativePath = "Season 05/Harbor Kids - S05E03 - The Long Pier.mkv"
+      const base = (globalThis as any).fetch
+      vi.stubGlobal("fetch", async (url: string, init: any = {}) => (url.includes("/history/series") ? { ok: false, status: 500, json: async () => ({}), text: async () => "" } : base(url, init)))
+      await expect(fill()).rejects.toThrow()
+      expect(posts()).toEqual([])
+      expect(saved()).toBe(before)
+    })
+
+    it("goes by the name a file came with, not the one Sonarr gave it", async () => {
+      files[0].path = `${folder}Harbor Kids - S05E03 - The Long Pier.mkv`
+      files[0].relativePath = "Season 05/Harbor Kids - S05E03 - The Long Pier.mkv"
+      history = [{ id: 1, eventType: "downloadFolderImported", episodeId: 5003, date: "2026-06-01T00:00:00Z", data: { fileId: "503", droppedPath: "/dl/Harbor.Kids.S05E03.Early.Tide.and.Waiting.and.Fog.mkv" } }]
+      const out = await mod.mediaEpisodeNumbering({ service_id: 191 })
+      expect(out.wrong_number[0]).toMatchObject({ file_id: 503, came_as: "Harbor.Kids.S05E03.Early.Tide.and.Waiting.and.Fog.mkv" })
+    })
+  })
 
   // Live 2026-10-05: the only copy of the 2020 pack was deleted and blocklisted by mistake.
   const blockThePack = () => {
