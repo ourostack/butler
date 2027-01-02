@@ -42,6 +42,8 @@ export interface MoveRecord {
   notCarried?: NotCarried[]
   /** Why his A2A key isn't in place yet. The next `to-v2` tries again. */
   a2aKeyWaits?: string
+  /** What his settings were last given here as `senses.a2a.modelBilling`, or `owner` when the word there is his owner's. */
+  modelBilling?: "by-use" | "plan" | "owner"
 }
 
 /** What happened on v2 that v1 has to know. `keptFor` is the way back it was read on: by the end of that one the store and the habits are gone. */
@@ -112,8 +114,8 @@ function hasRemote({ bundle }: MovePlaces, deps: MoveDeps, { sync }: Json): bool
 }
 const withSync = (config: Json, enabled: boolean): Json => ({ ...config, sync: { ...objectOf(config.sync), enabled } })
 
-/** The same settings for v1, with what was changed on v2 kept. `before` is null once the way back got past the backup. */
-export function settingsForV1(config: Json, before: Json | null): Json {
+/** The same settings for v1, with what was changed on v2 kept. `before` is null once the way back got past the backup. Another word than `modelBilling` is his owner's, and stays. */
+export function settingsForV1(config: Json, before: Json | null, modelBilling?: MoveRecord["modelBilling"]): Json {
   const next = structuredClone(config)
   for (const [v2, v1] of [["outward", "humanFacing"], ["inner", "agentFacing"]] as const) {
     if (!isObject(next[v2])) continue
@@ -127,6 +129,7 @@ export function settingsForV1(config: Json, before: Json | null): Json {
   const a2a = objectOf(objectOf(next.senses).a2a)
   delete a2a.listen
   delete a2a.publicUrl
+  if (a2a.modelBilling === modelBilling) delete a2a.modelBilling
   for (const key of ["autoUpdate", "desk", "frontTools"]) if (before && !(key in before)) delete next[key]
   return next
 }
@@ -198,6 +201,27 @@ async function setUpA2A(places: MovePlaces, agent: string, deps: MoveDeps): Prom
   return keepA2AKey(places, agent, config) ?? undefined
 }
 
+/** The only provider here that comes with a plan. Each of the others takes an API key, and every call adds to somebody's bill. */
+const ON_A_PLAN = "github-copilot"
+
+/**
+ * Has his card tell other agents whether his model is billed by use: each message they send him starts a turn. It goes by the models he
+ * answers with, not by their backups, and is read at each start because his owner can give him another model. A key can also come from a
+ * plan, which doesn't show here, so a word his owner put there stays until they take it out. Answers what the record keeps of it.
+ */
+function sayWhoPays(places: MovePlaces, given: MoveRecord["modelBilling"]): MoveRecord["modelBilling"] {
+  const settings = readOwnJson(places.agentJson)
+  const providers = [settings.outward ?? settings.humanFacing, settings.inner ?? settings.agentFacing].map((model) => textOf(objectOf(model).provider)).filter(Boolean)
+  if (!talksToAgents(settings) || providers.length === 0) return given
+  const word = providers.every((provider) => provider === ON_A_PLAN) ? "plan" : "by-use"
+  const senses = objectOf(settings.senses)
+  const a2a = objectOf(senses.a2a)
+  if (a2a.modelBilling !== undefined && (given === "owner" || ![word, given].includes(a2a.modelBilling as string))) return "owner"
+  if (a2a.modelBilling === word) return word
+  writeJson(places.agentJson, { ...settings, senses: { ...senses, a2a: { ...a2a, enabled: true, modelBilling: word } } })
+  return word
+}
+
 /** v1's own marks of when it had cut a chat short. He wrote none of them, and a home that has run for months has one for each day. */
 const V1_WORKINGS = "arc/flight-recorder/context-loss-sentinel/"
 
@@ -214,8 +238,8 @@ function movedNote(at: string, waits: Wait[], often: string[], left: NotCarried[
 }
 
 /**
- * Moves the home to v2, or finishes doing so. On one that is there already it only tries again for an A2A key that waited, and lets v2
- * push his folder, since his owner can have given it a place on GitHub since.
+ * Moves the home to v2, or finishes doing so. On one that is there already it only tries again for an A2A key that waited, lets v2
+ * push his folder, since his owner can have given it a place on GitHub since, and sees what his card says of who pays for his model.
  */
 export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord> {
   const places = placesOf(where)
@@ -226,17 +250,20 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   if (record.state === "v2") {
     setUpSync(places, deps)
     keepRoundsOff(places)
-    if (!record.a2aKeyWaits) return record
-    const { a2aKeyWaits: _waited, ...rest } = record
-    const a2aKeyWaits = await setUpA2A(places, where.agent, deps)
-    return save({ ...rest, ...(a2aKeyWaits ? { a2aKeyWaits } : {}) })
+    const { a2aKeyWaits: waited, modelBilling: given, ...rest } = record
+    const modelBilling = sayWhoPays(places, given)
+    if (!waited && modelBilling === given) return record
+    const a2aKeyWaits = waited && await setUpA2A(places, where.agent, deps)
+    return save({ ...rest, ...(a2aKeyWaits ? { a2aKeyWaits } : {}), modelBilling })
   }
   if (record.state === "v1") {
     putBackupAside(places, stamp(deps.now()))
     // What was said on v2 before stays part of the chat. The rest was for one way back.
     const { said }: FromV2 = readJson(places.fromV2)
     writeJson(places.fromV2, { said })
-    record = save({ state: "to-v2", at: deps.now().toISOString() })
+    // The way back takes out the word given here, so one that is there now is his owner's.
+    const ownersWord = objectOf(objectOf(readOwnJson(places.agentJson).senses).a2a).modelBilling !== undefined
+    record = save({ state: "to-v2", at: deps.now().toISOString(), ...(ownersWord ? { modelBilling: "owner" } : {}) })
     step("record", null)
   }
   const at = record.at!
@@ -266,10 +293,11 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   left.push(...step("sync", setUpSync(places, deps)))
   const quarantined = step("arc", importArc(places, deps))
   const a2aKeyWaits = step("a2a", await setUpA2A(places, where.agent, deps))
+  const modelBilling = sayWhoPays(places, record.modelBilling)
   left.push(...quarantined)
   step("note", writeText(places.movedNote, movedNote(at, waits, often, left)))
   emitNervesEvent({ component: "daemon", event: "daemon.butler_moved_to_v2", message: "moved the Butler's home to the v2 engine", meta: { waits: waits.length, people: people.length, messages, notCarried: left.length } })
-  return save({ state: "v2", at, backup: places.before, leftOut: LEFT_OUT, waits, people: people.length, agents: peers.listed, messages, notCarried: left, ...(a2aKeyWaits ? { a2aKeyWaits } : {}) })
+  return save({ state: "v2", at, backup: places.before, leftOut: LEFT_OUT, waits, people: people.length, agents: peers.listed, messages, notCarried: left, ...(a2aKeyWaits ? { a2aKeyWaits } : {}), modelBilling })
 }
 
 const CLOSED = /fulfilled|kept|cancel|moot|lapsed|done|returned|released|let_go|closed|dropped/u
@@ -375,12 +403,12 @@ function restoreMeta(places: MovePlaces): void {
 }
 
 /** His settings as v2 left them, or as they were before when those can't be read, so a torn file can't keep him on neither engine. */
-function restoreSettings(places: MovePlaces, deps: MoveDeps): void {
+function restoreSettings(places: MovePlaces, deps: MoveDeps, { modelBilling }: MoveRecord): void {
   const saved = path.join(places.before, "agent.json")
   const before = fs.existsSync(saved) ? readJson(saved) : null
   const now = readJson(places.agentJson)
   if (Object.keys(now).length === 0 && !before) throw new Error(`${places.agentJson} can't be read, and there is no backup of it. Correct it, then run this again.`)
-  const settings = settingsForV1(Object.keys(now).length > 0 ? now : before!, before)
+  const settings = settingsForV1(Object.keys(now).length > 0 ? now : before!, before, modelBilling)
   // The move switched this off because there was nowhere to push to. Where there is somewhere, off is what somebody chose.
   const switchedOff = objectOf(before?.sync).enabled === true && objectOf(settings.sync).enabled === false && !hasRemote(places, deps, settings)
   writeJson(places.agentJson, switchedOff ? withSync(settings, true) : settings)
@@ -416,7 +444,7 @@ export async function backToV1(where: MoveHome, deps: MoveDeps): Promise<MoveRec
   step("waits", restoreHealthHabit(places))
   const { people } = readPeople(places.bundle)
   step("people", withdraw(people))
-  step("settings", restoreSettings(places, deps))
+  step("settings", restoreSettings(places, deps, record))
   step("arc", restoreArc(places, now.toISOString()))
   step("sync", undoSync(places, deps))
   fs.rmSync(places.chatNotes, { recursive: true, force: true })

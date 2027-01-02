@@ -222,6 +222,54 @@ describe("the move to v2", () => {
     expect(fs.existsSync(path.join(home, ".ouro-cli/a2a/identities/butler.identity/butler.json"))).toBe(true)
   })
 
+  /** What his settings say of who pays, after he starts on these models. */
+  async function billingOn(models: object): Promise<unknown> {
+    put(bundle, "agent.json", { ...json("agent.json"), ...models })
+    await toV2(where, depsFor(bundle))
+    return json("agent.json").senses.a2a.modelBilling
+  }
+  const api = { provider: "minimax", model: "MiniMax-M3" }
+  const plan = { provider: "github-copilot", model: "claude-opus-5.5" }
+
+  it("tells other agents whether his model is billed by use, on a home that moved before too, and after a change of model", async () => {
+    expect(await billingOn({})).toBe("by-use")
+    const { modelBilling: _said, ...senseBefore } = json("agent.json").senses.a2a
+    const places = placesOf(where)
+    const { modelBilling: _kept, ...recordBefore } = JSON.parse(fs.readFileSync(places.record, "utf8"))
+    fs.writeFileSync(places.record, JSON.stringify(recordBefore))
+    expect(await billingOn({ humanFacing: api, agentFacing: api, senses: { ...json("agent.json").senses, a2a: senseBefore } })).toBe("by-use")
+    expect(json("agent.json").senses.a2a).toEqual({ ...senseBefore, modelBilling: "by-use" })
+    expect(await billingOn({ humanFacing: plan })).toBe("by-use")
+    expect(await billingOn({ agentFacing: plan })).toBe("plan")
+    expect(await billingOn({ outward: api })).toBe("by-use")
+  })
+
+  it("leaves what his owner says of who pays", async () => {
+    await billingOn({ humanFacing: api, agentFacing: api })
+    const { senses } = json("agent.json")
+    expect(await billingOn({ senses: { ...senses, a2a: { ...senses.a2a, modelBilling: "plan" } } })).toBe("plan")
+    expect(await billingOn({ humanFacing: plan, agentFacing: plan })).toBe("plan")
+    expect(await billingOn({ humanFacing: api, agentFacing: api })).toBe("plan")
+    await backToV1(where, depsFor(bundle))
+    expect(json("agent.json").senses.a2a.modelBilling).toBe("plan")
+    expect(await billingOn({ humanFacing: plan, agentFacing: plan })).toBe("plan")
+    expect(await billingOn({ outward: api, inner: api })).toBe("plan")
+    const { modelBilling: _taken, ...a2a } = json("agent.json").senses.a2a
+    expect(await billingOn({ senses: { ...senses, a2a } })).toBe("by-use")
+  })
+
+  it("keeps a word his owner put there since his last start, on the way back to v1", async () => {
+    await billingOn({ humanFacing: api, agentFacing: api })
+    const { senses, ...rest } = json("agent.json")
+    fs.writeFileSync(path.join(bundle, "agent.json"), JSON.stringify({ ...rest, senses: { ...senses, a2a: { ...senses.a2a, modelBilling: "plan" } } }))
+    await backToV1(where, depsFor(bundle))
+    expect(json("agent.json").senses.a2a.modelBilling).toBe("plan")
+  })
+
+  it("says nothing of who pays when he doesn't talk to other agents", async () => {
+    expect(await billingOn({ senses: { a2a: { enabled: false } } })).toBeUndefined()
+  })
+
   it("says why a key can't be used, and takes none that isn't his", () => {
     const places = placesOf(where)
     const keep = (seed?: string) => keepA2AKey(places, AGENT, { a2a: { identity: { ed25519Seed: seed } } })
