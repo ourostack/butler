@@ -412,7 +412,8 @@ function watchable(rows: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>): 
 const SAMPLE_ASK_AFTER_HOURS = 12
 
 function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, samples: ReadonlyMap<string, Sample>, nowMs: number, progress: Dict, nextProgress: Dict, ledger: Record<string, LedgerEntry>, stalls: Stalls): ArrSummary {
-  const items = records(queuePayload)
+  // Neither keeps its rows in one order, and two stuck copies of one film must not swap lines between sweeps.
+  const items = [...records(queuePayload)].sort((a, b) => (num(a.id) ?? 0) - (num(b.id) ?? 0))
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
   let stalled = 0
@@ -421,8 +422,14 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
   const grabs = records(grabsPayload).filter((grab) => grab.eventType === "grabbed")
   const testDownloads = testDownloadIds(grabsPayload)
   const toldDownloads = new Set<string>()
-  const clearedFor = (subjectId: number | null, episodeIds: (number | null)[]): ClearedDownload[] => stalls.cleared.filter((one) =>
-    one.service === service && one.subjectId === subjectId && (service === "radarr" || one.episodeIds.some((id) => episodeIds.includes(id))))
+  const clearedCopies = (subjectId: number | null, episodeId: number | null): ClearedDownload[] => stalls.cleared.filter((one) =>
+    one.service === service && one.subjectId === subjectId && (service === "radarr" || (episodeId !== null && one.episodeIds.includes(episodeId))))
+  /** A stall's line goes by the film or episode, so its next copy keeps it and the owner hears once. One already told wins. */
+  const stallLine = (wantedIds: (number | null)[], queueId: number): string => {
+    const lines = [...wantedIds.filter((id) => id !== null).sort((a, b) => a - b).map((id) => `downloads:${service}:${service === "sonarr" ? "episode" : "film"}-${id}`), `downloads:${service}:${queueId}`]
+      .filter((id) => !findings.some((finding) => finding.id === id))
+    return lines.find((id) => alreadyTold(ledger[id], fingerprintOf(id, "stuck"))) ?? lines[0]!
+  }
   const unmatched: { id: string; refs: { service: "sonarr" | "radarr"; queueId: number }; release: string; problem: string | null }[] = []
   for (const item of items) {
     const queueId = num(item.id)
@@ -501,17 +508,16 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
     const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId], ...(extra ? { research: false } : {}) }, note: `blocklists the dead release and ${extra ? "doesn't search again" : "searches again"}; never pass go_ahead${LOOK_AGAIN}` }
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
-    // Its replacements keep the line of the first copy, so the owner hears once about a film or episode, not once for each copy.
-    const cleared = clearedFor(subjectId, rows.map((row) => num(row.episodeId)))
-    const firstLine = `downloads:${service}:${cleared[0]?.queueId ?? firstId}`
-    const id = findings.some((finding) => finding.id === firstLine) ? `downloads:${service}:${firstId}` : firstLine
+    const wantedIds = service === "sonarr" ? rows.map((row) => num(row.episodeId)) : [subjectId]
+    const cleared = Math.max(...wantedIds.map((one) => clearedCopies(subjectId, one).length))
+    const id = stallLine(wantedIds, firstId)
     const heldKey = `${service}:stall:${firstId}`
     const heldSince = Number.isFinite(Date.parse(text(dict(progress[heldKey]).since))) ? text(dict(progress[heldKey]).since) : new Date(nowMs).toISOString()
     nextProgress[heldKey] = { since: heldSince }
     const heldHours = (nowMs - Date.parse(heldSince)) / HOUR_MS
     // Until one of these is true it is still his to settle, and the owner has nothing to decide.
     const deadAt = stalls.hopeless.get(`${service === "sonarr" ? "series" : "movie"}:${text(item.downloadId) || `row:${firstId}`}`.toUpperCase())
-    const why = cleared.length >= KEEPS_FAILING ? `I already cleared ${cleared.length} copies that stopped the same way, and this one stopped too. Whether I keep trying or leave it out is your choice.`
+    const why = cleared >= KEEPS_FAILING ? `I already cleared ${cleared} copies that stopped the same way, and this one stopped too. Whether I keep trying or leave it out is your choice.`
       : deadAt !== undefined && deadAt - left < STALL_FLOOR_BYTES ? "I measured it and it has stopped, and I found no other copy I can take. Whether I keep waiting for it or throw it away is your choice."
       : heldHours >= STALL_ASK_AFTER_HOURS ? `I've been looking at it for ${Math.round(heldHours / 24)} days and couldn't settle it myself. Whether I keep waiting for it or throw it away is your choice.`
       : undefined
@@ -529,20 +535,18 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     findings.push({ id, area: "imports", severity: "warn", next: "owner", refs: unmatched[0]!.refs, summary: `${unmatched.length} finished downloads can't be added to the library, because ${app} can't match them to a ${kind} it has: ${named} and ${unmatched.length - UNMATCHED_NAMED} more`, fingerprint: fingerprintOf(id, unmatched.map((one) => one.id).sort().join()), why: `${app} found no ${kind} of yours that they fit, and I don't guess. Only you know what they are and whether you want them.` })
   }
 
-  // Dead downloads he cleared, with nothing in their place since.
+  // Dead downloads he cleared, with nothing in their place since. What he cleared lately is still being looked for, so it isn't told at all.
   const queuedEpisodes = new Set(items.map((item) => num(item.episodeId)))
-  const nothingCame = new Set<number>()
+  const clearedWanted = new Set<number>()
   for (const entry of stalls.cleared) {
     if (entry.service !== service) continue
-    const wanted = records(missingPayload).filter((row) => row.monitored !== false && !nothingCame.has(num(row.id) ?? 0) && (service === "radarr"
+    const open = records(missingPayload).filter((row) => row.monitored !== false && !clearedWanted.has(num(row.id) ?? 0) && (service === "radarr"
       ? num(row.id) === entry.subjectId && row.isAvailable !== false && !inFlight.has(entry.subjectId)
       : row.seriesId === entry.subjectId && entry.episodeIds.includes(num(row.id) ?? 0) && row.seasonNumber !== EXTRAS_SEASON && !queuedEpisodes.has(num(row.id)) && !chosenEpisodes.has(num(row.id)!)))
+    for (const row of open) clearedWanted.add(num(row.id)!)
+    const wanted = open.filter((row) => clearedCopies(entry.subjectId, num(row.id)).every((one) => nowMs - one.at >= CLEARED_ASK_AFTER_HOURS * HOUR_MS))
     if (wanted.length === 0) continue
-    const wantedIds = wanted.map((row) => num(row.id)!)
-    if (nowMs - Math.max(...clearedFor(entry.subjectId, wantedIds).map((one) => one.at)) < CLEARED_ASK_AFTER_HOURS * HOUR_MS) continue
-    const id = `downloads:${service}:${entry.queueId}`
-    if (findings.some((finding) => finding.id === id)) continue
-    for (const one of wantedIds) nothingCame.add(one)
+    const id = stallLine(service === "sonarr" ? entry.episodeIds : [entry.subjectId], entry.queueId)
     const title = clip(text(service === "sonarr" ? dict(wanted[0]!.series).title : wanted[0]!.title) || "an unknown title", 80)
     const called = service === "sonarr" ? `${title} ${episodeCode(wanted[0]!)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}` : title
     findings.push({
@@ -563,7 +567,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (service === "radarr" ? row.isAvailable === false : row.seasonNumber === EXTRAS_SEASON) continue
     const subjectId = service === "sonarr" ? num(row.seriesId) : num(row.id)
     const stamp = Date.parse(text(service === "sonarr" ? row.airDateUtc : row.added))
-    if (subjectId === null || inFlight.has(subjectId) || (service === "radarr" && nothingCame.has(subjectId)) || row.monitored === false || !Number.isFinite(stamp) || stamp > cutoff) continue
+    if (subjectId === null || inFlight.has(subjectId) || clearedWanted.has(num(row.id) ?? 0) || row.monitored === false || !Number.isFinite(stamp) || stamp > cutoff) continue
     const name = (service === "sonarr" ? text(dict(row.series).title) : text(row.title)) || "an unknown title"
     const seen = missingBySubject.get(subjectId)
     missingBySubject.set(subjectId, { name, count: (seen?.count ?? 0) + 1, oldest: Math.min(seen?.oldest ?? stamp, stamp) })
@@ -601,7 +605,7 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (itemId !== null && (lastGrab.get(itemId) ?? 0) > ownGrab) continue
     // The owner's choice for this episode says more than "a download failed", and that line's fix has already run.
     if (service === "sonarr" && itemId !== null && chosenEpisodes.has(itemId)) continue
-    if (itemId !== null && nothingCame.has(itemId)) continue
+    if (itemId !== null && clearedWanted.has(itemId)) continue
     // A film is searched for once, and only while Radarr still wants it: a search would fetch another copy of one already here.
     if (service === "radarr" && subjectId !== null) {
       if (!wantedFilms.has(subjectId) || missingBySubject.has(subjectId) || filmsOffered.has(subjectId)) continue
