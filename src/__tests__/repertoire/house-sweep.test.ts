@@ -82,6 +82,14 @@ function host(over: { containers?: unknown[]; storage?: unknown; disks?: unknown
 const sweep = (extra: Partial<HouseSweepDeps> = {}, routes: Parameters<typeof fakeFetch>[0] = {}) =>
   runHouseSweep({ agentRoot: root, sanctuary: host(), fetch: fakeFetch(routes), now: () => NOW, ...extra })
 
+/** What the media tools recorded about stuck downloads (media-mcp.mjs, saveStalls). */
+const writeStalls = (stalls: { looks?: Record<string, unknown>; cleared?: unknown[] }) => {
+  fs.mkdirSync(path.join(root, "state", "media"), { recursive: true })
+  fs.writeFileSync(path.join(root, "state", "media", "stalls.json"), JSON.stringify(stalls))
+}
+const noOtherCopy = (sizeleft: number, ...keys: string[]) =>
+  writeStalls({ looks: Object.fromEntries(keys.map((key) => [key, { at: NOW - HOUR, sizeleft, dead: true, no_other_copy: true }])) })
+
 describe("queueProblem", () => {
   it("flags statuses, messages, and error text", () => {
     expect(queueProblem({ trackedDownloadStatus: "warning", errorMessage: "boom" }, NOW)).toBe("boom")
@@ -107,6 +115,7 @@ describe("queueProblem", () => {
 describe("runHouseSweep queue findings", () => {
   const stalled = { id: 11, seriesId: 5, series: { title: "Show" }, title: "Show.S01E01.1080p", size: 1000, sizeleft: 400, trackedDownloadStatus: "warning", errorMessage: "stalled" }
   it("reports a stalled series download with a fix and a digest", async () => {
+    noOtherCopy(400, "SERIES:ROW:11")
     const report = await sweep({}, { sonarr: { queue: { records: [stalled] } } })
     expect(report.scope).toBe("live")
     expect(report.queue.sonarr).toEqual({ total: 1, stalled: 1, importProblems: 0 })
@@ -815,9 +824,90 @@ describe("runHouseSweep grants", () => {
   })
 })
 
+describe("when the owner hears about a stalled download", () => {
+  const MB = 1024 * 1024
+  const GB = 1024 * MB
+  const film = (extra: Record<string, unknown> = {}) => ({ id: 7, movieId: 70, movie: { title: "Pawn Parade" }, title: "Pawn.Parade.1080p", downloadId: "a1b2", size: 10 * GB, sizeleft: 4 * GB, timeleft: "00:00:00", added: iso(-10 * HOUR), status: "downloading", ...extra })
+  const episode = (id: number, extra: Record<string, unknown> = {}) => ({ id, seriesId: 5, episodeId: 50 + id, series: { title: "Kite Show" }, episode: { seasonNumber: 2, episodeNumber: id }, title: "Kite.Show.S02", downloadId: "c3d4", size: 10 * GB, sizeleft: 4 * GB, timeleft: "00:00:00", added: iso(-10 * HOUR), status: "downloading", ...extra })
+  const cleared = (queueId: number, hoursAgo: number, extra: Record<string, unknown> = {}) => ({ at: NOW - hoursAgo * HOUR, kind: "movie", service_id: 70, queue_id: queueId, ...extra })
+  const tell = (report: Awaited<ReturnType<typeof sweep>>) => writeLedger(root, Object.fromEntries(report.findings.filter((f) => f.why).map((f) => [f.id, { fingerprint: f.fingerprint, reportedAt: report.checkedAt }])), report.checkedAt)
+
+  it("keeps one he is still checking to himself, then asks once he couldn't settle it in 36 hours", async () => {
+    const at = (hours: number, queue: unknown[] = [film()]) => sweep({ now: () => NOW + hours * HOUR }, { radarr: { queue } })
+    const first = await at(0)
+    expect(first.findings.find((f) => f.id === "downloads:radarr:7")).toMatchObject({ next: "fix", fix: { tool: "media_blocklist_stalled" } })
+    expect(first).toMatchObject({ fresh: [], digest_due: false, digest_draft: "" })
+    expect((await at(24)).fresh).toEqual([])
+    const asked = await at(48)
+    expect(asked.fresh).toEqual(["downloads:radarr:7"])
+    expect(asked.digest_draft).toContain("looking at it for 2 days")
+    tell(asked)
+    expect((await at(72)).fresh).toEqual([])
+  })
+  it("starts over for one that moved again in between", async () => {
+    const at = (hours: number, queue: unknown[]) => sweep({ now: () => NOW + hours * HOUR }, { radarr: { queue } })
+    await at(0, [film()])
+    await at(24, [film({ timeleft: "01:00:00", sizeleft: 3 * GB })])
+    expect((await at(48, [film({ sizeleft: 3 * GB })])).fresh).toEqual([])
+  })
+  it("asks about one measured dead with no other copy to take, unless it has moved since", async () => {
+    const queue = [episode(1), episode(2)]
+    for (const [look, fresh] of [
+      [{ dead: true, no_other_copy: true, sizeleft: 4 * GB + 1000 }, ["downloads:sonarr:1"]],
+      [{ dead: true, no_other_copy: true, sizeleft: 4 * GB + 50 * MB }, []],
+      [{ dead: false, no_other_copy: true, sizeleft: 4 * GB }, []],
+      [{ dead: true, no_other_copy: false, sizeleft: 4 * GB }, []],
+    ] as const) {
+      writeStalls({ looks: { "SERIES:C3D4": { at: NOW - HOUR, ...look } } })
+      const report = await sweep({}, { sonarr: { queue } })
+      expect(report.fresh).toEqual(fresh)
+      if (fresh.length) expect(report.digest_draft).toContain("no other copy")
+    }
+  })
+  it("asks once when the copies he puts in its place keep stopping", async () => {
+    writeStalls({ cleared: [cleared(3, 60)] })
+    expect((await sweep({}, { radarr: { queue: [film()] } })).fresh).toEqual([])
+    writeStalls({ cleared: [cleared(3, 60), cleared(4, 30)] })
+    const asked = await sweep({}, { radarr: { queue: [film()] } })
+    expect(asked.fresh).toEqual(["downloads:radarr:3"])
+    expect(asked.digest_draft).toContain("already cleared 2 copies")
+    tell(asked)
+    writeStalls({ cleared: [cleared(3, 60), cleared(4, 30), cleared(7, 1)] })
+    expect((await sweep({}, { radarr: { queue: [film({ id: 8, downloadId: "e5f6" })] } })).fresh).toEqual([])
+  })
+  it("counts only the copies of the same episode, and forgets old ones", async () => {
+    const show = (queueId: number, hoursAgo: number, episodeId: number) => cleared(queueId, hoursAgo, { kind: "series", service_id: 5, episode_ids: [episodeId] })
+    writeStalls({ cleared: [show(3, 60, 51), show(4, 30, 99), show(6, 24 * 31, 51)] })
+    expect((await sweep({}, { sonarr: { queue: [episode(1)] } })).fresh).toEqual([])
+    writeStalls({ cleared: [show(3, 60, 51), show(4, 30, 51)] })
+    expect((await sweep({}, { sonarr: { queue: [episode(1)] } })).fresh).toEqual(["downloads:sonarr:3"])
+  })
+  it("asks once about a film whose dead copy he cleared and nothing replaced", async () => {
+    const wanted = { id: 70, title: "Pawn Parade", monitored: true, added: iso(-400 * DAY) }
+    const history = { records: [{ id: 9, movieId: 70, sourceTitle: "Pawn.Parade.1080p", date: iso(-20 * HOUR), eventType: "downloadFailed" }] }
+    writeStalls({ cleared: [cleared(7, 6)] })
+    expect((await sweep({}, { radarr: { missing: { records: [wanted] } } })).findings.some((f) => f.id === "downloads:radarr:7")).toBe(false)
+    writeStalls({ cleared: [cleared(7, 20)] })
+    const asked = await sweep({}, { radarr: { missing: { records: [wanted] }, history } })
+    expect(asked.findings.map((f) => f.id)).toEqual(["downloads:radarr:7"])
+    expect(asked.findings[0]).toMatchObject({ next: "fix", fix: { tool: "media_search_now", args: { kind: "movie", service_id: 70 } } })
+    expect(asked.digest_draft).toContain("no other copy has come since")
+    tell(asked)
+    expect((await sweep({}, { radarr: { missing: { records: [wanted] }, history } })).fresh).toEqual([])
+    expect((await sweep({}, { radarr: { queue: [film({ id: 8, timeleft: "01:00:00" })], missing: { records: [wanted] } } })).findings).toEqual([])
+  })
+  it("names the episodes still wanted after their dead pack was cleared", async () => {
+    const wanted = (id: number, episodeNumber: number) => ({ id, seriesId: 5, series: { title: "Kite Show" }, seasonNumber: 2, episodeNumber, airDateUtc: iso(-DAY), monitored: true })
+    writeStalls({ cleared: [cleared(1, 20, { kind: "series", service_id: 5, episode_ids: [51, 52, 53] })] })
+    const report = await sweep({}, { sonarr: { queue: [episode(3, { timeleft: "01:00:00" })], missing: { records: [wanted(51, 1), wanted(52, 2), wanted(53, 3), wanted(60, 9)] } } })
+    expect(report.findings.find((f) => f.id === "downloads:sonarr:1")).toMatchObject({ summary: expect.stringMatching(/Kite Show S02E01 and 1 more stopped for good/u), fix: { tool: "media_fill_missing", args: { service_id: 5 } } })
+  })
+})
+
 describe("runHouseSweep reporting ledger", () => {
   const stalled = { id: 11, seriesId: 5, series: { title: "Show" }, title: "R", size: 1000, sizeleft: 400, status: "failed", errorMessage: "stalled" }
   it("suppresses told findings with no timer, re-raises on change, and forgets one gone for REMIND_DAYS", async () => {
+    noOtherCopy(400, "SERIES:ROW:11")
     const first = await sweep({}, { sonarr: { queue: [stalled] } })
     const finding = first.findings.find((f) => f.id === "downloads:sonarr:11")!
     writeLedger(root, {
@@ -843,6 +933,7 @@ describe("runHouseSweep reporting ledger", () => {
     expect(changed.digest_due).toBe(true)
   })
   it("tells an unchanged list once over three weekly sweeps", async () => {
+    noOtherCopy(90, "MOVIE:ROW:7")
     const movie = (id: number, title: string) => ({ id, title, monitored: true, added: iso(-400 * DAY) })
     const routes = { radarr: { queue: [{ id: 7, movieId: 70, movie: { title: "Pawn Parade" }, title: "R", size: 100, sizeleft: 90, status: "warning", errorMessage: "stalled" }], missing: { records: [movie(1, "Split"), movie(2, "Yi Yi"), movie(3, "Lunchbox")] } } }
     const told: string[][] = []
@@ -926,6 +1017,7 @@ describe("runHouseSweep reporting ledger", () => {
     expect(fp(after)).toBe(fp(before))
   })
   it("a replay sweep ignores and never writes the ledger", async () => {
+    noOtherCopy(400, "SERIES:ROW:11")
     const live = await sweep({}, { sonarr: { queue: [stalled] } })
     const fp = live.findings.find((f) => f.id === "downloads:sonarr:11")!.fingerprint
     writeLedger(root, { "downloads:sonarr:11": { fingerprint: fp, reportedAt: iso(-DAY) }, "gone": { fingerprint: "x", reportedAt: iso(-DAY) } })
@@ -937,6 +1029,7 @@ describe("runHouseSweep reporting ledger", () => {
   })
   it("caps a long list", async () => {
     const records = Array.from({ length: LIST_CAP * 3 + 4 }, (_, i) => ({ id: i + 1, seriesId: i + 1, series: { title: `S${i}` }, title: "t", size: 10, sizeleft: 5, status: "failed" }))
+    noOtherCopy(5, ...records.map((row) => `SERIES:ROW:${row.id}`))
     const report = await sweep({}, { sonarr: { queue: records } })
     expect(report.findings).toHaveLength(LIST_CAP * 3)
     expect(report.omitted).toBe(4)
@@ -980,6 +1073,7 @@ describe("sanitizing, pruning, and one digest a day", () => {
   })
   it("says no digest is due after one went out today, but not for a replay sweep", async () => {
     const stalled = { id: 11, seriesId: 5, series: { title: "Show" }, title: "R", size: 1000, sizeleft: 400, status: "failed" }
+    noOtherCopy(400, "SERIES:ROW:11")
     writeLedger(root, {}, iso(-HOUR))
     const today = await sweep({}, { sonarr: { queue: [stalled] } })
     expect(today.digest_due).toBe(false)

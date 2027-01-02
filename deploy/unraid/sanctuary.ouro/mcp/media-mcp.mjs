@@ -5570,6 +5570,8 @@ export async function mediaBlocklistStalled(a) {
       else failed.push({ queue_id: row.id, error: e.message })
     }
   }
+  // Nobody waits for an extra, which is cleared without a new search, and what someone told him to clear is settled.
+  if (!goAhead && a.research !== false) for (const row of targets) if (removed.includes(row.id)) noteCleared(a.kind, serviceId, row, rows, now)
   const noted = goAhead && removed.length ? noteTurnedDown(a, "media_blocklist_stalled", targets.filter((r) => removed.includes(r.id)), { go_ahead: goAhead }) : {}
   const sameTorrent = removed.length ? await refuseSameTorrents(a.kind, a.caller) : null
   const early = a.research === false ? null : await notOutYet(a.kind, serviceId)
@@ -6797,6 +6799,48 @@ function saveChoices(seriesId, choices, scope, nowMs) {
   }
 }
 
+// What came of stuck downloads, for house_sweep: it asks the owner about one only once it is measured dead with no other copy to
+// take, or its replacements keep dying. { looks: { "<progressKey>": { at, sizeleft, dead, no_other_copy } },
+// cleared: [{ at, kind, service_id, queue_id, episode_ids }] }. Ids and numbers only, for the reason given at saveChoices.
+const STALLS_KEEP_MS = 30 * 24 * 3_600_000
+const stallsPath = () => join(dirname(progressPath()), "stalls.json")
+function saveStalls(nowMs, change) {
+  try {
+    let all = {}
+    try { all = JSON.parse(readFileSync(stallsPath(), "utf8")) ?? {} } catch { /* first one, or unreadable: start empty */ }
+    const recent = (x) => nowMs - x?.at <= STALLS_KEEP_MS
+    const next = { looks: Object.fromEntries(Object.entries(all.looks ?? {}).filter(([, x]) => recent(x))), cleared: (Array.isArray(all.cleared) ? all.cleared : []).filter(recent) }
+    change(next)
+    mkdirSync(dirname(stallsPath()), { recursive: true, mode: 0o700 })
+    const tmp = `${stallsPath()}.tmp-${process.pid}`
+    writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 })
+    renameSync(tmp, stallsPath())
+  } catch (e) {
+    process.stderr.write(`media-mcp: stalled downloads not saved: ${e.message}\n`)
+  }
+}
+/** `rows` is the item's whole queue: a season pack has a row for each episode, and house_sweep knows it by the lowest id. */
+function noteCleared(kind, serviceId, row, rows, nowMs, episodeIds = []) {
+  const own = row.downloadId ? rows.filter((r) => r.downloadId === row.downloadId) : [row]
+  saveStalls(nowMs, ({ looks, cleared }) => {
+    delete looks[progressKey(row, kind)]
+    cleared.push({ at: nowMs, kind, service_id: serviceId, queue_id: Math.min(...own.map((r) => r.id)), ...(kind === "series" ? { episode_ids: [...new Set([...episodeIds, ...own.map((r) => r.episodeId)])].filter(Number.isInteger) } : {}) })
+  })
+}
+/** A later look starts a new measure, so what an earlier one found stands until the download moves. */
+function noteStallLooks(stalled, searchedAll, nowMs) {
+  const open = stalled.filter((s) => !s.replaced)
+  if (!open.length) return
+  saveStalls(nowMs, ({ looks }) => {
+    for (const s of open) {
+      const left = s.row.sizeleft ?? 0
+      const before = barelyMoved(looks[s.key], left) ? looks[s.key] : undefined
+      looks[s.key] = { at: nowMs, sizeleft: before?.sizeleft ?? left, dead: s.confirmed || before?.dead === true,
+        no_other_copy: s.alternative || s.alsoGrabbed ? false : searchedAll || before?.no_other_copy === true }
+    }
+  })
+}
+
 async function seriesHistory(seriesId, eventType) {
   const list = await sonarr("/history/series", { query: { seriesId, eventType } })
   return (Array.isArray(list) ? list : []).filter((h) => (h.eventType ?? "grabbed") === eventType)
@@ -7326,7 +7370,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
     const why = stallReason(d.row, nowMs, seen)
     const info = { ...entry, percent: pct(d.row), queue_id: d.row.id, added: d.row.added ?? null }
     // Old with no ETA is not dead by itself: a partial is replaced only once measured, as media_blocklist_stalled does.
-    if (why) stalled.push({ ...info, ids, ...why, confirmed: removalVerdict(d.row, nowMs, seen) === "dead" })
+    if (why) stalled.push({ ...info, ids, row: d.row, key: progressKey(d.row), ...why, confirmed: removalVerdict(d.row, nowMs, seen) === "dead" })
     else { inFlight.push({ ...info, state: importDone(d.row) ? "importing" : "downloading" }); ids.forEach((id) => covered.add(id)) }
   }
 
@@ -8035,6 +8079,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
       const removed = await attempt(`blocklist ${s.title}`, async () => { await sonarr(`/queue/${s.queue_id}`, { method: "DELETE", query: { removeFromClient: true, blocklist: true, skipRedownload: true } }); return true })
       if (!removed) continue
       s.replaced = true
+      noteCleared("series", seriesId, s.row, queue, nowMs, s.ids)
       actions.push({ action: "blocklisted_stalled", title: s.title, percent: s.percent, stall: s.stall })
     }
   }
@@ -8083,6 +8128,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   }
   for (const s of stalled.filter((x) => !x.replaced)) {
     const alsoGrabbed = s.ids.every((id) => !remaining.has(id))
+    s.alsoGrabbed = alsoGrabbed
     inFlight.push({ title: s.title, download_id: s.download_id, episodes: s.episodes, percent: s.percent, queue_id: s.queue_id, added: s.added, state: "stalled", stall: s.stall,
                     ...(s.confirmed ? {} : { stall_confirmed: false, ...(s.alternative ? { seeded_alternative: true } : {}) }),
                     note: !s.confirmed && s.alternative ? "A seeded alternative exists; a later call replaces this download once the stall is confirmed (no progress for 30 minutes)."
@@ -8144,6 +8190,7 @@ async function fillPass(a, seriesId, seriesTitle, { nowMs = Date.now(), deadline
   const tried = new Set(notBack.filter((x) => !x.blocklist_id).flatMap((x) => x.episodes))
   const nowhere = notFound.filter((e) => !blockedCodes.has(e.code) && !tried.has(e.code) && !tooBigCodes.includes(e.code))
   const incomplete = cutShort || deferred.size > 0 || unsearched.length > 0 || !timeLeft() || errors.length > 0
+  noteStallLooks(stalled, !incomplete, nowMs)
   const moving = inFlight.filter((x) => !["stalled", "failed_before", "turned_down", "waits_for_sonarr_restart"].includes(x.state)).length
   const unseeded = actions.filter((x) => x.action === "grabbed" && x.may_never_finish)
   const knownFailures = [...rejected.values()].filter((r) => r.reason === "same_torrent_failed_before")
