@@ -92,7 +92,7 @@ let restarts = 0
 function answerOnV2(body) {
   const words = (content) => (typeof content === "string" ? content : (content ?? []).filter((block) => block.type === "text").map((block) => block.text).join("\n"))
   // What the engine tells him beside a message can quote an earlier one, and is no message itself.
-  const CONTEXT = /<turn_context[^]*?<\/turn_context>|^\[[^\]\n]* has waited \d+ [^\n]*\]$|\[harness: now\][^]*/gm, said = ({ content }) => words(content).replace(CONTEXT, "").trim()
+  const CONTEXT = /<turn_context[^]*?<\/turn_context>|^\[[^\]\n]* has waited \d+ [^\n]*\]$|^\[Your turn here is over\. [^]*?call rest\.\]$|\[harness: now\][^]*/gm, said = ({ content }) => words(content).replace(CONTEXT, "").trim()
   const messages = body.messages ?? [], text = (its) => ({ type: "text", text: its })
   const at = messages.findLastIndex((m) => m.role === "user" && [JOB_NEWS, HOUSE_NEWS, LEFT_OUT, WAIT, ASKS].some((each) => said(m).search(each) >= 0))
   // Everything a tool must have that isn't said here is some words of his own.
@@ -104,7 +104,9 @@ function answerOnV2(body) {
     return { type: "tool_use", name: tool.name, input: { ...Object.fromEntries((tool.input_schema?.required ?? []).map((name) => [name, "as they asked"])), ...input } }
   }
   const rest = () => use("rest", { reason: "nothing to do" })
-  if (at < 0) return rest()
+  // After a turn the engine has him read once more what he was asked. He has done all of it, unless a message of his owner's came with that.
+  const newest = messages.at(-1)
+  if (at < 0 || (newest?.role === "user" && /^\[Your turn here is over\. /m.test(words(newest.content)) && !said(newest))) return rest()
   const searches = new Set(messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter(({ type, name }) => type === "tool_use" && name === "find_tools").map(({ id }) => id))
   const asked = said(messages[at]), results = messages.slice(at + 1).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((block) => block.type === "tool_result" && !searches.has(block.tool_use_id))
   const done = results.map((block) => (typeof block.content === "string" ? block.content : words(block.content))).join("\n")
