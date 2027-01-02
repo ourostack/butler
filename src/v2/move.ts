@@ -254,7 +254,7 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
     const modelBilling = sayWhoPays(places, given)
     if (!waited && modelBilling === given) return record
     const a2aKeyWaits = waited && await setUpA2A(places, where.agent, deps)
-    return save({ ...rest, ...(a2aKeyWaits ? { a2aKeyWaits } : {}), ...(modelBilling ? { modelBilling } : {}) })
+    return save({ ...rest, ...(a2aKeyWaits ? { a2aKeyWaits } : {}), modelBilling })
   }
   if (record.state === "v1") {
     putBackupAside(places, stamp(deps.now()))
@@ -297,7 +297,7 @@ export async function toV2(where: MoveHome, deps: MoveDeps): Promise<MoveRecord>
   left.push(...quarantined)
   step("note", writeText(places.movedNote, movedNote(at, waits, often, left)))
   emitNervesEvent({ component: "daemon", event: "daemon.butler_moved_to_v2", message: "moved the Butler's home to the v2 engine", meta: { waits: waits.length, people: people.length, messages, notCarried: left.length } })
-  return save({ state: "v2", at, backup: places.before, leftOut: LEFT_OUT, waits, people: people.length, agents: peers.listed, messages, notCarried: left, ...(a2aKeyWaits ? { a2aKeyWaits } : {}), ...(modelBilling ? { modelBilling } : {}) })
+  return save({ state: "v2", at, backup: places.before, leftOut: LEFT_OUT, waits, people: people.length, agents: peers.listed, messages, notCarried: left, ...(a2aKeyWaits ? { a2aKeyWaits } : {}), modelBilling })
 }
 
 const CLOSED = /fulfilled|kept|cancel|moot|lapsed|done|returned|released|let_go|closed|dropped/u
