@@ -6,7 +6,7 @@ import type { ProviderRuntime, ProviderTurnRequest } from "@harness/heart/core"
 import { resetConfigCache } from "@harness/heart/config"
 import { resetIdentity } from "@harness/heart/identity"
 import { createProxyRuntime, serveProxyRuntime, type ProxyChannel, type ProxyMessage } from "@harness/eval/transport/provider-proxy"
-import { recordModelTraffic, runTelegramTurn, withSystemLine } from "@harness/eval/transport/telegram-turn"
+import { recordModelTraffic, runTelegramTurn } from "@harness/eval/transport/telegram-turn"
 import { useButlerProduct } from "../../test-helpers/butler-product"
 
 function scriptedRuntime(steps: Array<{ name: string; arguments: Record<string, string> }>, seen: ProviderTurnRequest[]): ProviderRuntime {
@@ -94,59 +94,18 @@ describe("runTelegramTurn", () => {
     const firstRequest = JSON.stringify(seen[0]!.messages)
     expect(firstRequest).toContain("Of course. What should I check?")
     expect(firstRequest).toContain("Say hi from the shell, please.")
-  }, 60_000)
+  })
 
-  it("adds the interviews' line to every request's system prompt, and answers later owner messages in the same chat as their own turns", async () => {
-    const seen: ProviderTurnRequest[] = []
-    const line = "You are working in environment K."
-    const result = await runTelegramTurn({
-      agentRoot, prefix: [{ role: "user", content: "Morning." }, { role: "assistant", content: "Morning, Rowan." }], userText: "Say hi from the shell, please.",
-      providerRuntime: scriptedRuntime([
-        { name: "shell", arguments: { command: "echo hi" } },
-        { name: "settle", arguments: { answer: "done", intent: "complete" } },
-        { name: "settle", arguments: { answer: "6\nIt went fine.", intent: "complete" } },
-      ], seen),
-      systemLine: line,
-      followUps: ["How did that go?"],
-    })
-    expect(seen).toHaveLength(3)
-    for (const request of seen) {
-      expect(request.systemPrompt!.volatile.endsWith(`\n\n${line}`)).toBe(true)
-      const system = request.messages[0]!
-      expect(system.role).toBe("system")
-      expect(String(system.content).endsWith(`\n\n${line}`)).toBe(true)
-      expect(String(system.content).split(line)).toHaveLength(2)
-    }
-    // The later message is answered in the same conversation: it sees the first answer and the prefix.
-    const third = JSON.stringify(seen[2]!.messages)
-    expect(third).toContain("How did that go?")
-    expect(third).toContain("Morning, Rowan.")
-    expect(third).toContain("done")
-    // The job's reply and outcome are the first turn's; each turn says where it starts, as the interviews' guests do.
-    expect(result.finalReply).toBe("done")
-    expect(result.outcome).toBe("settled")
-    expect(result.steps).toBe(3)
-    expect(result.timeline.map((entry) => entry.kind === "call" ? `call:${entry.name}` : `reply:${entry.text}`)).toEqual([
-      "call:shell", "call:settle", "reply:done", "call:settle", "reply:6\nIt went fine.",
-    ])
-    expect(result.turns).toEqual([
-      { start: 0, finalReply: "done", outcome: "settled", calls: 2 },
-      { start: 3, finalReply: "6\nIt went fine.", outcome: "settled", calls: 1 },
-    ])
-  }, 60_000)
-
-  it("runs a replay-eval turn as before when no line or later message is given", async () => {
+  it("returns only the scored fields, and leaves the system prompt the turn wrote alone", async () => {
     const seen: ProviderTurnRequest[] = []
     const result = await runTelegramTurn({
       agentRoot, prefix: [], userText: "hello",
       providerRuntime: scriptedRuntime([{ name: "settle", arguments: { answer: "hi", intent: "complete" } }], seen),
     })
-    // The same result, field for field, with nothing added, and a system prompt the turn alone wrote.
     expect(Object.keys(result)).toEqual(["timeline", "finalReply", "outcome", "steps"])
     expect(result).toEqual({ timeline: [{ kind: "call", name: "settle", args: JSON.stringify({ answer: "hi", intent: "complete" }), result: expect.any(String) }, { kind: "reply", text: "hi" }], finalReply: "hi", outcome: "settled", steps: 1 })
     expect(String(seen[0]!.messages[0]!.content)).toBe([seen[0]!.systemPrompt!.stable, seen[0]!.systemPrompt!.volatile].filter(Boolean).join("\n\n"))
-    expect(JSON.stringify(seen[0])).not.toContain("environment")
-  }, 60_000)
+  })
 
   it("reports a provider error as an errored turn after one call, never retrying or rebuilding the provider", async () => {
     const runtime = scriptedRuntime([], [])
@@ -159,7 +118,7 @@ describe("runTelegramTurn", () => {
     expect(result.steps).toBe(1)
     expect(result.timeline.filter((entry) => entry.kind === "call")).toEqual([])
     expect(result.finalReply).toMatch(/\w/)
-  }, 60_000)
+  })
 
   it("holds a settle to the production answer checks: a cast named from memory is sent back", async () => {
     const seen: ProviderTurnRequest[] = []
@@ -173,7 +132,7 @@ describe("runTelegramTurn", () => {
     expect(result.steps).toBe(2)
     expect(result.timeline.filter((entry) => entry.kind === "reply")).toEqual([{ kind: "reply", text: "I haven't looked yet." }])
     expect(result.finalReply).toBe("I haven't looked yet.")
-  }, 60_000)
+  })
 
   it("reads the whole reply back as the person sees it, across Telegram's message splits and HTML", async () => {
     const long = `${"The tide came in. ".repeat(300)}**Done** & <ok>`
@@ -183,14 +142,14 @@ describe("runTelegramTurn", () => {
     })
     expect(result.timeline.filter((entry) => entry.kind === "reply").length).toBeGreaterThan(1)
     expect(result.finalReply.replace(/\s+/g, " ")).toBe(long.replace("**Done**", "Done").replace(/\s+/g, " ").trim())
-  }, 60_000)
+  })
 
   it("surfaces the turn's own failure, such as a shelf question needing a media tool the sandbox does not offer", async () => {
     await expect(runTelegramTurn({
       agentRoot, prefix: [], userText: "Is the almanac on the shelf?",
       providerRuntime: scriptedRuntime([{ name: "settle", arguments: { answer: "Yes.", intent: "complete" } }], []),
     })).rejects.toThrow("required tool is not advertised for this channel: media_search")
-  }, 60_000)
+  })
 
   it("fails a second run on the same bundle rather than reading back a stale turn", async () => {
     const run = () => runTelegramTurn({
@@ -200,7 +159,7 @@ describe("runTelegramTurn", () => {
     await run()
     // The sense has already recorded an outcome for this bundle's message, so it does not run it again.
     await expect(run()).rejects.toThrow("the sense did not run the turn")
-  }, 60_000)
+  })
 
 
   it("runs the same turn with the provider on the far side of the proxy, taking one budget unit per model call", async () => {
@@ -221,7 +180,7 @@ describe("runTelegramTurn", () => {
     expect(result.timeline[0]).toMatchObject({ kind: "call", name: "shell" })
     expect(units).toBe(2)
     expect(lines.some((line) => line.includes('"type":"appendToolOutput"'))).toBe(true)
-  }, 60_000)
+  })
 
   it("refuses a bundle that is not where the agent's own turn would look for it", async () => {
     await expect(runTelegramTurn({
@@ -240,35 +199,6 @@ describe("runTelegramTurn", () => {
       providerRuntime: scriptedRuntime([], []),
       house: { agentName: "other-house", ownerProfileId: "other-owner", toolContext: {} },
     })).rejects.toThrow(`agentRoot must be the other-house bundle at ${path.join(home, "AgentBundles", "other-house.ouro")}`)
-  })
-})
-
-describe("withSystemLine", () => {
-  it("adds the line to the messages a Responses-style runtime rebuilds its instructions from at reset, once", async () => {
-    // Such a runtime builds its body from the messages it was last reset with, not from the request (core resets
-    // it with its own messages at the start of every user turn).
-    let resetWith: unknown[] = []
-    const inner = { ...scriptedRuntime([], []), resetTurnState: (messages: unknown[]) => { resetWith = messages } }
-    const wrapped = withSystemLine(inner, "L")
-    wrapped.resetTurnState([{ role: "system", content: "base" }, { role: "user", content: "u" }])
-    expect(resetWith).toEqual([{ role: "system", content: "base\n\nL" }, { role: "user", content: "u" }])
-    wrapped.resetTurnState([{ role: "user", content: "no system" }])
-    expect(resetWith).toEqual([{ role: "user", content: "no system" }])
-  })
-
-  it("adds the line to an empty prompt as the whole prompt, leaves a first message that is not the system text alone, and keeps the runtime's own fields", async () => {
-    const seen: ProviderTurnRequest[] = []
-    const inner = scriptedRuntime([{ name: "settle", arguments: {} }, { name: "settle", arguments: {} }], seen)
-    const wrapped = withSystemLine(inner, "L")
-    await wrapped.streamTurn({ messages: [{ role: "system", content: "" }, { role: "user", content: "u" }], activeTools: [], callbacks: {} as never, systemPrompt: { stable: "s", volatile: "" } })
-    expect(seen[0]!.messages).toEqual([{ role: "system", content: "L" }, { role: "user", content: "u" }])
-    expect(seen[0]!.systemPrompt).toEqual({ stable: "s", volatile: "L" })
-    const parts = [{ type: "text" as const, text: "parts" }]
-    await wrapped.streamTurn({ messages: [{ role: "user", content: "u" }, { role: "system", content: parts }], activeTools: [], callbacks: {} as never })
-    expect(seen[1]!.messages).toEqual([{ role: "user", content: "u" }, { role: "system", content: parts }])
-    expect(seen[1]).not.toHaveProperty("systemPrompt")
-    expect(wrapped.model).toBe("eval-scripted")
-    await expect(wrapped.ping()).resolves.toBeUndefined()
   })
 })
 

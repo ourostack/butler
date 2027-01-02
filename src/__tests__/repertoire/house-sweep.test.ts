@@ -63,7 +63,9 @@ function fakeFetch(routes: { sonarr?: Routes; radarr?: Routes; fail?: "sonarr" |
     const service = url.startsWith("http://sonarr") ? "sonarr" : "radarr"
     if (routes.fail === service) return { ok: false, status: routes.status ?? 500, json: async () => ({}) }
     const table = (routes[service] ?? {}) as Routes
-    const key = url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
+    const key = url.includes("/manualimport") ? "inside" : url.includes("/filesystem?") ? "folder" : url.includes("/history/since") ? "grabs" : url.includes("/episode?seriesId=") ? "episodes" : /\/movie\/\d+/u.test(url) ? "movie" : url.includes("/blocklist?") ? "blocklist" : url.includes("/queue") ? "queue" : url.includes("/wanted/missing") ? "missing" : "history"
+    if (table[key] === "unreadable") return { ok: false, status: 500, json: async () => ({}) }
+    if (key === "folder") return { ok: true, status: 200, json: async () => (table.folder as Record<string, unknown> | undefined)?.[new URL(url).searchParams.get("path")!] ?? { parent: "/", directories: [], files: [] } }
     return { ok: true, status: 200, json: async () => table[key] ?? { records: [] } }
   }) as unknown as typeof fetch
 }
@@ -170,6 +172,141 @@ describe("runHouseSweep queue findings", () => {
       ["imports:sonarr:3", "owner", undefined, `Lantern Road is downloaded but could not be added to the library (${release}): Sample`],
     ])
     expect(report.house.under_way).toEqual(["Lantern Road, 100% downloaded"])
+  })
+  // ourostack/butler#447: he asked his owner whether to add a fake of an episode that was weeks from airing.
+  describe("a finished download Sonarr calls a sample", () => {
+    const row = (id: number) => ({ id, downloadId: "UNAIRED", seriesId: 5, episodeId: 50 + id, series: { title: "Lantern Road" }, title: "Lantern.Road.S02E01.1080p", outputPath: "/downloads/x", size: 1000, sizeleft: 0, status: "completed",
+      trackedDownloadState: "importPending", trackedDownloadStatus: "warning", statusMessages: [{ title: "readme.mkv", messages: ["Sample"] }] })
+    const episode = (id: number, airDateUtc?: string, hasFile = false) => ({ id: 50 + id, seasonNumber: 2, episodeNumber: id, hasFile, airDateUtc })
+    const video = (reason: string) => ({ path: "/downloads/x/x.mkv", downloadId: "UNAIRED", rejections: [{ reason, type: "permanent" }] })
+    const file = (path: string, size: number) => ({ type: "file", name: path.split("/").at(-1), path, size })
+    const sample = file("/downloads/x/x.mkv", 293e6)
+    const only = { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.zip", 4e9), file("/downloads/x/x.nfo", 2000)] } }
+    const found = async (rows: object[], episodes: unknown, inside: unknown, folder: unknown = only) => sweep({}, { sonarr: { queue: { records: rows }, episodes, inside, folder } })
+
+    it.each<[string, object[], object[], unknown]>([
+      ["it holds only a sample", [row(1)], [episode(1, iso(25 * DAY))], [video("Sample")]],
+      ["it is a pack and none of it has aired", [row(1), row(2)], [episode(1, iso(25 * DAY)), episode(2, iso(32 * DAY))], [video("Sample")]],
+    ])("is his to clear, and never a question for the owner, when the episode hasn't aired and %s", async (_why, rows, episodes, inside) => {
+      const report = await found(rows, episodes, inside)
+      expect(report.findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "fix", summary: "a download of Lantern Road that hasn't aired yet holds only a sample, so it's a fake (Lantern.Road.S02E01.1080p)",
+        fix: { tool: "media_queue", args: { kind: "series", service_id: 5 }, note: expect.stringMatching(/still wanted: S02E01(?:, S02E02)?\. Never add it by hand/u) } })])
+      expect(report.findings[0]).not.toHaveProperty("why")
+      expect(report.digest_due).toBe(false)
+    })
+    describe("a finished download Radarr calls a sample", () => {
+      const row = { id: 1, downloadId: "FILM", movieId: 3, movie: { title: "A Film" }, title: "A.Film", outputPath: "/downloads/x", size: 1000, sizeleft: 0, status: "completed",
+        trackedDownloadState: "importPending", trackedDownloadStatus: "warning", statusMessages: [{ messages: ["Sample"] }] }
+      const movie = { id: 3, hasFile: false, inCinemas: iso(10 * DAY), digitalRelease: iso(20 * DAY), physicalRelease: iso(30 * DAY) }
+      const sample = { path: "/downloads/x/sample.mkv", size: 1000 }
+      const video = { path: sample.path, rejections: [{ reason: "Sample" }] }
+      const folder = (files: object[]) => ({ "/downloads/x/": { directories: [], files } })
+      const found = (film: unknown = movie, inside: unknown = [video], files: object[] = [sample]) =>
+        sweep({}, { radarr: { queue: { records: [row] }, movie: film, inside, folder: folder(files) } })
+
+      it("clears a sample-only film not released in any form without asking", async () => {
+        expect((await found()).findings).toEqual([expect.objectContaining({ id: "imports:radarr:1", next: "fix",
+          fix: expect.objectContaining({ tool: "media_queue", args: { kind: "movie", service_id: 3 }, note: expect.stringContaining("starts no search") }) })])
+      })
+
+      it.each([
+        ["in cinemas", { ...movie, inCinemas: iso(-DAY) }, [video], [sample]],
+        ["released today", { ...movie, inCinemas: iso(0) }, [video], [sample]],
+        ["released digitally", { ...movie, digitalRelease: iso(-DAY) }, [video], [sample]],
+        ["released on disc", { ...movie, physicalRelease: iso(-DAY) }, [video], [sample]],
+        ["missing a release date", { ...movie, physicalRelease: undefined }, [video], [sample]],
+        ["a malformed release date", { ...movie, inCinemas: "not a date" }, [video], [sample]],
+        ["an impossible release date", { ...movie, inCinemas: "2026-02-31" }, [video], [sample]],
+        ["an unreadable film", "unreadable", [video], [sample]],
+        ["a full-length video", movie, [video, { path: "/downloads/x/film.mkv", rejections: [] }], [sample]],
+        ["a packed film", movie, [video], [sample, { path: "/downloads/x/film.zip", size: 10 }]],
+        ["a split archive", movie, [video], [sample, { path: "/downloads/x/film.r00", size: 10 }]],
+      ])("leaves %s to the owner", async (_why, film, inside, files) => {
+        expect((await found(film, inside, files)).findings).toEqual([expect.objectContaining({ id: "imports:radarr:1", next: "owner" })])
+      })
+    })
+
+    it.each<[string, object[], object[], unknown]>([
+      ["a full-length video is beside the sample", [row(1)], [episode(1, iso(25 * DAY))], [video("Sample"), video("Release was matched to series by ID")]],
+      ["the episode has aired", [row(1)], [episode(1, iso(-DAY))], [video("Sample")]],
+      ["part of the pack has aired", [row(1), row(2)], [episode(1, iso(-DAY)), episode(2, iso(6 * DAY))], [video("Sample")]],
+    ])("is still the owner's choice when %s", async (_why, rows, episodes, inside) => {
+      expect((await found(rows, episodes, inside)).findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "owner", why: expect.stringContaining("I can try to add it by hand") })])
+    })
+
+    const early = [episode(1, iso(25 * DAY))]
+    it.each<[string, unknown, unknown, unknown, string]>([
+      ["the episode is still packed beside the sample", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.rar", 3e9)] } }, "It hasn't aired yet"],
+      ["a file beside the sample has no size", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, { path: "/downloads/x/x.rar" }] } }, "It hasn't aired yet"],
+      ["a packed file beside the sample is small", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.rar", 45e6)] } }, "It hasn't aired yet"],
+      ["what is beside the sample is too big for extras", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, file("/downloads/x/x.sub", 60e6)] } }, "It hasn't aired yet"],
+      ["the packed episode is in many small parts", early, [video("Sample")], { "/downloads/x/": { directories: [], files: [sample, ...Array.from({ length: 30 }, (_, i) => file(`/downloads/x/x.r${i}`, 1e6))] } }, "It hasn't aired yet"],
+      ["Sonarr can't open a folder in it, which it lists as empty", early, [video("Sample")], { "/downloads/x/": { directories: [{ path: "/downloads/x/cd1/" }], files: [sample] } }, "It hasn't aired yet"],
+      ["Sonarr has no air date for it", [episode(1)], [video("Sample")], only, "has no air date for it"],
+      ["the packed episode is in a folder of its own", early, [video("Sample")], { "/downloads/x/": { directories: [{ path: "/downloads/x/cd1/" }], files: [sample] }, "/downloads/x/cd1/": { directories: [], files: [file("/downloads/x/cd1/x.r00", 3e9)] } }, "It hasn't aired yet"],
+      ["Sonarr can't open its folder, which it lists as empty", early, [video("Sample")], {}, "It hasn't aired yet"],
+      ["it has more folders than he opens", early, [video("Sample")], { "/downloads/x/": { directories: Array.from({ length: 30 }, (_, i) => ({ path: `/downloads/x/${i}/` })), files: [sample] } }, "It hasn't aired yet"],
+      ["Sonarr lists no video in it", early, [], only, "It hasn't aired yet"],
+    ])("is told to the owner as unproven, with no offer to add it, when %s", async (_why, episodes, inside, folder, why) => {
+      const { findings } = await found([row(1)], episodes, inside, folder)
+      expect(findings).toEqual([expect.objectContaining({ id: "imports:sonarr:1", next: "owner", why: expect.stringContaining(why) })])
+      expect(findings[0]!.summary).not.toContain("fake")
+      expect(findings[0]!.why).not.toContain("add it by hand")
+    })
+
+    it("is still proven a fake with subtitles and pictures in folders of their own", async () => {
+      const folder = { "/downloads/x/": { directories: [{ path: "/downloads/x/Subs/" }], files: [sample] }, "/downloads/x/Subs/": { directories: [], files: [file("/downloads/x/Subs/x.srt", 90_000), file("/downloads/x/Subs/x.jpg", 300_000), file("/downloads/x/Subs/README", 2000), file("/downloads/x/Subs/Thumbs.db", 9000)] } }
+      expect((await found([row(1)], early, [video("Sample")], folder)).findings).toEqual([expect.objectContaining({ next: "fix" })])
+    })
+
+    it("asks nobody about one that Sonarr matched to no episode in words that offer to add it", async () => {
+      const { findings } = await found([{ ...row(1), episodeId: undefined }, { ...row(2), downloadId: undefined }], [episode(2, iso(25 * DAY))], [video("Sample")])
+      expect(findings).toHaveLength(2)
+      expect(JSON.stringify(findings)).not.toContain("add it by hand anyway")
+    })
+
+    it.each<[string, unknown, unknown, unknown]>([
+      ["its air date", "unreadable", [video("Sample")], only],
+      ["what is in it", early, "unreadable", only],
+      ["its folder", early, [video("Sample")], "unreadable"],
+    ])("isn't asked about at once when %s couldn't be read, and is asked about once if that goes on", async (_what, episodes, inside, folder) => {
+      const at = async (hours: number, reads: [unknown, unknown, unknown]) => {
+        const report = await sweep({ now: () => NOW + hours * HOUR }, { sonarr: { queue: { records: [row(1)] }, episodes: reads[0], inside: reads[1], folder: reads[2] } })
+        writeLedger(root, Object.fromEntries(report.findings.map((f) => [f.id, { fingerprint: f.fingerprint, reportedAt: iso(hours * HOUR) }])))
+        return report.findings[0]!
+      }
+      const failing: [unknown, unknown, unknown] = [episodes, inside, folder]
+      const first = await at(0, failing)
+      expect(first).toMatchObject({ next: "fix", severity: "info", fix: { tool: "media_queue" } })
+      expect(first.fix!.note).toContain("ask nobody about it yet")
+      expect(await at(24, failing)).toMatchObject({ next: "owner", alreadyReported: false, why: expect.not.stringContaining("add it by hand") })
+      for (const other of [failing, ["unreadable", [video("Sample")], only], [early, [video("Sample")], "unreadable"], [early, [video("Sample")], {}]] as Array<[unknown, unknown, unknown]>) expect(await at(25, other)).toMatchObject({ next: "owner", alreadyReported: true })
+      expect(await at(26, [early, [video("Sample")], only])).toMatchObject({ next: "fix", summary: expect.stringContaining("it's a fake") })
+    })
+
+    it("says which episodes of a fake pack can be watched now and which are still wanted", async () => {
+      const { findings } = await found([row(1), row(2)], [episode(1, iso(25 * DAY), true), episode(2, iso(32 * DAY))], [video("Sample")])
+      expect(findings[0]!.fix!.note).toContain("already there to watch: S02E01; still wanted: S02E02")
+    })
+
+    it("is proven a fake when the download is the sample file itself, and not when Sonarr gives no folder", async () => {
+      expect((await found([{ ...row(1), outputPath: "/downloads/x/x.mkv" }], early, [video("Sample")], {})).findings).toEqual([expect.objectContaining({ next: "fix" })])
+      expect((await found([{ ...row(1), outputPath: undefined }], early, [video("Sample")])).findings).toEqual([expect.objectContaining({ next: "owner" })])
+    })
+
+    it("doesn't say an episode stays wanted when a copy is already there", async () => {
+      const { findings } = await found([row(1)], [episode(1, iso(25 * DAY), true)], [video("Sample")])
+      expect(findings[0]!.fix!.note).toContain("already there to watch: S02E01")
+      expect(findings[0]!.fix!.note).not.toContain("still wanted")
+    })
+
+    it("starts no search for an unaired episode whose fake was cleared, and still does for one that has aired", async () => {
+      const failed = (id: number, airDateUtc: string) => ({ id, seriesId: id, eventType: "downloadFailed", date: iso(-2 * HOUR), sourceTitle: `R${id}`, series: { title: `Show ${id}` }, episode: { seasonNumber: 1, episodeNumber: 1, airDateUtc } })
+      const report = await sweep({}, { sonarr: { history: { records: [failed(1, iso(25 * DAY)), failed(2, iso(-3 * DAY))] } } })
+      const text = JSON.stringify(report.findings)
+      expect(text).toContain("a download failed: R2")
+      expect(text).not.toContain("a download failed: R1")
+    })
   })
   it("gives a refused season pack one line, which names the episodes with no other copy", async () => {
     // Sonarr 4.0.20 sends one row for each episode of a pack, in no fixed order.
@@ -341,6 +478,17 @@ describe("runHouseSweep queue findings", () => {
       expect(report.house.waiting_on_owner).toContain(report.findings[0]!.summary)
       expect(JSON.stringify(report)).not.toContain("Text from the file")
     })
+    it("says how often the copy was fetched, and never cuts off the question", async () => {
+      record({ fetched: 2 })
+      expect((await found())!.summary).toBe("The Kite Show S02E03: the only right copy was fetched twice before and isn't on the shelf, The.Kite.Show.S02E03.1080p-MADEUP (6 seeders). Want me to try it again?")
+      record({ fetched: 1 })
+      expect((await found())!.summary).toContain("was fetched once before")
+      record({ fetched: 13, seeders: 12345, episode_ids: [40, 41] })
+      const long = { series: { title: "The Kite Show ".repeat(9) } }
+      const summary = (await found({ episodes: [episode(long), episode({ ...long, id: 41 })], blocklist: { records: [{ id: 77, seriesId: 4, sourceTitle: "The.Kite.Show.".repeat(20) }] } }))!.summary
+      expect(summary).toMatch(/fetched 13 times before .*, The\.K.*\.\.\. \(12345 seeders\)\. Want me to try it again\?$/u)
+      expect(summary.length).toBeLessThanOrEqual(220)
+    })
     it("counts more episodes, one seeder and a show with no name", async () => {
       record({ seeders: 1, episode_ids: [40, 41] })
       expect((await found({ episodes: [episode({ series: undefined }), episode({ id: 41, episodeNumber: undefined })] }))!.summary).toMatch(/^A show S02E03 and 1 more: .*\(1 seeder\)/u)
@@ -488,6 +636,41 @@ describe("runHouseSweep queue findings", () => {
     expect(byId["missing:radarr:20"]).toMatchObject({ summary: "Movie A: monitored movie still missing after 30 days", fix: { tool: "media_search_now", args: { kind: "movie", service_id: 20 } } })
     expect(byId["missing:radarr:22"].summary).toContain("an unknown title")
     for (const absent of ["missing:sonarr:3", "missing:sonarr:4", "missing:sonarr:5", "missing:sonarr:6", "missing:radarr:21"]) expect(byId[absent]).toBeUndefined()
+  })
+  it("says nothing of a missing extra, and leaves extras out of a show's count", async () => {
+    const row = (id: number, seasonNumber: number) => ({ id, seriesId: 1, seasonNumber, series: { title: "The Kite Show" }, airDateUtc: iso(-9 * DAY), monitored: true })
+    const extras = await sweep({}, { sonarr: { missing: { records: [row(2, 0), row(3, 0)] } } })
+    expect(extras.findings).toEqual([])
+    expect(extras.digest_draft).toBe("")
+    const one = await sweep({}, { sonarr: { missing: { records: [row(2, 0), row(3, 0), row(4, 1)] } } })
+    expect(one.findings.map((f) => f.summary)).toEqual(["The Kite Show: 1 monitored episode missing, the oldest aired 9 days ago"])
+  })
+  it("says nothing of an extra whose download failed, even one Sonarr no longer lists as missing", async () => {
+    const failed = (id: number, seasonNumber: number) => ({ id, date: iso(-DAY), seriesId: 1, episodeId: id, sourceTitle: `Copy ${id}`, episode: { seasonNumber } })
+    const answer = fakeFetch({ sonarr: { history: [failed(7, 0), failed(8, 1)] } })
+    const urls: string[] = []
+    const report = await sweep({ fetch: (async (url: string) => { urls.push(url); return answer(url) }) as unknown as typeof fetch })
+    expect(report.findings.map((f) => f.id)).toEqual(["downloads:sonarr:failed:8"])
+    // Sonarr names the season of a failed download only when it is asked to.
+    expect(urls.filter((url) => url.includes("includeEpisode=true"))).toHaveLength(1)
+  })
+  it("never lets a stuck extra start a search for other extras or hide the show's missing episodes", async () => {
+    const stuck = (id: number, seasonNumber: number) => ({ id, seriesId: 1, episodeId: id, downloadId: "AB", seasonNumber, series: { title: "The Kite Show" }, title: "Pack", size: 10, sizeleft: 5, status: "warning", errorMessage: "stalled with no connections" })
+    const missing = { records: [{ id: 4, seriesId: 1, seasonNumber: 1, series: { title: "The Kite Show" }, airDateUtc: iso(-9 * DAY), monitored: true }] }
+    const fixes = async (queue: unknown[], since: number) => {
+      fs.mkdirSync(path.dirname(progressPath(root)), { recursive: true })
+      fs.writeFileSync(progressPath(root), JSON.stringify({ items: { "sonarr:1": { sizeleft: 5, since: iso(since) } } }))
+      return Object.fromEntries((await sweep({}, { sonarr: { queue, missing } })).findings.map((f) => [f.id, f.fix!.args]))
+    }
+    const extra = [stuck(1, 0)]
+    const pack = [stuck(1, 0), stuck(2, 1)]
+    expect(await fixes(extra, -DAY)).toEqual({ "missing:sonarr:1": { service_id: 1 } })
+    expect(await fixes(extra, -8 * DAY)).toEqual({ "downloads:sonarr:1": { kind: "series", service_id: 1, queue_ids: [1], research: false }, "missing:sonarr:1": { service_id: 1 } })
+    expect((await sweep({}, { sonarr: { queue: extra } })).findings[0]!.summary).toMatch(/^the download of an extra for The Kite Show is stuck/)
+    expect(await fixes(pack, -DAY)).toEqual({ "downloads:sonarr:1": { service_id: 1 } })
+    expect((await sweep({}, { sonarr: { queue: pack } })).findings[0]!.summary).toMatch(/^the download of The Kite Show is stuck/)
+    expect((await sweep({}, { sonarr: { queue: [{ ...extra[0], sizeleft: 0, trackedDownloadState: "importBlocked" }] } })).findings[0]!.summary).toMatch(/^an extra for The Kite Show is downloaded but could not be added/)
+    expect(await fixes(pack, -8 * DAY)).toEqual({ "downloads:sonarr:1": { kind: "series", service_id: 1, queue_ids: [1] } })
   })
   it("reports unreadable and credential-less sources without throwing", async () => {
     fs.writeFileSync(path.join(root, "mcp", "media-credentials.json"), JSON.stringify({ sonarr: { url: "http://sonarr", apiKey: "s" } }))
@@ -690,9 +873,50 @@ describe("runHouseSweep reporting ledger", () => {
     const old = (await sweep({}, { sonarr: { missing: { records: [episode(STALE_MISSING_DAYS + 1)] } } })).findings[0]!
     expect(recent.summary).not.toContain("stop monitoring")
     expect(old.summary).toContain("If it is no longer wanted, I can stop monitoring those episodes")
-    expect(old.fingerprint).toBe(recent.fingerprint)
+    expect(recent.why).toBeUndefined()
+    // What he heard while it was only late doesn't count as the question; once asked, it stays asked.
+    const asked = async (reportedAt: string, fingerprint: string) => {
+      writeLedger(root, { [old.id]: { fingerprint, reportedAt } })
+      return (await sweep({}, { sonarr: { missing: { records: [episode(STALE_MISSING_DAYS + 9)] } } })).fresh
+    }
+    expect(await asked(iso(-60 * DAY), recent.fingerprint)).toEqual([old.id])
+    expect(await asked(iso(-DAY), old.fingerprint)).toEqual([])
+    expect(await asked(iso(-DAY), recent.fingerprint)).toEqual([])
+    writeLedger(root, {})
     const movie = (await sweep({}, { radarr: { missing: { records: [{ id: 2, title: "SIX", monitored: true, added: iso(-400 * DAY) }] } } })).findings[0]!
     expect(movie.summary).not.toContain("stop monitoring")
+  })
+  it("asks the owner only what he alone can settle, and says for each what that is", async () => {
+    const extra = (seriesId: number, days: number) => ({ seriesId, series: { title: `Show ${seriesId}` }, seasonNumber: 0, airDateUtc: iso(-days * DAY), monitored: true })
+    const report = await sweep({}, {
+      sonarr: {
+        missing: { records: [extra(1, 400), extra(2, 900), extra(3, 30), extra(4, 2000), { ...extra(5, 20), seasonNumber: 1 }, { ...extra(6, 400), seasonNumber: 1 }] },
+        queue: { records: [{ id: 12, seriesId: 8, series: { title: "Pawn Parade" }, episodeId: 81, title: "Pawn.Parade.S01E01", size: 10, sizeleft: 0, trackedDownloadState: "importBlocked" }] },
+        episodes: [{ id: 81, hasFile: true }],
+        history: { records: [{ id: 70, seriesId: 7, episodeId: 71, sourceTitle: "Show.7.S01E01", date: iso(-DAY) }] },
+      },
+    })
+    expect(report.findings.map((f) => f.id).sort()).toEqual(["downloads:sonarr:failed:70", "imports:sonarr:12", "missing:sonarr:5", "missing:sonarr:6"])
+    expect([...report.fresh].sort()).toEqual(["imports:sonarr:12", "missing:sonarr:6"])
+    expect(report.digest_draft).toContain("Which to keep is your choice.")
+    expect(report.digest_draft).toContain("Only you know whether you still want them.")
+  })
+  it("keeps what a digest recorded while the sweep was reading the house", async () => {
+    const gone = { fingerprint: "x", reportedAt: iso(-DAY) }
+    const told = { fingerprint: "y", reportedAt: iso(0) }
+    writeLedger(root, { "downloads:sonarr:98": gone })
+    const read = fakeFetch({})
+    const fetch = (async (...args: Parameters<typeof read>) => {
+      writeLedger(root, { "downloads:sonarr:98": gone, "downloads:sonarr:99": told })
+      return read(...args)
+    }) as typeof read
+    await sweep({ fetch })
+    expect(readLedger(root)).toMatchObject({ "downloads:sonarr:98": { goneSince: iso(0) }, "downloads:sonarr:99": told })
+  })
+  it("sends no digest when nothing needs the owner", async () => {
+    const report = await sweep({}, { sonarr: { missing: { records: [{ seriesId: 1, series: { title: "Show" }, seasonNumber: 1, airDateUtc: iso(-20 * DAY), monitored: true }] } } })
+    expect(report.findings).toHaveLength(1)
+    expect(report).toMatchObject({ fresh: [], digest_due: false, digest_draft: "" })
   })
   it("keeps a finding's fingerprint when only its numbers drift", async () => {
     const row = (days: number) => ({ seriesId: 1, series: { title: "Old Show" }, airDateUtc: iso(-days * DAY), monitored: true })
@@ -718,9 +942,24 @@ describe("runHouseSweep reporting ledger", () => {
     expect(report.omitted).toBe(4)
     expect(report.digest_draft).toContain(`and ${LIST_CAP * 3 - LIST_CAP} more`)
   })
+  it("never lets findings without a question crowd out one with a question", async () => {
+    const history = Array.from({ length: LIST_CAP * 3 + 4 }, (_, i) => ({ id: i + 1, seriesId: 7, episodeId: i + 1, sourceTitle: `Failed.${i}`, date: iso(-DAY) }))
+    const missing = [{ seriesId: 5, series: { title: "The Kite Show" }, seasonNumber: 1, airDateUtc: iso(-400 * DAY), monitored: true }]
+    const report = await sweep({}, { sonarr: { history: { records: history }, missing: { records: missing } } })
+    expect(report).toMatchObject({ fresh: ["missing:sonarr:5"], digest_due: true, omitted: 5 })
+    expect(report.digest_draft).toContain("The Kite Show")
+  })
+  it("doesn't ask for an approval the owner already gave", async () => {
+    const down = { sanctuary: host({ containers: [{ name: "books", state: "exited", autostart: true }] }) }
+    expect((await sweep(down)).findings[0]!.why).toContain("needs your approval")
+    state.policy = { desiredStates: {}, routineActionGrants: { "unraid.restart:books": { expiresAt: iso(90 * DAY) } } }
+    expect((await sweep(down)).findings[0]!.why).toContain("You already let me restart it")
+    state.policy = { desiredStates: {}, routineActionGrants: { "unraid.restart:books": { expiresAt: iso(-DAY) } } }
+    expect((await sweep(down)).findings.find((f) => f.id === "containers:books")!.why).toContain("needs your approval")
+  })
   it("draftDigest handles empty and short lists", () => {
     expect(draftDigest([])).toBe("")
-    expect(draftDigest([{ summary: "a" }])).toBe("- a")
+    expect(draftDigest([{ summary: "a", why: "Your choice." }])).toBe("- a\n  Your choice.")
   })
 })
 
@@ -867,6 +1106,50 @@ describe("a newer Butler", () => {
     expect(report.house.waiting_on_owner).toEqual([line(report)!.summary])
     expect(report.butler).toEqual({ running: "0.2.0-alpha.99", newest: "0.2.0-alpha.102", changes: ["The newest thing", "The middle thing", "The oldest thing"], more_changes: 0, how_to_update: "github.com/ourostack/butler#updates" })
     expect(asked).toHaveLength(1)
+  })
+  describe("with automatic updates on", () => {
+    const since = (hours: number) => ({ on: "0.2.0-alpha.99", since: iso(-hours * HOUR) })
+    const updates = (kept: object, releases: unknown = three) => {
+      const autoUpdateFile = path.join(root, "auto-update.json")
+      fs.writeFileSync(autoUpdateFile, JSON.stringify({ on: true, lookedAt: iso(-HOUR), behind: null, failed: [], log: [{ at: iso(-9 * HOUR), said: "Waiting.", times: 2, last: iso(-HOUR) }], ...kept }))
+      return look(releases, { autoUpdateFile })
+    }
+    const own = (report: Awaited<ReturnType<typeof look>>) => report.findings.find((f) => f.id === "butler:own-update")
+
+    it("doesn't ask the owner to update him, and can say what the server last did", async () => {
+      const report = await updates({})
+      expect(report.findings.filter((f) => f.area === "butler")).toEqual([])
+      expect(report.butler).toMatchObject({ changes: ["The newest thing", "The middle thing", "The oldest thing"], how_to_update: expect.stringContaining("by myself"), automatic_updates: [`${iso(-HOUR)}: Waiting.`] })
+      expect((await updates({ log: [{ at: iso(-HOUR), said: "He runs it." }] })).butler!.automatic_updates).toEqual([`${iso(-HOUR)}: He runs it.`])
+    })
+    it("leaves it to the owner again when it is off, or nothing has looked for a day", async () => {
+      for (const kept of [{ on: false }, { lookedAt: iso(-25 * HOUR) }, { lookedAt: null }]) {
+        const report = await updates(kept)
+        expect(line(report)).toBeDefined()
+        expect(report.butler!.how_to_update).toBe("github.com/ourostack/butler#updates")
+      }
+    })
+    it("tells once that an update failed, however many fail after it", async () => {
+      const failed = [{ version: "0.2.0-alpha.101", why: "he didn't start." }]
+      const first = await updates({ behind: since(7), failed })
+      expect(own(first)).toMatchObject({ next: "owner", alreadyReported: false, summary: "I tried to update myself to 0.2.0-alpha.101, but it didn't work, so I'm still on 0.2.0-alpha.99", why: expect.stringContaining("The server put me back as I was.") })
+      writeLedger(root, { "butler:own-update": { fingerprint: own(first)!.fingerprint, reportedAt: iso(0) } })
+      expect(own(await updates({ behind: since(7), failed: [...failed, { version: "0.2.0-alpha.102", why: "again." }] }))).toMatchObject({ alreadyReported: true })
+      expect(own(await updates({ behind: since(72), failed }))).toMatchObject({ alreadyReported: false, severity: "warn", summary: expect.stringContaining("none of my automatic updates has worked since"), why: expect.stringContaining("Tried and put back: 0.2.0-alpha.101.") })
+      expect(own(await updates({ behind: since(72) }))!.why).toContain("The last look said: Waiting.")
+    })
+    it("speaks up too when something has kept the server from looking for days, but only if he is missing something", async () => {
+      const waiting = { waitingSince: iso(-72 * HOUR) }
+      expect(own(await updates(waiting))).toMatchObject({ severity: "warn", why: expect.stringContaining("The last look said: Waiting.") })
+      expect(own(await updates(waiting, [three[3]]))).toBeUndefined()
+      expect(own(await updates(waiting, "unreadable"))).toBeUndefined()
+    })
+    it("doesn't repeat what the server had to say while he was down, and is quiet while all is well", async () => {
+      expect(own(await updates({ behind: since(7), failed: [{ version: "0.2.0-alpha.101", why: "x", told: true }] }))).toBeUndefined()
+      expect(own(await updates({ behind: since(7) }))).toBeUndefined()
+      // The owner updated him by hand since the last look.
+      expect(own(await updates({ behind: { ...since(80), on: "0.2.0-alpha.98" } }))).toBeUndefined()
+    })
   })
   it("orders releases by number, not by letter", async () => {
     expect((await look([release(100, 80, "Hundred"), release(10, 190, "Ten"), release(9, 200, "Nine")], { butlerVersion: "0.2.0-alpha.9" })).butler).toMatchObject({ newest: "0.2.0-alpha.100", changes: ["Hundred", "Ten"] })

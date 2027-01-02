@@ -7,6 +7,7 @@
     "type": "git",
     "url": "git+https://github.com/ourostack/butler.git"
   },
+  "ouroEngine": "v2-2.0.1326",
   "engines": {
     "node": ">=22.12.0"
   },
@@ -17,7 +18,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ouro.bot/cli": "0.1.0-alpha.3554"
+    "@ouro.bot/cli": "0.1.0-alpha.3821"
   },
   "devDependencies": {
     "@types/better-sqlite3": "7.6.13",

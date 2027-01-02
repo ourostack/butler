@@ -8,6 +8,8 @@ import * as path from "node:path"
 import { BUTLER_AGENT_NAMES } from "../heart/butler-agent"
 import { getAgentBundlesRoot, getAgentRoot } from "@ouro.bot/cli/heart/identity"
 import { keepAudioRuleCurrent } from "../heart/daemon/audio-rule-timer"
+import { noteButlerStart } from "../heart/daemon/butler-restarts"
+import { managedFilesThatDiffer } from "../heart/daemon/sanctuary-bundle-migration"
 import { readSanctuaryAcceptanceMarker, runWithSanctuaryAcceptanceApproval, type SanctuaryAcceptanceMarker } from "../heart/daemon/sanctuary-acceptance-marker"
 import { readSanctuaryHealthCursor, recordSanctuarySchedulerLivenessReceipt } from "../heart/daemon/sanctuary-scheduler-liveness"
 import {
@@ -224,6 +226,8 @@ export const product: OuroProduct = {
     return {
       preflight: () => { requireSanctuaryPackageManagementDecision(decision) },
       prepareManagedBundle: () => {
+        // Before the files are put back, so a start that fails after that is still told of.
+        if (decision.kind === "active") noteButlerStart({ version: decision.runtimePackageVersion, differs: managedFilesThatDiffer(decision), at: Date.now() })
         prepareSanctuaryPackageManagedBundle(decision)
         if (decision.kind === "active") keepAudioRuleCurrent(decision.agentRoot)
       },

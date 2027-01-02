@@ -237,7 +237,7 @@ beforeEach(() => setup())
 afterEach(() => fs.rmSync(T, { recursive: true, force: true }))
 
 // Each test runs the script several times with spawnSync; under a loaded full suite one can pass 5 s.
-describe("sanctuary-sync-cutover.sh", { timeout: 60_000 }, () => {
+describe("sanctuary-sync-cutover.sh", () => {
   it("is bash, passes bash -n, and names the branch once at the top", () => {
     expect(SOURCE.startsWith("#!/bin/bash\n")).toBe(true)
     expect(spawnSync("bash", ["-n", SCRIPT]).status).toBe(0)

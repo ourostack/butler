@@ -54,14 +54,14 @@ import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 
-const ROOT = "/mnt/user/appdata/ouro-authority"
+export const ROOT = "/mnt/user/appdata/ouro-authority"
 // The host folder that holds the Butler's bundle. The live host's bundle stays sanctuary.ouro through the rename; only
 // where it is mounted inside the container follows the Butler name the image runs (butlerNameFromEntrypoint).
 const AGENT_DIR = "/mnt/user/appdata/ouro-butler/agent"
 const RUNTIME = "/mnt/user/appdata/ouro-butler/runtime/.ouro-cli"
-const CONTAINER = "ouro-butler"
+export const CONTAINER = "ouro-butler"
 const TEMPLATE = "/boot/config/plugins/dockerMan/templates-user/my-ouro-butler.xml"
-const JOURNAL = "/boot/config/custom/ouro-butler/docker-man-template-transaction.json"
+export const JOURNAL = "/boot/config/custom/ouro-butler/docker-man-template-transaction.json"
 const PRIMITIVES = ["/usr/local/bin/node", "/bin/sh", "/usr/bin/prlimit", "/usr/bin/setsid"]
 const REQUIRED_PROGRAMS = [
   "dist/heart/daemon/sanctuary-telegram-authority-entry.js",
@@ -73,7 +73,7 @@ const REQUIRED_PROGRAMS = [
 const MIN_FREE_GB = 2
 const INCOMING_MANIFEST = `${ROOT}/incoming-package-manifest.json`
 const INCOMING_REQUEST = `${ROOT}/incoming-request.json`
-const UPGRADE_JOURNAL = `${ROOT}/upgrade.json`
+export const UPGRADE_JOURNAL = `${ROOT}/upgrade.json`
 // What a write that failed partway leaves behind; the transaction refuses to start beside one.
 const TRANSACTION_RESIDUE = [JOURNAL, TEMPLATE].map((file) => `${dirname(file)}/.${basename(file)}.ouro-transaction.tmp`)
 // Host supervision skips its work while this flag is fresh (< 30 min), so a crashed
@@ -89,10 +89,13 @@ const INSTALLED_LIFECYCLE = `${ROOT}/package/dist/heart/daemon/sanctuary-authori
  * The lifecycle that begins an upgrade. In a release made before #165 was fixed, it refuses to take him back to that
  * release from the one after it, so the running release's does it when it can. Read as files, so a release is judged by
  * what it can do. Finishing and undoing never had that fault, so the incoming one always does those.
+ *
+ * The same holds for leaving a release that starts him on the v2 engine: his files have to be put back for the one before it
+ * (#putBundleBackOnV1), and a release from before that engine can't.
  */
-export function beginningLifecycle(read = (file) => readFileSync(file, "utf8")) {
-  const goesBack = (file) => read(file).includes("sanctuaryUpgradeTransaction")
-  return !goesBack(LIFECYCLE) && goesBack(INSTALLED_LIFECYCLE) ? INSTALLED_LIFECYCLE : LIFECYCLE
+export function beginningLifecycle(read = (file) => readFileSync(file, "utf8"), entrypoint = () => docker(["inspect", CONTAINER, "--format", "{{json .Config.Entrypoint}}"])) {
+  const onlyInstalled = (marker) => !read(LIFECYCLE).includes(marker) && read(INSTALLED_LIFECYCLE).includes(marker)
+  return onlyInstalled("sanctuaryUpgradeTransaction") || (onlyInstalled("putBundleBackOnV1") && entrypoint().includes("/dist/v2/")) ? INSTALLED_LIFECYCLE : LIFECYCLE
 }
 const GATE_SCRIPT = `${ROOT}/package/deploy/unraid/sanctuary-replay-gate.mjs`
 // The replay clients' seeds and provisioning record: a root-owned host folder outside the bundle, which the Butler's user cannot write.
@@ -1679,6 +1682,10 @@ async function upgrade(version, rehearse, { noGate = false, plant } = {}) {
   let id = imageId(version)
   if (!id) { docker(["pull", image(version)]); id = imageId(version) }
   if (!id) fail(`image ${image(version)} could not be pulled`)
+  if (gated) {
+    const problem = gateEngineProblem(docker(["image", "inspect", "--format", "{{json .Config.Entrypoint}}", id]))
+    if (problem) fail(`${problem}; nothing was paused or changed`)
+  }
   ok(`image ${id.slice(0, 19)}…`)
   const current = JSON.parse(readFileSync(`${ROOT}/request.json`, "utf8"))
   // The root lifecycle refuses this too when the upgrade begins; refusing here leaves nothing staged or paused.
@@ -1850,6 +1857,14 @@ function fail(m) {
 }
 
 // ---- entry ----------------------------------------------------------------
+
+/**
+ * Why the replay gate can't judge an image, or null. It reads what the v1 engine leaves behind (its chats, tool traces and ledgers), so on
+ * the v2 engine every case would fail and roll a healthy Butler back. A release on v2 is tried whole before anyone gets it (try-release.yml).
+ */
+export function gateEngineProblem(entrypoint) {
+  return entrypoint.includes("/dist/v2/") ? "this release runs on the v2 engine, which the replay gate can't read: ship it with --no-gate once GitHub has marked it as tried (tried.json on the release), and he still goes back by himself if it doesn't get healthy" : null
+}
 
 export function parseUpgradeArgs(argv) {
   const usage = "Usage: sanctuary-butler-upgrade.mjs <preflight|prepare|install|upgrade> <version> [--rehearse <step>] [--no-gate] [--plant <case>] | preflight <version> --fresh | prepare <version> --fresh --owner-id <id> | recover | verify [--gate]"

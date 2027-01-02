@@ -296,7 +296,7 @@ describe("Media Server Butler household UX", () => {
 
   // 24 real tool calls and two real processes: about 1 s, and over the default 5 s on a slow GitHub machine
   // (butler-sanctuary, 2026-12-27, from run 52060875015, where everything ran about four times slower).
-  it.each([true, false])("A001a executes real owner shell, files, web, records and sessions through Telegram with reasoning=%s", { timeout: 30_000 }, async (reasoning) => {
+  it.each([true, false])("A001a executes real owner shell, files, web, records and sessions through Telegram with reasoning=%s", async (reasoning) => {
     const fixture = await residentFixture()
     const file = path.join(fixture.root, "scratch", "resident.txt")
     const owner = { agentName: "sanctuary", agentRoot: fixture.root }

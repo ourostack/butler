@@ -6,7 +6,8 @@ import { emitNervesEvent } from "@ouro.bot/cli/nerves/runtime"
 import { getAgentBundlesRoot, getRepoRoot } from "@ouro.bot/cli/heart/identity"
 import { butlerPackageRoot, butlerPackageVersion } from "../../products/butler-package"
 import { hasManagedAgentProcess, hasManagedSupercronicProcess, hasManagedTelegramProcess } from "@ouro.bot/cli/heart/daemon/container-runtime"
-import { inspectSanctuaryPackageManagedBundle } from "./sanctuary-bundle-migration"
+import { noteCheckBegan, noteEditedFiles, noteHealthCheck } from "./butler-restarts"
+import { inspectSanctuaryPackageManagedBundle, managedFilesThatDiffer, onlyEditedSinceStart } from "./sanctuary-bundle-migration"
 import { resolveSanctuaryPackageManagementActivation } from "./sanctuary-package-management"
 import { failureCodeLine } from "@ouro.bot/cli/heart/daemon/cli-commands/failure-code"
 import { butlerOnDisk, isButlerAgent } from "../butler-agent"
@@ -24,6 +25,15 @@ function fail(reason: string): never {
 export function runContainerHealthcheck(options: { argv?: string[]; now?: () => number } = {}): void {
   const argv = options.argv ?? process.argv
   const now = options.now ?? Date.now
+  noteCheckBegan(now())
+  try { check(argv, now) } catch (error) {
+    noteHealthCheck(error instanceof Error ? error.message : String(error), now())
+    throw error
+  }
+  noteHealthCheck(null, now())
+}
+
+function check(argv: string[], now: () => number): void {
   const index = argv.indexOf("--agent")
   const given = index >= 0 ? argv[index + 1] : undefined
   const agent = isButlerAgent(given) ? butlerOnDisk(getAgentBundlesRoot(), fs.existsSync) ?? undefined : given
@@ -36,7 +46,9 @@ export function runContainerHealthcheck(options: { argv?: string[]; now?: () => 
   } catch {
     fail("package-managed Sanctuary inspection unavailable")
   }
-  if (!installState.ok || !installState.data.ready) fail("package-managed Sanctuary bundle is not ready")
+  if (installState.ok) noteEditedFiles(installState.data.parity === "mismatch" ? managedFilesThatDiffer(packageManagement) : [], now())
+  // Failing over his own edit would have the host restart him in the middle of his turn, and undo it.
+  if (!installState.ok || !(installState.data.ready || onlyEditedSinceStart(installState))) fail("package-managed Sanctuary bundle is not ready")
   const healthPath = path.join(os.homedir(), ".ouro-cli", "daemon-health.json")
   let stat: fs.Stats
   let health: Record<string, unknown>
@@ -63,7 +75,7 @@ export function runContainerHealthcheck(options: { argv?: string[]; now?: () => 
   // A Telegram that keeps crashing is caught alive now and then, so being there isn't enough: this one has to have asked for messages.
   const telegram = processes.find(({ args }) => hasManagedTelegramProcess(args, agent, getRepoRoot()))!
   const started = telegramStarted()
-  const steadyFor = started ? checkedAt - started.at : 0
+  const steadyFor = started ? now() - started.at : 0
   // A negative time means the clock was set back since, not that he only just started.
   if (telegram.pid !== started?.pid || (steadyFor >= 0 && steadyFor < TELEGRAM_STEADY_MS)) fail("managed Telegram sense has not finished starting")
   if (!hasManagedSupercronicProcess(processArguments, agent)) fail("managed Supercronic scheduler is not running exactly once")

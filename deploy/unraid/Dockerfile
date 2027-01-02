@@ -1,5 +1,5 @@
 # Speech-to-text for voice notes from every sense: whisper.cpp built for any x86-64/arm64 CPU, at a pinned, verified commit.
-FROM node:22-bookworm-slim AS whisper
+FROM node:22-trixie-slim AS whisper
 ARG WHISPER_CPP_VERSION=v1.8.7
 ARG WHISPER_CPP_COMMIT=48f628a84833905ee4a0658ee6d4a5c915ce1997
 RUN apt-get update \
@@ -11,7 +11,7 @@ RUN apt-get update \
   && install -m 0755 /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
 
 # His packages, installed here so the compiler and what is deleted below never reach the image.
-FROM node:22-bookworm-slim AS packages
+FROM node:22-trixie-slim AS packages
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 make g++
 WORKDIR /opt/ouro
 # His package is the root one and the harness is its dependency. npm nests the harness's own dependencies under it, because
@@ -32,7 +32,21 @@ RUN find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.m
   && find "$HARNESS/node_modules" -type f \( -name '*.md' -o -name '*.markdown' \) -delete \
   && rm -rf "$HARNESS/vendor/desk" "$HARNESS/deploy"
 
-FROM node:22-bookworm-slim
+# The Ouroboros v2 engine and the two senses he uses, from the release package.json names, checked against its published checksums.
+FROM node:22-trixie-slim AS engine
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+WORKDIR /engine
+COPY package.json ./
+RUN tag="$(node -p 'require("./package.json").ouroEngine')" \
+  && case "$TARGETARCH" in amd64) cpu=x86_64 ;; arm64) cpu=aarch64 ;; *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac \
+  && archive="ouro-v2-$tag-$cpu-unknown-linux-gnu.tar.gz" \
+  && curl -fsSL --retry 5 --remote-name-all "https://github.com/ourostack/ouroboros/releases/download/$tag/$archive" "https://github.com/ourostack/ouroboros/releases/download/$tag/SHA256SUMS.txt" \
+  && grep -F "  $archive" SHA256SUMS.txt | sha256sum -c - \
+  && tar -xzf "$archive" --strip-components=1 \
+  && install -D -m 0755 -t /engine/bin ouro-v2 sense-telegram sense-a2a
+
+FROM node:22-trixie-slim
 
 LABEL org.opencontainers.image.source="https://github.com/ourostack/butler"
 LABEL bot.ouro.sanctuary.mount-contract="canonical-gateway"
@@ -44,7 +58,7 @@ ARG TARGETARCH
 ARG SUPERCRONIC_AMD64_SHA256=5adff01c5a797663948e656d2b61d10932369ee437eb5cb54fa872b2960f222b
 ARG SUPERCRONIC_ARM64_SHA256=c0576a8eb092e3f79108ed0a2155a25c7766af78456e5a6070e54757ef513bfe
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg procps python3 git openssh-client sudo \
+  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg procps python3 git openssh-client sudo tini \
   && rm -rf /var/lib/apt/lists/* \
   && case "$TARGETARCH" in amd64) SUPERCRONIC_SHA256="$SUPERCRONIC_AMD64_SHA256" ;; arm64) SUPERCRONIC_SHA256="$SUPERCRONIC_ARM64_SHA256" ;; *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac \
   && curl -fsSL --retry 5 -o /usr/local/bin/supercronic "https://github.com/aptible/supercronic/releases/download/v0.2.46/supercronic-linux-${TARGETARCH}" \
@@ -57,6 +71,9 @@ RUN apt-get update \
 
 COPY --from=whisper /usr/local/bin/whisper-cli /usr/local/bin/whisper-cli
 RUN whisper-cli --help >/dev/null 2>&1 && ffmpeg -version >/dev/null
+# v2 needs an id for the machine, and dist/v2/start.js keeps one in his own folder, where an update keeps it.
+RUN ln -sf /home/ouro/.ouro-cli/v2/machine-id /etc/machine-id
+COPY --from=engine /engine/bin/ /usr/local/bin/
 WORKDIR /opt/ouro
 COPY --from=packages /opt/ouro ./
 RUN ln -s /opt/ouro/node_modules/@ouro.bot/cli/node_modules/.bin/bw /usr/local/bin/bw
@@ -99,5 +116,7 @@ RUN BW_VERIFY_ROOT="$(mktemp -d)" \
   && rm -rf -- "$BW_VERIFY_ROOT" \
   && trap - 0 \
   && test ! -e "/home/ouro/.config/Bitwarden CLI"
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["node","/opt/ouro/dist/heart/daemon/container-healthcheck.js","--agent","butler","--package-managed-agent","butler"]
-ENTRYPOINT ["node","/opt/ouro/dist/heart/daemon/daemon-entry.js","--package-managed-agent","butler"]
+# The first start on a home from v1 moves his files, and every start opens his vault and asks his model one line.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 CMD ["node","/opt/ouro/dist/v2/health-check.js"]
+# tini is the first process, so what orphans leave is cleared away. The upgrade script reads his name after --package-managed-agent.
+ENTRYPOINT ["tini","--","node","/opt/ouro/dist/v2/start.js","--package-managed-agent","butler"]

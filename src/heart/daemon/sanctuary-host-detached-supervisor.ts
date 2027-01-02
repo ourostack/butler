@@ -362,13 +362,13 @@ export class DetachedSanctuaryHostSupervisor implements HostSupervisor {
             ready = binding(readPrivateJson(readyPath, this.#options.expectedUid), input.permit.permitId, specDigest)
           } else if (fs.existsSync(spawnPath)) {
             ready = binding(readPrivateJson(spawnPath, this.#options.expectedUid), input.permit.permitId, specDigest)
-            this.#assertProcessBinding(ready)
+            this.#assertAtWork(() => this.#assertProcessBinding(ready!), terminalPath, lockPath)
             if (!fs.existsSync(startPath)) writePrivate(startPath, `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, permitId: input.permit.permitId, specDigest })}\n`)
             ready = await this.#waitForReady(readyPath, input.permit.permitId, specDigest)
           } else {
             return this.#recoveryAttempt(input.permit.permitId, undefined, specDigest)
           }
-          this.#assertLiveBinding(ready, lockPath)
+          this.#assertAtWork(() => this.#assertLiveBinding(ready!, lockPath), terminalPath, lockPath)
         } catch {
           return this.#recoveryAttempt(input.permit.permitId, ready, specDigest)
         }
@@ -395,7 +395,7 @@ export class DetachedSanctuaryHostSupervisor implements HostSupervisor {
         writePrivate(startPath, `${JSON.stringify({ schemaVersion: SCHEMA_VERSION, permitId: input.permit.permitId, specDigest })}\n`)
         ready = await this.#waitForReady(readyPath, input.permit.permitId, specDigest)
         if (ready.supervisorPid !== child.pid) throw new Error("Sanctuary host supervisor binding changed")
-        this.#assertLiveBinding(ready, lockPath)
+        this.#assertAtWork(() => this.#assertLiveBinding(ready!, lockPath), terminalPath, lockPath)
       }
       try {
         return await this.#waitForTerminal(terminalPath, lockPath, ready, input.permit.permitId, specDigest, input.timeoutMs + 20_000)
@@ -415,6 +415,13 @@ export class DetachedSanctuaryHostSupervisor implements HostSupervisor {
       [this.#options.setsidPath, this.#options.setsidDigest, "system"],
       [this.#options.shellPath, this.#options.shellDigest, "system"],
     ] as const) assertPinnedProgram(filePath, expectedDigest, this.#options.expectedUid, kind)
+  }
+
+  /** A quick command can end between two looks. Its supervisor is gone then, but it has left its record, and that is the answer. */
+  #assertAtWork(assert: () => void, terminalPath: string, lockPath: string): void {
+    try { assert() } catch (error) {
+      if (!fs.existsSync(terminalPath) || fs.existsSync(lockPath)) throw error
+    }
   }
 
   #assertLiveBinding(value: SupervisorBinding, lockPath: string): void {
@@ -464,7 +471,7 @@ export class DetachedSanctuaryHostSupervisor implements HostSupervisor {
     const attempts = Math.max(1, Math.ceil(timeoutMs / 25))
     for (let index = 0; index < attempts; index += 1) {
       if (fs.existsSync(filePath) && !fs.existsSync(lockPath)) return this.#terminal(filePath, permitId, specDigest)
-      this.#assertProcessBinding(ready)
+      this.#assertAtWork(() => this.#assertProcessBinding(ready), filePath, lockPath)
       await (this.#options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))))(25)
     }
     if (fs.existsSync(filePath) && !fs.existsSync(lockPath)) return this.#terminal(filePath, permitId, specDigest)

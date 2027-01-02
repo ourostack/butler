@@ -70,7 +70,7 @@ const oldToken = "123:oldTokenabcdefghijklmnopqrstuvwxyz"
 const installSteps = ["freeze-resident", "stage-authority", "verify-token-rotation", "transfer-cursor", "remove-resident-token", "start-gateway", "configure-resident", "start-resident", "verify-install"]
 const rollbackSteps = ["freeze-resident", "retire-registrations", "reconcile-executions", "stop-gateway", "end-epoch", "restore-token-cursor", "restore-resident", "verify-rollback"]
 // These cases replay whole transactions on a real temp filesystem and share a CPU with other test files.
-// A bare "timed out in 5000ms" names no phase, so at 4.5s (inside vitest's unchanged 5s limit) this writes the
+// A bare "timed out" names no phase, so at 4.5s (well inside vitest's own limit) this writes the
 // phase marks and the worst event-loop stall seen so far to stderr, then keeps awaiting the body: the test still
 // owns its work, and its budget is unchanged. It records bounded observations only: it cannot attribute a cause
 // and cannot fire if the event loop is blocked synchronously. The completion report below records only elapsed time and that no watchdog line was written: it does not show the loop was blocked (the sampler can miss a final blocked interval), and a body that never completes emits nothing.
@@ -199,7 +199,7 @@ function fixture(fromSnapshot?: { prefix: string; running: boolean; target: bool
     if (entrypointInspect(args)) return entrypointOf(args[4]!)
     if (labelsInspect(args)) return labelsOf(args[4]!)
     if (args[0] === "container") return JSON.stringify({ name: "/jellyfin", containerId: "1".repeat(64), imageId: digest("jellyfin"), state: "running", restartCount: 0 })
-    if (args[0] === "ps") return JSON.stringify({ Names: "ouro-butler" }) + "\n"
+    if (args[0] === "ps") return "ouro-butler\n"
     if (args[0] === "inspect") return JSON.stringify([{
       Name: "/ouro-butler", Image: digest(target ? "new-image" : "old-image"), State: { Running: running, Health: { Status: "healthy" } },
       Config: { User: "10001:10001", Env: [] },
@@ -298,7 +298,7 @@ async function installedStoppedGatewayFixture() {
 afterEach(() => { fsControl.realFsync = false; fsControl.fsyncCalls = 0; for (const db of memoryDbs.values()) db.close(); memoryDbs.clear(); butlerImages.clear(); iconImages.clear(); vi.useRealTimers(); vi.restoreAllMocks(); vi.resetAllMocks() })
 // Each test gets a unique mkdtempSync prefix; defer recursive tree removal to afterAll so slow
 // recursive rmSync calls on busy CI disks cannot consume any individual test's 5s budget.
-afterAll(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) }, 30_000)
+afterAll(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }) })
 describe("fixed root installation effects", () => {
   it("flushes private writes, unlinks, and turn leases with real OS fsyncSync", async () => {
     fsControl.realFsync = true
@@ -615,7 +615,7 @@ describe("fixed root installation effects", () => {
     const f = await preparedFixture()
     const original = host.exec.getMockImplementation()!
     host.exec.mockImplementation((file, args, options) => {
-      if (args[0] === "ps") return `${original(file, args, options)}{"Names":"unrelated"}\n`
+      if (args[0] === "ps") return `${original(file, args, options)}unrelated\n`
       if (args[0] === "inspect" && args[1] === "unrelated") return JSON.stringify([{ Name: "/unrelated", Mounts: [{ Source: "/unrelated" }] }])
       return original(file, args, options)
     })
@@ -1358,18 +1358,18 @@ describe("fixed root installation effects", () => {
   })
   it("refuses an unrelated direct poller sharing the resident bundle without stopping it", async () => {
     const f = fixture()
-    host.exec.mockImplementation((_file, args) => args[0] === "ps" ? '{"Names":"rogue"}\n' : JSON.stringify([{ Name: "/rogue", State: { Running: true }, Mounts: [{ Source: bundle }] }]))
+    host.exec.mockImplementation((_file, args) => args[0] === "ps" ? 'rogue\n' : JSON.stringify([{ Name: "/rogue", State: { Running: true }, Mounts: [{ Source: bundle }] }]))
     await expect(f.lifecycle.effect("freeze-resident").apply()).rejects.toThrow(/poller/u)
     expect(host.exec.mock.calls.some((call) => call[1][0] === "stop")).toBe(false)
   })
   it("refuses a container that mounts the host bundle under the Butler's other name", async () => {
     const f = fixture()
-    host.exec.mockImplementation((_file, args) => args[0] === "ps" ? '{"Names":"rogue"}\n' : JSON.stringify([{ Name: "/rogue", State: { Running: true }, Mounts: [{ Source: "/mnt/user/appdata/ouro-butler/agent/butler.ouro" }] }]))
+    host.exec.mockImplementation((_file, args) => args[0] === "ps" ? 'rogue\n' : JSON.stringify([{ Name: "/rogue", State: { Running: true }, Mounts: [{ Source: "/mnt/user/appdata/ouro-butler/agent/butler.ouro" }] }]))
     await expect(f.lifecycle.effect("freeze-resident").apply()).rejects.toThrow(/poller/u)
   })
   it("skips a container that exits between the listing and its inspect, as the 1435 upgrade met", async () => {
     const f = fixture()
-    const listed = '{"Names":"ouro-eval-1daaed8f-household"}\n'
+    const listed = "ouro-eval-1daaed8f-household\n"
     let listings = 0
     host.exec.mockImplementation((_file, args) => {
       if (args[0] === "ps") return listings++ === 0 ? listed : ""
@@ -1383,7 +1383,7 @@ describe("fixed root installation effects", () => {
   it.each(["rollback:freeze-resident", "rollback:restore-token-cursor"])("skips a vanished container on the rollback's %s too, as the 1435 rollback met (#1761)", async (step) => {
     const f = fixture()
     host.exec.mockImplementation((_file, args) => {
-      if (args[0] === "ps") return args.includes("-a") ? "" : '{"Names":"objective_volhard"}\n'
+      if (args[0] === "ps") return args.includes("-a") ? "" : 'objective_volhard\n'
       if (args[0] === "inspect") throw new Error("Error: No such object: objective_volhard")
       return ""
     })
@@ -1397,7 +1397,7 @@ describe("fixed root installation effects", () => {
   it("still fails when a container that is still running can't be inspected", async () => {
     const f = fixture()
     host.exec.mockImplementation((_file, args) => {
-      if (args[0] === "ps") return '{"Names":"stuck"}\n'
+      if (args[0] === "ps") return 'stuck\n'
       if (args[0] === "inspect") throw new Error("Command failed: /usr/bin/docker inspect stuck")
       return ""
     })
@@ -1739,7 +1739,7 @@ describe("in-place authority upgrade", () => {
           resident.image = resident.reference === nextReference || resident.reference === ownReference ? digest("next-image") : digest("new-image")
           return "created\n"
         }
-        if (args[0] === "ps") return resident.exists ? `${JSON.stringify({ Names: "ouro-butler" })}\n` : ""
+        if (args[0] === "ps") return resident.exists ? "ouro-butler\n" : ""
         if (args[0] === "inspect") return JSON.stringify([{
           Name: "/ouro-butler", Image: resident.image, State: { Running: resident.running, Health: { Status: resident.healthy } }, RestartCount: resident.restarts,
           Config: { User: "10001:10001", Env: [], Image: resident.reference },
@@ -1792,6 +1792,74 @@ describe("in-place authority upgrade", () => {
     await expect(g.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
     expect(g.snapshot()).toEqual(before)
     expect(g.resident).toMatchObject({ image: digest("new-image"), running: true })
+  })
+
+  describe("leaving a release on the v2 engine", () => {
+    const runtimePath = "/mnt/user/appdata/ouro-butler/runtime/.ouro-cli"
+    /** The images on v2, and every one-off container the lifecycle ran, with how the Butler and the bundle stood then. */
+    const watched = async (onV2: string[]) => {
+      const f = await upgradeFixture()
+      const runs: { image: string; what: string; running: boolean; bundleOps: string[]; args: string[] }[] = []
+      const failing = { moves: 0 }
+      const original = host.exec.getMockImplementation()!
+      host.exec.mockImplementation((file: string, args: string[], options?: { input?: string }) => {
+        if (file === "/usr/bin/docker" && entrypointInspect(args) && onV2.includes(args[4]!)) return JSON.stringify(["node", "/opt/ouro/dist/v2/start.js", "--package-managed-agent", "sanctuary"])
+        const moves = args.indexOf("/opt/ouro/dist/v2/move-main.js")
+        if (file !== "/usr/bin/docker" || moves < 0) return original(file, args, options)
+        runs.push({ image: args[moves - 1]!, what: args.at(-1)!, running: f.resident.running, bundleOps: [...f.bundleOps], args })
+        if (failing.moves > 0 && failing.moves-- > 0) throw new Error("no space left on device")
+        fs.rmSync(f.p(`${bundle}/state/ouro.db`), { force: true })
+        return "{}"
+      })
+      const isOnV2 = () => f.write(`${bundle}/state/ouro.db`, "v2's")
+      return { ...f, runs, moves: failing, isOnV2 }
+    }
+    const next = { targetImageId: digest("next-image"), imageReference: nextReference }
+
+    it("puts his files back with the v2 image before the release he came from starts, once he is stopped", async () => {
+      const f = await watched([digest("next-image")])
+      await f.lifecycle.upgrade({ ...next, holdCommit: true })
+      f.isOnV2()
+      await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
+      expect(f.runs).toHaveLength(1)
+      expect(f.runs[0]).toMatchObject({ image: digest("next-image"), what: "back-to-v1", running: false, bundleOps: ["migrate"] })
+      expect(f.runs[0]!.args).toEqual(expect.arrayContaining(["10001:10001", "--network=none", `${runtimePath}:/home/ouro/.ouro-cli:rw`, `type=bind,src=${bundle},dst=/home/ouro/AgentBundles/sanctuary.ouro`]))
+      expect(f.resident).toMatchObject({ image: digest("new-image"), running: true })
+    })
+
+    it("keeps the rollback for another try when they can't be put back, and never starts the earlier release on them", async () => {
+      const f = await watched([digest("next-image")])
+      await f.lifecycle.upgrade({ ...next, holdCommit: true })
+      f.isOnV2()
+      f.moves.moves = 1
+      await expect(f.lifecycleFor().rollbackUpgrade()).rejects.toThrow("no space left")
+      expect(f.resident.running).toBe(false)
+      await expect(f.lifecycleFor().boot()).resolves.toBe(true)
+      expect(f.resident).toMatchObject({ image: digest("new-image"), running: true })
+    })
+
+    it.each([
+      ["a move that was cut off", (f: { write: (name: string, value: unknown) => void }) => f.write(`${runtimePath}/v2/move.json`, { state: "to-v2" })],
+      ["v2's mark in the bundle", (f: { write: (name: string, value: unknown) => void }) => f.write(`${bundle}/bundle-meta.json`, { engine: "rust-v2" })],
+    ])("knows his files are v2's by %s, and puts them back on the way to an earlier release", async (_by, mark) => {
+      const f = await watched([digest("new-image")])
+      mark(f)
+      await f.lifecycle.upgrade(next)
+      expect(f.runs.map(({ image, running, bundleOps }) => ({ image, running, bundleOps }))).toEqual([{ image: digest("new-image"), running: false, bundleOps: [] }])
+    })
+
+    it.each([
+      ["both releases are on v2", [digest("new-image"), digest("next-image")], true],
+      ["neither release is, so none has the program", [], true],
+      ["his files are v1's", [digest("next-image")], false],
+    ])("leaves his files alone when %s", async (_why, onV2, moved) => {
+      const f = await watched(onV2)
+      f.write(`${runtimePath}/v2/move.json`, { state: "v1" })
+      if (moved) f.isOnV2()
+      await f.lifecycle.upgrade({ ...next, holdCommit: true })
+      await expect(f.lifecycleFor().rollbackUpgrade()).resolves.toBe(true)
+      expect(f.runs).toEqual([])
+    })
   })
 
   it("moves the installed authority to the new package and image, keeping its epoch, token and cursor", async () => {

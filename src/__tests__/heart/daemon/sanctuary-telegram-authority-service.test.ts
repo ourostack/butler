@@ -9,6 +9,7 @@ import {
   createSanctuaryTelegramAuthorityServer,
   SanctuaryTelegramAuthorityService,
   SocketSanctuaryTelegramAuthorityClient,
+  waitAsTelegramAsked,
 } from "../../../heart/daemon/sanctuary-telegram-authority-service"
 import {
   FileSanctuaryTelegramAuthorityGateway,
@@ -16,11 +17,11 @@ import {
   sanctuaryTelegramAuthorityStatePath,
 } from "../../../heart/daemon/sanctuary-telegram-authority-gateway"
 import { authorityArtifactDigest, signAuthorityPayload, verifyAuthorityPayload } from "../../../heart/daemon/sanctuary-authority-codec"
-import { FileSanctuaryHostAuthority, type HostProposalRequestV1 } from "../../../heart/daemon/sanctuary-host-authority"
+import { FileSanctuaryHostAuthority, HostRequestKeyUsedError, type HostProposalRequestV1 } from "../../../heart/daemon/sanctuary-host-authority"
 import { FIXED_ADMISSION_ACKNOWLEDGEMENT } from "@harness/senses/telegram-effect-adapter"
 import { createLogger } from "@harness/nerves/index"
 import { setRuntimeLogger } from "@harness/nerves/runtime"
-import { TelegramApiError, TELEGRAM_TEST_ID_FLOOR } from "@harness/senses/telegram-client"
+import { createTelegramBotApi, TelegramApiError, TELEGRAM_TEST_ID_FLOOR } from "@harness/senses/telegram-client"
 import type { TelegramBotApi, TelegramUpdate } from "@harness/senses/telegram-client"
 
 const roots: string[] = []
@@ -149,7 +150,7 @@ describe("Sanctuary Telegram authority service", () => {
     try {
       const polled = f.service.dispatch("telegram.poll", {})
       void polled.catch(() => undefined)
-      expect(timeout).toHaveBeenCalledWith(60_000)
+      await vi.waitFor(() => expect(timeout).toHaveBeenCalledWith(60_000))
       controller.abort(new Error("bounded root request"))
       await expect(polled).rejects.toThrow("bounded root request")
     } finally { timeout.mockRestore() }
@@ -343,6 +344,42 @@ describe("Sanctuary Telegram authority service", () => {
       method: "editMessageText",
       body: { chat_id: "42", message_id: 501, text: "changed" },
     })).rejects.toThrow(/root-owned/u)
+  })
+
+  it("puts one ask to the owner once, however often it comes, and keeps its key from any other", async () => {
+    const f = fixture()
+    const polled = await f.service.dispatch("telegram.poll", {}) as any
+    const proposal = hostProposal(authorityArtifactDigest(polled.observation.domain, polled.observation.payload))
+    const requestKey = "a".repeat(64)
+    const ask = (params: Record<string, unknown>, service = f.service) => service.dispatch("host.approval", params) as Promise<any>
+    const cards = () => vi.mocked(f.api.request).mock.calls.filter(([method]) => method === "sendMessage").length
+    for (const bad of [7, "", "A".repeat(64), "a".repeat(63)]) await expect(ask({ proposal, requestKey: bad })).rejects.toThrow(/invalid/u)
+    expect(cards()).toBe(0)
+
+    vi.mocked(f.api.request).mockResolvedValueOnce({ message_id: 501 } as never)
+    const first = await ask({ proposal, requestKey })
+    // A lost answer, and a restart of root: the same card comes back, whatever has become of the owner's message.
+    vi.spyOn(f.gateway, "ownerObservation").mockReturnValue(null)
+    const restarted = new SanctuaryTelegramAuthorityService({ api: f.api, gateway: f.gateway, hostAuthority: f.hostAuthority, hostExecutor: f.hostExecutor })
+    await expect(ask({ proposal, requestKey })).resolves.toEqual(first)
+    await expect(ask({ proposal, requestKey }, restarted)).resolves.toEqual(first)
+    await expect(ask({ proposal: { ...proposal, timeoutMs: 1_000 }, requestKey })).rejects.toBeInstanceOf(HostRequestKeyUsedError)
+    // The card it has doesn't depend on the runner being ready at this moment.
+    const unready = new SanctuaryTelegramAuthorityService({ api: f.api, gateway: f.gateway, hostAuthority: f.hostAuthority })
+    await expect(ask({ proposal, requestKey }, unready)).resolves.toEqual(first)
+    // Another key opens nothing without the owner's message.
+    await expect(ask({ proposal, requestKey: "b".repeat(64) })).rejects.toThrow(/not root-authorized/u)
+    expect(cards()).toBe(1)
+  })
+
+  it("never sends a second card for an ask whose first one may have arrived without becoming valid", async () => {
+    const f = fixture()
+    const polled = await f.service.dispatch("telegram.poll", {}) as any
+    const params = { proposal: hostProposal(authorityArtifactDigest(polled.observation.domain, polled.observation.payload)), requestKey: "a".repeat(64) }
+    vi.mocked(f.api.request).mockRejectedValueOnce(new TelegramApiError("The operation was aborted due to timeout"))
+    await expect(f.service.dispatch("host.approval", params)).rejects.toThrow(/timeout/u)
+    await expect(f.service.dispatch("host.approval", params)).rejects.toThrow(/never became valid/u)
+    expect(vi.mocked(f.api.request).mock.calls.filter(([method]) => method === "sendMessage")).toHaveLength(1)
   })
 
   it("translates an exact root-observed host callback into one byte-stable signed decision", async () => {
@@ -961,6 +998,166 @@ describe("Sanctuary Telegram authority service", () => {
     await server.close()
   })
 
+  it("says 'too many requests' when its time runs out while it waits as Telegram asked", async () => {
+    const telegram = vi.fn(async () => new Response(JSON.stringify({ ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: 20 } }), { status: 429 }))
+    const api = createTelegramBotApi({ token: "123456:made-up", fetch: telegram, sleep: waitAsTelegramAsked })
+    await expect(api.request("sendMessage", {}, AbortSignal.timeout(20))).rejects.toMatchObject({ status: 429, message: expect.stringContaining("retry after 20") })
+    expect(telegram).toHaveBeenCalledOnce()
+    await expect(waitAsTelegramAsked(1, new AbortController().signal)).resolves.toBeUndefined()
+  })
+
+  describe("a poll beside the other requests", () => {
+    /** A server over the real service, with every Telegram call held until the test answers it. */
+    async function live() {
+      const f = fixture()
+      const calls: Array<{ method: string; body: any; answer(value: unknown): void }> = []
+      vi.mocked(f.api.request).mockImplementation((method, body) => new Promise((resolve) => {
+        calls.push({ method, body, answer: resolve as (value: unknown) => void })
+      }))
+      const socketPath = path.join(root(), "authority.sock")
+      const server = createSanctuaryTelegramAuthorityServer({ socketPath, dispatch: (method, params, inLine) => f.service.dispatch(method, params, inLine) })
+      await server.listen()
+      const clients: SocketSanctuaryTelegramAuthorityClient[] = []
+      const client = () => {
+        const value = new SocketSanctuaryTelegramAuthorityClient(socketPath)
+        clients.push(value)
+        return value
+      }
+      /** Waits for the nth Telegram call of a method, counted from 0. */
+      const call = (method: string, index = 0) => vi.waitFor(() => {
+        const found = calls.filter((entry) => entry.method === method)[index]
+        expect(found).toBeDefined()
+        return found!
+      })
+      const count = (method: string) => calls.filter((entry) => entry.method === method).length
+      const stop = async () => { for (const value of clients) value.close(); await server.close() }
+      return { ...f, server, client, call, count, stop }
+    }
+    const send = (text: string) => ({ method: "sendMessage", body: { chat_id: "42", text } })
+    const settlement = (polled: any) => ({
+      updateId: polled.observation.payload.updateId,
+      observationDigest: authorityArtifactDigest(polled.observation.domain, polled.observation.payload),
+      outcome: "completed",
+    })
+
+    it("answers sends while polls wait, and never asks Telegram for two polls at once", async () => {
+      const f = await live()
+      const agent = f.client()
+      const first = agent.request("telegram.poll", {})
+      const polling = await f.call("getUpdates")
+      // Only now, since requests on different connections can arrive in any order.
+      const flood = Array.from({ length: 20 }, () => f.client().request("telegram.poll", {}))
+      for (const [index, text] of ["one", "two"].entries()) {
+        const sent = agent.request("telegram.request", send(text))
+        ;(await f.call("sendMessage", index)).answer({ message_id: 900 + index })
+        await expect(sent).resolves.toEqual({ message_id: 900 + index })
+      }
+      expect(f.count("getUpdates")).toBe(1)
+      polling.answer([message(10)])
+      await expect(first).resolves.toMatchObject({ update: { update_id: 10 } })
+      for (let index = 1; index <= flood.length; index += 1) {
+        const next = await f.call("getUpdates", index)
+        expect(f.count("getUpdates")).toBe(index + 1)
+        next.answer([])
+      }
+      for (const poll of flood) await expect(poll).resolves.toMatchObject({ update: { update_id: 10 } })
+      await f.stop()
+    })
+
+    it("keeps sends in the order they were asked for", async () => {
+      const f = await live()
+      const agent = f.client()
+      const sent = ["one", "two"].map((text) => agent.request("telegram.request", send(text)))
+      const one = await f.call("sendMessage")
+      expect(one.body.text).toBe("one")
+      expect(f.count("sendMessage")).toBe(1)
+      one.answer({ message_id: 1 })
+      ;(await f.call("sendMessage", 1)).answer({ message_id: 2 })
+      await expect(Promise.all(sent)).resolves.toEqual([{ message_id: 1 }, { message_id: 2 }])
+      await f.stop()
+    })
+
+    it("doesn't hand over again what was settled while the poll waited", async () => {
+      const f = await live()
+      const agent = f.client()
+      const first = agent.request("telegram.poll", {})
+      ;(await f.call("getUpdates")).answer([message(10)])
+      const observed = await first as any
+      const second = agent.request("telegram.poll", {})
+      const waiting = await f.call("getUpdates", 1)
+      expect(waiting.body.offset).toBe(0)
+      await expect(agent.request("telegram.settle", settlement(observed))).resolves.toEqual({ settled: true, cursor: 11 })
+      waiting.answer([message(10)])
+      await expect(second).resolves.toBeNull()
+      expect(f.gateway.cursor()).toBe(11)
+      await f.stop()
+    })
+
+    it("counts a tap that arrives before Telegram has answered the card's send, and shows the card's states in order", async () => {
+      const f = await live()
+      const agent = f.client()
+      const first = agent.request("telegram.poll", {})
+      ;(await f.call("getUpdates")).answer([message(10)])
+      const observed = await first as any
+      await agent.request("telegram.settle", settlement(observed))
+      const second = agent.request("telegram.poll", {})
+      const waiting = await f.call("getUpdates", 1)
+      const asked = agent.request("host.approval", { proposal: hostProposal(settlement(observed).observationDigest) })
+      const card = await f.call("sendMessage")
+      waiting.answer([{ update_id: 11, callback_query: {
+        id: "quick-tap", from: { id: 42 }, message: { message_id: 501, chat: { id: 42, type: "private" } },
+        data: card.body.reply_markup.inline_keyboard[0][0].callback_data,
+      } }])
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      card.answer({ message_id: 501 })
+      const { registrationId } = await asked as any
+      const approvedEdit = await f.call("editMessageText")
+      expect(approvedEdit.body.text).toContain("Approved.")
+      // The agent learns of the yes, and can have it run, only once the card says "Approved".
+      let answered = false
+      const status = agent.request("host.status", { registrationId }).then((value) => { answered = true; return value })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(answered).toBe(false)
+      approvedEdit.answer(true)
+      await expect(second).resolves.toMatchObject({ hostClaimed: true, hostDecision: { payload: { decision: "approve" } } })
+      await expect(status).resolves.toMatchObject({ state: "approved", cardPending: false })
+      await f.stop()
+    })
+
+    it("goes on answering after a poll root refuses", async () => {
+      const f = await live()
+      const agent = f.client()
+      const poll = agent.request("telegram.poll", {})
+      ;(await f.call("getUpdates")).answer([message(TELEGRAM_TEST_ID_FLOOR)])
+      await expect(poll).rejects.toMatchObject({ code: "request_failed" })
+      const sent = agent.request("telegram.request", send("still here"))
+      ;(await f.call("sendMessage")).answer({ message_id: 1 })
+      await expect(sent).resolves.toEqual({ message_id: 1 })
+      await f.stop()
+    })
+
+    it("closes only when a waiting poll has finished and its update is kept", async () => {
+      const f = await live()
+      const agent = f.client()
+      const poll = agent.request("telegram.poll", {})
+      void poll.catch(() => undefined)
+      const waiting = await f.call("getUpdates")
+      // Polls still in line are dropped with their callers, so nobody can put closing off by queueing them.
+      const queued = Array.from({ length: 5 }, () => agent.request("telegram.poll", {}).catch(() => "dropped"))
+      await agent.request("telegram.cursor", {})
+      let closed = false
+      const closing = f.server.close().then(() => { closed = true })
+      await expect(poll).rejects.toThrow(/closed/u)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(closed).toBe(false)
+      waiting.answer([message(10)])
+      await closing
+      expect(f.gateway.poll()?.payload.updateId).toBe(10)
+      await expect(Promise.all(queued)).resolves.toEqual(Array(5).fill("dropped"))
+      expect(f.count("getUpdates")).toBe(1)
+    })
+  })
+
   it.each([["answers", false], ["fails", true]])("survives a client that disconnects before the dispatch %s", async (_name, throws) => {
     const socketPath = path.join(root(), "authority.sock")
     let release!: () => void
@@ -1035,12 +1232,19 @@ describe("Sanctuary Telegram authority service", () => {
       maxRequestBytes: 128,
       dispatch: async (method) => {
         if (method === "fail") throw new Error("private root failure")
+        if (method === "wait") throw new TelegramApiError("Too Many Requests: retry after 5", { status: 429 })
+        if (method === "silent") throw new TelegramApiError("The operation was aborted due to timeout")
+        if (method === "used") throw new HostRequestKeyUsedError("Sanctuary host request key is already used")
+        if (method === "garbled") throw new TelegramApiError("Telegram returned invalid JSON (HTTP 200)", { status: 200 })
         return true
       },
     })
     await server.listen()
     const client = new SocketSanctuaryTelegramAuthorityClient(socketPath)
-    await expect(client.request("fail", {})).rejects.toThrow("Sanctuary authority request failed")
+    await expect(client.request("fail", {})).rejects.toMatchObject({ code: "request_failed", message: "Sanctuary authority request failed" })
+    await expect(client.request("wait", {})).rejects.toMatchObject({ code: "telegram_429", message: "Too Many Requests: retry after 5" })
+    await expect(client.request("used", {})).rejects.toMatchObject({ code: "request_key_used" })
+    for (const method of ["silent", "garbled"]) await expect(client.request(method, {})).rejects.toMatchObject({ code: "telegram_unanswered" })
     await expect(client.request("", {})).rejects.toThrow(/method/u)
     await expect(client.request("bad", null as never)).rejects.toThrow(/params/u)
     await expect(client.request("large", { value: "x".repeat(256) })).rejects.toThrow(/closed|large/u)

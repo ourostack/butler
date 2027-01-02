@@ -15,7 +15,7 @@ it("refuses changed stale metadata when creation time is unavailable and inode v
     transport: { handleUpdate: vi.fn(), listPendingDeliveries: () => [] } as never,
   })
   fs.mkdirSync(path.dirname(control.socketPath), { recursive: true })
-  const child = spawnSync(process.execPath, ["-e", "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))", control.socketPath], { timeout: 5_000 })
+  const child = spawnSync(process.execPath, ["-e", "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))", control.socketPath], { timeout: 60_000 })
   expect(child.error).toBeUndefined()
   expect(child.status).toBe(0)
   const lstat = fs.lstatSync

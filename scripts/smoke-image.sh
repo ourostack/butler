@@ -37,6 +37,38 @@ docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m,mode=1777 --e
   console.log(`ok: Butler ${his.version} on Ouroboros ${his.dependencies["@ouro.bot/cli"]}, ${checked} imports resolve`)
 ' "$VERSION"
 
+echo "== the v2 engine beside it is the pinned one, runs a turn as him, and isn't his to change"
+ENGINE=$(node -p 'require(process.argv[1]).ouroEngine' "$ROOT/package.json")
+docker run --rm --entrypoint /bin/sh "$IMAGE" -euc '
+  for program in ouro-v2 sense-telegram sense-a2a; do
+    file=$(command -v "$program"); test "$file" = "/usr/local/bin/$program"; test "$(stat -c %u:%a "$file")" = 0:755
+    case "$("$program" --version)" in "$program $0 "*) ;; *) echo "$program is $("$program" --version), not $0" >&2; exit 1 ;; esac
+  done
+  mkdir /tmp/smoke.ouro && printf "%s" "{\"name\":\"smoke\",\"version\":2,\"enabled\":true,\"outward\":{\"provider\":\"synthetic\",\"model\":\"synthetic-1\"},\"inner\":{\"provider\":\"synthetic\",\"model\":\"synthetic-1\"}}" > /tmp/smoke.ouro/agent.json
+  ouro-v2 run-turn --bundle /tmp/smoke.ouro --synthetic --message hello --json
+' "$ENGINE" | tail -c 2000
+
+echo "== the starter files move to the v2 engine and back in it, on two mounts as on a server, the way back with no network"
+mkdir -p "$WORK/move/cli"
+cp -R "$ROOT/deploy/unraid/sanctuary.ouro" "$WORK/move/bundle"
+sudo chown -R 10001:10001 "$WORK/move"
+move() { docker run --rm --mount "type=bind,src=$WORK/move/cli,dst=/home/ouro/.ouro-cli" --mount "type=bind,src=$WORK/move/bundle,dst=/home/ouro/AgentBundles/butler.ouro" "${@:2}" --entrypoint node "$IMAGE" /opt/ouro/dist/v2/move-main.js "$1"; }
+move to-v2 | grep '"state": "v2"'
+sudo test -s "$WORK/move/bundle/state/ouro.db"
+move back-to-v1 --network=none | grep '"state": "v1"'
+sudo test ! -e "$WORK/move/bundle/state/ouro.db"
+
+echo "== what runs him on that engine loads, and says so when there is nothing to run"
+# says <words> <command>...: the command must fail, with these words.
+says() {
+  local words=$1; shift
+  if docker run --rm --entrypoint tini "$IMAGE" -- "$@" --package-managed-agent butler >"$WORK/said" 2>&1; then echo "$* passed with no Butler there" >&2; exit 1; fi
+  grep -qF -- "$words" "$WORK/said" || { cat "$WORK/said" >&2; exit 1; }
+}
+says "Butler is not installed on this server yet." node /opt/ouro/dist/v2/start.js
+says "his files aren't there" node /opt/ouro/dist/v2/health-check.js
+says "There is no Butler" node /opt/ouro/dist/v2/house-runner.js
+
 echo "== his product loads in the harness, and his healthcheck runs"
 docker run --rm --entrypoint node "$IMAGE" -e '
   const { loadProduct } = require("/opt/ouro/node_modules/@ouro.bot/cli/dist/heart/product/active.js")

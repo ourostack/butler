@@ -39,6 +39,8 @@ export const REMIND_DAYS = 7
 export const STALL_FIX_DAYS = 7
 export const STALE_MISSING_DAYS = 180
 export const LIST_CAP = 8
+/** Where Sonarr keeps a show's extras: interviews, shorts, behind the scenes. */
+const EXTRAS_SEASON = 0
 /** The longest a finding's line may be. */
 const SUMMARY_MAX = 220
 const HOUR_MS = 3_600_000
@@ -54,6 +56,11 @@ export interface Finding {
   summary: string
   /** "fix": a tool the Butler already holds may settle it; "owner": it needs the owner's choice. A fix that does not settle it becomes an owner item. */
   next: "fix" | "owner"
+  /**
+   * What he looked at or tried for this finding, and what only the owner can give: taste, money or an approval. It goes to
+   * the owner under the summary. A finding without one isn't the owner's to settle, so no digest carries it.
+   */
+  why?: string
   fix?: { tool: string; args: Record<string, unknown>; note: string }
   refs?: { service: "sonarr" | "radarr"; queueId: number }
   /** Changes when the finding's facts change; drives the "already told the owner" check. */
@@ -98,6 +105,8 @@ export interface HouseSweepDeps {
   replay?: boolean
   /** The version that is running. */
   butlerVersion?: string
+  /** Where the server says how his automatic updates go. */
+  autoUpdateFile?: string
   /** Whose question this is; a watch he keeps for anyone else stays out of the picture. */
   askerFriendId?: string
 }
@@ -136,24 +145,24 @@ export const ledgerPath = (agentRoot: string): string => path.join(houseSweepDir
  * state/house-sweep/ is writable by the resident's uid, so those files are untrusted bookkeeping and never a source of
  * text for the owner.
  */
-export interface RememberedFinding { id: string; fingerprint: string; summary: string }
+export type RememberedFinding = Pick<Finding, "id" | "fingerprint" | "summary" | "why">
 const sweptAt = new Map<string, number>()
 const lastSweeps = new Map<string, RememberedFinding[]>()
-export const rememberSweep = (agentRoot: string, scope: "live" | "replay", findings: readonly RememberedFinding[], at = 0): void => { sweptAt.set(`${path.resolve(agentRoot)}\0${scope}`, at); lastSweeps.set(`${path.resolve(agentRoot)}\0${scope}`, findings.map(({ id, fingerprint, summary }) => ({ id, fingerprint, summary }))) }
+export const rememberSweep = (agentRoot: string, scope: "live" | "replay", findings: readonly RememberedFinding[], at = 0): void => { sweptAt.set(`${path.resolve(agentRoot)}\0${scope}`, at); lastSweeps.set(`${path.resolve(agentRoot)}\0${scope}`, findings.map(({ id, fingerprint, summary, why }) => ({ id, fingerprint, summary, why }))) }
 export const recallSweep = (agentRoot: string, scope: "live" | "replay"): RememberedFinding[] | undefined => lastSweeps.get(`${path.resolve(agentRoot)}\0${scope}`)
 
 // ---- the owner's choices -----------------------------------------------------------------------------------------
 
 /**
  * When the only right copy of an episode is on the blocklist, media_fill_missing leaves it for the owner and writes ids
- * and a seeder count here (media-mcp.mjs, saveChoices). The file is untrusted like the rest of the bundle's state: it
+ * and counts here (media-mcp.mjs, saveChoices). The file is untrusted like the rest of the bundle's state: it
  * only says where to look, and every word of the finding is read back from Sonarr.
  */
-interface BlockedChoice { seriesId: number; at: number; blocklistIds: number[]; seeders: number; episodeIds: number[] }
+interface BlockedChoice { seriesId: number; at: number; blocklistIds: number[]; seeders: number; fetched: number; episodeIds: number[] }
 const ids = (value: unknown): number[] => list(value).filter((id): id is number => Number.isSafeInteger(id) && (id as number) > 0).slice(0, 100)
 export function readBlockedChoices(agentRoot: string): BlockedChoice[] {
   return Object.entries(readJson(path.join(agentRoot, "state", "media", "blocklisted-choices.json"))).flatMap(([key, value]) => list(value).map(dict).flatMap((entry) => {
-    const choice = { seriesId: Number(key), at: num(entry.at) ?? 0, blocklistIds: ids(entry.blocklist_ids), seeders: num(entry.seeders) ?? 0, episodeIds: ids(entry.episode_ids) }
+    const choice = { seriesId: Number(key), at: num(entry.at) ?? 0, blocklistIds: ids(entry.blocklist_ids), seeders: num(entry.seeders) ?? 0, fetched: num(entry.fetched) ?? 0, episodeIds: ids(entry.episode_ids) }
     return Number.isSafeInteger(choice.seriesId) && choice.seriesId > 0 && choice.at > 0 && choice.seeders > 0 && choice.blocklistIds.length > 0 && choice.episodeIds.length > 0 ? [choice] : []
   }))
 }
@@ -250,8 +259,19 @@ const UNMATCHED_NAMED = 3
 /** The media tools drop a sighting after 6 hours (PROGRESS_CONTINUITY_MS there), so one look a day would never confirm a dead download. */
 const LOOK_AGAIN = "; a first look only starts its 30-minute measure, so look again 30 minutes to 6 hours later (await_condition)"
 
-interface OnShelf { has: boolean; code: string }
+interface OnShelf { has: boolean; code: string; airs: number; releases: unknown[] }
 const episodeCode = (episode: Dict): string => `S${String(num(episode.seasonNumber)).padStart(2, "0")}E${String(num(episode.episodeNumber)).padStart(2, "0")}`
+
+function filmReleaseState(dates: unknown[], nowMs: number): "released" | "early" | "unknown" {
+  const days = dates.map((date) => {
+    if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}(?:T.*)?$/u.test(date)) return NaN
+    const day = Date.parse(date.slice(0, 10))
+    return Number.isFinite(day) && Number.isFinite(Date.parse(date)) && new Date(day).toISOString().slice(0, 10) === date.slice(0, 10) ? day : NaN
+  })
+  const today = Date.parse(new Date(nowMs).toISOString().slice(0, 10))
+  if (days.some((day) => day <= today)) return "released"
+  return days.length === 3 && days.every((day) => day > today) ? "early" : "unknown"
+}
 
 /**
  * Whether the library holds a copy of each finished download, by episode or film id, and which episode it is. Asked of the library, because a queue row
@@ -261,7 +281,78 @@ async function copiesOnShelf(service: "sonarr" | "radarr", creds: ArrCredentials
   const ids = new Set(queued.filter((item) => (num(item.sizeleft) ?? 0) === 0).map((item) => num(service === "sonarr" ? item.seriesId : item.movieId)).filter((id) => id !== null))
   const read = await Promise.allSettled([...ids].map((id) => arrGet(service, creds, service === "sonarr" ? `/episode?seriesId=${id}` : `/movie/${id}`, fetchImpl)))
   const found = read.flatMap((answer) => (answer.status === "rejected" ? [] : service === "sonarr" ? records(answer.value) : [dict(answer.value)]))
-  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), { has: one.hasFile === true, code: episodeCode(one) }]))
+  return new Map(found.filter((one) => typeof one.hasFile === "boolean").map((one) => [num(one.id), { has: one.hasFile === true, code: episodeCode(one), airs: Date.parse(text(one.airDateUtc)), releases: [one.inCinemas, one.digitalRelease, one.physicalRelease] }]))
+}
+
+/** "unread" is one that a failed read kept from being settled. */
+type Sample = "fake" | "unproven" | "undated" | "unread"
+/** One download, or one row that Sonarr gives no download for. */
+const downloadOf = (row: Dict): string => lower(row.downloadId) || `row:${num(row.id)}`
+const isSample = (reason: unknown): boolean => lower(typeof reason === "string" ? reason : dict(reason).reason).trim() === "sample"
+
+/** BESIDE_A_SAMPLE in media-mcp.mjs: the files a sample may have beside it. Any other could be the episode or film, packed. */
+const BESIDE_A_SAMPLE = /\.(srt|ass|ssa|sub|idx|sup|vtt|smi|nfo|txt|jpe?g|png|gif|bmp|webp|url|html?|sfv|md5|nzb|srr)$/iu
+const BESIDE_MAX_BYTES = 50 * 1024 * 1024
+const EPISODE_MIN_BYTES = 5 * 1024 * 1024
+const FOLDERS_MAX = 20
+/** FAKE_RELEASE_FILE in media-mcp.mjs. */
+const FAKE_KIND = /\.(exe|scr|bat|msi|cmd|com|vbs|ps1|lnk|zip)$/iu
+
+/**
+ * Whether a finished download holds more than the videos Sonarr listed, harmless extras and files of a known fake kind, such as an
+ * episode still packed in .rar files. Null when that can't be told: Sonarr answers for a folder it can't open as if it were empty,
+ * so an empty one counts as unread, and each listed video has to be seen there.
+ */
+async function holdsMore(service: "sonarr" | "radarr", creds: ArrCredentials, outputPath: string, videos: Dict[], fetchImpl: typeof fetch): Promise<boolean | null> {
+  if (!outputPath) return null
+  const unseen = new Set(videos.map((video) => text(video.path)))
+  if (unseen.size === 1 && unseen.has(outputPath)) return false
+  let bytes = 0
+  let unknownBytes = 0
+  let unread = false
+  const folders = [outputPath]
+  for (let i = 0; i < folders.length; i += 1) {
+    if (i === FOLDERS_MAX) return null
+    const inside = dict(await arrGet(service, creds, `/filesystem?path=${encodeURIComponent(`${folders[i]!.replace(/\/+$/u, "")}/`)}&includeFiles=true`, fetchImpl))
+    const directories = list(inside.directories).map((folder) => text(dict(folder).path)).filter(Boolean)
+    const files = list(inside.files).map(dict)
+    if (directories.length === 0 && files.length === 0) unread = true
+    folders.push(...directories)
+    for (const file of files) {
+      const where = text(file.path)
+      if (unseen.delete(where) || (service === "sonarr" && FAKE_KIND.test(where))) continue
+      if (BESIDE_A_SAMPLE.test(where)) bytes += Number(file.size)
+      else if (service === "radarr") return true
+      else unknownBytes += Number(file.size)
+    }
+  }
+  if (!(bytes <= BESIDE_MAX_BYTES && unknownBytes < EPISODE_MIN_BYTES)) return true
+  return unread || unseen.size > 0 ? null : false
+}
+
+/**
+ * The finished downloads refused as a sample that aren't known to have aired or been released, each with whether it is proven a fake.
+ * Real copies do come out early, so it is one only when every video is a sample and nothing else could be the episode or film.
+ * media-mcp.mjs applies the same rule before it clears one.
+ */
+async function unairedSamples(service: "sonarr" | "radarr", creds: ArrCredentials, queued: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, fetchImpl: typeof fetch): Promise<Map<string, Sample>> {
+  const downloads = new Map<string, Dict[]>()
+  for (const row of queued) downloads.set(downloadOf(row), [...(downloads.get(downloadOf(row)) ?? []), row])
+  const found = await Promise.all([...downloads].map(async ([id, rows]): Promise<[string, Sample] | null> => {
+    if (!rows.some((row) => list(row.statusMessages).map(dict).some((entry) => list(entry.messages).some(isSample))) || rows.some((row) => num(row.sizeleft)! > 0)) return null
+    const own = rows.map((row) => onShelf.get(num(service === "sonarr" ? row.episodeId : row.movieId)))
+    const states = own.map((one) => one && (service === "sonarr" ? one.airs <= nowMs ? "released" : one.airs > nowMs ? "early" : "unknown" : filmReleaseState(one.releases, nowMs)))
+    if (states.includes("released")) return null
+    if (rows.some((row) => num(service === "sonarr" ? row.episodeId : row.movieId) === null) || states.includes("unknown")) return [id, "undated"]
+    if (own.includes(undefined)) return [id, "unread"]
+    if (!text(rows[0]!.downloadId)) return [id, "unproven"]
+    try {
+      const videos = records(await arrGet(service, creds, `/manualimport?downloadId=${encodeURIComponent(text(rows[0]!.downloadId))}&filterExistingFiles=false`, fetchImpl))
+      if (videos.length > 0 && !videos.every((video) => list(video.rejections).some(isSample))) return null
+      return [id, videos.length > 0 && await holdsMore(service, creds, text(rows[0]!.outputPath), videos, fetchImpl) === false ? "fake" : "unproven"]
+    } catch { return [id, "unread"] }
+  }))
+  return new Map(found.filter((one) => one !== null))
 }
 
 /** The episodes a refused download's line names before it only counts them. */
@@ -280,7 +371,17 @@ function shelfOf(rows: Dict[], service: "sonarr" | "radarr", onShelf: ReadonlyMa
   return { words: `, and no other copy is there of ${missing.slice(0, EPISODES_NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`, missing: `:${missing.join()}` }
 }
 
-function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, nowMs: number, progress: Dict, nextProgress: Dict): ArrSummary {
+/** What of a proven fake's episodes, which are all known, can be watched now from another copy, and what stays wanted. */
+function watchable(rows: Dict[], onShelf: ReadonlyMap<number | null, OnShelf>): string {
+  const known = rows.map((row) => onShelf.get(num(row.episodeId))!)
+  const codes = (has: boolean): string => known.filter((one) => one.has === has).map((one) => one.code).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).join(", ")
+  return [[codes(true), "already there to watch"], [codes(false), "still wanted"]].filter(([which]) => which).map(([which, how]) => `${how}: ${which}`).join("; ")
+}
+
+/** How long a sample that couldn't be read stays his to look at again before it is a question for the owner. */
+const SAMPLE_ASK_AFTER_HOURS = 12
+
+function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missingPayload: unknown, historyPayload: unknown, grabsPayload: unknown, chosenEpisodes: ReadonlySet<number>, onShelf: ReadonlyMap<number | null, OnShelf>, samples: ReadonlyMap<string, Sample>, nowMs: number, progress: Dict, nextProgress: Dict, ledger: Record<string, LedgerEntry>): ArrSummary {
   const items = records(queuePayload)
   const findings: ArrSummary["findings"] = []
   const moving: string[] = []
@@ -295,7 +396,8 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const queueId = num(item.id)
     if (queueId === null) continue
     const subjectId = subjectOf(service, item)
-    if (subjectId !== null) inFlight.add(subjectId)
+    // An extra on its way says nothing about the show's missing episodes.
+    if (subjectId !== null && item.seasonNumber !== EXTRAS_SEASON) inFlight.add(subjectId)
     const key = `${service}:${queueId}`
     const left = num(item.sizeleft) ?? 0
     const previous = dict(progress[key])
@@ -321,6 +423,8 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const firstId = Math.min(...rows.map((row) => num(row.id)!))
     const release = clip(text(item.title), 80)
     const refs = { service, queueId: firstId }
+    const extra = rows.every((row) => row.seasonNumber === EXTRAS_SEASON)
+    const called = extra ? `an extra for ${name}` : name
     if (importBlocked) {
       const id = `imports:${service}:${firstId}`
       if (subjectId === null) {
@@ -328,32 +432,65 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
         continue
       }
       const shelf = shelfOf(rows, service, onShelf)
-      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${name} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`) })
+      const sample = samples.get(downloadOf(item))
+      const refused = `${called} is downloaded but could not be added to the library${shelf.words} (${release})${problem ? `: ${problem}` : ""}`
+      if (service === "radarr" && sample) {
+        if (sample === "fake") {
+          findings.push({ id, area: "imports", severity: "info", next: "fix", refs, summary: `a download of ${called} that isn't released yet holds only a sample, so it's a fake (${release})`, fingerprint: fingerprintOf(id, "unreleased-sample"), fix: { tool: "media_queue", args: { kind: "movie", service_id: subjectId }, note: "clears and blocklists the fake and starts no search. Never add it by hand, and ask nobody about it" } })
+        } else {
+          findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: refused, fingerprint: fingerprintOf(id, "maybe-sample"), why: "Radarr took it for a sample, but I can't prove it is a fake. Whether to keep it or drop it is your choice." })
+        }
+        continue
+      }
+      if (sample === "fake") {
+        findings.push({ id, area: "imports", severity: "info", next: "fix", refs, summary: `a download of ${called} that hasn't aired yet holds only a sample, so it's a fake (${release})`, fingerprint: fingerprintOf(id, "unaired-sample"), fix: { tool: "media_queue", args: { kind: "series", service_id: subjectId }, note: `clears and blocklists the fake and starts no search; ${watchable(rows, onShelf)}. Never add it by hand, and ask nobody about it` } })
+        continue
+      }
+      if (sample) {
+        // A read that failed often works by the next sweep, and then most of these are plain fakes. So he looks again before he
+        // asks, and however the reads fail after that, it stays the one question.
+        const heldKey = `${service}:sample:${firstId}`
+        const heldSince = Number.isFinite(Date.parse(text(dict(progress[heldKey]).since))) ? text(dict(progress[heldKey]).since) : new Date(nowMs).toISOString()
+        nextProgress[heldKey] = { since: heldSince }
+        if (sample === "unread" && nowMs - Date.parse(heldSince) < SAMPLE_ASK_AFTER_HOURS * HOUR_MS && !alreadyTold(ledger[id], fingerprintOf(id, "maybe-sample"))) {
+          findings.push({ id, area: "imports", severity: "info", next: "fix", refs, summary: `${refused}. It may be a fake, and what would settle that couldn't be read`, fingerprint: fingerprintOf(id, "sample-unread"), fix: { tool: "media_queue", args: { kind: "series", service_id: subjectId }, note: "looks again, and clears it if it's proven a fake. If it still can't be read, leave it for the next sweep. Never add it by hand, and ask nobody about it yet" } })
+          continue
+        }
+        findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: refused, fingerprint: fingerprintOf(id, "maybe-sample"),
+          why: `${sample === "unproven" ? "It hasn't aired yet, and Sonarr took what it could read of the download for a sample. It may be a fake or the real episode still packed" : sample === "undated" ? "Sonarr took it for a sample, and has no air date for it, so I don't know whether it has aired yet" : "Sonarr took it for a sample, and I couldn't read enough to tell whether it's a fake"}. Whether to keep it or drop it is your choice.` })
+        continue
+      }
+      findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: refused, fingerprint: fingerprintOf(id, `${importState}${shelf.missing}`), why: shelf.words.endsWith("already there") ? "Adding it was refused because of the copy that is there, or a fault in this one. Which to keep is your choice." : service === "sonarr" && text(item.downloadId) ? "It was refused. I can try to add it by hand anyway, or leave it out: that is your choice." : "It was refused, and I can't add it by hand. Whether to add it yourself or drop it is your choice." })
       continue
     }
     const id = `downloads:${service}:${firstId}`
+    // Nobody waits for an extra, so one is cleared once it is given up on and says nothing before. Sonarr's new search is for
+    // the whole show, so it would fetch other extras.
+    if (extra && nowMs - Date.parse(since) <= STALL_FIX_DAYS * DAY_MS) continue
     // A film, or a show stalled past STALL_FIX_DAYS, is blocklisted and searched again; the tool keeps any download it cannot measure as dead.
-    const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId] }, note: `blocklists the dead release and searches again; never pass go_ahead${LOOK_AGAIN}` }
+    const fix = service === "radarr" || nowMs - Date.parse(since) > STALL_FIX_DAYS * DAY_MS ? { tool: "media_blocklist_stalled", args: { kind: service === "sonarr" ? "series" : "movie", service_id: subjectId, queue_ids: [firstId], ...(extra ? { research: false } : {}) }, note: `blocklists the dead release and ${extra ? "doesn't search again" : "searches again"}; never pass go_ahead${LOOK_AGAIN}` }
       : { tool: "media_fill_missing", args: { service_id: subjectId }, note: `keeps the partial download; replaces it only when a seeded alternative is grabbed${LOOK_AGAIN}` }
     findings.push({
       id, area: "downloads", severity: "warn", refs, next: "fix", fix, fingerprint: fingerprintOf(id, "stuck"),
-      summary: `the download of ${name} is stuck at ${percent}% (${release}): ${problem}`,
+      why: "I replace it myself only when it's surely dead and there's another copy to get. Throwing it away before that needs your go-ahead.",
+      summary: `the download of ${called} is stuck at ${percent}% (${release}): ${problem}`,
     })
   }
   const [app, kind] = service === "sonarr" ? ["Sonarr", "show"] : ["Radarr", "film"]
   if (unmatched.length <= UNMATCHED_NAMED) {
-    for (const { id, refs, release, problem } of unmatched) findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${release} is downloaded, but ${app} can't match it to a ${kind} it has, so it can't be added to the library${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, "unmatched") })
+    for (const { id, refs, release, problem } of unmatched) findings.push({ id, area: "imports", severity: "warn", next: "owner", refs, summary: `${release} is downloaded, but ${app} can't match it to a ${kind} it has, so it can't be added to the library${problem ? `: ${problem}` : ""}`, fingerprint: fingerprintOf(id, "unmatched"), why: `${app} found no ${kind} of yours that it fits, and I don't guess. Only you know what it is and whether you want it.` })
   } else {
     const id = `imports:${service}:unmatched`
     const named = unmatched.slice(0, UNMATCHED_NAMED).map((one) => one.release).join(", ")
-    findings.push({ id, area: "imports", severity: "warn", next: "owner", refs: unmatched[0]!.refs, summary: `${unmatched.length} finished downloads can't be added to the library, because ${app} can't match them to a ${kind} it has: ${named} and ${unmatched.length - UNMATCHED_NAMED} more`, fingerprint: fingerprintOf(id, unmatched.map((one) => one.id).sort().join()) })
+    findings.push({ id, area: "imports", severity: "warn", next: "owner", refs: unmatched[0]!.refs, summary: `${unmatched.length} finished downloads can't be added to the library, because ${app} can't match them to a ${kind} it has: ${named} and ${unmatched.length - UNMATCHED_NAMED} more`, fingerprint: fingerprintOf(id, unmatched.map((one) => one.id).sort().join()), why: `${app} found no ${kind} of yours that they fit, and I don't guess. Only you know what they are and whether you want them.` })
   }
 
-  // Monitored but missing, and not already on its way.
+  // Monitored but missing, and not already on its way. A missing extra is nothing to tell the owner, and media_fill_missing
+  // doesn't look for extras either.
   const cutoff = nowMs - MISSING_GRACE_DAYS * DAY_MS
   const missingBySubject = new Map<number, { name: string; count: number; oldest: number }>()
   for (const row of records(missingPayload)) {
-    if (service === "radarr" && row.isAvailable === false) continue
+    if (service === "radarr" ? row.isAvailable === false : row.seasonNumber === EXTRAS_SEASON) continue
     const subjectId = service === "sonarr" ? num(row.seriesId) : num(row.id)
     const stamp = Date.parse(text(service === "sonarr" ? row.airDateUtc : row.added))
     if (subjectId === null || inFlight.has(subjectId) || row.monitored === false || !Number.isFinite(stamp) || stamp > cutoff) continue
@@ -380,7 +517,9 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     if (eventId === null || !Number.isFinite(when) || nowMs - when > FAILED_HISTORY_DAYS * DAY_MS) continue
     const subjectId = num(service === "sonarr" ? event.seriesId : event.movieId)
     if (subjectId !== null && inFlight.has(subjectId)) continue
-    if (testDownloads.has(lower(event.downloadId))) continue
+    if (testDownloads.has(lower(event.downloadId)) || dict(event.episode).seasonNumber === EXTRAS_SEASON) continue
+    // Before an episode airs there is no real copy to look for, and a fake he cleared is recorded here as a failure.
+    if (Date.parse(text(dict(event.episode).airDateUtc)) > nowMs) continue
     // Another grab came after this one's own, so it was replaced: a stalled download is failed just after its replacement
     // is grabbed, so the failure's own time would not show that. While the replacement sat in the queue the failure was
     // only hidden, and it came back as news once the queue emptied. How the later grab went is what counts, and it has its
@@ -412,10 +551,16 @@ function summarizeArr(service: "sonarr" | "radarr", queuePayload: unknown, missi
     const id = `missing:${service}:${subjectId}`
     const series = service === "sonarr"
     const days = Math.floor((nowMs - entry.oldest) / DAY_MS)
+    // Whether he still wants it is a new question once it has been missing this long, so what he heard before that doesn't
+    // count as told.
+    const askFrom = entry.oldest + STALE_MISSING_DAYS * DAY_MS
+    const ask = nowMs > askFrom
+    const told = ledger[id]
     findings.push({
       id, area: "missing", severity: "info", next: "fix",
       summary: series ? `${entry.name}: ${entry.count} monitored episode${entry.count === 1 ? "" : "s"} missing, the oldest aired ${days} days ago${days > STALE_MISSING_DAYS ? ". If it is no longer wanted, I can stop monitoring those episodes" : ""}` : `${entry.name}: monitored movie still missing after ${days} days`,
-      fingerprint: fingerprintOf(id, "missing"),
+      fingerprint: !ask ? fingerprintOf(id, "missing") : told && Date.parse(told.reportedAt) > askFrom ? told.fingerprint : fingerprintOf(id, "still-wanted"),
+      ...(ask ? { why: `No copy is on its way. Only you know whether you still want ${series ? "them" : "it"}.` } : {}),
       fix: series
         ? { tool: "media_fill_missing", args: { service_id: subjectId }, note: "searches, grabs a seeded release, imports what finished" }
         : { tool: "media_search_now", args: { kind: "movie", service_id: subjectId }, note: "triggers a Radarr search" },
@@ -446,10 +591,14 @@ async function blockedChoiceFindings(agentRoot: string, creds: ArrCredentials, q
       const id = `choice:sonarr:${seriesId}:${Math.min(...wanted.map((episode) => num(episode.id)!))}`
       const ruledOut = Math.max(...blocklist.filter((row) => row === entry || list(row.episodeIds).some((one) => wanted.some((episode) => episode.id === one))).map((row) => num(row.id) ?? 0))
       const name = clip(text(dict(wanted[0]!.series).title) || "A show", 50)
+      const times = choice.fetched === 1 ? "once" : choice.fetched === 2 ? "twice" : `${choice.fetched} times`
+      const line = (copy: string): string => `${name} S${pad(wanted[0]!.seasonNumber)}E${pad(wanted[0]!.episodeNumber)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}: the only right copy ${choice.fetched > 0 ? `was fetched ${times} before and isn't on the shelf` : "is one that was ruled out before"}, ${copy} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`
       findings.push({
         id, area: "missing", severity: "warn", next: "owner",
-        summary: `${name} S${pad(wanted[0]!.seasonNumber)}E${pad(wanted[0]!.episodeNumber)}${wanted.length > 1 ? ` and ${wanted.length - 1} more` : ""}: the only right copy is one that was ruled out before, ${clip(safe(text(entry.sourceTitle)), 80)} (${choice.seeders} seeder${choice.seeders === 1 ? "" : "s"}). Want me to try it again?`,
+        // The copy's name gives way first, so the question at the end is never cut off.
+        summary: line(clip(safe(text(entry.sourceTitle)), Math.min(80, SUMMARY_MAX - line("").length))),
         fingerprint: fingerprintOf(id, `${wanted.map((episode) => num(episode.id)).join(",")}:${ruledOut}`),
+        why: "I found no other copy that fits, and I don't fetch a ruled-out one again unless you allow it.",
       })
     }
   }
@@ -488,6 +637,7 @@ function packsOverLimit(agentRoot: string, grabsPayload: unknown, historyPayload
     const id = `downloads:sonarr:pack:${download}`
     return [{
       id, area: "downloads", severity: "info", next: "owner", fingerprint: fingerprintOf(id, "over-limit"),
+      why: "I compared it with the limit you set. Only you can say whether the size matters here.",
       summary: `Sonarr took a pack of ${episodes} episodes at about ${each.toFixed(2)} GB each, over your ${limit} GB limit for ${resolution}p: ${clip(text(grab.sourceTitle), 90)}. Want me to look for a smaller copy?`,
     } satisfies Omit<Finding, "alreadyReported">]
   })
@@ -506,6 +656,7 @@ function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alrea
   const id = "audio-rule:update"
   if (off) return [{
     id, area: "downloads", severity: "warn", next: "owner", fingerprint: fingerprintOf(id, "off"),
+    why: "Trying again hasn't worked so far, and restarting Unmanic needs your approval.",
     summary: "You turned the audio rule off, but Unmanic hasn't taken that yet, so it may still remove other languages from new films and shows. I keep trying; Unmanic may need a restart.",
   }]
   const reason = note.reason === "busy" || note.reason === "unread" ? note.reason : "failed"
@@ -515,7 +666,11 @@ function audioRuleBehind(agentRoot: string, nowMs: number): Omit<Finding, "alrea
     unread: "I can't read the rule in Unmanic",
     failed: "Unmanic didn't take the update",
   }[reason]
+  const ask = risky ? "Turning off a rule you set is your decision."
+    : reason === "busy" ? undefined
+    : "Trying again hasn't worked so far, and restarting Unmanic needs your approval."
   return [{
+    ...(ask ? { why: ask } : {}),
     id, area: "downloads", severity: risky || reason !== "busy" ? "warn" : "info", next: "owner", fingerprint: fingerprintOf(id, risky ? "risky" : reason),
     summary: risky
       ? `Your audio rule still runs an old version that can delete a film's main audio for good. I couldn't replace it yet: ${why}. I keep trying. Shall I turn the rule off for now?`
@@ -532,7 +687,7 @@ const HOW_TO_UPDATE = "github.com/ourostack/butler#updates"
 const CHANGES_LISTED = 20
 const RELEASE_FINDING = "butler:release"
 
-export interface ButlerVersion { running: string; newest: string; changes: string[]; more_changes: number; how_to_update: string }
+export interface ButlerVersion { running: string; newest: string; changes: string[]; more_changes: number; how_to_update: string; /** What the server last saw and did about updating him, while automatic updates are on. */ automatic_updates?: string[] }
 
 /** Orders releases: 0.2.0-alpha.9 before 0.2.0-alpha.10 before 0.2.0. Null for anything else. */
 function releaseOrder(version: string): number[] | null {
@@ -585,7 +740,37 @@ function newButlerFinding(found: Awaited<ReturnType<typeof newerReleases>>, told
     // The title is cut, never the way to update behind it.
     summary: line(clip(changes[0]!, SUMMARY_MAX - line("").length)),
     fingerprint: recently ? told.fingerprint : fingerprintOf(RELEASE_FINDING, found.news),
+    why: "I can't install it myself. Whether and when to update is your choice.",
   }]
+}
+
+// ---- automatic updates -------------------------------------------------------------------------------------------
+
+/** Root's updater on the server writes this (deploy/unraid/auto-update.mjs); he can only read it. */
+const autoUpdateFile = (agentRoot: string): string => path.join("/etc/ouro/trust", path.basename(agentRoot, ".ouro"), "auto-update.json")
+const OWN_UPDATE_FINDING = "butler:own-update"
+const UPDATES_ITSELF = "I move to newer versions by myself, once each has been tried. Automatic updates are on; the owner can switch them off"
+
+/** What the updater keeps, or null when it is off, or hasn't looked for a day: then newer versions are the owner's to install, as without it. */
+function automaticUpdates(file: string, nowMs: number): Dict | null {
+  const kept = readJson(file)
+  return kept.on === true && nowMs - Date.parse(text(kept.lookedAt)) < DAY_MS ? kept : null
+}
+
+/** Tells once that updates fail here, and once more when none has worked for days. The updater goes on trying by itself. */
+function ownUpdateFinding(kept: Dict, running: string, newerOut: boolean, nowMs: number): Omit<Finding, "alreadyReported">[] {
+  const behind = dict(kept.behind)
+  // The updater hears of an update by hand only at its next look. And it may be waiting for something that keeps it from looking at all.
+  const since = behind.on === running ? text(behind.since) : newerOut ? text(kept.waitingSince) : ""
+  if (!since) return []
+  const finding = (kind: string, severity: FindingSeverity, summary: string, why: string) => [{ id: OWN_UPDATE_FINDING, area: "butler" as const, severity, next: "owner" as const, summary, fingerprint: fingerprintOf(OWN_UPDATE_FINDING, `${kind}:${since}`), why: safe(clip(why, 600)) }]
+  const failures = list(kept.failed).map(dict)
+  if (nowMs - Date.parse(since) >= RELEASE_GRACE_DAYS * DAY_MS) {
+    return finding("stuck", "warn", `I'm still on ${running}: newer versions are out, but none of my automatic updates has worked since ${since.slice(0, 10)}`, `${failures.length ? `Tried and put back: ${failures.map((one) => text(one.version)).join(", ")}.` : `The last look said: ${text(dict(list(kept.log).at(-1)).said)}`} I keep trying. To update me by hand: ${HOW_TO_UPDATE}`)
+  }
+  // One the server had to tell the owner about, because I wasn't running, isn't told again.
+  const failed = failures.filter((one) => one.told !== true).at(-1)
+  return failed ? finding("failed", "info", `I tried to update myself to ${text(failed.version)}, but it didn't work, so I'm still on ${running}`, "The server put me back as I was. I skip that version and try the next one, so you don't have to do anything. Ask me if you want the details.") : []
 }
 
 // ---- the host, the policy and the grants -------------------------------------------------------------------------
@@ -596,9 +781,12 @@ function okData(result: unknown): Dict | null {
 }
 
 type HostSummary = NonNullable<HouseSweepReport["host"]>
+const START_WHY = "The sweep only looks. Starting it needs your approval."
+const DOWN_THOUGH_ALLOWED_WHY = "You already let me restart it, and it's still down. Only you can say whether it should stay off."
+const INERT_WHY = "Only you can take it away or make them active again."
 interface HostPicture { running: number; offOnPurpose: string[]; disksRead: boolean; storageRead: boolean }
 
-async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, policyStates: Record<string, Dict> | null, nowMs: number, findings: Omit<Finding, "alreadyReported">[]): Promise<{ summary: HostSummary; picture: HostPicture; problem: string | null }> {
+async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, policyStates: Record<string, Dict> | null, grants: Record<string, { expiresAt?: unknown }>, nowMs: number, findings: Omit<Finding, "alreadyReported">[]): Promise<{ summary: HostSummary; picture: HostPicture; problem: string | null }> {
   const [containersResult, storageResult, disksResult] = await Promise.all([sanctuary.listContainers(), sanctuary.getStorage(), sanctuary.getDisks()])
   const containers = okData(containersResult)
   const storage = okData(storageResult)
@@ -620,9 +808,10 @@ async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, po
     if (running) picture.running += 1
     else if (wantedOff) picture.offOnPurpose.push(name)
     const id = `containers:${name}`
-    if (wantedOn && !running) findings.push({ id, area: "containers", severity: "critical", next: "owner", summary: `${name} should be on but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`) })
-    else if (wantedOff && running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} should be off but is running`, fingerprint: fingerprintOf(id, "up") })
-    else if (!value && container.autostart === true && !running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} starts with the server but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`) })
+    const startWhy = Date.parse(text(grants[`unraid.restart:${name}`]?.expiresAt)) > nowMs ? DOWN_THOUGH_ALLOWED_WHY : START_WHY
+    if (wantedOn && !running) findings.push({ id, area: "containers", severity: "critical", next: "owner", summary: `${name} should be on but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`), why: startWhy })
+    else if (wantedOff && running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} should be off but is running`, fingerprint: fingerprintOf(id, "up"), why: "You said it should be off. Only you can say whether that changed or it should be stopped." })
+    else if (!value && container.autostart === true && !running) findings.push({ id, area: "containers", severity: "warn", next: "owner", summary: `${name} starts with the server but is ${state}`, fingerprint: fingerprintOf(id, `down:${state}`), why: startWhy })
   }
 
   const arrayInfo = dict(storage?.array)
@@ -630,17 +819,17 @@ async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, po
   summary.arrayUsedPercent = num(arrayInfo.usedPercent)
   const capacity = (id: string, label: string, percent: number | null): void => {
     if (percent === null || percent < CAPACITY_PERCENT) return
-    findings.push({ id, area: "disk", severity: percent >= CRITICAL_CAPACITY_PERCENT ? "critical" : "warn", next: "owner", summary: `${label} is ${percent}% full`, fingerprint: fingerprintOf(id, percent >= CRITICAL_CAPACITY_PERCENT ? "critical" : "full") })
+    findings.push({ id, area: "disk", severity: percent >= CRITICAL_CAPACITY_PERCENT ? "critical" : "warn", next: "owner", summary: `${label} is ${percent}% full`, fingerprint: fingerprintOf(id, percent >= CRITICAL_CAPACITY_PERCENT ? "critical" : "full"), why: "I don't delete anything to make room. What can go, or whether to buy more space, is your choice." })
   }
   capacity("disk:array:capacity", "the array", summary.arrayUsedPercent)
   for (const share of list(storage?.shares).map(dict)) capacity(`disk:share:${text(share.name)}:capacity`, `share ${text(share.name)}`, num(share.usedPercent))
-  if (storage && summary.array && summary.array.toUpperCase() !== "STARTED") findings.push({ id: "disk:array:state", area: "disk", severity: "critical", next: "owner", summary: `the array is ${summary.array}`, fingerprint: fingerprintOf("disk:array:state", summary.array) })
+  if (storage && summary.array && summary.array.toUpperCase() !== "STARTED") findings.push({ id: "disk:array:state", area: "disk", severity: "critical", next: "owner", summary: `the array is ${summary.array}`, fingerprint: fingerprintOf("disk:array:state", summary.array), why: "I only read its state. Starting it needs your approval." })
 
   for (const disk of list(disks?.disks).map(dict)) {
     const id = `disk:${text(disk.id)}`
-    if (disk.smart === "failed") findings.push({ id: `${id}:smart`, area: "disk", severity: "critical", next: "owner", summary: `${text(disk.name)} reports a failed SMART status`, fingerprint: fingerprintOf(`${id}:smart`, "failed") })
+    if (disk.smart === "failed") findings.push({ id: `${id}:smart`, area: "disk", severity: "critical", next: "owner", summary: `${text(disk.name)} reports a failed SMART status`, fingerprint: fingerprintOf(`${id}:smart`, "failed"), why: "The disk itself reports this. Whether and when to buy a new one is your choice." })
     const temperature = num(disk.temperatureC)
-    if (temperature !== null && temperature >= TEMPERATURE_C) findings.push({ id: `${id}:temperature`, area: "disk", severity: "warn", next: "owner", summary: `${text(disk.name)} is ${temperature}C`, fingerprint: fingerprintOf(`${id}:temperature`, "hot") })
+    if (temperature !== null && temperature >= TEMPERATURE_C) findings.push({ id: `${id}:temperature`, area: "disk", severity: "warn", next: "owner", summary: `${text(disk.name)} is ${temperature}C`, fingerprint: fingerprintOf(`${id}:temperature`, "hot"), why: "I can only read its temperature. Cooling it needs someone at the server." })
   }
   const parity = dict(disks?.parity)
   summary.parity = text(parity.result) || null
@@ -648,8 +837,8 @@ async function sweepHost(sanctuary: NonNullable<HouseSweepDeps["sanctuary"]>, po
   summary.parityAgeDays = ageHours === null ? null : Math.floor(ageHours / 24)
   if (disks) {
     const result = summary.parity
-    if (result === "failed") findings.push({ id: "parity:result", area: "parity", severity: "critical", next: "owner", summary: `the last parity check failed (${num(parity.errors) ?? "unknown"} errors)`, fingerprint: fingerprintOf("parity:result", "failed") })
-    else if (result !== "in_progress" && (summary.parityAgeDays === null || summary.parityAgeDays >= PARITY_MAX_AGE_DAYS)) findings.push({ id: "parity:age", area: "parity", severity: "warn", next: "owner", summary: summary.parityAgeDays === null ? "parity check age is unknown" : `the last parity check was ${summary.parityAgeDays} days ago`, fingerprint: fingerprintOf("parity:age", summary.parityAgeDays === null ? "unknown" : "old") })
+    if (result === "failed") findings.push({ id: "parity:result", area: "parity", severity: "critical", next: "owner", summary: `the last parity check failed (${num(parity.errors) ?? "unknown"} errors)`, fingerprint: fingerprintOf("parity:result", "failed"), why: "I only read the result. Checking again or repairing needs your approval." })
+    else if (result !== "in_progress" && (summary.parityAgeDays === null || summary.parityAgeDays >= PARITY_MAX_AGE_DAYS)) findings.push({ id: "parity:age", area: "parity", severity: "warn", next: "owner", summary: summary.parityAgeDays === null ? "parity check age is unknown" : `the last parity check was ${summary.parityAgeDays} days ago`, fingerprint: fingerprintOf("parity:age", summary.parityAgeDays === null ? "unknown" : "old"), why: "I only read when it last ran. Starting a check needs your approval." })
   }
   return { summary, picture, problem: unavailable.length > 0 ? `${unavailable.join(", ")} unreadable` : null }
 }
@@ -659,7 +848,7 @@ async function sweepGrants(agentRoot: string, policy: ReturnType<typeof readStew
     const at = Date.parse(text(expiresAt))
     if (!Number.isFinite(at) || at - nowMs > GRANT_WARNING_DAYS * DAY_MS) return
     const days = Math.floor((at - nowMs) / DAY_MS)
-    findings.push({ id, area: "grants", severity: at <= nowMs ? "warn" : "info", next: "owner", summary: at <= nowMs ? `${label} expired` : `${label} expires in ${days} days`, fingerprint: fingerprintOf(id, at <= nowMs ? "expired" : "soon") })
+    findings.push({ id, area: "grants", severity: at <= nowMs ? "warn" : "info", next: "owner", summary: at <= nowMs ? `${label} expired` : `${label} expires in ${days} days`, fingerprint: fingerprintOf(id, at <= nowMs ? "expired" : "soon"), why: "Only you can renew it or let it go." })
   }
   for (const [key, grant] of Object.entries(policy?.routineActionGrants ?? {})) expiry(`grants:routine:${key}`, `the standing permission ${key}`, grant.expiresAt)
   for (const [key, entry] of Object.entries(policy?.desiredStates ?? {})) expiry(`grants:desired:${key}`, `the standing expectation ${key}`, entry.expiresAt)
@@ -673,12 +862,12 @@ async function sweepGrants(agentRoot: string, policy: ReturnType<typeof readStew
       const delegation = delegated[friend.id]
       if (delegation) {
         expiry(`grants:delegation:${friend.id}`, `${friend.name}'s delegation grant`, delegation.expiresAt)
-        if (!active(friend)) findings.push({ id: `grants:delegation:${friend.id}:inert`, area: "grants", severity: "info", next: "owner", summary: `${friend.name} holds a delegation grant but is no longer an active family friend, so it does nothing`, fingerprint: fingerprintOf(`grants:delegation:${friend.id}:inert`, "inert") })
+        if (!active(friend)) findings.push({ id: `grants:delegation:${friend.id}:inert`, area: "grants", severity: "info", next: "owner", summary: `${friend.name} holds a delegation grant but is no longer an active family friend, so it does nothing`, fingerprint: fingerprintOf(`grants:delegation:${friend.id}:inert`, "inert"), why: INERT_WHY })
       }
       const held = escalation[friend.id]
       if (held) {
         expiry(`grants:escalation:${friend.id}`, `${friend.name}'s escalation grant`, (held as { expiresAt?: unknown }).expiresAt)
-        if (!active(friend)) findings.push({ id: `grants:escalation:${friend.id}:inert`, area: "grants", severity: "info", next: "owner", summary: `${friend.name} holds an escalation grant but is no longer an active family friend, so reports cannot reach them`, fingerprint: fingerprintOf(`grants:escalation:${friend.id}:inert`, "inert") })
+        if (!active(friend)) findings.push({ id: `grants:escalation:${friend.id}:inert`, area: "grants", severity: "info", next: "owner", summary: `${friend.name} holds an escalation grant but is no longer an active family friend, so reports cannot reach them`, fingerprint: fingerprintOf(`grants:escalation:${friend.id}:inert`, "inert"), why: INERT_WHY })
       }
     }
     return "ok"
@@ -742,11 +931,11 @@ function housePicture(input: { agentRoot: string; askerFriendId?: string; nowMs:
   const cardLine = cards === null ? ["I could not check for approval cards"] : cards > 0 ? [`${cards} approval card${cards === 1 ? "" : "s"} in the chat`] : []
   return {
     under_way: capped(input.moving),
-    waiting_on_owner: capped([...cardLine, ...findings.filter((finding) => finding.next === "owner" && finding.area !== "sweep").map((finding) => finding.summary)]),
+    waiting_on_owner: capped([...cardLine, ...findings.filter((finding) => finding.next === "owner" && finding.why && finding.area !== "sweep").map((finding) => finding.summary)]),
     coming_back_to: capped(watches(input.agentRoot, input.askerFriendId)),
     off_on_purpose: capped(picture?.offOnPurpose ?? []),
     working_well: well,
-    also: capped(findings.filter((finding) => finding.next !== "owner" || finding.area === "sweep").map((finding) => finding.summary)),
+    also: capped(findings.filter((finding) => finding.next !== "owner" || !finding.why || finding.area === "sweep").map((finding) => finding.summary)),
   }
 }
 
@@ -770,16 +959,18 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const fetchImpl = deps.fetch ?? fetch
   const scope: "live" | "replay" = deps.replay ? "replay" : "live"
   const findings: Omit<Finding, "alreadyReported">[] = []
+  const toldBefore = deps.replay ? {} : readLedger(deps.agentRoot)
   const sources: HouseSweepReport["sources"] = { sonarr: "ok", radarr: "ok", host: "ok", policy: "ok", grants: "ok" }
   const queue: HouseSweepReport["queue"] = { sonarr: { unavailable: "not read" }, radarr: { unavailable: "not read" } }
   const unavailable = (source: keyof HouseSweepReport["sources"], reason: string): void => {
     sources[source] = reason
-    findings.push({ id: `sweep:${source}`, area: "sweep", severity: "warn", next: "owner", summary: `I could not check ${SOURCE_WORDS[source]} this time`, fingerprint: fingerprintOf(`sweep:${source}`, "unavailable") })
+    findings.push({ id: `sweep:${source}`, area: "sweep", severity: "warn", next: "owner", summary: `I could not check ${SOURCE_WORDS[source]} this time`, fingerprint: fingerprintOf(`sweep:${source}`, "unavailable"), why: "I tried to read it and couldn't. If it stays that way, its setup needs you." })
   }
 
   // Read beside the house, so a slow answer holds nothing up. A replay asks about the house while a release is being tried,
   // so whether an even newer one is out isn't its business.
-  const releasesRead = deps.replay ? null : newerReleases(deps.butlerVersion ?? butlerPackageVersion(), fetchImpl)
+  const running = deps.butlerVersion ?? butlerPackageVersion()
+  const releasesRead = deps.replay ? null : newerReleases(running, fetchImpl)
   const credentials = readCredentials(deps.credentialsPath ?? path.join(deps.agentRoot, "mcp", "media-credentials.json"))
   const progress = dict(readJson(progressPath(deps.agentRoot)).items)
   const nextProgress: Dict = {}
@@ -792,13 +983,15 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
       const [allQueued, missingPayload, historyPayload, grabsPayload] = await Promise.all([
         arrGet(service, creds, sonarr ? "/queue?pageSize=1000&includeSeries=true&includeUnknownSeriesItems=true" : "/queue?pageSize=1000&includeMovie=true&includeUnknownMovieItems=true", fetchImpl),
         arrGet(service, creds, sonarr ? "/wanted/missing?pageSize=500&monitored=true&includeSeries=true&sortKey=airDateUtc&sortDirection=ascending" : "/wanted/missing?pageSize=500&monitored=true", fetchImpl),
-        arrGet(service, creds, "/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending", fetchImpl),
+        arrGet(service, creds, `/history?pageSize=50&eventType=4&sortKey=date&sortDirection=descending${sonarr ? "&includeEpisode=true" : ""}`, fetchImpl),
         arrGet(service, creds, `/history/since?date=${encodeURIComponent(new Date(nowMs - GRAB_HISTORY_DAYS * DAY_MS).toISOString())}&eventType=1`, fetchImpl),
       ])
       const tests = testDownloadIds(grabsPayload)
       const queuePayload = records(allQueued).filter((item) => !tests.has(lower(item.downloadId)) && (subjectOf(service, item) !== null || leftBehind(item)))
       const choices = sonarr ? await blockedChoiceFindings(deps.agentRoot, creds, queuePayload, nowMs, fetchImpl) : { findings: [], episodes: new Set<number>() }
-      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, await copiesOnShelf(service, creds, queuePayload, fetchImpl), nowMs, progress, nextProgress)
+      const onShelf = await copiesOnShelf(service, creds, queuePayload, fetchImpl)
+      const samples = await unairedSamples(service, creds, queuePayload, onShelf, nowMs, fetchImpl)
+      const summary = summarizeArr(service, queuePayload, missingPayload, historyPayload, grabsPayload, choices.episodes, onShelf, samples, nowMs, progress, nextProgress, toldBefore)
       queue[service] = summary.queue
       findings.push(...choices.findings, ...summary.findings, ...(sonarr ? packsOverLimit(deps.agentRoot, grabsPayload, historyPayload, nowMs) : []))
       moving.push(...summary.moving)
@@ -822,7 +1015,7 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   if (!deps.sanctuary) unavailable("host", "the Unraid read runtime is not attached to this turn")
   else {
     try {
-      const swept = await sweepHost(deps.sanctuary, policy ? policy.desiredStates as unknown as Record<string, Dict> : null, nowMs, findings)
+      const swept = await sweepHost(deps.sanctuary, policy ? policy.desiredStates as unknown as Record<string, Dict> : null, policy?.routineActionGrants ?? {}, nowMs, findings)
       host = swept.summary
       picture = swept.picture
       if (swept.problem) unavailable("host", swept.problem)
@@ -834,10 +1027,12 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   const grantsStatus = await sweepGrants(deps.agentRoot, policy, nowMs, findings)
   if (grantsStatus !== "ok") unavailable("grants", grantsStatus)
 
-  // What the owner has already been told. A replay sweep reads and writes none of it.
-  const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
   const releases = await releasesRead
-  findings.push(...newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs))
+  // What the owner has already been told. A replay sweep reads and writes none of it. Read again here, because a digest
+  // sent while the house was being read has added to it, and it's written back below.
+  const ledger = deps.replay ? {} : readLedger(deps.agentRoot)
+  const updates = deps.replay ? null : automaticUpdates(deps.autoUpdateFile ?? autoUpdateFile(deps.agentRoot), nowMs)
+  findings.push(...(updates ? ownUpdateFinding(updates, running, (releases?.version.changes.length ?? 0) > 0, nowMs) : newButlerFinding(releases, ledger[RELEASE_FINDING], nowMs)))
   const ordered = findings
     .map((finding): Finding => ({ ...finding, summary: clip(safe(finding.summary), SUMMARY_MAX), alreadyReported: alreadyTold(ledger[finding.id], finding.fingerprint) }))
     .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.id.localeCompare(b.id))
@@ -856,9 +1051,10 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
   }
 
   const sentToday = !deps.replay && sameUtcDay(readLastDigestAt(deps.agentRoot), new Date(nowMs).toISOString())
-  const fresh = ordered.filter((finding) => !finding.alreadyReported)
-  const shown = ordered.slice(0, LIST_CAP * 3)
-  const shownIds = new Set(shown.map((finding) => finding.id))
+  const fresh = ordered.filter((finding) => finding.why && !finding.alreadyReported)
+  // What the owner has to hear is never crowded out by what he doesn't.
+  const shownIds = new Set([...fresh, ...ordered.filter((finding) => !fresh.includes(finding))].slice(0, LIST_CAP * 3).map((finding) => finding.id))
+  const shown = ordered.filter((finding) => shownIds.has(finding.id))
   const report: HouseSweepReport = {
     checkedAt: new Date(nowMs).toISOString(),
     house: housePicture({ agentRoot: deps.agentRoot, askerFriendId: deps.askerFriendId, nowMs, queue, moving, host, picture, findings: ordered }),
@@ -866,20 +1062,23 @@ export async function runHouseSweep(deps: HouseSweepDeps): Promise<HouseSweepRep
     queue,
     sources,
     ...(host ? { host } : {}),
-    ...(releases ? { butler: releases.version } : {}),
+    ...(releases ? { butler: { ...releases.version, ...(updates ? { how_to_update: UPDATES_ITSELF, automatic_updates: list(updates.log).slice(-5).map(dict).map(({ at, last, said }) => safe(`${text(last) || text(at)}: ${text(said)}`)) } : {}) } } : {}),
     findings: shown,
     omitted: ordered.length - shown.length,
     fresh: fresh.filter((finding) => shownIds.has(finding.id)).map((finding) => finding.id),
     digest_due: fresh.length > 0 && !sentToday,
     digest_draft: draftDigest(fresh.filter((finding) => shownIds.has(finding.id))),
-    guidance: `${sentToday ? "A digest already went out today, so none is due. " : ""}Try every finding with a fix first, never with owner_words (a fix keeps any download it cannot confirm dead). Anything still unsettled, and every finding without a fix, goes in ONE short digest with house_digest_send using the finding ids. After any fix ran, call house_sweep once more and take the ids from that: a fix can settle a finding, or leave a copy only the owner can allow (its id starts with choice:). If digest_due is false, say nothing to the owner. A finding already told stays out until it changes. Never remove a download or delete anything yourself.`,
+    guidance: `${sentToday ? "A digest already went out today, so none is due. " : ""}Try every finding with a fix first, never with owner_words (a fix keeps any download it cannot confirm dead). What is still unsettled and has a why goes in ONE short digest with house_digest_send using the ids in fresh; a finding without a why has nothing for the owner to decide, so keep trying it and leave it out. After any fix ran, call house_sweep once more and take the ids from that: a fix can settle a finding, or leave a copy only the owner can allow (its id starts with choice:). If digest_due is false, say nothing to the owner. A finding already told stays out until it changes. Never remove a download or delete anything yourself.`,
   }
   rememberSweep(deps.agentRoot, scope, shown, nowMs)
   emitNervesEvent({ component: "repertoire", event: "repertoire.house_sweep_run", message: "house sweep gathered", meta: { scope, findings: ordered.length, fresh: fresh.length, digestDue: report.digest_due } })
   return report
 }
 
-export function draftDigest(findings: readonly Pick<Finding, "summary">[]): string {
+/** A finding as the owner reads it: what it is, and under it what was looked at and what only he can give. */
+export const ownerLine = ({ summary, why }: Pick<Finding, "summary" | "why">): string => [summary, why].filter(Boolean).join("\n  ")
+
+export function draftDigest(findings: readonly Pick<Finding, "summary" | "why">[]): string {
   if (findings.length === 0) return ""
-  return findings.slice(0, LIST_CAP).map((finding) => `- ${finding.summary}`).join("\n") + (findings.length > LIST_CAP ? `\n- and ${findings.length - LIST_CAP} more` : "")
+  return findings.slice(0, LIST_CAP).map((finding) => `- ${ownerLine(finding)}`).join("\n") + (findings.length > LIST_CAP ? `\n- and ${findings.length - LIST_CAP} more` : "")
 }

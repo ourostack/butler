@@ -280,6 +280,17 @@ describe("Sanctuary pre-activation container auditor", () => {
     expect(auditSanctuaryContainerSpec(spec, options)).toEqual({ ok: true, violations: [] })
   })
 
+  it("accepts the start of the v2 engine, whole", () => {
+    const options = { expectedImage: "sha256:" + "a".repeat(64), expectedImageReference, expectedIcon, expectedEnvironment }
+    const spec = validInspect()
+    const [path, ...args] = ["tini", "--", "node", "/opt/ouro/dist/v2/start.js", "--package-managed-agent", "sanctuary"]
+    Object.assign(spec, { Path: path, Args: args })
+    spec.Config.Entrypoint = [path!, ...args]
+    expect(auditSanctuaryContainerSpec(spec, options)).toEqual({ ok: true, violations: [] })
+    expect(auditSanctuaryContainerSpec({ ...spec, Path: "node" }, options).violations).toEqual(["effective container path must be tini"])
+    expect(auditSanctuaryContainerSpec({ ...spec, Args: args.slice(1) }, options).ok).toBe(false)
+  })
+
   it("accepts the image from the Butler's own repo, and no other", () => {
     const audit = (reference: string) => {
       const spec = validInspect()

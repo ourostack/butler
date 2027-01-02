@@ -32,3 +32,5 @@ jobs:
           fi
           node "$script" .
         timeout-minutes: 10
+      - run: npm run build
+        timeout-minutes: 5

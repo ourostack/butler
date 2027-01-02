@@ -982,11 +982,11 @@ describe("Sanctuary acceptance harness", () => {
   it("hard-times-out packaged adapters and Telegram network requests", async () => {
     const dir = root()
     const sleeper = path.join(dir, "sleeper.sh")
-    fs.writeFileSync(sleeper, "#!/bin/sh\nsleep 2\nprintf '{}\\n'\n", { mode: 0o700 })
+    fs.writeFileSync(sleeper, "#!/bin/sh\nsleep 40\nprintf '{}\\n'\n", { mode: 0o700 })
     const bounded = createSanctuaryAcceptanceHarnessDependencies(3, { adapterTimeoutMs: 25 })
     const started = Date.now()
     await expect(bounded.runAdapter(sleeper, {})).rejects.toThrow(/timed out/u)
-    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(Date.now() - started, "it waited for the adapter to end by itself").toBeLessThan(20_000)
 
 
   })
@@ -2397,7 +2397,7 @@ fs.existsSync = (candidate) => {
   if (candidate === evidencePath && ++exactCalls === 2) {
     fs.writeFileSync(marker, "ready")
     const peer = marker.endsWith("-a") ? marker.slice(0, -2) + "-b" : marker.slice(0, -2) + "-a"
-    const deadline = Date.now() + 5000
+    const deadline = Date.now() + 60000
     while (!originalExists(peer) && Date.now() < deadline) {}
     if (!originalExists(peer)) process.exit(19)
     return false
