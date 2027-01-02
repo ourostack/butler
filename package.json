@@ -7,7 +7,7 @@
     "type": "git",
     "url": "git+https://github.com/ourostack/butler.git"
   },
-  "ouroEngine": "v2-2.0.1326",
+  "ouroEngine": "v2-2.0.1369",
   "engines": {
     "node": ">=22.12.0"
   },
